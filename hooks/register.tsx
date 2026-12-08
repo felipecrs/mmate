@@ -114,7 +114,7 @@ export const register: Register = on => {
     const cols: Col[] = [
       { key: 'routing', label: 'routing', ...routing(s.route, sessionModel) },
       { key: 'effort', label: 'effort', value: effortValue(row), sub: effortMap(s.route) },
-      { key: 'saved', label: 'saved', value: fmtTokens(sv.tokens), sub: `${sv.requests} req · ${sv.share}% off Claude` },
+      { key: 'saved', label: 'saved', value: s.savedUsd ? `≈ $${s.savedUsd.toFixed(2)}` : fmtTokens(sv.tokens), sub: `${fmtTokens(sv.tokens)} tok · ${sv.requests} req · ${sv.share}% off Claude` },
       { key: 'context', label: 'context', ...contextInfo(s.route, { window: usage?.context?.window, tokens: usage?.context?.tokens }) },
       { key: 'health', label: 'health', value: diag.value, sub: diag.images, tone: diag.ok ? 'success' : 'error' },
     ]

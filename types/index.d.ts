@@ -41,6 +41,7 @@ export type Status = {
   route?: Route | null
   delegates?: { haiku?: Route; sonnet?: Route; opus?: Route }
   totals?: { claude?: Totals; other?: Totals }
+  savedUsd?: number
   rows: Row[]
 }
 
