@@ -23,8 +23,7 @@ const USAGE: &str = "modmate <command> [--config path]
                      [--max-tokens N] [--prompt TEXT|--prompt-file F]
                      measure how each effort level changes output, straight against the providers
   doctor             check every harness, the config and every model
-  install-agent      re-install by itself after Claude Desktop updates (LaunchAgent)
-  uninstall-agent    remove that LaunchAgent";
+  health             for agent hooks: silent when the setup works, else what to run to repair it";
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -123,9 +122,8 @@ fn cli(args: &[OsString]) -> ExitCode {
         },
         "mode" => mode(args),
         "doctor" => doctor(),
+        "health" => health(),
         "probe" => probe(args),
-        "install-agent" => agent(true),
-        "uninstall-agent" => agent(false),
         "logs" => logs(flag(args, "-n").and_then(|n| n.parse().ok()).unwrap_or(20)),
         "install" | "uninstall" => {
             let name = args
@@ -270,27 +268,52 @@ fn mode(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// Everything that can silently stop the setup from working, in one pass.
-fn doctor() -> ExitCode {
-    let mut bad = false;
-    let mut say = |ok: bool, text: String| {
-        bad |= !ok;
-        println!("{} {text}", if ok { "ok  " } else { "FAIL" });
-    };
+/// The config and every harness check, without touching the network.
+fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
+    let mut out = vec![];
     let cfg = match Config::load(&default_config_path()) {
         Ok(c) => {
-            say(true, format!("config {}", default_config_path().display()));
+            out.push((true, format!("config {}", default_config_path().display())));
             Some(c)
         }
         Err(e) => {
-            say(false, format!("config: {e}"));
+            out.push((false, format!("config: {e}")));
             None
         }
     };
     for h in harness::all() {
         for c in h.doctor(cfg.as_ref()) {
-            say(c.ok, format!("{}: {}", h.name(), c.text));
+            out.push((c.ok, format!("{}: {}", h.name(), c.text)));
         }
+    }
+    (cfg, out)
+}
+
+/// For agent hooks (a Desktop update drops the shim): prints nothing when the setup works.
+fn health() -> ExitCode {
+    let failed: Vec<String> = local_checks()
+        .1
+        .into_iter()
+        .filter(|(ok, _)| !ok)
+        .map(|(_, text)| format!("- {text}"))
+        .collect();
+    if failed.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "MODMATE NEEDS ATTENTION (live `modmate health`). Apply the fix yourself now, it only rewrites local files: run `modmate install`, then `modmate health` (silent means fixed). Tell Felipe it was done and that Claude Desktop needs a restart, or what failed if the fix did not work.\n{}",
+        failed.join("\n")
+    );
+    ExitCode::FAILURE
+}
+
+/// Everything that can silently stop the setup from working, in one pass.
+fn doctor() -> ExitCode {
+    let (cfg, checks) = local_checks();
+    let mut bad = false;
+    for (ok, text) in checks {
+        bad |= !ok;
+        println!("{} {text}", if ok { "ok  " } else { "FAIL" });
     }
     if let Some(cfg) = &cfg
         && check(cfg.clone()) != ExitCode::SUCCESS
@@ -302,38 +325,6 @@ fn doctor() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
-}
-
-const AGENT_LABEL: &str = "com.felipecrs.modmate";
-
-fn agent(install: bool) -> ExitCode {
-    let plist = modmate::config::home().join(format!("Library/LaunchAgents/{AGENT_LABEL}.plist"));
-    if !install {
-        let _ = std::fs::remove_file(&plist);
-        println!(
-            "removed {}\nunload it with: launchctl bootout gui/$(id -u)/{AGENT_LABEL}",
-            plist.display()
-        );
-        return ExitCode::SUCCESS;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return fail("cannot find my own path");
-    };
-    let watched = modmate::config::home().join("Library/Application Support/Claude/claude-code");
-    let text = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{AGENT_LABEL}</string>\n<key>ProgramArguments</key><array><string>{}</string><string>install-shim</string></array>\n<key>WatchPaths</key><array><string>{}</string></array>\n<key>ThrottleInterval</key><integer>30</integer>\n</dict></plist>\n",
-        exe.display(),
-        watched.display()
-    );
-    if let Err(e) = std::fs::write(&plist, text) {
-        return fail(&format!("{}: {e}", plist.display()));
-    }
-    println!(
-        "wrote {}\nactivate it with: launchctl bootstrap gui/$(id -u) {}",
-        plist.display(),
-        plist.display()
-    );
-    ExitCode::SUCCESS
 }
 
 fn flags(args: &[OsString], name: &str) -> Vec<String> {

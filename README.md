@@ -73,7 +73,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 ## Commands
 
-`serve`, `status`, `models`, `check` (1-token request per model), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `probe`, `install-agent`, `uninstall-agent`.
+`serve`, `status`, `models`, `check` (1-token request per model), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
 
 ## Behaviour
 
@@ -88,7 +88,7 @@ With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET
 
 `modmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids; `off` makes the shim leave Claude Code alone at launch (also `MODMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `modmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
 
-Safeguards: a failing provider is an error by default, and `harnesses.claude.fallbackToClaude: true` opts into answering from Claude instead; `doctor` checks the shim in every Desktop binary, that Claude Code still reads the variables used here, and every model; `install-agent` writes a LaunchAgent (activation command is printed, nothing is loaded for you) that re-runs `install` when Desktop unpacks a new Claude Code.
+Safeguards: a failing provider is an error by default, and `harnesses.claude.fallbackToClaude: true` opts into answering from Claude instead; `doctor` checks the shim in every Desktop binary, that Claude Code still reads the variables used here, and every model; a Desktop update replaces the shim, so re-run `install` afterwards (`health` is the quick check to script).
 
 ## Reasoning effort
 
