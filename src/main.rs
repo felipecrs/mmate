@@ -36,9 +36,6 @@ fn main() -> ExitCode {
         .unwrap_or(false);
 
     if installed_as_shim {
-        if args.get(1).is_some_and(|a| a == "--modmate-hook") {
-            claude::classifier::run_hook();
-        }
         claude::shim::run(args);
     }
     cli(&args[1..])

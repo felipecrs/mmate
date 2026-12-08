@@ -379,7 +379,7 @@
       "additionalProperties": false
     },
     "Classifier": {
-      "description": "A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does\nnot exist for other endpoints: this model judges each tool call in its place, in a hook.",
+      "description": "A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does\nnot exist for other endpoints: this model judges each tool call of a `safeguards` reply in its\nplace, and the router hands the verdicts back as `safeguard_results`.",
       "anyOf": [
         {
           "type": "string"
@@ -400,10 +400,6 @@
             "string",
             "null"
           ]
-        },
-        "inheritClaudeRules": {
-          "type": "boolean",
-          "default": true
         },
         "timeoutSeconds": {
           "type": "integer",

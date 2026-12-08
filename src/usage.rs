@@ -199,10 +199,14 @@ pub fn split(rows: &[Value]) -> Value {
 
 /// List price in dollars per million tokens (input, output) of a Claude model id; cache reads cost a tenth of input.
 fn price(claude_id: &str) -> Option<(f64, f64)> {
-    [("haiku", (0.10, 0.50)), ("sonnet", (2.0, 10.0)), ("opus", (4.0, 20.0))]
-        .into_iter()
-        .find(|(family, _)| claude_id.contains(family))
-        .map(|(_, p)| p)
+    [
+        ("haiku", (0.10, 0.50)),
+        ("sonnet", (2.0, 10.0)),
+        ("opus", (4.0, 20.0)),
+    ]
+    .into_iter()
+    .find(|(family, _)| claude_id.contains(family))
+    .map(|(_, p)| p)
 }
 
 /// Marks each non-Claude row with the Claude model it stands in for (`replaces`), found through the
@@ -225,7 +229,10 @@ pub fn saved(rows: &[Value]) -> f64 {
             let (pi, po) = price(r["replaces"].as_str()?)?;
             let n = |k: &str| r[k].as_f64().unwrap_or(0.0);
             let cached = n("cacheReadTokens");
-            Some(((n("inputTokens") - cached) * pi + cached * pi * 0.1 + n("outputTokens") * po) / 1e6)
+            Some(
+                ((n("inputTokens") - cached) * pi + cached * pi * 0.1 + n("outputTokens") * po)
+                    / 1e6,
+            )
         })
         .sum()
 }

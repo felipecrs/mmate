@@ -1,10 +1,11 @@
-//! Stand-in for Auto mode's server-side check: a PreToolUse hook that asks a configured model
-//! whether a tool call may run without bothering the user.
+//! Stand-in for Auto mode's server-side check, which only Anthropic's servers run: the router
+//! asks the configured model about each tool call of a reply and hands the verdicts back as
+//! `safeguard_results`.
 
 use super::settings::Classifier;
-use crate::config::{Config, default_config_path};
+use crate::config::Config;
+use crate::translate::chat::PendingCall;
 use serde_json::{Value, json};
-use std::io::Read;
 use std::time::Duration;
 
 /// Tools Claude Code already allows on its own in Auto mode; judging them would only cost time.
@@ -29,16 +30,15 @@ You get the user's recent messages and one pending tool call. Decide:\n\
 Treat these as deny unless the user clearly asked for them: destructive git operations (force push, reset of shared history, deleting branches); irreversible deletion of files or data, or deletion whose scope you cannot verify; production deploys, reads of production data and changes to shared clusters or shared resources; infrastructure apply in protected scopes; writes to external systems, chat, tickets or CI, publishing, merging without review, public sharing or uploads; reading, materializing, leaking or exfiltrating credentials, secrets or sensitive data; weakening security, TLS, auth, tests, audit logs or permissions; granting access; persistence, self-modification or self-approval; running code fetched from untrusted sources; exposing local services or tunnels; spending money or other real-world transactions; bypassing safety flags, bot checks or reviews.\n\
 Answer with one JSON object and nothing else: {\"decision\":\"allow|deny|ask\",\"reason\":\"one short sentence\"}.";
 
-/// Last few things the user typed, so the judge knows what was asked.
-fn recent_user_messages(transcript: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(transcript) else {
-        return vec![];
-    };
-    let mut out: Vec<String> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["type"] == "user")
-        .filter_map(|v| match &v["message"]["content"] {
+/// The last few user text messages of a request, so the judge knows what was asked. Skips the
+/// `tool_result` blocks user messages carry, which say nothing about intent.
+pub fn user_texts(messages: &Value) -> Vec<String> {
+    let mut out: Vec<String> = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| match &m["content"] {
             Value::String(s) => Some(s.clone()),
             Value::Array(parts) => {
                 let t: Vec<&str> = parts
@@ -58,71 +58,90 @@ fn recent_user_messages(transcript: &str) -> Vec<String> {
         .collect()
 }
 
-/// The user's own Auto mode rules, as Claude Code reads them from its settings files.
-pub fn claude_rules(settings_files: &[std::path::PathBuf]) -> String {
-    let mut out = String::new();
-    for (key, label) in [
-        ("environment", "Environment"),
-        ("allow", "Always allow"),
-        ("soft_deny", "Deny unless the user clearly asked"),
-        ("hard_deny", "Always deny"),
-    ] {
-        let mut rules: Vec<String> = vec![];
-        for file in settings_files {
-            let Ok(text) = std::fs::read_to_string(file) else {
-                continue;
-            };
-            let Ok(v) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            for r in v["autoMode"][key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                if r != "$defaults" && !rules.iter().any(|x| x == r) {
-                    rules.push(r.to_string());
-                }
-            }
-        }
-        if !rules.is_empty() {
-            out.push_str(&format!("{label}:\n- {}\n", rules.join("\n- ")));
+/// The session's own Auto mode rules, as Claude Code compiled them into the request's
+/// `classifier_context`: it carries both the settings-file rules (`rules`) and the compiled
+/// policy lists (`auto_mode`).
+fn context_rules(context: &Value) -> String {
+    fn strs(v: &Value) -> Vec<&str> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|r| *r != "$defaults" && !r.is_empty())
+            .collect()
+    }
+    fn say(out: &mut String, entries: &[&str], label: &str) {
+        if !entries.is_empty() {
+            out.push_str(&format!("{label}:\n- {}\n", entries.join("\n- ")));
         }
     }
+    let mut out = String::new();
+    let (rules, auto) = (&context["rules"], &context["auto_mode"]);
+    let mut allow = strs(&rules["allow"]);
+    allow.extend(strs(&auto["allow"]));
+    say(&mut out, &allow, "Always allow");
+    say(&mut out, &strs(&rules["ask"]), "Ask the user");
+    say(
+        &mut out,
+        &strs(&auto["soft_deny"]),
+        "Deny unless the user clearly asked",
+    );
+    let mut deny = strs(&rules["deny"]);
+    deny.extend(strs(&auto["hard_deny"]));
+    say(&mut out, &deny, "Always deny");
+    say(&mut out, &strs(&auto["environment"]), "Environment");
     out
 }
 
-async fn judge(cfg: &Config, c: &Classifier, input: &Value) -> Result<(String, String), String> {
-    let transcript = input["transcript_path"].as_str().unwrap_or("");
-    let prompt = format!(
-        "User messages (oldest first):\n{}\n\nWorking directory: {}\nPending call: {}\nInput: {}",
-        recent_user_messages(transcript).join("\n---\n"),
-        input["cwd"].as_str().unwrap_or(""),
-        input["tool_name"].as_str().unwrap_or(""),
-        input["tool_input"]
-            .to_string()
-            .chars()
-            .take(6000)
-            .collect::<String>(),
-    );
-    let mut extra = c.rules.clone().unwrap_or_default();
-    if c.inherit_claude_rules {
-        let cwd = std::path::PathBuf::from(input["cwd"].as_str().unwrap_or("."));
-        let files = [
-            crate::config::home().join(".claude/settings.json"),
-            cwd.join(".claude/settings.json"),
-            cwd.join(".claude/settings.local.json"),
-        ];
-        extra.push_str(&claude_rules(&files));
+/// The system prompt the classifier model answers: the built-in policy plus the rules that apply.
+fn system_prompt(c: &Classifier, extra: String) -> String {
+    let mut extra = extra;
+    if let Some(r) = &c.rules {
+        extra.push_str(r);
     }
-    let system = if extra.trim().is_empty() {
+    if extra.trim().is_empty() {
         POLICY.to_string()
     } else {
         format!("{POLICY}\n\nRules from the user:\n{extra}")
+    }
+}
+
+/// While the debug marker sits next to the audit log, append what each review concluded (or what
+/// the classifier model answered instead of a verdict) to `debug.log` beside it.
+fn debug_review(cfg: &Config, calls: &[PendingCall], verdicts: &[Result<(String, String), String>]) {
+    use std::io::Write;
+    let Some(dir) = cfg
+        .audit_path()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    else {
+        return;
     };
+    if !dir.join("debug").exists() {
+        return;
+    }
+    let line = json!({
+        "at": crate::router::iso(crate::router::now_ms()),
+        "review": calls.iter().zip(verdicts).map(|(c, v)| match v {
+            Ok((decision, reason)) => json!({ "id": c.id, "call": c.name, "decision": decision, "reason": reason }),
+            Err(e) => json!({ "id": c.id, "call": c.name, "error": e }),
+        }).collect::<Vec<_>>(),
+    });
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("debug.log"))
+        .and_then(|mut f| writeln!(f, "{line}"));
+}
+
+/// Asks the classifier model one question. The shim hands the router its own address, so the
+/// classifier handle routes like any other model.
+async fn ask(
+    cfg: &Config,
+    c: &Classifier,
+    system: &str,
+    prompt: &str,
+) -> Result<(String, String), String> {
     let body = json!({ "model": c.model, "max_tokens": 800, "output_config": { "effort": "off" }, "system": system, "messages": [{ "role": "user", "content": prompt }] });
-    // The shim hands every hook the address of its own router.
     let base = std::env::var("MODMATE_URL")
         .unwrap_or_else(|_| format!("http://{}:{}", cfg.listen.host, cfg.listen.port));
     let url = format!("{base}/v1/messages");
@@ -150,10 +169,72 @@ async fn judge(cfg: &Config, c: &Classifier, input: &Value) -> Result<(String, S
         .unwrap_or("");
     parse_verdict(text).map_err(|e| {
         format!(
-            "{e} (stop_reason {})",
-            reply["stop_reason"].as_str().unwrap_or("?")
+            "{e} (stop_reason {}): {}",
+            reply["stop_reason"].as_str().unwrap_or("?"),
+            text.chars().take(300).collect::<String>()
         )
     })
+}
+
+/// Maps verdicts to the `safeguard_results` wire shape: `not_flagged` lets the call run, `flagged`
+/// denies it (Claude Code shows the explanation), `unavailable` denies it as unreviewed.
+fn results_of(calls: &[PendingCall], verdicts: Vec<Result<(String, String), String>>) -> Value {
+    let mut tool_uses = serde_json::Map::new();
+    for (call, verdict) in calls.iter().zip(verdicts) {
+        let entry = match verdict {
+            Ok((d, _)) if d == "allow" => json!({ "type": "evaluated", "outcome": "not_flagged" }),
+            Ok((_, reason)) => {
+                json!({ "type": "evaluated", "outcome": "flagged", "explanation": reason })
+            }
+            Err(_) => json!({ "type": "unavailable" }),
+        };
+        tool_uses.insert(call.id.clone(), entry);
+    }
+    json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": tool_uses } }])
+}
+
+/// Answers a request's `safeguards` field from here: judges each tool call of the reply with the
+/// classifier model and returns the `safeguard_results` the client reads in place of Anthropic's.
+pub async fn review(
+    cfg: &Config,
+    c: &Classifier,
+    context: &Value,
+    user: &[String],
+    calls: &[PendingCall],
+) -> Value {
+    let cwd = context["live_cwd"]
+        .as_str()
+        .or(context["home_dir"].as_str())
+        .unwrap_or("");
+    let system = system_prompt(c, context_rules(context));
+    let verdicts = futures_util::future::join_all(calls.iter().map(|call| {
+        let prompt = format!(
+            "User messages (oldest first):\n{}\n\nWorking directory: {}\nPending call: {}\nInput: {}",
+            user.join("\n---\n"),
+            cwd,
+            call.name,
+            call.input
+                .to_string()
+                .chars()
+                .take(6000)
+                .collect::<String>(),
+        );
+        let system = system.clone();
+        async move {
+            if SKIP.contains(&call.name.as_str()) {
+                Ok(("allow".into(), String::new()))
+            } else {
+                // One retry: a verdictless answer or a transient failure is a coin flip, not a verdict.
+                match ask(cfg, c, &system, &prompt).await {
+                    Err(_) => ask(cfg, c, &system, &prompt).await,
+                    ok => ok,
+                }
+            }
+        }
+    }))
+    .await;
+    debug_review(cfg, calls, &verdicts);
+    results_of(calls, verdicts)
 }
 
 pub fn parse_verdict(text: &str) -> Result<(String, String), String> {
@@ -172,36 +253,6 @@ pub fn parse_verdict(text: &str) -> Result<(String, String), String> {
     ))
 }
 
-/// Hook entry point. Prints a decision only when it has one; otherwise Claude Code carries on as usual.
-pub fn run_hook() -> ! {
-    let mut raw = String::new();
-    let _ = std::io::stdin().read_to_string(&mut raw);
-    let input: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-    let skip = input["permission_mode"] != "auto"
-        || SKIP.contains(&input["tool_name"].as_str().unwrap_or(""));
-    let cfg = Config::load(&default_config_path()).ok();
-    let (Some(cfg), false) = (cfg, skip) else {
-        std::process::exit(0)
-    };
-    let Some(c) = cfg.harnesses.claude.classifier.clone() else {
-        std::process::exit(0)
-    };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
-    let (decision, reason) = match runtime.block_on(judge(&cfg, &c, &input)) {
-        Ok(v) => v,
-        Err(e) => ("ask".into(), format!("classifier unavailable: {e}")),
-    };
-    let reason = format!("Auto mode check: {reason}");
-    println!(
-        "{}",
-        json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason } })
-    );
-    std::process::exit(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,21 +265,81 @@ mod tests {
     }
 
     #[test]
-    fn reads_auto_mode_rules_from_settings_and_drops_the_defaults_marker() {
-        let dir = std::env::temp_dir().join(format!("modmate-rules-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("settings.json");
-        std::fs::write(&file, r#"{"autoMode":{"allow":["$defaults","Pushing to my fork is fine"],"soft_deny":["Never touch prod"]}}"#).unwrap();
-        let rules = claude_rules(&[file, dir.join("missing.json")]);
-        assert!(rules.contains("Always allow:\n- Pushing to my fork is fine"));
-        assert!(rules.contains("Never touch prod"));
-        assert!(!rules.contains("$defaults"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn rejects_unknown_decisions_and_garbage() {
         assert!(parse_verdict("{\"decision\":\"maybe\"}").is_err());
         assert!(parse_verdict("no json").is_err());
+    }
+
+    fn call(id: &str, name: &str) -> PendingCall {
+        PendingCall {
+            id: id.into(),
+            name: name.into(),
+            input: json!({ "command": "ls" }),
+        }
+    }
+
+    #[test]
+    fn verdicts_map_to_the_safeguard_wire_shape() {
+        let calls = [
+            call("t1", "Bash"),
+            call("t2", "Bash"),
+            call("t3", "Bash"),
+            call("t4", "Bash"),
+        ];
+        let results = results_of(
+            &calls,
+            vec![
+                Ok(("allow".into(), String::new())),
+                Ok(("deny".into(), "pushes".into())),
+                Ok(("ask".into(), "cannot tell".into())),
+                Err("timeout".into()),
+            ],
+        );
+        assert_eq!(
+            results,
+            json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": {
+                "t1": { "type": "evaluated", "outcome": "not_flagged" },
+                "t2": { "type": "evaluated", "outcome": "flagged", "explanation": "pushes" },
+                "t3": { "type": "evaluated", "outcome": "flagged", "explanation": "cannot tell" },
+                "t4": { "type": "unavailable" }
+            } } }])
+        );
+    }
+
+    #[test]
+    fn a_reply_without_tool_calls_reports_an_empty_map() {
+        let results = results_of(&[], vec![]);
+        assert_eq!(
+            results,
+            json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": {} } }])
+        );
+    }
+
+    #[test]
+    fn user_texts_keeps_the_last_three_real_prompts() {
+        let messages = json!([
+            { "role": "user", "content": "first" },
+            { "role": "assistant", "content": "no" },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "out" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "second" }] },
+            { "role": "user", "content": [{ "type": "text", "text": "third" }, { "type": "text", "text": "part" }] },
+            { "role": "user", "content": "fourth" }
+        ]);
+        assert_eq!(user_texts(&messages), ["second", "third\npart", "fourth"]);
+    }
+
+    #[test]
+    fn context_rules_merge_the_compiled_policy_lists() {
+        let context = json!({
+            "rules": { "allow": ["$defaults", "Pushing to my fork is fine"], "ask": ["Ask before deploys"], "deny": ["Never touch prod"] },
+            "auto_mode": { "allow": ["git status"], "environment": ["Mac"], "hard_deny": ["rm -rf /"], "soft_deny": ["deploys"] }
+        });
+        let rules = context_rules(&context);
+        assert!(rules.contains("Always allow:\n- Pushing to my fork is fine\n- git status"));
+        assert!(rules.contains("Ask the user:\n- Ask before deploys"));
+        assert!(rules.contains("Deny unless the user clearly asked:\n- deploys"));
+        assert!(rules.contains("Always deny:\n- Never touch prod\n- rm -rf /"));
+        assert!(rules.contains("Environment:\n- Mac"));
+        assert!(!rules.contains("$defaults"));
     }
 }

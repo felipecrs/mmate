@@ -6,10 +6,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::config::Model;
 
-fn yes() -> bool {
-    true
-}
-
 fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
 }
@@ -90,7 +86,8 @@ fn default_classifier_timeout() -> u64 {
 }
 
 /// A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does
-/// not exist for other endpoints: this model judges each tool call in its place, in a hook.
+/// not exist for other endpoints: this model judges each tool call of a `safeguards` reply in its
+/// place, and the router hands the verdicts back as `safeguard_results`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(untagged)]
 enum ClassifierSpec {
@@ -103,8 +100,6 @@ enum ClassifierSpec {
 struct ClassifierFull {
     model: String,
     rules: Option<String>,
-    #[serde(default = "yes")]
-    inherit_claude_rules: bool,
     #[serde(default = "default_classifier_timeout")]
     timeout_seconds: u64,
 }
@@ -116,8 +111,6 @@ pub struct Classifier {
     pub model: String,
     /// Extra policy text appended to the built-in one.
     pub rules: Option<String>,
-    /// Also apply the `autoMode` rules from Claude Code's settings files.
-    pub inherit_claude_rules: bool,
     pub timeout_seconds: u64,
 }
 
@@ -127,13 +120,11 @@ impl From<ClassifierSpec> for Classifier {
             ClassifierSpec::Handle(model) => Classifier {
                 model,
                 rules: None,
-                inherit_claude_rules: true,
                 timeout_seconds: default_classifier_timeout(),
             },
             ClassifierSpec::Full(f) => Classifier {
                 model: f.model,
                 rules: f.rules,
-                inherit_claude_rules: f.inherit_claude_rules,
                 timeout_seconds: f.timeout_seconds,
             },
         }

@@ -72,44 +72,6 @@ pub fn recorded_bin() -> Option<PathBuf> {
         .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
 }
 
-/// Adds the classifier PreToolUse hook to the `--settings` JSON Desktop passes (or appends one).
-pub fn inject_hook(args: Vec<OsString>, exe: &Path) -> Vec<OsString> {
-    let command = format!(
-        "'{}' --modmate-hook",
-        exe.display().to_string().replace('\'', "'\\''")
-    );
-    let hook = serde_json::json!({ "matcher": "", "hooks": [{ "type": "command", "command": command, "timeout": 60 }] });
-    let mut out = args;
-    let at = out.iter().position(|a| a == "--settings");
-    let existing = at
-        .and_then(|i| out.get(i + 1))
-        .and_then(|v| v.to_str())
-        .map(str::to_string);
-    let mut settings = match existing.as_deref() {
-        None => serde_json::json!({}),
-        Some(v) if v.trim_start().starts_with('{') => serde_json::from_str(v).unwrap_or_default(),
-        Some(path) => std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default(),
-    };
-    let hooks = &mut settings["hooks"];
-    if !hooks.is_object() {
-        *hooks = serde_json::json!({});
-    }
-    let list = &mut hooks["PreToolUse"];
-    if !list.is_array() {
-        *list = serde_json::json!([]);
-    }
-    list.as_array_mut().expect("array").push(hook);
-    let value = OsString::from(settings.to_string());
-    match at {
-        Some(i) if i + 1 < out.len() => out[i + 1] = value,
-        _ => out.extend([OsString::from("--settings"), value]),
-    }
-    out
-}
-
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn forward_signal(sig: libc::c_int) {
@@ -167,7 +129,7 @@ pub fn run(args: Vec<OsString>) -> ! {
     let real = PathBuf::from(format!("{}.real", exe.display()));
     let mut command = Command::new(&real);
     command.arg0(&args[0]);
-    let mut rest: Vec<OsString> = args[1..].to_vec();
+    let rest: Vec<OsString> = args[1..].to_vec();
 
     // UI mods run inside Claude Code and need `modmate` without relying on PATH.
     if let Some(bin) = recorded_bin() {
@@ -195,9 +157,6 @@ pub fn run(args: Vec<OsString>) -> ! {
             }
         }
         let picked = launch_model(&rest, &cfg);
-        if picked.is_some() && cfg.harnesses.claude.classifier.is_some() {
-            rest = inject_hook(rest, &exe);
-        }
         // Claude Code sizes and compacts the session from these: the smallest window among the
         // models it can reach, so a mid-session flip never outgrows the model that answers.
         let limits = window::context_limits(&cfg, picked.as_deref());
@@ -320,26 +279,6 @@ mod tests {
 
     fn os(v: &[&str]) -> Vec<OsString> {
         v.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn the_hook_is_merged_into_existing_inline_settings() {
-        let args = os(&["--settings", r#"{"deniedMcpServers":[1]}"#, "-p"]);
-        let out = inject_hook(args, Path::new("/a b/claude"));
-        assert_eq!(out[2], OsString::from("-p"));
-        let v: serde_json::Value = serde_json::from_str(out[1].to_str().unwrap()).unwrap();
-        assert_eq!(v["deniedMcpServers"][0], 1);
-        assert_eq!(
-            v["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-            "'/a b/claude' --modmate-hook"
-        );
-    }
-
-    #[test]
-    fn the_hook_adds_settings_when_there_are_none() {
-        let out = inject_hook(os(&["-p"]), Path::new("/x/claude"));
-        assert_eq!(out[1], OsString::from("--settings"));
-        assert_eq!(out.len(), 3);
     }
 
     #[test]

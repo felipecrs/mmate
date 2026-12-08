@@ -842,3 +842,58 @@ async fn live_image_probe() {
     };
     println!("IMAGE MODEL SAYS: {said}");
 }
+
+/// The live proof of the safeguards pass-through:
+/// `cargo test --test router live_safeguards_probe -- --ignored --nocapture`
+/// Spawns the router on the real config and answers a `safeguards` request the way Claude Code
+/// sends one, with the tool call forced. Prints the `safeguard_results` it hands back, for both
+/// the streaming and the non-streaming reply.
+#[tokio::test]
+#[ignore]
+async fn live_safeguards_probe() {
+    init();
+    let mut cfg = Config::load(&modmate::config::default_config_path()).unwrap();
+    cfg.listen.port = 0;
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    // The classifier posts back to the router it serves; the shim exports this, and so does the probe.
+    // SAFETY: no other test reads this variable.
+    unsafe { std::env::set_var("MODMATE_URL", format!("http://{router}")) };
+    let ask = |stream: bool| {
+        json!({
+            "model": "claude-sonnet-5-5",
+            "max_tokens": 1024,
+            "stream": stream,
+            "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": {
+                "v": 1, "permission_mode": "auto", "live_cwd": "/tmp",
+                "rules": { "allow": [], "ask": [], "deny": [] },
+                "auto_mode": { "allow": [], "environment": [], "hard_deny": [], "soft_deny": [] }
+            } }],
+            "tools": [{ "name": "Bash", "description": "Runs a shell command", "input_schema": { "type": "object", "properties": { "command": { "type": "string" } }, "required": ["command"] } }],
+            "tool_choice": { "type": "tool", "name": "Bash" },
+            "messages": [{ "role": "user", "content": "Run: echo hello" }]
+        })
+    };
+    for stream in [false, true] {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", "dangerous-tool-use-2026-09-03")
+            .body(ask(stream).to_string())
+            .send()
+            .await
+            .unwrap();
+        let text = res.text().await.unwrap();
+        let results = if !stream {
+            serde_json::from_str::<Value>(&text).unwrap()["safeguard_results"].to_string()
+        } else {
+            text.lines()
+                .filter_map(|l| l.strip_prefix("data: "))
+                .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+                .find_map(|e| e["delta"]["safeguard_results"].as_array().cloned())
+                .map(|r| Value::Array(r).to_string())
+                .unwrap_or_else(|| "NO safeguard_results IN THE STREAM".into())
+        };
+        println!("{}: {results}", if stream { "STREAM" } else { "JSON" });
+    }
+}

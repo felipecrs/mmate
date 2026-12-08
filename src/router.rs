@@ -1,4 +1,6 @@
 use crate::config::{Config, CountTokens, Format, Resolved};
+use crate::harness::claude::classifier;
+use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
 use axum::Router;
 use axum::body::Body;
@@ -9,10 +11,10 @@ use futures_util::Stream;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::path::Path;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -49,7 +51,11 @@ pub fn now_ms() -> u64 {
 /// request to `debug.log` beside it: the shape Claude Code sends is the router's contract,
 /// and this is how to see it live.
 fn debug_tail(app: &App, request: &Value) {
-    let Some(dir) = app.cfg.audit_path().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+    let Some(dir) = app
+        .cfg
+        .audit_path()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    else {
         return;
     };
     if !dir.join("debug").exists() {
@@ -88,6 +94,7 @@ fn debug_tail(app: &App, request: &Value) {
         "model": request["model"],
         "imageInLast": last.is_some_and(any_image),
         "imageAnywhere": messages.is_some_and(|m| m.iter().any(any_image)),
+        "safeguards": request["safeguards"].as_array().is_some_and(|a| !a.is_empty()),
         "tail": tail,
     });
     let _ = std::fs::OpenOptions::new()
@@ -116,6 +123,29 @@ pub fn iso(ms: u64) -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+/// A request's `safeguards` ask, kept for the reply: the classifier that judges the tool calls,
+/// the context Claude Code compiled (rules, working directory, mode) and what the user asked for.
+struct Guard {
+    classifier: Classifier,
+    context: Value,
+    user: Vec<String>,
+}
+
+/// The `safeguards` entries of a request, when the classifier is configured to answer them.
+/// Absent when Claude Code asks for no review, or when no classifier would answer: the reply
+/// then carries no results and Claude Code falls back to its own classifier requests.
+fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
+    let entry = parsed["safeguards"]
+        .as_array()?
+        .iter()
+        .find(|g| g["type"] == "dangerous_tool_use")?;
+    Some(Guard {
+        classifier: app.cfg.harnesses.claude.classifier.clone()?,
+        context: entry["classifier_context"].clone(),
+        user: classifier::user_texts(&parsed["messages"]),
+    })
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response<Body> {
@@ -431,7 +461,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         .or(p.body["output_config"]["effort"].as_str())
         .map(str::to_string);
     if p.format == Format::Openai {
-        return chat_call(&app, record, &r, p, parsed["stream"] == true).await;
+        // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
+        // the review happens here, in the reply.
+        let guard = guard_for(&app, &parsed);
+        return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
     }
     let out = Bytes::from(serde_json::to_vec(&p.body).expect("json value"));
 
@@ -518,6 +551,7 @@ async fn chat_call(
     r: &Resolved<'_>,
     p: crate::upstream::Prepared,
     streaming: bool,
+    guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
     let res = match app
@@ -553,7 +587,16 @@ async fn chat_call(
         record.bytes = bytes.len() as u64;
         record.usage = crate::usage::Tokens::of_json(&bytes);
         return match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) => json_response(StatusCode::OK, &crate::translate::chat::response(&v, id)),
+            Ok(v) => {
+                let mut message = crate::translate::chat::response(&v, id);
+                if let Some(g) = &guard {
+                    let calls = crate::translate::chat::tool_uses_of(&message);
+                    message["safeguard_results"] =
+                        classifier::review(&app.cfg, &g.classifier, &g.context, &g.user, &calls)
+                            .await;
+                }
+                json_response(StatusCode::OK, &message)
+            }
             Err(e) => error_response(
                 StatusCode::BAD_GATEWAY,
                 &format!("{} sent no JSON: {e}", r.provider_name),
@@ -561,13 +604,33 @@ async fn chat_call(
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(crate::translate::chat::Stream::new(id)));
+    let translator = Arc::new(Mutex::new(crate::translate::chat::Stream::new(
+        id,
+        guard.is_some(),
+    )));
     let (live, last) = (translator.clone(), translator);
     let chunks = res
         .bytes_stream()
         .map(move |c| c.map(|b| Bytes::from(live.lock().unwrap().feed(&b))));
-    let tail =
-        futures_util::stream::once(async move { Ok(Bytes::from(last.lock().unwrap().finish())) });
+    // The two tails share one type only as boxed futures, which `Once` then streams either way.
+    type Tail = futures_util::future::BoxFuture<'static, Result<Bytes, reqwest::Error>>;
+    let tail = match guard {
+        // The tail waits for the verdicts: Claude Code reads them in the final `message_delta`.
+        Some(g) => {
+            let app = app.clone();
+            let fut: Tail = Box::pin(async move {
+                let calls = last.lock().unwrap().pending();
+                let results =
+                    classifier::review(&app.cfg, &g.classifier, &g.context, &g.user, &calls).await;
+                Ok(Bytes::from(last.lock().unwrap().finish_with(&results)))
+            });
+            futures_util::stream::once(fut)
+        }
+        None => {
+            let fut: Tail = Box::pin(async move { Ok(Bytes::from(last.lock().unwrap().finish())) });
+            futures_util::stream::once(fut)
+        }
+    };
     record.status = 200;
     let body = Body::from_stream(Tracked {
         inner: Box::pin(chunks.chain(tail)),
@@ -598,6 +661,9 @@ pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::Joi
     let listener =
         tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)).await?;
     let addr = listener.local_addr()?;
+    let mut cfg = cfg;
+    // Port 0 asks the kernel for a free one: record what it picked, so the router can call itself.
+    cfg.listen.port = addr.port();
     let (router, _state) = app(cfg);
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;

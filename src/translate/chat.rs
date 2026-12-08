@@ -6,6 +6,29 @@
 
 use serde_json::{Map, Value, json};
 
+/// A tool call of a reply, offered for review: the id is what Claude Code correlates results by.
+#[derive(PartialEq, Debug)]
+pub struct PendingCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+}
+
+/// The tool calls of a translated non-streaming message.
+pub fn tool_uses_of(message: &Value) -> Vec<PendingCall> {
+    message["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "tool_use")
+        .map(|b| PendingCall {
+            id: b["id"].as_str().unwrap_or_default().to_string(),
+            name: b["name"].as_str().unwrap_or_default().to_string(),
+            input: b["input"].clone(),
+        })
+        .collect()
+}
+
 fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -208,15 +231,34 @@ enum Open {
     Tool(u64),
 }
 
+/// One tool call the stream has emitted: arguments arrive as `input_json_delta` fragments.
+struct Call {
+    n: u64,
+    id: String,
+    name: String,
+    args: String,
+}
+
+/// Whether the closing `message_delta`/`message_stop` still wait: a held tail is emitted by
+/// `finish_with`, which needs the tool-call verdicts the caller computes after the stream ends.
+#[derive(PartialEq, Clone, Copy)]
+enum Tail {
+    Pending,
+    Held,
+    Done,
+}
+
 /// Turns chat SSE chunks into Anthropic SSE events as they arrive.
 pub struct Stream {
     model: String,
     buffer: Vec<u8>,
     started: bool,
-    finished: bool,
+    tail: Tail,
+    hold: bool,
     open: Option<Open>,
     next_index: u64,
     tools: Vec<(u64, u64)>,
+    calls: Vec<Call>,
     id: Value,
     finish: Option<String>,
     usage: Value,
@@ -227,15 +269,17 @@ fn sse(out: &mut Vec<u8>, event: &str, data: Value) {
 }
 
 impl Stream {
-    pub fn new(model: &str) -> Stream {
+    pub fn new(model: &str, hold_tail: bool) -> Stream {
         Stream {
             model: model.into(),
             buffer: vec![],
             started: false,
-            finished: false,
+            tail: Tail::Pending,
+            hold: hold_tail,
             open: None,
             next_index: 0,
             tools: vec![],
+            calls: vec![],
             id: Value::Null,
             finish: None,
             usage: Value::Null,
@@ -353,6 +397,15 @@ impl Stream {
                         .unwrap_or_else(|| format!("toolu_{n}"));
                     self.block(out, Open::Tool(n), json!({ "type": "tool_use", "id": id, "name": c["function"]["name"], "input": {} }));
                     self.tools.push((n, i));
+                    self.calls.push(Call {
+                        n,
+                        id,
+                        name: c["function"]["name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        args: String::new(),
+                    });
                     i
                 }
             };
@@ -360,6 +413,9 @@ impl Stream {
                 .as_str()
                 .filter(|a| !a.is_empty())
             {
+                if let Some(call) = self.calls.iter_mut().find(|c| c.n == n) {
+                    call.args.push_str(args);
+                }
                 sse(
                     out,
                     "content_block_delta",
@@ -374,10 +430,19 @@ impl Stream {
 
     /// Closes the message. The usage chunk comes after `finish_reason`, so this waits for `[DONE]` or the end of the stream.
     pub fn end(&mut self, out: &mut Vec<u8>) {
-        if self.finished {
+        if self.tail != Tail::Pending {
             return;
         }
-        self.finished = true;
+        if self.hold {
+            // The tail carries the safeguard verdicts, which are only known after the stream ends.
+            self.tail = Tail::Held;
+            return;
+        }
+        self.tail = Tail::Done;
+        self.emit_tail(out, None);
+    }
+
+    fn emit_tail(&mut self, out: &mut Vec<u8>, safeguards: Option<&Value>) {
         self.start(out);
         self.close(out);
         let usage = if self.usage.is_null() {
@@ -385,17 +450,45 @@ impl Stream {
         } else {
             self.usage.clone()
         };
+        let mut delta =
+            json!({ "stop_reason": stop_reason(self.finish.as_deref()), "stop_sequence": null });
+        if let Some(s) = safeguards {
+            delta["safeguard_results"] = s.clone();
+        }
         sse(
             out,
             "message_delta",
-            json!({ "type": "message_delta", "delta": { "stop_reason": stop_reason(self.finish.as_deref()), "stop_sequence": null }, "usage": usage }),
+            json!({ "type": "message_delta", "delta": delta, "usage": usage }),
         );
         sse(out, "message_stop", json!({ "type": "message_stop" }));
+    }
+
+    /// The tool calls this stream emitted, in order, with their assembled arguments.
+    pub fn pending(&self) -> Vec<PendingCall> {
+        self.calls
+            .iter()
+            .map(|c| PendingCall {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                input: serde_json::from_str(&c.args).unwrap_or_else(|_| json!({})),
+            })
+            .collect()
     }
 
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = vec![];
         self.end(&mut out);
+        out
+    }
+
+    /// Emits the held tail with the safeguard results in the final `message_delta`'s delta.
+    pub fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
+        let mut out = vec![];
+        if self.tail == Tail::Done {
+            return out;
+        }
+        self.tail = Tail::Done;
+        self.emit_tail(&mut out, Some(safeguards));
         out
     }
 }
@@ -479,7 +572,7 @@ mod tests {
             r#"{"id":"c1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
             r#"{"id":"c1","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":3}}"#,
         ];
-        let mut s = Stream::new("m");
+        let mut s = Stream::new("m", false);
         let mut out = vec![];
         for c in chunks {
             // Split mid-line on purpose: network chunks do not respect line ends.
@@ -523,13 +616,82 @@ mod tests {
 
     #[test]
     fn a_stream_without_done_is_closed_by_finish() {
-        let mut s = Stream::new("m");
+        let mut s = Stream::new("m", false);
         let mut out = s.feed(b"data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}\n\n");
         out.extend(s.finish());
         assert!(
             String::from_utf8(out)
                 .unwrap()
                 .ends_with("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+        );
+    }
+
+    #[test]
+    fn a_held_tail_carries_the_safeguard_results() {
+        let chunks = [
+            r#"{"id":"c1","choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"Bash","arguments":"{\"c\""}}]}}]}"#,
+            r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"ls\"}"}}]}}]}"#,
+            r#"{"id":"c1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            r#"{"id":"c1","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":3}}"#,
+        ];
+        let mut s = Stream::new("m", true);
+        let mut out = vec![];
+        for c in chunks {
+            out.extend(s.feed(format!("data: {c}\n\n").as_bytes()));
+        }
+        out.extend(s.feed(b"data: [DONE]\n\n"));
+        let pending = s.pending();
+        assert_eq!(
+            pending,
+            vec![PendingCall {
+                id: "call_1".into(),
+                name: "Bash".into(),
+                input: json!({ "c": "ls" })
+            }]
+        );
+        assert!(
+            !String::from_utf8(out.clone())
+                .unwrap()
+                .contains("message_delta"),
+            "the tail waits for the verdicts"
+        );
+        out.extend(s.finish_with(
+            &json!([{ "type": "dangerous_tool_use", "status": { "type": "available",
+            "tool_uses": { "call_1": { "type": "evaluated", "outcome": "not_flagged" } } } }]),
+        ));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(r#""safeguard_results":[{"type":"dangerous_tool_use""#));
+        assert!(text.contains(r#""stop_reason":"tool_use""#));
+        assert!(text.ends_with("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"));
+        assert!(
+            s.finish_with(&json!([])).is_empty(),
+            "a second finish adds nothing"
+        );
+    }
+
+    #[test]
+    fn a_held_tail_with_no_tool_calls_still_closes() {
+        let mut s = Stream::new("m", true);
+        let mut out = s.feed(b"data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}\n\n");
+        assert!(s.pending().is_empty());
+        out.extend(s.finish_with(&json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": {} } }])));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("message_delta") && text.contains("message_stop"));
+    }
+
+    #[test]
+    fn tool_uses_of_reads_a_non_streaming_message() {
+        let msg = json!({ "content": [
+            { "type": "text", "text": "hm" },
+            { "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } },
+            { "type": "tool_use", "id": "t2", "name": "Read", "input": {} }
+        ] });
+        let calls = tool_uses_of(&msg);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].id.as_str(), calls[1].name.as_str()),
+            ("t1", "Read")
         );
     }
 }
