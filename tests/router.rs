@@ -784,3 +784,61 @@ async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
         "none"
     );
 }
+
+/// Manual probe against the real config and gateway: run with
+/// `cargo test --test router live_image_probe -- --ignored --nocapture`
+/// and MODMATE_PROBE_IMAGE pointing at a file holding the base64 of an image.
+/// Sends it as the picker model would and prints what the image model answers:
+/// the proof that routing, translation and the provider's vision all work live.
+#[tokio::test]
+#[ignore]
+async fn live_image_probe() {
+    init();
+    let Ok(b64) = std::fs::read_to_string(std::env::var("MODMATE_PROBE_IMAGE").unwrap()) else {
+        eprintln!("set MODMATE_PROBE_IMAGE to a file holding the image's base64");
+        return;
+    };
+    let mut cfg = Config::load(&modmate::config::default_config_path()).unwrap();
+    cfg.listen.port = 0;
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let body = json!({
+        "model": "claude-sonnet-5-5",
+        "max_tokens": 2048,
+        "messages": [{ "role": "user", "content": [
+            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64.trim() } },
+            { "type": "text", "text": "Describe this screenshot precisely: its layout, and every label, value and button text you can read." }
+        ] }]
+    });
+    let res = client()
+        .post(format!("http://{router}/v1/messages"))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let text = res.text().await.unwrap();
+    let said = if text.starts_with('{') {
+        let v: Value = serde_json::from_str(&text).unwrap();
+        v["content"]
+            .as_array()
+            .map(|c| {
+                c.iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default()
+    } else {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+            .filter_map(|e| {
+                e["delta"]["text"]
+                    .as_str()
+                    .or(e["content_block"]["text"].as_str())
+                    .map(str::to_string)
+            })
+            .collect::<String>()
+    };
+    println!("IMAGE MODEL SAYS: {said}");
+}

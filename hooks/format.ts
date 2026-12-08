@@ -33,6 +33,7 @@ export function parseStatus(stdout: string, stderr = ''): Status {
     route: (s.route ?? null) as Route | null,
     delegates: (s.delegates ?? {}) as Status['delegates'],
     totals: (s.totals ?? {}) as Status['totals'],
+    savedUsd: typeof s.savedUsd === 'number' && Number.isFinite(s.savedUsd) ? s.savedUsd : undefined,
     rows: Array.isArray(s.rows) ? (s.rows as Row[]) : [],
   }
 }
@@ -51,12 +52,13 @@ export const effortValue = (r: Row | undefined): string => {
   return up != null && up !== r.effort ? `${r.effort} → ${up}` : r.effort
 }
 
-// The whole level map on one dim line; a model with no map takes the names as they are.
+// The level map on one dim line, identity pairs left out (they say nothing); a model with no
+// map takes the names as they are.
 export function effortMap(route: Route | null | undefined): string {
   const map = route?.effort
   if (map == null || typeof map !== 'object') return 'passes through'
   const parts = (['low', 'medium', 'high', 'xhigh', 'max'] as const)
-    .filter(level => map[level] != null)
+    .filter(level => map[level] != null && map[level] !== level)
     .map(level => `${level}→${map[level]}`)
   return parts.length > 0 ? parts.join(' ') : 'passes through'
 }
@@ -132,8 +134,9 @@ export function stripSvg(cols: Col[], width = 720): string {
     const left = x + (i === 0 ? 0 : 12)
     if (i > 0) body += `<line class="d" x1="${x}" y1="12" x2="${x}" y2="${height - 2}"/>`
     body += `<text class="l" x="${left}" y="18">${esc(c.label)}</text>`
-    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / 7)))}</text>`
-    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / 5)))}</text>`
+    // The system font runs wider than its size suggests; without the slack a column's text meets its neighbour's.
+    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / 8.5)))}</text>`
+    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / 6)))}</text>`
     x += w
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>${STYLE}</style>${body}</svg>`
