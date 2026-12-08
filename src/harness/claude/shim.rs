@@ -6,10 +6,12 @@
 use super::window;
 use crate::config::{Config, default_config_path, home, state_dir};
 use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
@@ -82,37 +84,71 @@ extern "C" fn forward_signal(sig: libc::c_int) {
     }
 }
 
-/// Serves a router of its own on a free loopback port for as long as Claude Code runs, like a
-/// wrapper does: nothing outlives the session, so nothing can be stale, shared or left behind.
-/// Returns the router's URL, or `None` to run plain Claude Code.
-fn start_router(cfg: &Config) -> Option<String> {
-    let mut cfg = cfg.clone();
-    cfg.listen = crate::config::Listen {
-        host: "127.0.0.1".into(),
-        port: 0,
+/// The shared router's URL, started on demand: the first session spawns `serve --on-demand` and
+/// later ones reuse it. It exits by itself once the last session's registration closes, and a new
+/// binary takes over its listening socket without touching any session.
+fn shared_router(cfg: &Config) -> Result<String, String> {
+    if cfg.listen.port == 0 {
+        return Err("the shared router needs a fixed `listen` port, not 0".into());
+    }
+    let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    if answers(&host_port, "/__healthz") {
+        return Ok(format!("http://{host_port}"));
+    }
+    let bin = recorded_bin()
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| "cannot find the modmate binary".to_string())?;
+    let spawned = Command::new(&bin)
+        .args(["serve", "--on-demand"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = spawned {
+        return Err(format!("cannot start {} serve: {e}", bin.display()));
+    }
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(250));
+        if answers(&host_port, "/__healthz") {
+            return Ok(format!("http://{host_port}"));
+        }
+    }
+    Err("the router did not answer after starting".into())
+}
+
+/// One tiny blocking HTTP GET: a reply starting with `HTTP/1.1 2` means a router answers here.
+fn answers(host_port: &str, path: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect(host_port) else {
+        return false;
     };
-    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return false;
+    }
+    let mut head = [0u8; 12];
+    matches!(stream.read(&mut head), Ok(n) if n > 0 && head.starts_with(b"HTTP/1.1 2"))
+}
+
+/// Holds one registration open for the session's lifetime: the router counts these and exits
+/// when the last one closes, which a crashed shim's kernel-closed socket does by itself.
+fn register(host_port: &str) {
+    let host_port = host_port.to_string();
     std::thread::spawn(move || {
-        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        runtime.block_on(async {
-            match crate::router::spawn(cfg).await {
-                Ok((addr, handle)) => {
-                    let _ = tx.send(addr);
-                    let _ = handle.await;
-                }
-                Err(_) => drop(tx),
+        let request = format!("GET /__register HTTP/1.1\r\nhost: {host_port}\r\n\r\n");
+        loop {
+            if let Ok(mut stream) = TcpStream::connect(&host_port)
+                && stream.write_all(request.as_bytes()).is_ok()
+            {
+                let mut buf = [0u8; 64];
+                // The router never answers; the socket stays open until it exits.
+                while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
             }
-        });
+            // Covers a handover: the next router accepts the registration again.
+            std::thread::sleep(Duration::from_millis(500));
+        }
     });
-    rx.recv_timeout(Duration::from_secs(5))
-        .ok()
-        .map(|addr| format!("http://{addr}"))
 }
 
 fn refuse(reason: &str) -> ! {
@@ -141,12 +177,11 @@ pub fn run(args: Vec<OsString>) -> ! {
     if crate::harness::claude::mode::at_launch() != crate::harness::claude::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
-        let Some(url) = start_router(&cfg) else {
-            refuse("the router did not start")
-        };
+        let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         command
             .env("ANTHROPIC_BASE_URL", &url)
             .env("MODMATE_URL", &url);
+        register(url.trim_start_matches("http://"));
         if let Some(delegate) = &cfg.harnesses.claude.delegate {
             // The user's own setting wins.
             for (alias, id) in super::settings::DELEGATE_IDS {
@@ -269,6 +304,21 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_detects_a_live_router_only() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+        });
+        assert!(answers(&addr, "/__healthz"));
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        assert!(!answers(&format!("127.0.0.1:{dead_port}"), "/__healthz"));
+    }
 
     fn cfg() -> Config {
         Config::parse(r#"{"providers":{"g":{"format":"anthropic","baseUrl":"http://x"}},

@@ -173,7 +173,7 @@ pub struct Config {
     /// What each harness (the coding tool that talks to the router) adds on top of the shared models.
     #[serde(default)]
     pub harnesses: Harnesses,
-    /// Where `serve` listens. Sessions started by the shim use their own free port.
+    /// Where the router listens. The shim starts it on demand on the first session and reuses a running one, so a fixed port, not 0.
     #[serde(default)]
     pub listen: Listen,
     /// JSON lines, one per model request. Empty string turns it off.

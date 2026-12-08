@@ -897,3 +897,31 @@ async fn live_safeguards_probe() {
         println!("{}: {results}", if stream { "STREAM" } else { "JSON" });
     }
 }
+
+#[tokio::test]
+async fn registrations_count_live_sessions() {
+    init();
+    let cfg = Config::parse(r#"{"listen": {"port": 0}}"#).unwrap();
+    let (router, state) = router::app(cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    use std::io::Write;
+    let mut shim = std::net::TcpStream::connect(addr).unwrap();
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+    for _ in 0..50 {
+        if state.clients.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state.clients.load(Ordering::SeqCst), 1);
+    drop(shim);
+    for _ in 0..50 {
+        if state.clients.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state.clients.load(Ordering::SeqCst), 0);
+}

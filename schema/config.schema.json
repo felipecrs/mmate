@@ -28,7 +28,7 @@
       "$ref": "#/$defs/Harnesses"
     },
     "listen": {
-      "description": "Where `serve` listens. Sessions started by the shim use their own free port.",
+      "description": "Where the router listens. The shim starts it on demand on the first session and reuses a running one, so a fixed port, not 0.",
       "$ref": "#/$defs/Listen"
     },
     "auditLog": {

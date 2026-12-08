@@ -3,11 +3,12 @@ use modmate::harness::{self, claude};
 use modmate::router;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "modmate <command> [--config path]
 
-  serve              run the router in the foreground
+  serve [--on-demand] run the router in the foreground; --on-demand (passed by the shim) exits
+                     with the last session and hands the listener to a new binary on disk
   status [--json] [--minutes N] [--session ID] [--model ID]
                      is it working: requests per model over the last N minutes (default 60) and
                      what a harness needs repaired
@@ -48,21 +49,103 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-fn serve() -> ExitCode {
+/// Runs the router in the foreground. `--on-demand` (what the shim passes) exits once the last
+/// session's registration closes and hands the listening socket to a new binary when this one is
+/// replaced on disk; `--fd` is that socket, passed by a retiring router.
+fn serve(args: &[OsString]) -> ExitCode {
+    let on_demand = args.iter().any(|a| a == "--on-demand");
+    let adopted = flag(args, "--fd").and_then(|v| v.parse::<i32>().ok());
     let cfg = match Config::load(&default_config_path()) {
         Ok(c) => c,
         Err(e) => return fail(&format!("cannot load config: {e}")),
     };
-    runtime().block_on(async {
-        match router::spawn(cfg).await {
-            Ok((addr, handle)) => {
-                println!("listening on http://{addr}");
-                let _ = handle.await;
-                ExitCode::SUCCESS
+    if on_demand && cfg.listen.port == 0 {
+        return fail("the shared router needs a fixed `listen` port, not 0");
+    }
+    runtime().block_on(async move {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let listener = match adopted {
+            Some(fd) => {
+                // SAFETY: the retiring router passed its own listening socket.
+                let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+                tokio::net::TcpListener::from_std(std_listener).expect("passed listener")
             }
-            Err(e) => fail(&format!("cannot listen: {e}")),
+            None => match tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port))
+                .await
+            {
+                Ok(l) => l,
+                Err(e) => return fail(&format!("cannot listen: {e}")),
+            },
+        };
+        println!(
+            "listening on http://{}",
+            listener.local_addr().expect("local address")
+        );
+        let (router, state) = router::app(cfg);
+        let (stop, mut stopped) = tokio::sync::watch::channel(());
+        if on_demand {
+            tokio::spawn(supervise(listener.as_raw_fd(), state, stop));
         }
+        // A retiring router must not be pinned forever by one stuck stream.
+        let served = axum::serve(listener, router).with_graceful_shutdown(async move {
+            if on_demand {
+                let _ = stopped.changed().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), served).await;
+        ExitCode::SUCCESS
     })
+}
+
+/// What an on-demand router watches for: the last session ending, and its own binary being
+/// replaced, which it answers by handing the listening socket to the new copy.
+async fn supervise(
+    fd: std::os::fd::RawFd,
+    state: std::sync::Arc<router::App>,
+    stop: tokio::sync::watch::Sender<()>,
+) {
+    let exe = || std::env::current_exe().ok().and_then(|p| p.metadata().ok().and_then(|m| m.modified().ok()));
+    let started = exe();
+    let mut empty_since = None;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if state.clients.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            let since = *empty_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_secs(10) {
+                let _ = stop.send(());
+                return;
+            }
+        } else {
+            empty_since = None;
+        }
+        if exe() != started && handover(fd) {
+            let _ = stop.send(());
+            return;
+        }
+    }
+}
+
+/// Passes the listening socket to a fresh copy of this binary and reports whether it took it.
+fn handover(fd: std::os::fd::RawFd) -> bool {
+    use std::os::unix::process::CommandExt;
+    // dup clears close-on-exec: the child keeps the socket, and with it the port, across exec.
+    let kept = unsafe { libc::dup(fd) };
+    if kept < 0 {
+        return false;
+    }
+    let Ok(me) = std::env::current_exe() else {
+        return false;
+    };
+    Command::new(me)
+        .args(["serve", "--on-demand", "--fd", &kept.to_string()])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -86,7 +169,7 @@ fn cli(args: &[OsString]) -> ExitCode {
     let load = || Config::load(&default_config_path());
 
     match command {
-        "serve" => serve(),
+        "serve" => serve(&args[1..]),
         "status" => status(args),
         "models" => match load() {
             Ok(cfg) => {

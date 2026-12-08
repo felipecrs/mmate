@@ -13,7 +13,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,6 +38,17 @@ pub struct App {
     client: reqwest::Client,
     audit: Option<Mutex<std::fs::File>>,
     seq: AtomicU64,
+    /// Live session registrations: the shim of every running session holds one open, and the
+    /// shared router exits when this drops to zero.
+    pub clients: Arc<AtomicUsize>,
+}
+
+/// Decrements the registration count when the connection it guards goes away.
+struct Unregister(Arc<AtomicUsize>);
+impl Drop for Unregister {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 pub fn now_ms() -> u64 {
@@ -308,6 +319,7 @@ impl App {
             client,
             audit,
             seq: AtomicU64::new(0),
+            clients: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -350,6 +362,17 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
 
     match path.as_str() {
         "/__healthz" => return json_response(StatusCode::OK, &json!({ "ok": true })),
+        "/__register" => {
+            // A session's shim holds this open for its lifetime: open registrations are live
+            // sessions, and a crashed shim unregisters itself when the kernel closes the socket.
+            let clients = app.clients.clone();
+            clients.fetch_add(1, Ordering::SeqCst);
+            let body = Body::from_stream(futures_util::stream::once(async move {
+                let _unregister = Unregister(clients);
+                std::future::pending::<Result<Bytes, std::io::Error>>().await
+            }));
+            return Response::new(body);
+        }
         "/__models" => {
             let models: Vec<Value> = app.cfg.models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
             return json_response(StatusCode::OK, &Value::Array(models));

@@ -3,12 +3,12 @@
 Use models from any Anthropic-compatible or OpenAI-compatible endpoint in your coding harness (today Claude Desktop's Code tab, where everything else keeps using your Claude login). One 1.3 MB Rust binary, no runtime.
 
 ```
-Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (inside the shim, 127.0.0.1:<free port>)
+Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (shared, started on demand, 127.0.0.1:8789)
                                                                    |-- model in config -> provider (no client credentials)
                                                                    '-- anything else   -> api.anthropic.com (login untouched)
 ```
 
-The same binary is the CLI and the shim. Like a wrapper, the shim runs its own router for as long as Claude Code runs and exits with Claude Code's status: no daemon, nothing shared between sessions, nothing to go stale, nothing left behind. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router on the configured `listen` port, for other clients.
+The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
 
 ## Harnesses
 
@@ -93,6 +93,7 @@ From a shell: `claude plugin install modmate --marketplace felipecrs/modmate`. I
 - `count_tokens` follows each provider's `countTokens` setting.
 - A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.
 - The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MODMATE_BIN`, so UI mods can run `modmate` without relying on PATH.
+- The shared router is started on demand on the first session and held open by one registration connection per session: it exits ten seconds after the last registration closes (a crashed session unregisters itself when the kernel closes its socket), and a new binary on disk takes over the same port within two seconds.
 
 ## Delegation and modes
 
