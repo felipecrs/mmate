@@ -185,6 +185,22 @@ pub fn split(rows: &[Value]) -> Value {
     json!({ "claude": sum(true), "other": sum(false) })
 }
 
+/// `claude-haiku-5-5 -> LARGE-1 (vendor/model)` or `... -> Claude`.
+pub fn route_line(r: &Value) -> String {
+    let to = match r["via"].as_str() {
+        Some("modmate") => format!(
+            "{} ({})",
+            r["handle"].as_str().unwrap_or("?"),
+            r["upstreamModel"].as_str().unwrap_or("?")
+        ),
+        _ => "Claude".to_string(),
+    };
+    format!(
+        "session model {} -> {to}",
+        r["model"].as_str().unwrap_or("?")
+    )
+}
+
 pub fn ago(sec: u64) -> String {
     match sec {
         0..60 => format!("{sec}s ago"),

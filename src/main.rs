@@ -8,7 +8,7 @@ use std::process::ExitCode;
 const USAGE: &str = "modmate <command> [--config path]
 
   serve              run the router in the foreground
-  status [--json] [--minutes N] [--session ID]
+  status [--json] [--minutes N] [--session ID] [--model ID]
                      is it working: requests per model over the last N minutes (default 60) and
                      what a harness needs repaired
   models             print the configured models and what each harness maps to them
@@ -197,10 +197,15 @@ fn status(args: &[OsString]) -> ExitCode {
         .filter(|(ok, _)| !ok)
         .map(|(_, text)| text)
         .collect();
-    let mode = claude::mode::effective(None).name();
+    let session = flag(args, "--session");
+    let mode = claude::mode::effective(session.as_deref()).name();
+    let route = cfg
+        .as_ref()
+        .zip(flag(args, "--model"))
+        .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "totals": modmate::usage::split(&rows), "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "totals": modmate::usage::split(&rows), "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -213,6 +218,9 @@ fn status(args: &[OsString]) -> ExitCode {
         );
         for p in &problems {
             println!("FAIL {p}");
+        }
+        if let Some(r) = &route {
+            println!("{}", modmate::usage::route_line(r));
         }
         if rows.is_empty() {
             println!("no requests yet");

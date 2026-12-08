@@ -3,7 +3,7 @@
 use super::mode::{self, Mode};
 use super::settings::DELEGATE_IDS;
 use crate::config::Config;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub enum Route {
     /// Claude itself, with the model id to send (`None`: as the client asked).
@@ -38,5 +38,49 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
     Route::Tap {
         handle: handle.into(),
         fallback: None,
+    }
+}
+
+/// Where a session's requests for `model` end up, for `status`: modmate or Claude, and which model.
+pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
+    let user_id = json!({ "session_id": session }).to_string();
+    let body = json!({ "model": model, "metadata": { "user_id": user_id } });
+    let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id });
+    match route(cfg, &body) {
+        Route::Native(id) => claude(id.as_deref().unwrap_or(model)),
+        Route::Tap { handle, .. } => match cfg.resolve(&handle) {
+            Some(r) => json!({
+                "model": model,
+                "via": "modmate",
+                "handle": r.handle,
+                "upstreamModel": r.model.id,
+                "name": r.model.name,
+                "provider": r.provider_name,
+                "reasoning": r.model.reasoning.is_some(),
+                "vision": r.model.vision,
+                "imageModel": r.model.image_model,
+            }),
+            None => claude(model),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explain_says_whether_modmate_or_claude_answers() {
+        let cfg = Config::parse(
+            r#"{ "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
+                 "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false } },
+                 "harnesses": { "claude": { "delegate": { "sonnet": "A" }, "picker": { "claude-haiku-5-5": "A" } } } }"#,
+        )
+        .unwrap();
+        let e = |m: &str| explain(&cfg, m, None);
+        assert_eq!(e("modmate-sonnet")["handle"], "A");
+        assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
+        assert_eq!(e("claude-opus-5-5")["via"], "claude");
+        assert_eq!(e("modmate-opus")["via"], "claude");
     }
 }
