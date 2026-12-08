@@ -12,7 +12,8 @@ const USAGE: &str = "modmate <command> [--config path]
                      is it working: requests per model over the last N minutes (default 60) and
                      what a harness needs repaired
   models             print the configured models and what each harness maps to them
-  check              send a 1-token request to every configured model
+  check [HANDLE] [--json]
+                     send a 1-token request to every configured model (or just HANDLE)
   logs [-n N]        print the last N audit lines (default 20)
   install [HARNESS] [--target PATH]
                      point a harness at the router (default: every harness; `claude` replaces
@@ -119,7 +120,13 @@ fn cli(args: &[OsString]) -> ExitCode {
             Err(e) => fail(&e),
         },
         "check" => match load() {
-            Ok(cfg) => check(cfg),
+            Ok(cfg) => check(
+                cfg,
+                args.get(1)
+                    .and_then(|a| a.to_str())
+                    .filter(|a| !a.starts_with("--")),
+                args.iter().any(|a| a == "--json"),
+            ),
             Err(e) => fail(&e),
         },
         "mode" => mode(args),
@@ -248,7 +255,8 @@ fn status(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn check(mut cfg: Config) -> ExitCode {
+/// Sends a 1-token request through a throwaway router to every model (or just `only`).
+fn check(mut cfg: Config, only: Option<&str>, json: bool) -> ExitCode {
     cfg.listen.port = 0;
     cfg.audit_log = Some(String::new());
     runtime().block_on(async {
@@ -258,8 +266,10 @@ fn check(mut cfg: Config) -> ExitCode {
         };
         let client = reqwest::Client::new();
         let mut failed = false;
-        for (handle, m) in &cfg.models {
+        let mut results = vec![];
+        for (handle, m) in cfg.models.iter().filter(|(h, _)| only.is_none_or(|o| o == h.as_str())) {
             let body = serde_json::json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
+            let started = std::time::Instant::now();
             let res = client
                 .post(format!("http://{addr}/v1/messages"))
                 .header("anthropic-version", "2023-06-01")
@@ -271,8 +281,18 @@ fn check(mut cfg: Config) -> ExitCode {
                 Ok(r) => (r.status().is_success(), r.status().as_u16().to_string()),
                 Err(e) => (false, e.to_string()),
             };
+            let ms = started.elapsed().as_millis() as u64;
             failed |= !ok;
-            println!("{} {status} {} {}", if ok { "ok  " } else { "FAIL" }, m.provider, handle);
+            if !json {
+                println!("{} {status} {} {handle} {ms}ms", if ok { "ok  " } else { "FAIL" }, m.provider);
+            }
+            results.push(serde_json::json!({ "handle": handle, "provider": m.provider, "ok": ok, "status": status, "ms": ms }));
+        }
+        if only.is_some() && results.is_empty() {
+            return fail("no such model");
+        }
+        if json {
+            println!("{}", serde_json::Value::Array(results));
         }
         if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
     })
@@ -372,7 +392,7 @@ fn doctor() -> ExitCode {
         println!("{} {text}", if ok { "ok  " } else { "FAIL" });
     }
     if let Some(cfg) = &cfg
-        && check(cfg.clone()) != ExitCode::SUCCESS
+        && check(cfg.clone(), None, false) != ExitCode::SUCCESS
     {
         bad = true;
     }

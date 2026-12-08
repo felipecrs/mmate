@@ -74,7 +74,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 ## Commands
 
-`serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check` (1-token request per model), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
+`serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
 
 ## Behaviour
 
