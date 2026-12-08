@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::path::Path;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,6 +43,58 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// While a file named `debug` sits next to the audit log, append the tail shape of every
+/// request to `debug.log` beside it: the shape Claude Code sends is the router's contract,
+/// and this is how to see it live.
+fn debug_tail(app: &App, request: &Value) {
+    let Some(dir) = app.cfg.audit_path().and_then(|p| p.parent().map(Path::to_path_buf)) else {
+        return;
+    };
+    if !dir.join("debug").exists() {
+        return;
+    }
+    fn any_image(v: &Value) -> bool {
+        match v {
+            Value::Array(items) => items.iter().any(any_image),
+            Value::Object(map) => {
+                map.get("type") == Some(&json!("image")) || map.values().any(any_image)
+            }
+            _ => false,
+        }
+    }
+    let messages = request["messages"].as_array();
+    let last = messages.and_then(|m| m.last());
+    let tail: Vec<Value> = messages
+        .map(|m| {
+            m.iter()
+                .skip(m.len().saturating_sub(3))
+                .map(|msg| {
+                    let types = match &msg["content"] {
+                        Value::Array(blocks) => blocks
+                            .iter()
+                            .map(|b| b["type"].as_str().unwrap_or("?"))
+                            .collect::<Vec<_>>(),
+                        _ => vec!["string"],
+                    };
+                    json!({ "role": msg["role"], "types": types })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let line = json!({
+        "at": iso(now_ms()),
+        "model": request["model"],
+        "imageInLast": last.is_some_and(any_image),
+        "imageAnywhere": messages.is_some_and(|m| m.iter().any(any_image)),
+        "tail": tail,
+    });
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("debug.log"))
+        .and_then(|mut f| writeln!(f, "{line}"));
 }
 
 /// UTC timestamp as `2026-12-08T13:46:34.256Z`.
@@ -345,6 +398,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return to_claude(record, &parsed).await;
     };
     let mut handle = handle;
+    debug_tail(&app, &parsed);
     if !r.model.vision
         && crate::upstream::has_new_image(&parsed)
         && let Some(other) = r
