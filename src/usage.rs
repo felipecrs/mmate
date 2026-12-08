@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 pub struct Tokens {
     pub input: u64,
     pub output: u64,
+    /// The part of `input` served from the prompt cache.
+    pub cache_read: u64,
 }
 
 impl Tokens {
@@ -19,6 +21,9 @@ impl Tokens {
             &v["message"]["usage"]
         };
         let n = |k: &str| usage[k].as_u64();
+        if let Some(c) = n("cache_read_input_tokens") {
+            self.cache_read = c;
+        }
         if let Some(i) = n("input_tokens") {
             self.input = i
                 + n("cache_read_input_tokens").unwrap_or(0)
@@ -101,6 +106,7 @@ struct Row {
     last: Value,
     input: u64,
     output: u64,
+    cache_read: u64,
 }
 
 /// One entry per (target, model) seen in the last `window_ms`, most recently used first.
@@ -135,6 +141,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         row.times.push(r["totalMs"].as_u64().unwrap_or(0));
         row.input += r["inputTokens"].as_u64().unwrap_or(0);
         row.output += r["outputTokens"].as_u64().unwrap_or(0);
+        row.cache_read += r["cacheReadTokens"].as_u64().unwrap_or(0);
         if at >= row.last_ms {
             row.last_ms = at;
             row.last = r.clone();
@@ -167,6 +174,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
                 "upstreamEffort": r.last["upstreamEffort"],
                 "inputTokens": r.input,
                 "outputTokens": r.output,
+                "cacheReadTokens": r.cache_read,
             })
         })
         .collect()
@@ -187,6 +195,39 @@ pub fn split(rows: &[Value]) -> Value {
         json!({ "requests": requests, "inputTokens": input, "outputTokens": output })
     };
     json!({ "claude": sum(true), "other": sum(false) })
+}
+
+/// List price in dollars per million tokens (input, output) of a Claude model id; cache reads cost a tenth of input.
+fn price(claude_id: &str) -> Option<(f64, f64)> {
+    [("haiku", (0.10, 0.50)), ("sonnet", (2.0, 10.0)), ("opus", (4.0, 20.0))]
+        .into_iter()
+        .find(|(family, _)| claude_id.contains(family))
+        .map(|(_, p)| p)
+}
+
+/// Marks each non-Claude row with the Claude model it stands in for (`replaces`), found through the
+/// delegate aliases that `status` resolved to the row's handle.
+pub fn mark_replaced(rows: &mut [Value], delegates: &Value, ids: &[(&str, &str)]) {
+    for r in rows.iter_mut().filter(|r| r["target"] != "anthropic") {
+        r["replaces"] = ids
+            .iter()
+            .find(|(alias, _)| delegates[alias]["handle"] == r["handle"])
+            .map_or(Value::Null, |(_, id)| json!(id));
+    }
+}
+
+/// Estimated dollars Claude would have charged for the rows modmate answered: an upper bound,
+/// at list price with the same tokens, ignoring what the gateway costs.
+pub fn saved(rows: &[Value]) -> f64 {
+    rows.iter()
+        .filter(|r| r["target"] != "anthropic")
+        .filter_map(|r| {
+            let (pi, po) = price(r["replaces"].as_str()?)?;
+            let n = |k: &str| r[k].as_f64().unwrap_or(0.0);
+            let cached = n("cacheReadTokens");
+            Some(((n("inputTokens") - cached) * pi + cached * pi * 0.1 + n("outputTokens") * po) / 1e6)
+        })
+        .sum()
 }
 
 /// `claude-haiku-5-5 -> LARGE-1 (vendor/model)` or `... -> Claude`.
@@ -278,6 +319,17 @@ mod tests {
         assert_eq!(split["other"]["inputTokens"], 100);
         assert_eq!(split["claude"]["outputTokens"], 5);
         assert_eq!(rows[0]["upstreamEffort"], "high");
+    }
+
+    #[test]
+    fn it_prices_what_claude_would_have_charged() {
+        let rows = [
+            json!({"target":"gw","replaces":"claude-sonnet-5-5","inputTokens":1_000_000,"cacheReadTokens":500_000,"outputTokens":100_000}),
+            json!({"target":"gw","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
+            json!({"target":"anthropic","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
+        ];
+        // 0.5M * $2 + 0.5M * $0.2 + 0.1M * $10
+        assert!((saved(&rows) - 2.1).abs() < 1e-9);
     }
 
     #[test]

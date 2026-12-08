@@ -192,7 +192,7 @@ fn status(args: &[OsString]) -> ExitCode {
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
     let log = std::fs::read_to_string(path).unwrap_or_default();
-    let rows = modmate::usage::rows(
+    let mut rows = modmate::usage::rows(
         &log,
         router::now_ms(),
         minutes * 60_000,
@@ -223,9 +223,11 @@ fn status(args: &[OsString]) -> ExitCode {
                 .into()
         })
         .unwrap_or_default();
+    modmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let saved = modmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -241,6 +243,9 @@ fn status(args: &[OsString]) -> ExitCode {
         }
         if let Some(r) = &route {
             println!("{}", modmate::usage::route_line(r));
+        }
+        if saved > 0.0 {
+            println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
         }
         if rows.is_empty() {
             println!("no requests yet");

@@ -84,6 +84,8 @@ fn passthrough_headers(client: &HeaderMap) -> HeaderMap {
         out.remove(name);
     }
     out.remove("content-length");
+    // The audit reads usage out of the reply, which it cannot do through gzip or brotli.
+    out.remove("accept-encoding");
     out
 }
 
@@ -143,7 +145,7 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": self.started.elapsed().as_millis() as u64,
             "bytes": self.bytes, "error": self.error,
             "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "inputTokens": self.usage.input, "outputTokens": self.usage.output,
+            "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read,
         });
         if let Ok(mut f) = file.lock() {
             let _ = writeln!(f, "{line}");
