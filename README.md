@@ -76,6 +76,16 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 `serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
 
+## Claude Code plugin
+
+This repository is also a Claude Code plugin: a status band above the prompt in Claude Desktop's Code tab, shown only in sessions routed through modmate (the shim sets `MODMATE_URL`). It shows the session's route, the effort level the provider receives, tokens kept off Claude, the context window and the setup's health, with the session's mode switch (`models`/`claude`), a copyable plain-text status and a per-model test.
+
+```
+/plugin install modmate --marketplace felipecrs/modmate
+```
+
+From a shell: `claude plugin install modmate --marketplace felipecrs/modmate`. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `felipecrs/modmate`, then Add plugin.
+
 ## Behaviour
 
 - A provider gets only `content-type`, `user-agent`, your configured headers and its own key (`anthropic` format also `accept`, `anthropic-version` and `anthropic-beta` minus `oauth-*`). Never the client's `authorization`, `x-api-key` or cookies. Tested.

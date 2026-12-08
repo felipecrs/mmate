@@ -1,0 +1,6 @@
+{
+  "name": "modmate",
+  "description": "modmate: use models from any compatible endpoint in Claude Code",
+  "owner": { "name": "Felipe Santos" },
+  "plugins": [{ "name": "modmate", "source": "./" }]
+}
