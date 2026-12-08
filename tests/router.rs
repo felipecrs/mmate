@@ -268,6 +268,60 @@ async fn a_picker_entry_runs_its_model() {
 }
 
 #[tokio::test]
+async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_to_the_next() {
+    use modmate::harness::claude::mode::{Mode, set};
+    init();
+    let r = rig("", false).await;
+    set(Some(Mode::Claude), Some("s-flip")).unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        session_body("claude-haiku-5-5", "s-flip", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let anthropic = r.anthropic.lock().unwrap().clone();
+    assert_eq!(anthropic.len(), 1);
+    assert_eq!(
+        anthropic[0].body.as_ref().unwrap()["model"],
+        "claude-haiku-5-5",
+        "the id the client asked for, unchanged"
+    );
+    assert!(
+        anthropic[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .get("safeguards")
+            .is_some(),
+        "Claude keeps its own fields"
+    );
+    assert!(
+        r.gateway.lock().unwrap().is_empty(),
+        "nothing may reach the gateway unasked"
+    );
+
+    set(Some(Mode::Models), Some("s-flip")).unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        session_body("claude-haiku-5-5", "s-flip", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    set(None, Some("s-flip")).unwrap();
+    assert_eq!(
+        r.gateway.lock().unwrap()[0].body.as_ref().unwrap()["model"],
+        "vendor/flash"
+    );
+    assert_eq!(r.anthropic.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn an_image_in_the_latest_message_goes_to_the_image_model_and_only_then() {
     let r = rig("", false).await;
     let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } });
