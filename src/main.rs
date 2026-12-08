@@ -203,9 +203,22 @@ fn status(args: &[OsString]) -> ExitCode {
         .as_ref()
         .zip(flag(args, "--model"))
         .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
+    let delegates: serde_json::Value = cfg
+        .as_ref()
+        .map(|cfg| {
+            claude::settings::DELEGATE_IDS
+                .iter()
+                .map(|(alias, _)| {
+                    let to = claude::route::explain(cfg, alias, session.as_deref());
+                    (alias.to_string(), to)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        })
+        .unwrap_or_default();
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "totals": modmate::usage::split(&rows), "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "rows": rows });
         println!("{out}");
     } else {
         println!(
