@@ -170,6 +170,13 @@
           "type": "boolean",
           "default": true
         },
+        "imageModel": {
+          "description": "Handle of the model that takes over a request whose last message carries an image, when this\none has `vision: false`. Without it the image is replaced by a text note.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reasoning": {
           "anyOf": [
             {

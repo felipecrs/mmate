@@ -149,7 +149,7 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
             "headers": {{ "x-static": "fixed", "x-from-env": "${{TEST_USER}}" }}
           }} }},
           "models": {{
-            "glm": {{ "provider": "gateway", "id": "vendor/glm" }},
+            "glm": {{ "provider": "gateway", "id": "vendor/glm", "vision": false, "imageModel": "flash" }},
             "flash": {{ "provider": "gateway", "id": "vendor/flash", "reasoning": {{
               "levels": ["low", "medium", "high", "xhigh", "max"], "map": {{ "max": "xhigh" }},
               "off": {{ "param": "thinking", "value": {{ "type": "disabled" }} }} }} }}
@@ -265,6 +265,50 @@ async fn a_picker_entry_runs_its_model() {
         "vendor/flash"
     );
     assert!(r.anthropic.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_image_in_the_latest_message_goes_to_the_image_model_and_only_then() {
+    let r = rig("", false).await;
+    let image = json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } });
+    let ask = |messages: Value| json!({ "model": "glm", "messages": messages });
+    call(
+        &r,
+        "/v1/messages",
+        ask(json!([{ "role": "user", "content": [image.clone()] }])),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        ask(json!([
+            { "role": "user", "content": [image] },
+            { "role": "assistant", "content": "a cat" },
+            { "role": "user", "content": "and now?" }
+        ])),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let seen = r.gateway.lock().unwrap();
+    assert_eq!(seen[0].body.as_ref().unwrap()["model"], "vendor/flash");
+    assert_eq!(
+        seen[0].body.as_ref().unwrap()["messages"][0]["content"][0]["type"],
+        "image"
+    );
+    assert_eq!(seen[1].body.as_ref().unwrap()["model"], "vendor/glm");
+    assert!(
+        seen[1]
+            .body
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("cannot read images")
+    );
 }
 
 async fn count(r: &Rig) -> reqwest::Response {

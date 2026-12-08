@@ -122,6 +122,9 @@ pub struct Model {
     /// `false` replaces images with a text note instead of failing.
     #[serde(default = "yes")]
     pub vision: bool,
+    /// Handle of the model that takes over a request whose last message carries an image, when this
+    /// one has `vision: false`. Without it the image is replaced by a text note.
+    pub image_model: Option<String>,
     pub reasoning: Option<Reasoning>,
     /// Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`).
     pub max_tokens_param: Option<String>,
@@ -235,6 +238,13 @@ impl Config {
                     m.provider
                 ));
             }
+            if let Some(target) = &m.image_model
+                && !config.models.get(target).is_some_and(|t| t.vision)
+            {
+                return Err(format!(
+                    "model \"{handle}\": imageModel \"{target}\" must be a configured model with vision"
+                ));
+            }
             if let Some(r) = &m.reasoning {
                 for v in r.map.values() {
                     if !r.levels.is_empty() && !r.levels.contains(v) {
@@ -324,6 +334,18 @@ mod tests {
         assert_eq!(c.listen.port, 8789);
         assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
         assert!(c.models["m"].vision);
+    }
+
+    #[test]
+    fn image_model_must_exist_and_see() {
+        let with = |m: &str| {
+            Config::parse(&format!(
+                r#"{{ "providers": {{ "p": {{ "format": "openai", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "a", "vision": false, "imageModel": "b" }}{m} }} }}"#
+            ))
+        };
+        assert!(with("").is_err());
+        assert!(with(r#", "b": { "provider": "p", "id": "b", "vision": false }"#).is_err());
+        assert!(with(r#", "b": { "provider": "p", "id": "b" }"#).is_ok());
     }
 
     #[test]

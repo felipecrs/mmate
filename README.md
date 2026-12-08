@@ -66,6 +66,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 | `name`, `context` | Display name; context window, which the shim hands to Claude Code. |
 | `maxOutput`, `maxTokensParam` | Largest `max_tokens` the provider accepts (requests are lowered to it) and the field's name when it is not `max_tokens`. |
 | `vision` | `false` replaces images with a text note instead of failing. |
+| `imageModel` | With `vision: false`: the handle of a model with vision that answers a request whose latest message carries an image (a pasted screenshot, a tool result). Earlier images stay a text note, so the next turn returns to this model. |
 | `reasoning` | `levels` (lowest first) are what the model accepts; Claude Code's `low`, `medium`, `high`, `xhigh`, `max` are spread over them by position. `map` overrides single levels (`{"high": "medium"}`), `off` is what switches thinking off (a value for the same parameter, or `{param, value}`), `param` is a dotted path (default `reasoning_effort` for `openai`, `output_config.effort` for `anthropic`). No `levels` and no `map`: Claude Code's names are sent as they are. No `off`: the level is simply left out. |
 | `drop`, `body` | Replace the provider's `drop`, merge over its `body`. |
 

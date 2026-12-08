@@ -339,9 +339,21 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         }
         Route::Tap { handle, fallback } => (handle, fallback),
     };
-    let Some(r) = app.cfg.resolve(&handle) else {
+    let Some(mut r) = app.cfg.resolve(&handle) else {
         return to_claude(record, &parsed).await;
     };
+    let mut handle = handle;
+    if !r.model.vision
+        && crate::upstream::has_new_image(&parsed)
+        && let Some(other) = r
+            .model
+            .image_model
+            .as_deref()
+            .and_then(|h| app.cfg.resolve(h))
+    {
+        handle = other.handle.to_string();
+        r = other;
+    }
     record.target = r.provider_name.to_string();
     record.upstream_model = Some(r.model.id.clone());
     record.handle = Some(handle.clone());

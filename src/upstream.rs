@@ -57,6 +57,21 @@ fn merge(into: &mut Value, over: &Value) {
     }
 }
 
+/// Whether the latest message (a user turn, tool results included) carries an image.
+pub fn has_new_image(request: &Value) -> bool {
+    fn any(v: &Value) -> bool {
+        match v {
+            Value::Array(items) => items.iter().any(any),
+            Value::Object(map) => map.get("type") == Some(&json!("image")) || map.values().any(any),
+            _ => false,
+        }
+    }
+    request["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .is_some_and(any)
+}
+
 fn strip_images(v: &mut Value) {
     match v {
         Value::Array(items) => {
