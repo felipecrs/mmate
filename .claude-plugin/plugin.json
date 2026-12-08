@@ -1,6 +1,6 @@
 {
   "name": "modmate",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Status band for Claude Code sessions routed through modmate",
   "author": {
     "name": "Felipe Santos",
