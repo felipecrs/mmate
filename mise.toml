@@ -1,0 +1,10 @@
+[tools]
+rust = "1.100"
+
+[tasks.e2e]
+description = "Checks against the upstreams in your own config (talks to them; needs a working config)"
+run = "cargo test --test e2e -- --ignored --test-threads=1"
+
+[tasks.check]
+description = "fmt, clippy and the tests that need no network"
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]

@@ -1,0 +1,352 @@
+//! What a provider is sent for one request: URL, headers and body, with the model's quirks applied.
+//! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
+
+use crate::config::{Format, Off, Provider, Reasoning, Resolved, expand_env};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::{Value, json};
+
+/// Client request headers a provider may receive. Everything else, credentials included, is dropped.
+const ALLOWED: [&str; 2] = ["content-type", "user-agent"];
+const ANTHROPIC_ALLOWED: [&str; 2] = ["accept", "anthropic-version"];
+
+pub struct Prepared {
+    pub url: String,
+    pub headers: HeaderMap,
+    /// In the provider's own format.
+    pub body: Value,
+    pub format: Format,
+}
+
+/// Beta flags that mean "the bearer is a Claude subscription login": never for a third party.
+pub fn without_oauth_beta(value: &str) -> String {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with("oauth-"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn set_path(body: &mut Value, path: &str, value: Value) {
+    let mut at = body;
+    let mut parts = path.split('.').peekable();
+    while let Some(key) = parts.next() {
+        if !at.is_object() {
+            *at = json!({});
+        }
+        if parts.peek().is_none() {
+            at[key] = value;
+            return;
+        }
+        at = at
+            .as_object_mut()
+            .expect("object")
+            .entry(key)
+            .or_insert(json!({}));
+    }
+}
+
+fn merge(into: &mut Value, over: &Value) {
+    match (into.as_object_mut(), over.as_object()) {
+        (Some(a), Some(b)) => {
+            for (k, v) in b {
+                merge(a.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        _ => *into = over.clone(),
+    }
+}
+
+fn strip_images(v: &mut Value) {
+    match v {
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                if item["type"] == "image" {
+                    *item = json!({ "type": "text", "text": "[an image was here; this model cannot read images]" });
+                } else {
+                    strip_images(item);
+                }
+            }
+        }
+        Value::Object(map) => map.values_mut().for_each(strip_images),
+        _ => {}
+    }
+}
+
+pub fn headers(
+    client: &HeaderMap,
+    p: &Provider,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> HeaderMap {
+    let mut out = HeaderMap::new();
+    let allowed = ALLOWED.iter().chain(if p.format == Format::Anthropic {
+        ANTHROPIC_ALLOWED.iter()
+    } else {
+        [].iter()
+    });
+    for name in allowed {
+        if let Some(v) = client.get(*name) {
+            out.insert(HeaderName::from_static(name), v.clone());
+        }
+    }
+    if p.format == Format::Anthropic
+        && let Some(beta) = client
+            .get("anthropic-beta")
+            .and_then(|v| v.to_str().ok())
+            .map(without_oauth_beta)
+            .filter(|b| !b.is_empty())
+        && let Ok(v) = HeaderValue::from_str(&beta)
+    {
+        out.insert(HeaderName::from_static("anthropic-beta"), v);
+    }
+    for (name, value) in &p.headers {
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::try_from(name.as_str()),
+            HeaderValue::from_str(&expand_env(value, env)),
+        ) {
+            out.insert(n, v);
+        }
+    }
+    if let Some(key) = p
+        .api_key_env
+        .as_deref()
+        .and_then(env)
+        .filter(|k| !k.is_empty())
+    {
+        let name = p
+            .auth_header
+            .as_deref()
+            .unwrap_or(if p.format == Format::Anthropic {
+                "x-api-key"
+            } else {
+                "authorization"
+            })
+            .to_ascii_lowercase();
+        let value = if name == "authorization" {
+            format!("Bearer {key}")
+        } else {
+            key
+        };
+        if let (Ok(n), Ok(v)) = (
+            HeaderName::try_from(name.as_str()),
+            HeaderValue::from_str(&value),
+        ) {
+            out.insert(n, v);
+        }
+    }
+    out
+}
+
+fn apply_reasoning(body: &mut Value, r: &Reasoning, format: Format, claude_level: Option<&str>) {
+    let param = r
+        .param
+        .as_deref()
+        .unwrap_or(if format == Format::Anthropic {
+            "output_config.effort"
+        } else {
+            "reasoning_effort"
+        });
+    match claude_level {
+        Some("off") => match &r.off {
+            Some(Off::Level(v)) => set_path(body, param, json!(v)),
+            Some(Off::Param { param, value }) => set_path(body, param, value.clone()),
+            None => {}
+        },
+        Some(level) => set_path(body, param, json!(r.level_for(level))),
+        None => {}
+    }
+}
+
+/// `anthropic` is what Claude Code (or the classifier) sent; `count` asks for the token count instead of a reply.
+pub fn prepare(
+    r: &Resolved,
+    anthropic: &Value,
+    client: &HeaderMap,
+    env: &dyn Fn(&str) -> Option<String>,
+    count: bool,
+) -> Prepared {
+    let (p, m) = (r.provider, r.model);
+    let mut src = anthropic.clone();
+    let level = src["output_config"]["effort"].as_str().map(str::to_string);
+    src["model"] = json!(m.id);
+    if !m.vision {
+        strip_images(&mut src);
+    }
+    if let (Some(cap), Some(asked)) = (m.max_output, src["max_tokens"].as_u64())
+        && asked > cap
+    {
+        src["max_tokens"] = json!(cap);
+    }
+    let mut body = match p.format {
+        Format::Anthropic => {
+            // The level is re-set below from the model's own setup, so what Claude Code sent goes first.
+            if let Some(cfg) = src.get_mut("output_config").and_then(Value::as_object_mut) {
+                cfg.remove("effort");
+            }
+            if src["output_config"]
+                .as_object()
+                .is_some_and(|o| o.is_empty())
+            {
+                src.as_object_mut().expect("object").remove("output_config");
+            }
+            src
+        }
+        Format::Openai => crate::translate::chat::request(&src, &m.id),
+    };
+    if let (Some(rs), Some(l)) = (&m.reasoning, level.as_deref()) {
+        apply_reasoning(&mut body, rs, p.format, Some(l));
+    } else if p.format == Format::Anthropic
+        && let Some(l) = level.as_deref().filter(|l| *l != "off")
+    {
+        set_path(&mut body, "output_config.effort", json!(l));
+    }
+    if let Some(over) = &p.body {
+        merge(&mut body, over);
+    }
+    if let Some(over) = &m.body {
+        merge(&mut body, over);
+    }
+    if let Some(name) = &m.max_tokens_param
+        && name != "max_tokens"
+        && let Some(map) = body.as_object_mut()
+        && let Some(v) = map.remove("max_tokens")
+    {
+        map.insert(name.clone(), v);
+    }
+    let drop = m.drop.as_ref().unwrap_or(&p.drop);
+    if let Some(map) = body.as_object_mut() {
+        for field in drop {
+            map.remove(field);
+        }
+    }
+    let url = match (p.format, count) {
+        (Format::Anthropic, false) => format!("{}/v1/messages", p.base_url),
+        (Format::Anthropic, true) => format!("{}/v1/messages/count_tokens", p.base_url),
+        (Format::Openai, _) => format!("{}/chat/completions", p.base_url),
+    };
+    Prepared {
+        url,
+        headers: headers(client, p, env),
+        body,
+        format: p.format,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn cfg(models: &str, provider_extra: &str) -> Config {
+        Config::parse(&format!(
+            r#"{{ "providers": {{ "a": {{ "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K" {provider_extra} }}, "o": {{ "format": "openai", "baseUrl": "http://o/v1", "apiKeyEnv": "K" }} }}, "models": {models} }}"#
+        ))
+        .unwrap()
+    }
+    fn env(n: &str) -> Option<String> {
+        (n == "K").then(|| "secret".into())
+    }
+    fn req(effort: &str) -> Value {
+        json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
+    }
+
+    #[test]
+    fn openai_models_get_chat_urls_bearer_auth_and_a_mapped_level() {
+        let c = cfg(
+            r#"{ "m": { "provider": "o", "id": "v/m", "maxOutput": 4096, "reasoning": { "levels": ["low", "high", "medium", "max"], "off": "none" } } }"#,
+            "",
+        );
+        let r = c.handle("m").unwrap();
+        let mut client = HeaderMap::new();
+        client.insert("x-api-key", "client-secret".parse().unwrap());
+        let p = prepare(&r, &req("medium"), &client, &env, false);
+        assert_eq!(p.url, "http://o/v1/chat/completions");
+        assert_eq!(p.headers["authorization"], "Bearer secret");
+        assert!(p.headers.get("x-api-key").is_none());
+        assert_eq!(p.body["model"], "v/m");
+        assert_eq!(p.body["reasoning_effort"], "high");
+        assert_eq!(p.body["max_tokens"], 4096);
+        assert!(p.body.get("metadata").is_none());
+        assert_eq!(
+            prepare(&r, &req("off"), &client, &env, false).body["reasoning_effort"],
+            "none"
+        );
+    }
+
+    #[test]
+    fn anthropic_models_keep_the_messages_shape() {
+        let c = cfg(
+            r#"{ "m": { "provider": "a", "id": "v/m", "reasoning": { "levels": ["low", "high"], "off": { "param": "thinking", "value": { "type": "disabled" } } } }, "plain": { "provider": "a", "id": "p" } }"#,
+            "",
+        );
+        let client = HeaderMap::new();
+        let p = prepare(&c.handle("m").unwrap(), &req("max"), &client, &env, false);
+        assert_eq!(
+            (p.url.as_str(), p.headers["x-api-key"].to_str().unwrap()),
+            ("http://a/v1/messages", "secret")
+        );
+        assert_eq!(p.body["output_config"]["effort"], "high");
+        assert!(p.body.get("safeguards").is_none());
+        let off = prepare(&c.handle("m").unwrap(), &req("off"), &client, &env, false).body;
+        assert_eq!(off["thinking"], json!({ "type": "disabled" }));
+        assert!(off.get("output_config").is_none());
+        // No reasoning setup: Claude Code's level passes through, `off` is dropped.
+        assert_eq!(
+            prepare(
+                &c.handle("plain").unwrap(),
+                &req("high"),
+                &client,
+                &env,
+                false
+            )
+            .body["output_config"]["effort"],
+            "high"
+        );
+        assert!(
+            prepare(
+                &c.handle("plain").unwrap(),
+                &req("off"),
+                &client,
+                &env,
+                false
+            )
+            .body
+            .get("output_config")
+            .is_none()
+        );
+        assert_eq!(
+            prepare(
+                &c.handle("plain").unwrap(),
+                &req("high"),
+                &client,
+                &env,
+                true
+            )
+            .url,
+            "http://a/v1/messages/count_tokens"
+        );
+    }
+
+    #[test]
+    fn quirks_images_and_overrides_apply() {
+        let c = cfg(
+            r#"{ "m": { "provider": "o", "id": "v/m", "vision": false, "maxTokensParam": "max_completion_tokens", "body": { "extra": { "b": 2 } } } }"#,
+            "",
+        );
+        let mut body = req("low");
+        body["messages"] = json!([{ "role": "user", "content": [{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA" } }, { "type": "text", "text": "what" }] }]);
+        let p = prepare(
+            &c.handle("m").unwrap(),
+            &body,
+            &HeaderMap::new(),
+            &env,
+            false,
+        );
+        assert!(p.body.to_string().contains("cannot read images"));
+        assert!(!p.body.to_string().contains("image_url"));
+        assert_eq!(p.body["max_completion_tokens"], 9000);
+        assert!(p.body.get("max_tokens").is_none());
+        assert_eq!(p.body["extra"]["b"], 2);
+        assert!(p.body.get("reasoning_effort").is_none());
+    }
+}

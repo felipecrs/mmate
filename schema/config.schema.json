@@ -1,0 +1,431 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "modmate config",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Where the JSON schema for editors lives. Not read.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Provider"
+      }
+    },
+    "models": {
+      "description": "Handle -> model. The handle is what `delegate`, `picker`, `classifier`, `probe` and the shim use.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Model"
+      }
+    },
+    "harnesses": {
+      "description": "What each harness (the coding tool that talks to the router) adds on top of the shared models.",
+      "$ref": "#/$defs/Harnesses"
+    },
+    "listen": {
+      "description": "Where `serve` listens. Sessions started by the shim use their own free port.",
+      "$ref": "#/$defs/Listen"
+    },
+    "auditLog": {
+      "description": "JSON lines, one per model request. Empty string turns it off.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Provider": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/Format"
+        },
+        "baseUrl": {
+          "description": "Anthropic format: the host root (`https://api.anthropic.com`). OpenAI format: the root the\nSDKs take (`https://api.openai.com/v1`).",
+          "type": "string"
+        },
+        "apiKeyEnv": {
+          "description": "Environment variable holding the API key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authHeader": {
+          "description": "Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers": {
+          "description": "Extra request headers. `${VAR}` is replaced from the environment.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "countTokens": {
+          "$ref": "#/$defs/CountTokens"
+        },
+        "drop": {
+          "description": "Request fields never sent to this provider.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "safeguards",
+            "metadata"
+          ]
+        },
+        "body": {
+          "description": "Merged over every request body for this provider (provider quirks)."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "baseUrl"
+      ]
+    },
+    "Format": {
+      "oneOf": [
+        {
+          "description": "Anthropic Messages API: `<baseUrl>/v1/messages`.",
+          "type": "string",
+          "const": "anthropic"
+        },
+        {
+          "description": "OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.",
+          "type": "string",
+          "const": "openai"
+        }
+      ]
+    },
+    "CountTokens": {
+      "oneOf": [
+        {
+          "description": "Ask the provider, and estimate locally when it does not answer with success.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Never ask: for providers without the endpoint or that rate limit bursts.",
+          "type": "string",
+          "const": "estimate"
+        },
+        {
+          "description": "Relay the provider's answer, whatever it is.",
+          "type": "string",
+          "const": "forward"
+        }
+      ]
+    },
+    "Model": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "Key of an entry in `providers`.",
+          "type": "string"
+        },
+        "id": {
+          "description": "The model id the provider knows.",
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "context": {
+          "description": "Context window in tokens. The shim hands it to Claude Code.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxOutput": {
+          "description": "The largest `max_tokens` the provider accepts: bigger requests are lowered to it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "vision": {
+          "description": "`false` replaces images with a text note instead of failing.",
+          "type": "boolean",
+          "default": true
+        },
+        "reasoning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reasoning"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxTokensParam": {
+          "description": "Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "drop": {
+          "description": "Replaces the provider's `drop` for this model.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "description": "Merged over the provider's `body`."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "id"
+      ]
+    },
+    "Reasoning": {
+      "type": "object",
+      "properties": {
+        "param": {
+          "description": "Where the level goes, as a dotted path in the request body. Default `reasoning_effort` for\nOpenAI format and `output_config.effort` for Anthropic format.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "levels": {
+          "description": "The model's levels, lowest reasoning first. Claude Code's five levels are spread over them\nby position. Empty: Claude Code's level names are sent as they are.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "map": {
+          "description": "Overrides for single Claude Code levels (`{\"high\": \"medium\"}`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "off": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Off"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Off": {
+      "description": "What switches thinking off.",
+      "anyOf": [
+        {
+          "description": "This value in the effort parameter (for example `none`).",
+          "type": "string"
+        },
+        {
+          "description": "A different parameter, set to a value (for example `thinking` to `{\"type\":\"disabled\"}`).",
+          "type": "object",
+          "properties": {
+            "param": {
+              "type": "string"
+            },
+            "value": true
+          },
+          "required": [
+            "param",
+            "value"
+          ]
+        }
+      ]
+    },
+    "Harnesses": {
+      "type": "object",
+      "properties": {
+        "claude": {
+          "$ref": "#/$defs/ClaudeSettings"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClaudeSettings": {
+      "type": "object",
+      "properties": {
+        "delegate": {
+          "description": "Claude Code's `haiku`, `sonnet` and `opus` run these.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delegate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "native": {
+          "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
+          "$ref": "#/$defs/ClaudeIds"
+        },
+        "fallbackToClaude": {
+          "description": "A delegate request fails when its provider does. `true`: answer from Claude instead (spends the Claude subscription unasked).",
+          "type": "boolean",
+          "default": false
+        },
+        "picker": {
+          "description": "Entries Claude Desktop's picker already lists -> the model they run. Desktop lists Claude models only.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "classifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Classifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "anthropic": {
+          "description": "Where requests for models that are not configured go, with the client's own login.",
+          "type": "string",
+          "default": "https://api.anthropic.com"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Delegate": {
+      "description": "Claude Code aliases and the model each runs. Any subset.",
+      "type": "object",
+      "properties": {
+        "haiku": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sonnet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opus": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ClaudeIds": {
+      "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
+      "type": "object",
+      "properties": {
+        "haiku": {
+          "type": "string",
+          "default": "claude-haiku-5-5"
+        },
+        "sonnet": {
+          "type": "string",
+          "default": "claude-sonnet-5-5"
+        },
+        "opus": {
+          "type": "string",
+          "default": "claude-opus-5-5"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Classifier": {
+      "description": "A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does\nnot exist for other endpoints: this model judges each tool call in its place, in a hook.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ClassifierFull"
+        }
+      ]
+    },
+    "ClassifierFull": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "rules": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inheritClaudeRules": {
+          "type": "boolean",
+          "default": true
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 30
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ]
+    },
+    "Listen": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "default": "127.0.0.1"
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 8789
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

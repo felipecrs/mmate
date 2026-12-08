@@ -1,0 +1,34 @@
+[package]
+name = "modmate"
+version = "0.1.0"
+edition = "2024"
+description = "Use models from any Anthropic- or OpenAI-compatible endpoint in coding harnesses such as Claude Desktop's Code tab"
+license = "MIT"
+repository = "https://github.com/felipecrs/modmate"
+
+[dependencies]
+axum = "0.8.9"
+bytes = "1.12.2"
+futures-util = "0.3.34"
+jsonc-parser = { version = "0.34.2", features = ["serde"] }
+libc = "0.2.191"
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "native-tls"] }
+schemars = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util"] }
+
+[lib]
+name = "modmate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "modmate"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,521 @@
+use crate::config::{Config, CountTokens, Format, Resolved};
+use crate::harness::claude::{Route, route};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use bytes::Bytes;
+use futures_util::Stream;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Headers that describe one connection, not the message.
+const HOP_BY_HOP: [&str; 9] = [
+    "host",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "upgrade",
+];
+
+const MAX_BODY: usize = 512 * 1024 * 1024;
+
+pub struct App {
+    pub cfg: Config,
+    client: reqwest::Client,
+    audit: Option<Mutex<std::fs::File>>,
+    seq: AtomicU64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// UTC timestamp as `2026-12-08T13:46:34.256Z`.
+pub fn iso(ms: u64) -> String {
+    let (secs, millis) = (ms / 1000, ms % 1000);
+    let (days, rem) = ((secs / 86400) as i64, secs % 86400);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+fn error_response(status: StatusCode, message: &str) -> Response<Body> {
+    let body = json!({ "type": "error", "error": { "type": "api_error", "message": format!("modmate: {message}") } });
+    json_response(status, &body)
+}
+
+fn json_response(status: StatusCode, body: &Value) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("static response")
+}
+
+fn passthrough_headers(client: &HeaderMap) -> HeaderMap {
+    let mut out = client.clone();
+    for name in HOP_BY_HOP {
+        out.remove(name);
+    }
+    out.remove("content-length");
+    out
+}
+
+/// What one request looked like, written as a JSON line when its response ends.
+struct Record {
+    app: Arc<App>,
+    id: u64,
+    started: Instant,
+    started_ms: u64,
+    method: String,
+    path: String,
+    model: Option<String>,
+    target: String,
+    upstream_model: Option<String>,
+    status: u16,
+    ttfb_ms: Option<u128>,
+    bytes: u64,
+    error: Option<String>,
+}
+
+impl Record {
+    fn new(app: &Arc<App>, method: &Method, path: &str, model: Option<String>) -> Record {
+        Record {
+            app: app.clone(),
+            id: app.seq.fetch_add(1, Ordering::SeqCst) + 1,
+            started: Instant::now(),
+            started_ms: now_ms(),
+            method: method.to_string(),
+            path: path.to_string(),
+            model,
+            target: "anthropic".into(),
+            upstream_model: None,
+            status: 0,
+            ttfb_ms: None,
+            bytes: 0,
+            error: None,
+        }
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        let Some(file) = &self.app.audit else { return };
+        let line = json!({
+            "at": iso(self.started_ms), "id": self.id, "method": self.method, "path": self.path,
+            "model": self.model, "target": self.target, "upstreamModel": self.upstream_model,
+            "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": self.started.elapsed().as_millis() as u64,
+            "bytes": self.bytes, "error": self.error,
+        });
+        if let Ok(mut f) = file.lock() {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+/// Streams a response body through unchanged while counting it for the audit record.
+struct Tracked {
+    inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
+    record: Record,
+}
+
+impl Stream for Tracked {
+    type Item = Result<Bytes, reqwest::Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let polled = self.inner.as_mut().poll_next(cx);
+        match &polled {
+            Poll::Ready(Some(Ok(chunk))) => {
+                self.record.bytes += chunk.len() as u64;
+                if self.record.ttfb_ms.is_none() {
+                    self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
+                }
+            }
+            Poll::Ready(Some(Err(e))) => self.record.error = Some(e.to_string()),
+            _ => {}
+        }
+        polled
+    }
+}
+
+fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
+    let mut headers = res.headers().clone();
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+    headers.remove("transfer-encoding");
+    record.status = res.status().as_u16();
+    let status = res.status();
+    let body = Body::from_stream(Tracked {
+        inner: Box::pin(res.bytes_stream()),
+        record,
+    });
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    response
+}
+
+impl App {
+    pub fn new(cfg: Config) -> App {
+        let audit = cfg.audit_path().and_then(|path| {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+                .map(Mutex::new)
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .expect("http client");
+        App {
+            cfg,
+            client,
+            audit,
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    async fn forward(
+        self: &Arc<Self>,
+        mut record: Record,
+        url: String,
+        method: Method,
+        headers: HeaderMap,
+        body: reqwest::Body,
+    ) -> Response<Body> {
+        match self
+            .client
+            .request(method, url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+        {
+            Ok(res) => relay(res, record),
+            Err(e) => {
+                record.status = 502;
+                record.error = Some(e.to_string());
+                error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{} unreachable: {e}", record.target),
+                )
+            }
+        }
+    }
+}
+
+async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+    let path = req.uri().path().to_string();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+
+    match path.as_str() {
+        "/__healthz" => return json_response(StatusCode::OK, &json!({ "ok": true })),
+        "/__models" => {
+            let models: Vec<Value> = app.cfg.models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
+            return json_response(StatusCode::OK, &Value::Array(models));
+        }
+        _ => {}
+    }
+
+    let counting = path == "/v1/messages/count_tokens";
+    let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
+    let (parts, body) = req.into_parts();
+    let anthropic_url = format!("{}{}{}", app.cfg.harnesses.claude.anthropic, path, query);
+
+    if !is_model_call {
+        let record = Record::new(&app, &parts.method, &path, None);
+        let body = reqwest::Body::wrap_stream(body.into_data_stream());
+        return app
+            .forward(
+                record,
+                anthropic_url,
+                parts.method,
+                passthrough_headers(&parts.headers),
+                body,
+            )
+            .await;
+    }
+
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("cannot read request body: {e}"),
+            );
+        }
+    };
+    let mut parsed: Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "request body is not JSON"),
+    };
+    let model = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut record = Record::new(&app, &parts.method, &path, model.clone());
+    let to_claude = |record: Record, parsed: &Value| {
+        let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
+        app.forward(
+            record,
+            anthropic_url.clone(),
+            parts.method.clone(),
+            passthrough_headers(&parts.headers),
+            reqwest::Body::from(bytes),
+        )
+    };
+
+    // Delegate ids stand for a configured model, or for Claude when the session chose that.
+    let (handle, claude_fallback) = match route(&app.cfg, &parsed) {
+        Route::Native(claude) => {
+            if let Some(claude) = claude {
+                parsed["model"] = Value::String(claude.clone());
+                record.model = Some(claude);
+            }
+            return to_claude(record, &parsed).await;
+        }
+        Route::Tap { handle, fallback } => (handle, fallback),
+    };
+    let Some(r) = app.cfg.resolve(&handle) else {
+        return to_claude(record, &parsed).await;
+    };
+    record.target = r.provider_name.to_string();
+    record.upstream_model = Some(r.model.id.clone());
+    let env = |n: &str| std::env::var(n).ok();
+
+    if counting
+        && (r.provider.format == Format::Openai || r.provider.count_tokens == CountTokens::Estimate)
+    {
+        let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, true);
+        record.status = 200;
+        return json_response(
+            StatusCode::OK,
+            &json!({ "input_tokens": p.body.to_string().len().div_ceil(4) }),
+        );
+    }
+    let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, counting);
+    if p.format == Format::Openai {
+        return chat_call(&app, record, &r, p, parsed["stream"] == true).await;
+    }
+    let out = Bytes::from(serde_json::to_vec(&p.body).expect("json value"));
+
+    if counting {
+        let estimate = json!({ "input_tokens": out.len().div_ceil(4) });
+        let auto = r.provider.count_tokens == CountTokens::Auto;
+        return match app
+            .client
+            .post(&p.url)
+            .headers(p.headers)
+            .body(out)
+            .send()
+            .await
+        {
+            Ok(res) if auto && !res.status().is_success() => {
+                record.status = 200;
+                json_response(StatusCode::OK, &estimate)
+            }
+            Ok(res) => relay(res, record),
+            Err(e) if auto => {
+                record.status = 200;
+                record.error = Some(e.to_string());
+                json_response(StatusCode::OK, &estimate)
+            }
+            Err(e) => {
+                record.status = 502;
+                record.error = Some(e.to_string());
+                error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{} unreachable: {e}", r.provider_name),
+                )
+            }
+        };
+    }
+    let Some(claude) = claude_fallback else {
+        return app
+            .forward(
+                record,
+                p.url,
+                parts.method,
+                p.headers,
+                reqwest::Body::from(out),
+            )
+            .await;
+    };
+    // Opt-in: a delegate whose provider is gone is answered by Claude instead.
+    match app
+        .client
+        .post(&p.url)
+        .headers(p.headers)
+        .body(out)
+        .send()
+        .await
+    {
+        Ok(res) if res.status().as_u16() != 404 && !res.status().is_server_error() => {
+            relay(res, record)
+        }
+        failed => {
+            record.error = Some(match failed {
+                Ok(res) => format!(
+                    "{} answered {}, fell back to {claude}",
+                    r.provider_name,
+                    res.status()
+                ),
+                Err(e) => format!(
+                    "{} unreachable ({e}), fell back to {claude}",
+                    r.provider_name
+                ),
+            });
+            record.target = "anthropic".into();
+            record.upstream_model = None;
+            parsed["model"] = Value::String(claude);
+            to_claude(record, &parsed).await
+        }
+    }
+}
+
+/// A model served through a chat-completions API: the request is translated on the way out and the
+/// reply on the way back, so Claude Code sees an Anthropic upstream.
+async fn chat_call(
+    app: &Arc<App>,
+    mut record: Record,
+    r: &Resolved<'_>,
+    p: crate::upstream::Prepared,
+    streaming: bool,
+) -> Response<Body> {
+    let id = &r.model.id;
+    let res = match app
+        .client
+        .post(&p.url)
+        .headers(p.headers)
+        .body(p.body.to_string())
+        .send()
+        .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            record.status = 502;
+            record.error = Some(e.to_string());
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("{} unreachable: {e}", r.provider_name),
+            );
+        }
+    };
+    let status = res.status();
+    if !status.is_success() {
+        record.status = status.as_u16();
+        let bytes = res.bytes().await.unwrap_or_default();
+        return json_response(
+            status,
+            &crate::translate::chat::error(status.as_u16(), &bytes),
+        );
+    }
+    if !streaming {
+        record.status = 200;
+        let bytes = res.bytes().await.unwrap_or_default();
+        record.bytes = bytes.len() as u64;
+        return match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => json_response(StatusCode::OK, &crate::translate::chat::response(&v, id)),
+            Err(e) => error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("{} sent no JSON: {e}", r.provider_name),
+            ),
+        };
+    }
+    use futures_util::StreamExt;
+    let translator = Arc::new(Mutex::new(crate::translate::chat::Stream::new(id)));
+    let (live, last) = (translator.clone(), translator);
+    let chunks = res
+        .bytes_stream()
+        .map(move |c| c.map(|b| Bytes::from(live.lock().unwrap().feed(&b))));
+    let tail =
+        futures_util::stream::once(async move { Ok(Bytes::from(last.lock().unwrap().finish())) });
+    record.status = 200;
+    let body = Body::from_stream(Tracked {
+        inner: Box::pin(chunks.chain(tail)),
+        record,
+    });
+    let mut response = Response::new(body);
+    response.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-cache"));
+    response
+}
+
+pub fn app(cfg: Config) -> (Router, Arc<App>) {
+    let state = Arc::new(App::new(cfg));
+    (
+        Router::new().fallback(handle).with_state(state.clone()),
+        state,
+    )
+}
+
+/// Binds the configured address and serves in the background.
+pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let listener =
+        tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)).await?;
+    let addr = listener.local_addr()?;
+    let (router, _state) = app(cfg);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    Ok((addr, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_iso_time() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso(1_796_737_594_256), "2026-12-08T13:46:34.256Z");
+    }
+
+    #[test]
+    fn drops_oauth_beta() {
+        use crate::upstream::without_oauth_beta;
+        assert_eq!(without_oauth_beta("oauth-2025-04-20, a ,b"), "a,b");
+        assert_eq!(without_oauth_beta("oauth-2025-04-20"), "");
+    }
+}

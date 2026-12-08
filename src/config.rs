@@ -1,0 +1,392 @@
+//! The configuration: providers (an endpoint speaking one wire format), models (a handle for a
+//! model served by a provider), and how Claude Code reaches them.
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+
+/// Claude Code's effort levels, lowest to highest. A model's `reasoning.levels` is spread over them.
+pub const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// Anthropic Messages API: `<baseUrl>/v1/messages`.
+    Anthropic,
+    /// OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.
+    Openai,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CountTokens {
+    /// Ask the provider, and estimate locally when it does not answer with success.
+    #[default]
+    Auto,
+    /// Never ask: for providers without the endpoint or that rate limit bursts.
+    Estimate,
+    /// Relay the provider's answer, whatever it is.
+    Forward,
+}
+
+fn default_drop() -> Vec<String> {
+    // They carry the working directory, git state and account ids.
+    vec!["safeguards".into(), "metadata".into()]
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Provider {
+    pub format: Format,
+    /// Anthropic format: the host root (`https://api.anthropic.com`). OpenAI format: the root the
+    /// SDKs take (`https://api.openai.com/v1`).
+    pub base_url: String,
+    /// Environment variable holding the API key.
+    pub api_key_env: Option<String>,
+    /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
+    pub auth_header: Option<String>,
+    /// Extra request headers. `${VAR}` is replaced from the environment.
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub count_tokens: CountTokens,
+    /// Request fields never sent to this provider.
+    #[serde(default = "default_drop")]
+    pub drop: Vec<String>,
+    /// Merged over every request body for this provider (provider quirks).
+    pub body: Option<Value>,
+}
+
+/// What switches thinking off.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Off {
+    /// This value in the effort parameter (for example `none`).
+    Level(String),
+    /// A different parameter, set to a value (for example `thinking` to `{"type":"disabled"}`).
+    Param { param: String, value: Value },
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Reasoning {
+    /// Where the level goes, as a dotted path in the request body. Default `reasoning_effort` for
+    /// OpenAI format and `output_config.effort` for Anthropic format.
+    pub param: Option<String>,
+    /// The model's levels, lowest reasoning first. Claude Code's five levels are spread over them
+    /// by position. Empty: Claude Code's level names are sent as they are.
+    #[serde(default)]
+    pub levels: Vec<String>,
+    /// Overrides for single Claude Code levels (`{"high": "medium"}`).
+    #[serde(default)]
+    pub map: HashMap<String, String>,
+    pub off: Option<Off>,
+}
+
+impl Reasoning {
+    /// The model's level for one of Claude Code's.
+    pub fn level_for(&self, claude: &str) -> String {
+        if let Some(v) = self.map.get(claude) {
+            return v.clone();
+        }
+        let Some(pos) = CLAUDE_LEVELS.iter().position(|l| *l == claude) else {
+            return claude.into();
+        };
+        if self.levels.is_empty() {
+            return claude.into();
+        }
+        let top = (self.levels.len() - 1) as f64;
+        let idx = (pos as f64 * top / (CLAUDE_LEVELS.len() - 1) as f64).round() as usize;
+        self.levels[idx.min(self.levels.len() - 1)].clone()
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Model {
+    /// Key of an entry in `providers`.
+    pub provider: String,
+    /// The model id the provider knows.
+    pub id: String,
+    pub name: Option<String>,
+    /// Context window in tokens. The shim hands it to Claude Code.
+    pub context: Option<u64>,
+    /// The largest `max_tokens` the provider accepts: bigger requests are lowered to it.
+    pub max_output: Option<u64>,
+    /// `false` replaces images with a text note instead of failing.
+    #[serde(default = "yes")]
+    pub vision: bool,
+    pub reasoning: Option<Reasoning>,
+    /// Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`).
+    pub max_tokens_param: Option<String>,
+    /// Replaces the provider's `drop` for this model.
+    pub drop: Option<Vec<String>>,
+    /// Merged over the provider's `body`.
+    pub body: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Listen {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        Listen {
+            host: default_host(),
+            port: default_port(),
+        }
+    }
+}
+
+fn default_host() -> String {
+    "127.0.0.1".into()
+}
+fn default_port() -> u16 {
+    8789
+}
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Config {
+    /// Where the JSON schema for editors lives. Not read.
+    #[serde(rename = "$schema")]
+    #[allow(dead_code)]
+    schema: Option<String>,
+    #[serde(default)]
+    pub providers: BTreeMap<String, Provider>,
+    /// Handle -> model. The handle is what `delegate`, `picker`, `classifier`, `probe` and the shim use.
+    #[serde(default)]
+    pub models: BTreeMap<String, Model>,
+    /// What each harness (the coding tool that talks to the router) adds on top of the shared models.
+    #[serde(default)]
+    pub harnesses: Harnesses,
+    /// Where `serve` listens. Sessions started by the shim use their own free port.
+    #[serde(default)]
+    pub listen: Listen,
+    /// JSON lines, one per model request. Empty string turns it off.
+    pub audit_log: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Harnesses {
+    #[serde(default)]
+    pub claude: crate::harness::claude::ClaudeSettings,
+}
+
+pub struct Resolved<'a> {
+    pub handle: &'a str,
+    pub provider_name: &'a str,
+    pub provider: &'a Provider,
+    pub model: &'a Model,
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn default_config_path() -> PathBuf {
+    match std::env::var_os("MODMATE_CONFIG") {
+        Some(p) => PathBuf::from(p),
+        None => home().join(".config/modmate/config.jsonc"),
+    }
+}
+
+pub fn state_dir() -> PathBuf {
+    match std::env::var_os("MODMATE_STATE") {
+        Some(p) => PathBuf::from(p),
+        None => home().join(".local/state/modmate"),
+    }
+}
+
+pub fn default_audit_path() -> PathBuf {
+    state_dir().join("audit.jsonl")
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut config: Config = jsonc_parser::parse_to_serde_value(text, &Default::default())
+            .map_err(|e| e.to_string())?;
+        config.harnesses.claude.anthropic = config
+            .harnesses
+            .claude
+            .anthropic
+            .trim_end_matches('/')
+            .to_string();
+        for p in config.providers.values_mut() {
+            p.base_url = p.base_url.trim_end_matches('/').to_string();
+        }
+        for (handle, m) in &config.models {
+            if !config.providers.contains_key(&m.provider) {
+                return Err(format!(
+                    "model \"{handle}\" uses provider \"{}\", which is not in `providers`",
+                    m.provider
+                ));
+            }
+            if let Some(r) = &m.reasoning {
+                for v in r.map.values() {
+                    if !r.levels.is_empty() && !r.levels.contains(v) {
+                        return Err(format!(
+                            "model \"{handle}\": reasoning.map sends \"{v}\", which is not in its `levels`"
+                        ));
+                    }
+                }
+            }
+        }
+        config.harnesses.claude.validate(&config.models)?;
+        Ok(config)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Config::parse(&text)
+    }
+
+    pub fn audit_path(&self) -> Option<PathBuf> {
+        match self.audit_log.as_deref() {
+            Some("") => None,
+            Some(p) => Some(PathBuf::from(p)),
+            None => Some(default_audit_path()),
+        }
+    }
+
+    pub fn handle(&self, handle: &str) -> Option<Resolved<'_>> {
+        let (key, model) = self.models.get_key_value(handle)?;
+        let (provider_name, provider) = self.providers.get_key_value(&model.provider)?;
+        Some(Resolved {
+            handle: key,
+            provider_name,
+            provider,
+            model,
+        })
+    }
+
+    /// A request's model: a handle, or the one handle whose provider id it is.
+    pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
+        if let Some(r) = self.handle(name) {
+            return Some(r);
+        }
+        let mut by_id = self.models.iter().filter(|(_, m)| m.id == name);
+        match (by_id.next(), by_id.next()) {
+            (Some((h, _)), None) => self.handle(h),
+            _ => None,
+        }
+    }
+}
+
+/// Replaces `${VAR}` with the value of the environment variable, or nothing when unset.
+pub fn expand_env(value: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('}') {
+            Some(end) => {
+                out.push_str(&env(&rest[start + 2..start + end]).unwrap_or_default());
+                rest = &rest[start + end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"{ // jsonc on purpose
+        "providers": { "p": { "format": "openai", "baseUrl": "http://x/v1/" } },
+        "models": { "m": { "provider": "p", "id": "vendor/m", "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
+    }"#;
+
+    #[test]
+    fn parses_jsonc_and_defaults() {
+        let c = Config::parse(BASE).unwrap();
+        assert_eq!(c.providers["p"].base_url, "http://x/v1");
+        assert_eq!(c.providers["p"].drop, ["safeguards", "metadata"]);
+        assert_eq!(c.listen.port, 8789);
+        assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
+        assert!(c.models["m"].vision);
+    }
+
+    #[test]
+    fn levels_are_spread_by_position_and_overridable() {
+        let r = Config::parse(BASE).unwrap().models["m"]
+            .reasoning
+            .clone()
+            .unwrap();
+        let got: Vec<String> = CLAUDE_LEVELS.iter().map(|l| r.level_for(l)).collect();
+        // Four rungs for five levels: low, medium and high land on distinct rungs, xhigh is overridden.
+        assert_eq!(got, ["low", "high", "medium", "max", "max"]);
+        assert_eq!(r.level_for("unheard-of"), "unheard-of");
+    }
+
+    #[test]
+    fn five_rungs_are_the_identity_and_no_levels_pass_names_through() {
+        let r = Reasoning {
+            levels: CLAUDE_LEVELS.map(String::from).to_vec(),
+            ..Default::default()
+        };
+        assert!(CLAUDE_LEVELS.iter().all(|l| r.level_for(l) == *l));
+        assert_eq!(Reasoning::default().level_for("high"), "high");
+    }
+
+    #[test]
+    fn handles_and_ids_resolve() {
+        let c = Config::parse(BASE).unwrap();
+        for name in ["m", "vendor/m"] {
+            assert_eq!(c.resolve(name).unwrap().handle, "m", "{name}");
+        }
+        assert!(c.resolve("other").is_none());
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        let bad = |t: &str| Config::parse(t).unwrap_err();
+        assert!(
+            bad(r#"{ "models": { "m": { "provider": "nope", "id": "x" } } }"#)
+                .contains("not in `providers`")
+        );
+        assert!(
+            bad(&BASE.replace(
+                "\"models\"",
+                "\"harnesses\": { \"claude\": { \"delegate\": { \"haiku\": \"zz\" } } }, \"models\""
+            ))
+            .contains("delegate.haiku")
+        );
+        assert!(
+            bad(&BASE.replace(
+                "\"models\"",
+                "\"harnesses\": { \"claude\": { \"classifier\": \"zz\" } }, \"models\""
+            ))
+            .contains("classifier")
+        );
+        assert!(
+            bad(r#"{ "providers": { "p": { "format": "openai", "baseUrl": "x", "oops": 1 } } }"#)
+                .contains("oops")
+        );
+    }
+
+    #[test]
+    fn expands_env() {
+        let env = |n: &str| (n == "USER").then(|| "me".to_string());
+        assert_eq!(expand_env("u-${USER}-${NOPE}!", &env), "u-me-!");
+    }
+}

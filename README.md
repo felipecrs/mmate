@@ -1,0 +1,109 @@
+# modmate
+
+Use models from any Anthropic-compatible or OpenAI-compatible endpoint in your coding harness (today Claude Desktop's Code tab, where everything else keeps using your Claude login). One 1.3 MB Rust binary, no runtime.
+
+```
+Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (inside the shim, 127.0.0.1:<free port>)
+                                                                   |-- model in config -> provider (no client credentials)
+                                                                   '-- anything else   -> api.anthropic.com (login untouched)
+```
+
+The same binary is the CLI and the shim. Like a wrapper, the shim runs its own router for as long as Claude Code runs and exits with Claude Code's status: no daemon, nothing shared between sessions, nothing to go stale, nothing left behind. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router on the configured `listen` port, for other clients.
+
+## Harnesses
+
+A harness is a coding tool pointed at the router. Only Claude Code (Claude Desktop's Code tab) is implemented; the layout leaves room for others such as Codex:
+
+```
+src/harness/<name>/   how the harness is pointed at the router (install, doctor), its settings and routing
+src/translate/        wire formats: Anthropic Messages <-> OpenAI chat completions
+src/upstream.rs       what a provider is sent for a request (shared by the router and `probe`)
+src/router.rs         the HTTP server: a front per harness API, audit log, streaming
+```
+
+Providers and models are shared by every harness; each harness has its own section under `harnesses` in the config. Adding one means a module implementing `harness::Harness`, its settings type in `config::Harnesses`, and a front in the router for the API it speaks (Codex speaks the OpenAI Responses API, so that needs a translator next to the chat one).
+
+## Config
+
+`~/.config/modmate/config.jsonc` (override with `--config` or `MODMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/modmate/master/schema/config.schema.json"`.
+
+Three ideas: a **provider** is an endpoint speaking one wire format, a **model** is a handle for one model on a provider, and a **harness** (the coding tool) says under `harnesses.<name>` how it reaches the handles.
+
+```jsonc
+{
+  "providers": {
+    "openrouter": { "format": "openai", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY" },
+    "ollama": { "format": "openai", "baseUrl": "http://localhost:11434/v1" },
+    "native": { "format": "anthropic", "baseUrl": "https://llm.example.com", "apiKeyEnv": "LLM_KEY", "headers": { "x-user": "${USER}" } }
+  },
+  "models": {
+    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000, "maxOutput": 32768,
+      "reasoning": { "levels": ["low", "medium", "high"] } },   // Claude Code's five levels are spread over these
+    "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false },
+    "fast": { "provider": "native", "id": "vendor/flash", "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } }
+  },
+  "harnesses": {
+    "claude": {
+      "delegate": { "haiku": "fast", "sonnet": "big" },     // Claude Code's haiku, sonnet and opus aliases (Agent tool `model`, background tasks)
+      "picker": { "claude-haiku-4-5-20251001": "big" },     // Desktop lists Claude models only: run a handle under an existing entry
+      "classifier": "fast"                                  // stands in for Auto mode's check (see Limits)
+    }
+  }
+}
+```
+
+| Provider key | Meaning |
+|---|---|
+| `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
+| `apiKeyEnv`, `authHeader` | Environment variable with the key and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
+| `headers` | Extra headers; `${VAR}` comes from the environment. |
+| `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
+| `drop`, `body` | Request fields never sent (default `safeguards`, `metadata`: cwd, git state, account ids) and a JSON merged over every body. |
+
+| Model key | Meaning |
+|---|---|
+| `provider`, `id` | Where it lives and the id the provider knows. |
+| `name`, `context` | Display name; context window, which the shim hands to Claude Code. |
+| `maxOutput`, `maxTokensParam` | Largest `max_tokens` the provider accepts (requests are lowered to it) and the field's name when it is not `max_tokens`. |
+| `vision` | `false` replaces images with a text note instead of failing. |
+| `reasoning` | `levels` (lowest first) are what the model accepts; Claude Code's `low`, `medium`, `high`, `xhigh`, `max` are spread over them by position. `map` overrides single levels (`{"high": "medium"}`), `off` is what switches thinking off (a value for the same parameter, or `{param, value}`), `param` is a dotted path (default `reasoning_effort` for `openai`, `output_config.effort` for `anthropic`). No `levels` and no `map`: Claude Code's names are sent as they are. No `off`: the level is simply left out. |
+| `drop`, `body` | Replace the provider's `drop`, merge over its `body`. |
+
+`harnesses.claude`: `delegate`, `picker`, `classifier`, `native` (the Claude ids the aliases mean in `claude` mode, defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`), `fallbackToClaude` and `anthropic` (where Claude's own models go). Top level: `listen` and `auditLog`. An unknown key is refused with its name; there is no migration from older formats.
+
+## Commands
+
+`serve`, `status`, `models`, `check` (1-token request per model), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `probe`, `install-agent`, `uninstall-agent`.
+
+## Behaviour
+
+- A provider gets only `content-type`, `user-agent`, your configured headers and its own key (`anthropic` format also `accept`, `anthropic-version` and `anthropic-beta` minus `oauth-*`). Never the client's `authorization`, `x-api-key` or cookies. Tested.
+- Other models are forwarded to Anthropic unchanged. Binds to localhost, stores no credentials.
+- `count_tokens` follows each provider's `countTokens` setting.
+- For a `picker` entry the shim rewrites `--model` to the handle and sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` from `context`.
+
+## Delegation and modes
+
+With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=modmate-{haiku,sonnet,opus}` for the aliases you configure (unless you set them). The router resolves those ids per request: a Claude session that spawns a subagent with `model: "haiku"` runs it on your model, and aliases you did not configure stay on Claude. Full model ids (what Desktop's picker passes) are never touched.
+
+`modmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids; `off` makes the shim leave Claude Code alone at launch (also `MODMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `modmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
+
+Safeguards: a failing provider is an error by default, and `harnesses.claude.fallbackToClaude: true` opts into answering from Claude instead; `doctor` checks the shim in every Desktop binary, that Claude Code still reads the variables used here, and every model; `install-agent` writes a LaunchAgent (activation command is printed, nothing is loaded for you) that re-runs `install` when Desktop unpacks a new Claude Code.
+
+## Reasoning effort
+
+Many providers grade effort on one API only. Pick the `openai` format for those: the router translates Claude Code's requests (system blocks, text, images, tool use and results, thinking history, streaming with usage that follows `finish_reason`) to chat completions and the replies back, and sets the model's effort parameter from Claude Code's level through `reasoning`. Existing translators were not used because they drop images and thinking history, cap tools at 128 and lose the trailing usage chunk.
+
+## Measuring
+
+`modmate probe effort [--model HANDLE]... [--level L]... [--samples N]` sends the same task at each Claude Code level (as Claude Code would, so `->` shows what the model got) straight to the providers and prints median output and reasoning per cell (`-` leaves the field out; 429s are retried). `mise run e2e` runs checks against your own config through the router: every model answers, calls a tool and streams, accepts every effort level, and the delegation ids work. Both read your config, so nothing about a provider lives in this repository.
+
+## Limits
+
+- Claude Code's Auto mode check runs on Anthropic's servers and has no local fallback, so it never runs for other endpoints. With `classifier` set, the shim adds a PreToolUse hook (merged into the `--settings` Desktop passes) that asks the configured model whether each tool call may run, and answers allow, deny (the reason goes back to the agent) or ask. The policy is built in (destructive git, irreversible deletion, production and shared systems, external writes, credentials, weakened security, persistence and so on) plus the `autoMode` rules (`environment`, `allow`, `soft_deny`, `hard_deny`) from your Claude Code user, project and local settings, so rules you already wrote for Claude's own check apply too (`inheritClaudeRules: false` turns that off; Anthropic's built-in server-side policy is not available to read). It only acts in Auto mode, only for configured models, and fails to a normal prompt.
+- Switching mid-session between Claude and an upstream model can fail on thinking-block signatures.
+- A Desktop update unpacks a new binary folder: run `modmate install` again.
+
+## License
+
+MIT

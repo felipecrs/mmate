@@ -1,0 +1,688 @@
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{Request, Response};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use modmate::config::Config;
+use modmate::router;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+struct Seen {
+    path: String,
+    headers: HashMap<String, String>,
+    body: Option<Value>,
+}
+
+type Log = Arc<Mutex<Vec<Seen>>>;
+
+fn init() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: runs once before any test thread builds a client or reads the variable.
+        unsafe {
+            std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+            std::env::set_var("TEST_USER", "tester");
+            std::env::set_var(
+                "MODMATE_STATE",
+                std::env::temp_dir().join(format!("modmate-test-{}", std::process::id())),
+            );
+        }
+    });
+}
+
+/// Flips a flag when dropped: how a fake upstream notices its client went away.
+struct DropFlag(Arc<AtomicBool>);
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone)]
+struct Fake {
+    label: &'static str,
+    seen: Log,
+    dropped: Arc<AtomicBool>,
+    slow: bool,
+}
+
+async fn fake_handler(State(f): State<Fake>, req: Request<Body>) -> Response<Body> {
+    let path = req.uri().path().to_string();
+    let headers = req
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    f.seen.lock().unwrap().push(Seen {
+        path: path.clone(),
+        headers,
+        body: serde_json::from_slice(&bytes).ok(),
+    });
+    if f.label == "gateway"
+        && serde_json::from_slice::<Value>(&bytes).is_ok_and(|b| b["fail"] == true)
+    {
+        return Response::builder()
+            .status(500)
+            .body(Body::from("down"))
+            .unwrap();
+    }
+    if path.ends_with("/count_tokens") && f.label == "gateway" {
+        return Response::builder()
+            .status(404)
+            .body(Body::from("no"))
+            .unwrap();
+    }
+    let guard = DropFlag(f.dropped.clone());
+    let (label, slow) = (f.label, f.slow);
+    let stream = futures_util::stream::iter(0..2).then(move |i| {
+        let _keep = &guard;
+        async move {
+            if i == 1 {
+                tokio::time::sleep(Duration::from_millis(if slow { 5000 } else { 150 })).await;
+            }
+            Ok::<_, Infallible>(Bytes::from(format!("data: {label}-{}\n\n", i + 1)))
+        }
+    });
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+async fn fake(label: &'static str, slow: bool) -> (SocketAddr, Log, Arc<AtomicBool>) {
+    let f = Fake {
+        label,
+        seen: Log::default(),
+        dropped: Arc::default(),
+        slow,
+    };
+    let (seen, dropped) = (f.seen.clone(), f.dropped.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(fake_handler).with_state(f))
+            .await
+            .unwrap()
+    });
+    (addr, seen, dropped)
+}
+
+struct Rig {
+    router: SocketAddr,
+    gateway: Log,
+    anthropic: Log,
+    anthropic_dropped: Arc<AtomicBool>,
+}
+
+async fn rig(audit: &str, slow_anthropic: bool) -> Rig {
+    rig_with(audit, slow_anthropic, "auto").await
+}
+
+async fn rig_with(audit: &str, slow_anthropic: bool, count: &str) -> Rig {
+    rig_fallback(audit, slow_anthropic, count, false).await
+}
+
+async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: bool) -> Rig {
+    init();
+    let (gw, gateway, _) = fake("gateway", false).await;
+    let (an, anthropic, anthropic_dropped) = fake("anthropic", slow_anthropic).await;
+    let cfg = Config::parse(&format!(
+        r#"{{
+          // jsonc on purpose
+          "listen": {{ "port": 0 }},
+          "auditLog": "{audit}",
+          "providers": {{ "gateway": {{
+            "format": "anthropic",
+            "countTokens": "{count}",
+            "baseUrl": "http://{gw}/prefix/path/",
+            "headers": {{ "x-static": "fixed", "x-from-env": "${{TEST_USER}}" }}
+          }} }},
+          "models": {{
+            "glm": {{ "provider": "gateway", "id": "vendor/glm" }},
+            "flash": {{ "provider": "gateway", "id": "vendor/flash", "reasoning": {{
+              "levels": ["low", "medium", "high", "xhigh", "max"], "map": {{ "max": "xhigh" }},
+              "off": {{ "param": "thinking", "value": {{ "type": "disabled" }} }} }} }}
+          }},
+          "harnesses": {{ "claude": {{
+            "anthropic": "http://{an}",
+            "delegate": {{ "haiku": "flash", "sonnet": "glm" }},
+            "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
+            "fallbackToClaude": {fallback},
+            "picker": {{ "claude-haiku-5-5": "flash" }}
+          }} }},
+        }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    Rig {
+        router,
+        gateway,
+        anthropic,
+        anthropic_dropped,
+    }
+}
+
+async fn json(res: reqwest::Response) -> Value {
+    serde_json::from_slice(&res.bytes().await.unwrap()).unwrap()
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+async fn call(r: &Rig, path: &str, body: Value) -> reqwest::Response {
+    client()
+        .post(format!("http://{}{path}", r.router))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .header("authorization", "Bearer sk-ant-oat-SECRET-LOGIN")
+        .header("x-api-key", "sk-ant-api-SECRET-KEY")
+        .header("cookie", "session=SECRET-COOKIE")
+        .header(
+            "anthropic-beta",
+            "oauth-2025-04-20,interleaved-thinking-2025-05-14",
+        )
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn provider_models_get_no_client_credentials() {
+    let r = rig("", false).await;
+    let text = call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "vendor/glm", "stream": true, "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert!(text.contains("gateway-2"));
+    let seen = r.gateway.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/prefix/path/v1/messages");
+    for name in ["authorization", "x-api-key", "cookie"] {
+        assert!(!seen.headers.contains_key(name), "{name} leaked");
+    }
+    assert!(!format!("{seen:?}").contains("SECRET"));
+    assert_eq!(
+        seen.headers["anthropic-beta"],
+        "interleaved-thinking-2025-05-14"
+    );
+    assert_eq!(seen.headers["x-static"], "fixed");
+    assert_eq!(seen.headers["x-from-env"], "tester");
+    assert_eq!(seen.headers["anthropic-version"], "2023-06-01");
+    assert!(r.anthropic.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn responses_are_streamed_not_buffered() {
+    let r = rig("", false).await;
+    let started = Instant::now();
+    let res = call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "vendor/glm", "messages": [] }),
+    )
+    .await;
+    let mut stream = res.bytes_stream();
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("gateway-1"));
+    assert!(
+        started.elapsed() < Duration::from_millis(120),
+        "first chunk took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_picker_entry_runs_its_model() {
+    let r = rig("", false).await;
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "claude-haiku-5-5", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    assert_eq!(
+        r.gateway.lock().unwrap()[0].body.as_ref().unwrap()["model"],
+        "vendor/flash"
+    );
+    assert!(r.anthropic.lock().unwrap().is_empty());
+}
+
+async fn count(r: &Rig) -> reqwest::Response {
+    call(
+        r,
+        "/v1/messages/count_tokens",
+        json!({ "model": "vendor/glm", "messages": [{ "role": "user", "content": "hello" }] }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn auto_count_tokens_estimates_when_the_provider_has_no_endpoint() {
+    let r = rig_with("", false, "auto").await;
+    let res = count(&r).await;
+    assert_eq!(res.status(), 200);
+    assert!(json(res).await["input_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(r.gateway.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn estimate_count_tokens_never_asks_the_provider() {
+    let r = rig_with("", false, "estimate").await;
+    assert_eq!(count(&r).await.status(), 200);
+    assert!(r.gateway.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn forward_count_tokens_relays_the_provider_answer() {
+    let r = rig_with("", false, "forward").await;
+    assert_eq!(count(&r).await.status(), 404);
+}
+
+#[tokio::test]
+async fn other_models_go_to_anthropic_with_credentials_untouched() {
+    let r = rig("", false).await;
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "claude-sonnet-5-5", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer sk-ant-oat-SECRET-LOGIN"
+    );
+    assert!(seen.headers["anthropic-beta"].contains("oauth-2025-04-20"));
+    assert!(r.gateway.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn non_model_paths_pass_through_to_anthropic() {
+    let r = rig("", false).await;
+    let res = client()
+        .get(format!("http://{}/api/oauth/profile?x=1", r.router))
+        .header("authorization", "Bearer t")
+        .send()
+        .await
+        .unwrap();
+    res.text().await.unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/api/oauth/profile");
+    assert_eq!(seen.headers["authorization"], "Bearer t");
+}
+
+#[tokio::test]
+async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
+    init();
+    let cfg = Config::parse(
+        r#"{ "listen": {"port": 0}, "harnesses": { "claude": { "anthropic": "http://127.0.0.1:1" } }, "auditLog": "" }"#,
+    )
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let res = client()
+        .post(format!("http://{addr}/v1/messages"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    assert_eq!(json(res).await["type"], "error");
+}
+
+#[tokio::test]
+async fn a_client_that_disconnects_cancels_the_upstream_request() {
+    let r = rig("", true).await;
+    let res = call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "claude-x", "messages": [] }),
+    )
+    .await;
+    let mut stream = res.bytes_stream();
+    stream.next().await.unwrap().unwrap();
+    drop(stream);
+    for _ in 0..30 {
+        if r.anthropic_dropped.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("upstream was never cancelled");
+}
+
+#[tokio::test]
+async fn every_model_request_lands_in_the_audit_log_without_secrets() {
+    let path = std::env::temp_dir().join(format!("modmate-audit-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let r = rig(path.to_str().unwrap(), false).await;
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "vendor/glm", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "claude-sonnet-5-5", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        (
+            lines[0]["model"].as_str(),
+            lines[0]["target"].as_str(),
+            lines[0]["status"].as_u64()
+        ),
+        (Some("vendor/glm"), Some("gateway"), Some(200))
+    );
+    assert_eq!(
+        (lines[1]["model"].as_str(), lines[1]["target"].as_str()),
+        (Some("claude-sonnet-5-5"), Some("anthropic"))
+    );
+    assert!(!text.contains("SECRET"));
+    let _ = std::fs::remove_file(&path);
+}
+
+fn session_body(model: &str, session: &str, extra: Value) -> Value {
+    let mut body = json!({ "model": model, "messages": [], "metadata": { "user_id": json!({ "session_id": session }).to_string() }, "safeguards": [{}], "thinking": { "type": "adaptive" } });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        body[k] = v.clone();
+    }
+    body
+}
+
+#[tokio::test]
+async fn delegation_ids_run_on_the_upstream_with_a_shaped_request() {
+    let r = rig("", false).await;
+    call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-haiku", "s-gateway", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-sonnet", "s-gateway", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let seen = r.gateway.lock().unwrap().clone();
+    let (fast, code) = (seen[0].body.clone().unwrap(), seen[1].body.clone().unwrap());
+    assert_eq!(fast["model"], "vendor/flash");
+    assert_eq!(code["model"], "vendor/glm");
+    assert_eq!(fast["thinking"], json!({ "type": "adaptive" }));
+    assert_eq!(code["thinking"], json!({ "type": "adaptive" }));
+    for b in [&fast, &code] {
+        assert!(b.get("safeguards").is_none() && b.get("metadata").is_none());
+    }
+    assert!(r.anthropic.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_can_send_delegation_ids_to_claude() {
+    use modmate::harness::claude::mode::{Mode, set};
+    init();
+    let r = rig("", false).await;
+    set(Some(Mode::Claude), Some("s-claude")).unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-sonnet", "s-claude", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-sonnet", "s-other", json!({})),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    set(None, Some("s-claude")).unwrap();
+    let anthropic = r.anthropic.lock().unwrap().clone();
+    assert_eq!(anthropic.len(), 1);
+    assert_eq!(
+        anthropic[0].body.as_ref().unwrap()["model"],
+        "claude-sonnet-x"
+    );
+    assert!(
+        anthropic[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .get("safeguards")
+            .is_some(),
+        "Claude keeps its own fields"
+    );
+    assert_eq!(r.gateway.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failing_upstream_falls_back_to_claude_only_when_configured() {
+    let r = rig_fallback("", false, "auto", true).await;
+    call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-haiku", "s-fb", json!({ "fail": true })),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let anthropic = r.anthropic.lock().unwrap().clone();
+    assert_eq!(
+        anthropic[0].body.as_ref().unwrap()["model"],
+        "claude-haiku-x"
+    );
+    assert!(
+        anthropic[0]
+            .body
+            .as_ref()
+            .unwrap()
+            .get("safeguards")
+            .is_some()
+    );
+    let res = call(
+        &r,
+        "/v1/messages",
+        session_body("vendor/glm", "s-fb", json!({ "fail": true })),
+    )
+    .await;
+    assert_eq!(res.status(), 500);
+    assert_eq!(r.anthropic.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn effort_is_translated_per_model() {
+    let r = rig("", false).await;
+    for (level, _) in [("off", 0), ("max", 0), ("high", 0)] {
+        call(
+            &r,
+            "/v1/messages",
+            session_body(
+                "vendor/flash",
+                "s-eff",
+                json!({ "output_config": { "effort": level } }),
+            ),
+        )
+        .await
+        .text()
+        .await
+        .unwrap();
+    }
+    call(
+        &r,
+        "/v1/messages",
+        session_body(
+            "vendor/glm",
+            "s-eff",
+            json!({ "output_config": { "effort": "low" } }),
+        ),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let seen: Vec<Value> = r
+        .gateway
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.body.clone().unwrap())
+        .collect();
+    assert_eq!(seen[0]["thinking"], json!({ "type": "disabled" }));
+    assert!(seen[0].get("output_config").is_none());
+    assert_eq!(seen[1]["output_config"]["effort"], "xhigh");
+    assert_eq!(seen[2]["output_config"]["effort"], "high");
+    assert_eq!(
+        seen[3]["output_config"]["effort"], "low",
+        "unmapped models get the level as it is"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_upstream_is_an_error_by_default() {
+    let r = rig("", false).await;
+    let res = call(
+        &r,
+        "/v1/messages",
+        session_body("modmate-haiku", "s-nofb", json!({ "fail": true })),
+    )
+    .await;
+    assert_eq!(res.status(), 500);
+    assert!(
+        r.anthropic.lock().unwrap().is_empty(),
+        "nothing may reach Claude unasked"
+    );
+}
+
+async fn chat_gateway(seen: Log) -> SocketAddr {
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Option<Value> = serde_json::from_slice(&bytes).ok();
+        let stream = body.as_ref().is_some_and(|b| b["stream"] == true);
+        seen.lock().unwrap().push(Seen {
+            path,
+            headers: HashMap::new(),
+            body,
+        });
+        if stream {
+            let sse = concat!(
+                "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n",
+                "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from(sse))
+                .unwrap()
+        } else {
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "id": "c2", "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }], "usage": { "prompt_tokens": 3, "completion_tokens": 1 } }).to_string()))
+                .unwrap()
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler).with_state(seen))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+#[tokio::test]
+async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
+    init();
+    let seen = Log::default();
+    let gw = chat_gateway(seen.clone()).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
+            "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://{gw}/v1" }} }},
+            "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat", "reasoning": {{ "map": {{ "medium": "high" }}, "off": "none" }} }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+
+    let text = call(&r, "/v1/messages", json!({ "model": "vendor/chat", "stream": true, "max_tokens": 9, "output_config": { "effort": "medium" },
+        "thinking": { "type": "adaptive" }, "messages": [{ "role": "user", "content": "hi" }] })).await.text().await.unwrap();
+    assert!(
+        text.contains("event: message_start")
+            && text.contains("thinking_delta")
+            && text.contains("\"text\":\"hello\"")
+    );
+    assert!(text.contains("\"output_tokens\":2"));
+    let sent = seen.lock().unwrap()[0].clone();
+    assert_eq!(sent.path, "/v1/chat/completions");
+    let b = sent.body.unwrap();
+    assert_eq!(b["reasoning_effort"], "high");
+    assert_eq!(b["stream_options"]["include_usage"], true);
+    assert!(b.get("thinking").is_none());
+
+    let res = call(&r, "/v1/messages", json!({ "model": "vendor/chat", "max_tokens": 9, "output_config": { "effort": "off" }, "messages": [{ "role": "user", "content": "hi" }] })).await;
+    let v = json(res).await;
+    assert_eq!(v["content"][0]["text"], "hi");
+    assert_eq!(
+        seen.lock().unwrap()[1].body.as_ref().unwrap()["reasoning_effort"],
+        "none"
+    );
+}
