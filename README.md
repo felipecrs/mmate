@@ -82,7 +82,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 - Other models are forwarded to Anthropic unchanged. Binds to localhost, stores no credentials.
 - `count_tokens` follows each provider's `countTokens` setting.
 - A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.
-- The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip.
+- The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MODMATE_BIN`, so UI mods can run `modmate` without relying on PATH.
 
 ## Delegation and modes
 

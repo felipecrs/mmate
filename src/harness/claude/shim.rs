@@ -4,7 +4,7 @@
 //! reach the router unchanged, which maps them per request.
 
 use super::window;
-use crate::config::{Config, default_config_path, home};
+use crate::config::{Config, default_config_path, home, state_dir};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -51,6 +51,25 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         pending = !pending && text == Some("--model");
     }
     None
+}
+
+/// Where `modmate` lives, recorded by `install` so the shim can export it as `MODMATE_BIN`.
+fn bin_file() -> PathBuf {
+    state_dir().join("bin")
+}
+
+fn record_bin() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(dir) = bin_file().parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(bin_file(), me.display().to_string()).map_err(|e| e.to_string())
+}
+
+pub fn recorded_bin() -> Option<PathBuf> {
+    std::fs::read_to_string(bin_file())
+        .ok()
+        .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
 }
 
 /// Adds the classifier PreToolUse hook to the `--settings` JSON Desktop passes (or appends one).
@@ -149,6 +168,11 @@ pub fn run(args: Vec<OsString>) -> ! {
     let mut command = Command::new(&real);
     command.arg0(&args[0]);
     let mut rest: Vec<OsString> = args[1..].to_vec();
+
+    // UI mods run inside Claude Code and need `modmate` without relying on PATH.
+    if let Some(bin) = recorded_bin() {
+        command.env("MODMATE_BIN", bin);
+    }
 
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
@@ -270,6 +294,7 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
         return Err("codesign failed".into());
     }
     std::fs::rename(&staged, binary).map_err(|e| e.to_string())?;
+    record_bin()?;
     Ok(if already { "updated" } else { "installed" })
 }
 
@@ -355,4 +380,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn install_records_the_binary_where_the_shim_reads_it() {
+        use std::sync::Once;
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: runs once before any assertion reads the variable back.
+            unsafe {
+                std::env::set_var(
+                    "MODMATE_STATE",
+                    std::env::temp_dir().join(format!("modmate-shim-{}", std::process::id())),
+                );
+            }
+        });
+        let _ = std::fs::remove_file(state_dir().join("bin"));
+        assert_eq!(recorded_bin(), None);
+        record_bin().unwrap();
+        assert_eq!(recorded_bin(), std::env::current_exe().ok());
+        let _ = std::fs::remove_file(state_dir().join("bin"));
     }
+}
