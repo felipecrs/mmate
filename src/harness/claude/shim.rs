@@ -1,8 +1,10 @@
 //! The shim is this same binary installed where Claude Desktop keeps Claude Code. Desktop only
 //! launches Mach-O files, so it cannot be a script. It starts the router when it is down, points
-//! Claude Code at it, swaps an aliased model for the real one and then execs the original binary.
+//! Claude Code at it and then execs the original binary: the model ids Claude Code was given
+//! reach the router unchanged, which maps them per request.
 
-use crate::config::{Config, default_config_path, home};
+use super::window;
+use crate::config::{Config, default_config_path, home, state_dir};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -12,30 +14,20 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 /// Variables this setup relies on: `doctor` looks for them in Claude Code, so a release that drops one is noticed.
-pub const ENV_NAMES: [&str; 4] = [
+pub const ENV_NAMES: [&str; 5] = [
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
 pub const MARKER: &str = "modmate claude shim";
 
-pub struct Rewrite {
-    pub args: Vec<OsString>,
-    /// Context window of the replacement model, when the config knows it.
-    pub context: Option<u64>,
-    /// An aliased model was swapped in.
-    pub replaced: bool,
-}
-
-/// Replaces `--model <picker entry>` or `--model=<picker entry>` with the handle it stands for.
-/// Claude Code then sees a model id it does not recognize, so it uses the window we give it and
-/// skips Claude-only request fields.
-pub fn rewrite_model_args(args: &[OsString], cfg: &Config) -> Rewrite {
-    let mut out = Vec::with_capacity(args.len());
-    let mut context = None;
-    let mut any = false;
+/// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
+/// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
+/// which maps it per request (and can send it to Claude instead after `mode claude`).
+pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
     let mut pending = false;
     for arg in args {
         let text = arg.to_str();
@@ -44,38 +36,40 @@ pub fn rewrite_model_args(args: &[OsString], cfg: &Config) -> Rewrite {
         } else {
             text.and_then(|t| t.strip_prefix("--model="))
         };
-        let replaced = value
+        if let Some(v) = value
             .filter(|v| cfg.harnesses.claude.picker.contains_key(*v) || cfg.models.contains_key(*v))
-            .and_then(|v| {
-                cfg.resolve(
-                    cfg.harnesses
-                        .claude
-                        .picker
-                        .get(v)
-                        .map(String::as_str)
-                        .unwrap_or(v),
-                )
-            });
-        match (replaced, pending) {
-            (Some(r), true) => {
-                context = r.model.context;
-                any = true;
-                out.push(OsString::from(r.handle));
-            }
-            (Some(r), false) => {
-                context = r.model.context;
-                any = true;
-                out.push(OsString::from(format!("--model={}", r.handle)));
-            }
-            (None, _) => out.push(arg.clone()),
+        {
+            return Some(
+                cfg.harnesses
+                    .claude
+                    .picker
+                    .get(v)
+                    .cloned()
+                    .unwrap_or_else(|| v.to_string()),
+            );
         }
         pending = !pending && text == Some("--model");
     }
-    Rewrite {
-        args: out,
-        context,
-        replaced: any,
+    None
+}
+
+/// Where `modmate` lives, recorded by `install` so the shim can export it as `MODMATE_BIN`.
+fn bin_file() -> PathBuf {
+    state_dir().join("bin")
+}
+
+fn record_bin() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(dir) = bin_file().parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    std::fs::write(bin_file(), me.display().to_string()).map_err(|e| e.to_string())
+}
+
+pub fn recorded_bin() -> Option<PathBuf> {
+    std::fs::read_to_string(bin_file())
+        .ok()
+        .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
 }
 
 /// Adds the classifier PreToolUse hook to the `--settings` JSON Desktop passes (or appends one).
@@ -175,6 +169,11 @@ pub fn run(args: Vec<OsString>) -> ! {
     command.arg0(&args[0]);
     let mut rest: Vec<OsString> = args[1..].to_vec();
 
+    // UI mods run inside Claude Code and need `modmate` without relying on PATH.
+    if let Some(bin) = recorded_bin() {
+        command.env("MODMATE_BIN", bin);
+    }
+
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
     if crate::harness::claude::mode::at_launch() != crate::harness::claude::mode::Mode::Off {
@@ -195,13 +194,17 @@ pub fn run(args: Vec<OsString>) -> ! {
                 }
             }
         }
-        let rewrite = rewrite_model_args(&rest, &cfg);
-        rest = rewrite.args;
-        if rewrite.replaced && cfg.harnesses.claude.classifier.is_some() {
+        let picked = launch_model(&rest, &cfg);
+        if picked.is_some() && cfg.harnesses.claude.classifier.is_some() {
             rest = inject_hook(rest, &exe);
         }
-        if let Some(context) = rewrite.context {
-            command.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", context.to_string());
+        // Claude Code sizes and compacts the session from these: the smallest window among the
+        // models it can reach, so a mid-session flip never outgrows the model that answers.
+        let limits = window::context_limits(&cfg, picked.as_deref());
+        if let Some(boundary) = limits.auto_compact_at {
+            command
+                .env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", boundary.to_string())
+                .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", boundary.to_string());
         }
     }
 
@@ -291,6 +294,7 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
         return Err("codesign failed".into());
     }
     std::fs::rename(&staged, binary).map_err(|e| e.to_string())?;
+    record_bin()?;
     Ok(if already { "updated" } else { "installed" })
 }
 
@@ -339,37 +343,60 @@ mod tests {
     }
 
     #[test]
-    fn rewrites_the_equals_form() {
-        let r = rewrite_model_args(
-            &os(&["--effort=low", "--model=claude-haiku-4-5-20251001", "-p"]),
-            &cfg(),
+    fn finds_the_handle_behind_a_model_argument() {
+        let c = cfg();
+        assert_eq!(
+            launch_model(
+                &os(&["--effort=low", "--model=claude-haiku-4-5-20251001", "-p"]),
+                &c
+            )
+            .as_deref(),
+            Some("glm")
         );
-        assert_eq!(r.args, os(&["--effort=low", "--model=glm", "-p"]));
-        assert_eq!(r.context, Some(256000));
+        assert_eq!(
+            launch_model(&os(&["--model", "claude-fable-5-1", "x"]), &c).as_deref(),
+            Some("flash")
+        );
+        assert_eq!(
+            launch_model(&os(&["--model=glm"]), &c).as_deref(),
+            Some("glm")
+        );
     }
 
     #[test]
-    fn rewrites_the_separate_form() {
-        let r = rewrite_model_args(&os(&["--model", "claude-haiku-4-5-20251001", "x"]), &cfg());
-        assert_eq!(r.args, os(&["--model", "glm", "x"]));
+    fn other_models_and_values_are_left_alone() {
+        let c = cfg();
+        assert_eq!(launch_model(&os(&["--model=claude-sonnet-5-5"]), &c), None);
+        assert_eq!(
+            launch_model(
+                &os(&[
+                    "--model=claude-sonnet-5-5",
+                    "--append-system-prompt",
+                    "claude-fable-5-1"
+                ]),
+                &c
+            ),
+            None
+        );
     }
 
     #[test]
-    fn leaves_other_models_and_values_alone() {
-        let args = os(&[
-            "--model=claude-sonnet-5-5",
-            "--append-system-prompt",
-            "claude-fable-5-1",
-        ]);
-        let r = rewrite_model_args(&args, &cfg());
-        assert_eq!(r.args, args);
-        assert_eq!(r.context, None);
-    }
-
-    #[test]
-    fn a_model_without_context_sets_none() {
-        let r = rewrite_model_args(&os(&["--model=claude-fable-5-1"]), &cfg());
-        assert_eq!(r.args, os(&["--model=flash"]));
-        assert_eq!(r.context, None);
+    fn install_records_the_binary_where_the_shim_reads_it() {
+        use std::sync::Once;
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: runs once before any assertion reads the variable back.
+            unsafe {
+                std::env::set_var(
+                    "MODMATE_STATE",
+                    std::env::temp_dir().join(format!("modmate-shim-{}", std::process::id())),
+                );
+            }
+        });
+        let _ = std::fs::remove_file(state_dir().join("bin"));
+        assert_eq!(recorded_bin(), None);
+        record_bin().unwrap();
+        assert_eq!(recorded_bin(), std::env::current_exe().ok());
+        let _ = std::fs::remove_file(state_dir().join("bin"));
     }
 }

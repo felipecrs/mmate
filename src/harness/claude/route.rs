@@ -19,9 +19,9 @@ pub enum Route {
 pub fn route(cfg: &Config, body: &Value) -> Route {
     let model = body["model"].as_str().unwrap_or("");
     let s = &cfg.harnesses.claude;
+    let session = mode::session_of(body);
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
-        let session = mode::session_of(body);
         let target = s
             .delegate
             .as_ref()
@@ -34,6 +34,11 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
             },
             None => Route::Native(Some(claude)),
         };
+    }
+    // A picker entry stands for a Claude id, so like the aliases it moves to Claude when the
+    // session asked for that. The id the client sent is already the one Anthropic knows.
+    if s.picker.contains_key(model) && mode::effective(session.as_deref()) == Mode::Claude {
+        return Route::Native(None);
     }
     let handle = s.picker.get(model).map(String::as_str).unwrap_or(model);
     Route::Tap {

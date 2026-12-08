@@ -6,6 +6,7 @@ pub mod mode;
 pub mod route;
 pub mod settings;
 pub mod shim;
+pub mod window;
 
 pub use route::{Route, route};
 pub use settings::{Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS, Delegate};

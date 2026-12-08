@@ -63,7 +63,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 | Model key | Meaning |
 |---|---|
 | `provider`, `id` | Where it lives and the id the provider knows. |
-| `name`, `context` | Display name; context window, which the shim hands to Claude Code. |
+| `name`, `context` | Display name; context window. The shim keeps every session inside the smallest window among the models it can reach. |
 | `maxOutput`, `maxTokensParam` | Largest `max_tokens` the provider accepts (requests are lowered to it) and the field's name when it is not `max_tokens`. |
 | `vision` | `false` replaces images with a text note instead of failing. |
 | `imageModel` | With `vision: false`: the handle of a model with vision that answers a request whose latest message carries an image (a pasted screenshot, a tool result). Earlier images stay a text note, so the next turn returns to this model. |
@@ -81,13 +81,14 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 - A provider gets only `content-type`, `user-agent`, your configured headers and its own key (`anthropic` format also `accept`, `anthropic-version` and `anthropic-beta` minus `oauth-*`). Never the client's `authorization`, `x-api-key` or cookies. Tested.
 - Other models are forwarded to Anthropic unchanged. Binds to localhost, stores no credentials.
 - `count_tokens` follows each provider's `countTokens` setting.
-- For a `picker` entry the shim rewrites `--model` to the handle and sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` from `context`.
+- A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.
+- The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MODMATE_BIN`, so UI mods can run `modmate` without relying on PATH.
 
 ## Delegation and modes
 
-With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=modmate-{haiku,sonnet,opus}` for the aliases you configure (unless you set them). The router resolves those ids per request: a Claude session that spawns a subagent with `model: "haiku"` runs it on your model, and aliases you did not configure stay on Claude. Full model ids (what Desktop's picker passes) are never touched.
+With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=modmate-{haiku,sonnet,opus}` for the aliases you configure (unless you set them). The router resolves those ids per request: a Claude session that spawns a subagent with `model: "haiku"` runs it on your model, and aliases you did not configure stay on Claude. Full model ids (what Desktop's picker passes) also reach the router unchanged: it maps `picker` entries to their handles per request, so the same id can go to your model or to Claude.
 
-`modmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids; `off` makes the shim leave Claude Code alone at launch (also `MODMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `modmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
+`modmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids and the picker entries to Anthropic unchanged; `off` makes the shim leave Claude Code alone at launch (also `MODMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `modmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
 
 Safeguards: a failing provider is an error by default, and `harnesses.claude.fallbackToClaude: true` opts into answering from Claude instead; `doctor` checks the shim in every Desktop binary, that Claude Code still reads the variables used here, and every model; a Desktop update replaces the shim, so re-run `install` afterwards (`health` is the quick check to script).
 
