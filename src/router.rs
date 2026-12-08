@@ -98,10 +98,15 @@ struct Record {
     model: Option<String>,
     target: String,
     upstream_model: Option<String>,
+    handle: Option<String>,
     status: u16,
     ttfb_ms: Option<u128>,
     bytes: u64,
     error: Option<String>,
+    session: Option<String>,
+    effort: Option<String>,
+    upstream_effort: Option<String>,
+    usage: crate::usage::Tokens,
 }
 
 impl Record {
@@ -116,10 +121,15 @@ impl Record {
             model,
             target: "anthropic".into(),
             upstream_model: None,
+            handle: None,
             status: 0,
             ttfb_ms: None,
             bytes: 0,
             error: None,
+            session: None,
+            effort: None,
+            upstream_effort: None,
+            usage: Default::default(),
         }
     }
 }
@@ -129,9 +139,11 @@ impl Drop for Record {
         let Some(file) = &self.app.audit else { return };
         let line = json!({
             "at": iso(self.started_ms), "id": self.id, "method": self.method, "path": self.path,
-            "model": self.model, "target": self.target, "upstreamModel": self.upstream_model,
+            "model": self.model, "target": self.target, "upstreamModel": self.upstream_model, "handle": self.handle,
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": self.started.elapsed().as_millis() as u64,
             "bytes": self.bytes, "error": self.error,
+            "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
+            "inputTokens": self.usage.input, "outputTokens": self.usage.output,
         });
         if let Ok(mut f) = file.lock() {
             let _ = writeln!(f, "{line}");
@@ -143,6 +155,7 @@ impl Drop for Record {
 struct Tracked {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     record: Record,
+    scan: crate::usage::Scan,
 }
 
 impl Stream for Tracked {
@@ -152,11 +165,16 @@ impl Stream for Tracked {
         match &polled {
             Poll::Ready(Some(Ok(chunk))) => {
                 self.record.bytes += chunk.len() as u64;
+                self.scan.feed(chunk);
                 if self.record.ttfb_ms.is_none() {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
                 }
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(e.to_string()),
+            Poll::Ready(None) => {
+                let tokens = self.scan.finish();
+                self.record.usage = tokens;
+            }
             _ => {}
         }
         polled
@@ -174,6 +192,7 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let body = Body::from_stream(Tracked {
         inner: Box::pin(res.bytes_stream()),
         record,
+        scan: Default::default(),
     });
     let mut response = Response::new(body);
     *response.status_mut() = status;
@@ -290,6 +309,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         .and_then(Value::as_str)
         .map(str::to_string);
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
+    record.session = parts
+        .headers
+        .get("x-claude-code-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    record.effort = parsed["output_config"]["effort"]
+        .as_str()
+        .map(str::to_string);
     let to_claude = |record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         app.forward(
@@ -317,6 +344,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     };
     record.target = r.provider_name.to_string();
     record.upstream_model = Some(r.model.id.clone());
+    record.handle = Some(handle.clone());
     let env = |n: &str| std::env::var(n).ok();
 
     if counting
@@ -330,6 +358,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         );
     }
     let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, counting);
+    record.upstream_effort = p.body["reasoning_effort"]
+        .as_str()
+        .or(p.body["output_config"]["effort"].as_str())
+        .map(str::to_string);
     if p.format == Format::Openai {
         return chat_call(&app, record, &r, p, parsed["stream"] == true).await;
     }
@@ -403,6 +435,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             });
             record.target = "anthropic".into();
             record.upstream_model = None;
+            record.handle = None;
             parsed["model"] = Value::String(claude);
             to_claude(record, &parsed).await
         }
@@ -450,6 +483,7 @@ async fn chat_call(
         record.status = 200;
         let bytes = res.bytes().await.unwrap_or_default();
         record.bytes = bytes.len() as u64;
+        record.usage = crate::usage::Tokens::of_json(&bytes);
         return match serde_json::from_slice::<Value>(&bytes) {
             Ok(v) => json_response(StatusCode::OK, &crate::translate::chat::response(&v, id)),
             Err(e) => error_response(
@@ -470,6 +504,7 @@ async fn chat_call(
     let body = Body::from_stream(Tracked {
         inner: Box::pin(chunks.chain(tail)),
         record,
+        scan: Default::default(),
     });
     let mut response = Response::new(body);
     response.headers_mut().insert(

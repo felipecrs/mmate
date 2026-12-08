@@ -8,7 +8,7 @@ use std::process::ExitCode;
 const USAGE: &str = "modmate <command> [--config path]
 
   serve              run the router in the foreground
-  status [--json] [--minutes N]
+  status [--json] [--minutes N] [--session ID]
                      is it working: requests per model over the last N minutes (default 60) and
                      what a harness needs repaired
   models             print the configured models and what each harness maps to them
@@ -185,7 +185,12 @@ fn status(args: &[OsString]) -> ExitCode {
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
     let log = std::fs::read_to_string(path).unwrap_or_default();
-    let rows = modmate::usage::rows(&log, router::now_ms(), minutes * 60_000);
+    let rows = modmate::usage::rows(
+        &log,
+        router::now_ms(),
+        minutes * 60_000,
+        flag(args, "--session").as_deref(),
+    );
     let problems: Vec<String> = local_checks()
         .1
         .into_iter()
@@ -195,7 +200,7 @@ fn status(args: &[OsString]) -> ExitCode {
     let mode = claude::mode::effective(None).name();
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "totals": modmate::usage::split(&rows), "rows": rows });
         println!("{out}");
     } else {
         println!(

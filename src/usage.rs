@@ -3,6 +3,78 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Tokens a reply reports, input counted with the cache.
+#[derive(Clone, Copy, Default)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl Tokens {
+    /// The `usage` object of a reply, or of a stream event (`message_start` nests it in `message`).
+    fn take(&mut self, v: &Value) {
+        let usage = if v["usage"].is_object() {
+            &v["usage"]
+        } else {
+            &v["message"]["usage"]
+        };
+        let n = |k: &str| usage[k].as_u64();
+        if let Some(i) = n("input_tokens") {
+            self.input = i
+                + n("cache_read_input_tokens").unwrap_or(0)
+                + n("cache_creation_input_tokens").unwrap_or(0);
+        }
+        if let Some(o) = n("output_tokens") {
+            self.output = o;
+        }
+    }
+
+    pub fn of_json(bytes: &[u8]) -> Tokens {
+        let mut t = Tokens::default();
+        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
+            t.take(&v);
+        }
+        t
+    }
+}
+
+/// Reads token usage out of a reply body as it streams past (SSE lines, or one JSON document).
+#[derive(Default)]
+pub struct Scan {
+    pending: Vec<u8>,
+    whole: Vec<u8>,
+    tokens: Tokens,
+    sse: bool,
+}
+
+impl Scan {
+    pub fn feed(&mut self, chunk: &[u8]) {
+        if self.whole.is_empty() && self.pending.is_empty() {
+            self.sse = chunk.first() != Some(&b'{');
+        }
+        if !self.sse {
+            self.whole.extend_from_slice(chunk);
+            return;
+        }
+        self.pending.extend_from_slice(chunk);
+        while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            if let Some(data) = line.strip_prefix(b"data:")
+                && let Ok(v) = serde_json::from_slice::<Value>(data)
+            {
+                self.tokens.take(&v);
+            }
+        }
+    }
+
+    pub fn finish(&mut self) -> Tokens {
+        if !self.sse {
+            return Tokens::of_json(&self.whole);
+        }
+        self.tokens
+    }
+}
+
 /// Milliseconds since the epoch of `2026-12-08T13:46:34.256Z`.
 pub fn parse_iso(s: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
@@ -26,10 +98,14 @@ struct Row {
     last_ms: u64,
     last_ok: bool,
     last_error: Option<String>,
+    last: Value,
+    input: u64,
+    output: u64,
 }
 
 /// One entry per (target, model) seen in the last `window_ms`, most recently used first.
-pub fn rows(log: &str, now_ms: u64, window_ms: u64) -> Vec<Value> {
+/// `session` keeps one Claude Code session's requests (the audit log holds them all).
+pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Vec<Value> {
     let mut by: BTreeMap<(String, String), Row> = BTreeMap::new();
     for line in log.lines() {
         let Ok(r) = serde_json::from_str::<Value>(line) else {
@@ -41,6 +117,9 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64) -> Vec<Value> {
         if at + window_ms < now_ms {
             continue;
         }
+        if session.is_some_and(|s| r["session"].as_str() != Some(s)) {
+            continue;
+        }
         let key = (
             r["target"].as_str().unwrap_or("?").to_string(),
             r["model"].as_str().unwrap_or("?").to_string(),
@@ -50,8 +129,11 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64) -> Vec<Value> {
         row.requests += 1;
         row.failed += u64::from(!ok);
         row.times.push(r["totalMs"].as_u64().unwrap_or(0));
+        row.input += r["inputTokens"].as_u64().unwrap_or(0);
+        row.output += r["outputTokens"].as_u64().unwrap_or(0);
         if at >= row.last_ms {
             row.last_ms = at;
+            row.last = r.clone();
             row.last_ok = ok;
             row.last_error = (!ok).then(|| {
                 r["error"]
@@ -75,9 +157,32 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64) -> Vec<Value> {
                 "lastAgoSec": now_ms.saturating_sub(r.last_ms) / 1000,
                 "lastOk": r.last_ok,
                 "lastError": r.last_error,
+                "handle": r.last["handle"],
+                "upstreamModel": r.last["upstreamModel"],
+                "effort": r.last["effort"],
+                "upstreamEffort": r.last["upstreamEffort"],
+                "inputTokens": r.input,
+                "outputTokens": r.output,
             })
         })
         .collect()
+}
+
+/// Requests and tokens answered by Claude (the subscription) and by everything else.
+pub fn split(rows: &[Value]) -> Value {
+    let sum = |claude: bool| {
+        let (mut requests, mut input, mut output) = (0, 0, 0);
+        for r in rows
+            .iter()
+            .filter(|r| (r["target"] == "anthropic") == claude)
+        {
+            requests += r["requests"].as_u64().unwrap_or(0);
+            input += r["inputTokens"].as_u64().unwrap_or(0);
+            output += r["outputTokens"].as_u64().unwrap_or(0);
+        }
+        json!({ "requests": requests, "inputTokens": input, "outputTokens": output })
+    };
+    json!({ "claude": sum(true), "other": sum(false) })
 }
 
 pub fn ago(sec: u64) -> String {
@@ -125,6 +230,37 @@ mod tests {
     }
 
     #[test]
+    fn it_reads_usage_from_a_stream_split_anywhere() {
+        let body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":42}}\n\n";
+        let mut scan = Scan::default();
+        for piece in body.as_bytes().chunks(7) {
+            scan.feed(piece);
+        }
+        let t = scan.finish();
+        assert_eq!((t.input, t.output), (15, 42));
+        assert_eq!(
+            Tokens::of_json(br#"{"usage":{"input_tokens":3,"output_tokens":4}}"#).output,
+            4
+        );
+    }
+
+    #[test]
+    fn it_keeps_one_session_and_splits_claude_from_the_rest() {
+        let log = [
+            r#"{"at":"2026-12-08T19:59:00.000Z","target":"anthropic","model":"c","status":200,"totalMs":1,"error":null,"session":"s1","inputTokens":10,"outputTokens":5}"#,
+            r#"{"at":"2026-12-08T19:59:01.000Z","target":"gw","model":"LARGE-1","upstreamModel":"u","effort":"max","upstreamEffort":"high","status":200,"totalMs":1,"error":null,"session":"s1","inputTokens":100,"outputTokens":50}"#,
+            r#"{"at":"2026-12-08T19:59:02.000Z","target":"gw","model":"LARGE-1","status":200,"totalMs":1,"error":null,"session":"s2","inputTokens":1,"outputTokens":1}"#,
+        ]
+        .join("\n");
+        let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000, Some("s1"));
+        assert_eq!(rows.len(), 2);
+        let split = split(&rows);
+        assert_eq!(split["other"]["inputTokens"], 100);
+        assert_eq!(split["claude"]["outputTokens"], 5);
+        assert_eq!(rows[0]["upstreamEffort"], "high");
+    }
+
+    #[test]
     fn it_parses_what_the_router_writes() {
         assert_eq!(parse_iso("1970-01-01T00:00:01.500Z"), Some(1500));
         assert_eq!(
@@ -142,7 +278,7 @@ mod tests {
             line("2026-12-08T19:59:00.000Z", "b", 200),
         ]
         .join("\n");
-        let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000);
+        let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000, None);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["model"], "b");
         assert_eq!(rows[1]["model"], "a");
