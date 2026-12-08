@@ -1,8 +1,11 @@
 {
   "name": "modmate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Status band for Claude Code sessions routed through modmate",
-  "author": { "name": "Felipe Santos", "url": "https://github.com/felipecrs" },
+  "author": {
+    "name": "Felipe Santos",
+    "url": "https://github.com/felipecrs"
+  },
   "hooks": "./hooks/hooks.json",
   "types": "./types/index.d.ts"
 }
