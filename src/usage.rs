@@ -117,6 +117,10 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         if at + window_ms < now_ms {
             continue;
         }
+        // A cheap token estimate, not a reply: it would inflate requests and drag p50 to zero.
+        if r["path"].as_str() == Some("/v1/messages/count_tokens") {
+            continue;
+        }
         if session.is_some_and(|s| r["session"].as_str() != Some(s)) {
             continue;
         }
@@ -274,6 +278,21 @@ mod tests {
         assert_eq!(split["other"]["inputTokens"], 100);
         assert_eq!(split["claude"]["outputTokens"], 5);
         assert_eq!(rows[0]["upstreamEffort"], "high");
+    }
+
+    #[test]
+    fn it_excludes_count_token_estimates() {
+        let log = [
+            r#"{"at":"2026-12-08T19:49:00.000Z","path":"/v1/messages/count_tokens","target":"t","model":"a","status":200,"totalMs":12,"error":null}"#.to_string(),
+            line("2026-12-08T19:50:00.000Z", "a", 200),
+            line("2026-12-08T19:55:00.000Z", "b", 200),
+        ]
+        .join("\n");
+        let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000, None);
+        assert_eq!(rows.len(), 2);
+        let a = rows.iter().find(|r| r["model"] == "a").unwrap();
+        assert_eq!(a["requests"], 1);
+        assert_eq!(a["p50Ms"], 2000);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 use super::mode::{self, Mode};
 use super::settings::DELEGATE_IDS;
-use crate::config::Config;
+use crate::config::{CLAUDE_LEVELS, Config};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub enum Route {
     /// Claude itself, with the model id to send (`None`: as the client asked).
@@ -50,21 +51,34 @@ pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
         .find(|(alias, _)| *alias == model)
         .map_or(model, |(_, id)| *id);
     let body = json!({ "model": sent, "metadata": { "user_id": user_id } });
-    let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id });
+    let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id, "effort": null, "context": null, "maxOutput": null });
     match route(cfg, &body) {
         Route::Native(id) => claude(id.as_deref().unwrap_or(model)),
         Route::Tap { handle, .. } => match cfg.resolve(&handle) {
-            Some(r) => json!({
-                "model": model,
-                "via": "modmate",
-                "handle": r.handle,
-                "upstreamModel": r.model.id,
-                "name": r.model.name,
-                "provider": r.provider_name,
-                "reasoning": r.model.reasoning.is_some(),
-                "vision": r.model.vision,
-                "imageModel": r.model.image_model,
-            }),
+            Some(r) => {
+                let effort = r.model.reasoning.as_ref().map(|re| {
+                    json!(
+                        CLAUDE_LEVELS
+                            .iter()
+                            .map(|l| (*l, re.level_for(l)))
+                            .collect::<BTreeMap<_, _>>()
+                    )
+                });
+                json!({
+                    "model": model,
+                    "via": "modmate",
+                    "handle": r.handle,
+                    "upstreamModel": r.model.id,
+                    "name": r.model.name,
+                    "provider": r.provider_name,
+                    "reasoning": r.model.reasoning.is_some(),
+                    "vision": r.model.vision,
+                    "imageModel": r.model.image_model,
+                    "effort": effort,
+                    "context": r.model.context,
+                    "maxOutput": r.model.max_output,
+                })
+            }
             None => claude(model),
         },
     }
@@ -78,7 +92,8 @@ mod tests {
     fn explain_says_whether_modmate_or_claude_answers() {
         let cfg = Config::parse(
             r#"{ "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
-                 "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false } },
+                 "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
+                                    "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
                  "harnesses": { "claude": { "delegate": { "sonnet": "A" }, "picker": { "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
@@ -88,5 +103,26 @@ mod tests {
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
         assert_eq!(e("modmate-opus")["via"], "claude");
         assert_eq!(e("sonnet")["handle"], "A");
+        let tap = e("sonnet");
+        assert_eq!(tap["context"], 200000);
+        assert_eq!(tap["maxOutput"], 64000);
+        let effort: Vec<(&str, &str)> = CLAUDE_LEVELS
+            .iter()
+            .map(|l| (*l, tap["effort"][l].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            effort,
+            [
+                ("low", "low"),
+                ("medium", "high"),
+                ("high", "medium"),
+                ("xhigh", "max"),
+                ("max", "max")
+            ]
+        );
+        let native = e("claude-opus-5-5");
+        assert_eq!(native["effort"], serde_json::Value::Null);
+        assert_eq!(native["context"], serde_json::Value::Null);
+        assert_eq!(native["maxOutput"], serde_json::Value::Null);
     }
 }
