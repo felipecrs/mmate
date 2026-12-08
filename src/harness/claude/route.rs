@@ -44,7 +44,12 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
 /// Where a session's requests for `model` end up, for `status`: modmate or Claude, and which model.
 pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
     let user_id = json!({ "session_id": session }).to_string();
-    let body = json!({ "model": model, "metadata": { "user_id": user_id } });
+    // `/model sonnet` is the alias Claude Code resolves to the delegate id.
+    let sent = DELEGATE_IDS
+        .iter()
+        .find(|(alias, _)| *alias == model)
+        .map_or(model, |(_, id)| *id);
+    let body = json!({ "model": sent, "metadata": { "user_id": user_id } });
     let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id });
     match route(cfg, &body) {
         Route::Native(id) => claude(id.as_deref().unwrap_or(model)),
@@ -82,5 +87,6 @@ mod tests {
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
         assert_eq!(e("modmate-opus")["via"], "claude");
+        assert_eq!(e("sonnet")["handle"], "A");
     }
 }
