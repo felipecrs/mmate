@@ -8,7 +8,9 @@ use std::process::ExitCode;
 const USAGE: &str = "modmate <command> [--config path]
 
   serve              run the router in the foreground
-  status             is `serve` running on the configured port
+  status [--json] [--minutes N]
+                     is it working: requests per model over the last N minutes (default 60) and
+                     what a harness needs repaired
   models             print the configured models and what each harness maps to them
   check              send a 1-token request to every configured model
   logs [-n N]        print the last N audit lines (default 20)
@@ -87,7 +89,7 @@ fn cli(args: &[OsString]) -> ExitCode {
 
     match command {
         "serve" => serve(),
-        "status" => status(),
+        "status" => status(args),
         "models" => match load() {
             Ok(cfg) => {
                 for (handle, m) in &cfg.models {
@@ -173,23 +175,51 @@ fn cli(args: &[OsString]) -> ExitCode {
     }
 }
 
-fn status() -> ExitCode {
-    let Ok(cfg) = Config::load(&default_config_path()) else {
-        return fail("cannot load config");
-    };
-    let url = format!("http://{}:{}/__healthz", cfg.listen.host, cfg.listen.port);
-    runtime().block_on(async {
-        match reqwest::get(&url).await {
-            Ok(res) => {
-                println!("running: {}", res.text().await.unwrap_or_default());
-                ExitCode::SUCCESS
+fn status(args: &[OsString]) -> ExitCode {
+    let minutes: u64 = flag(args, "--minutes")
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(60);
+    let cfg = Config::load(&default_config_path()).ok();
+    let path = cfg
+        .as_ref()
+        .and_then(|c| c.audit_path())
+        .unwrap_or_else(default_audit_path);
+    let log = std::fs::read_to_string(path).unwrap_or_default();
+    let rows = modmate::usage::rows(&log, router::now_ms(), minutes * 60_000);
+    let problems: Vec<String> = local_checks()
+        .1
+        .into_iter()
+        .filter(|(ok, _)| !ok)
+        .map(|(_, text)| text)
+        .collect();
+    let mode = claude::mode::effective(None).name();
+    let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
+    if args.iter().any(|a| a == "--json") {
+        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "rows": rows });
+        println!("{out}");
+    } else {
+        println!(
+            "modmate: {}   mode {mode}   last {minutes} min",
+            if working {
+                "working"
+            } else {
+                "NEEDS ATTENTION"
             }
-            Err(_) => {
-                println!("not running (sessions run their own router; this is only for `serve`)");
-                ExitCode::FAILURE
-            }
+        );
+        for p in &problems {
+            println!("FAIL {p}");
         }
-    })
+        if rows.is_empty() {
+            println!("no requests yet");
+        } else {
+            print!("{}", modmate::usage::table(&rows));
+        }
+    }
+    if working {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn check(mut cfg: Config) -> ExitCode {
