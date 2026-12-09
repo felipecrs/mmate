@@ -2,7 +2,7 @@ import * as vscode from "vscode"
 import { CompletionProvider, register as registerCompletions } from "./completions.ts"
 import { Router } from "./mmate.ts"
 import { SettingsPanel, apply, plan } from "./panel.ts"
-import { recordedBinary } from "./state.ts"
+import { resolveBinary } from "./state.ts"
 import { ModelProvider } from "./provider.ts"
 
 const config = () => vscode.workspace.getConfiguration("mmate")
@@ -18,7 +18,7 @@ export interface Api {
 export function activate(context: vscode.ExtensionContext): Api {
   const router = new Router({
     url: () => config().get<string>("url") || process.env.MMATE_URL || "http://127.0.0.1:8789",
-    binary: () => config().get<string>("binary") || recordedBinary() || "mmate",
+    binary: () => resolveBinary(config().get<string>("binary")),
   })
   const models = new ModelProvider(router)
   const completions = new CompletionProvider(router)

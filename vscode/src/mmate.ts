@@ -1,4 +1,6 @@
+import { join } from "node:path"
 import { startDetached } from "./run.ts"
+import { stateDir } from "./state.ts"
 
 /** What the router says about one model (`GET /__models`). */
 export interface ModelInfo {
@@ -67,10 +69,12 @@ export class Router {
     const up = () => this.#get("/__healthz").then(() => true, () => false)
     if (!(await up())) {
       const binary = this.settings.binary()
-      const started = startDetached(binary, ["serve", "--on-demand"])
-      for (let i = 0; i < 40 && !(await up()) && !started.failed(); i++) await new Promise((r) => setTimeout(r, 250))
+      const started = startDetached(binary, ["serve", "--on-demand"], join(stateDir(), "router.log"))
+      // A router of ours that exits has usually lost a race to one another editor window started at the same moment,
+      // so the wait goes on until the winner answers.
+      for (let i = 0; i < 40 && !(await up()); i++) await new Promise((r) => setTimeout(r, 250))
       if (!(await up())) {
-        const why = started.failed() ?? "it did not answer in 10 seconds"
+        const why = [started.failed() ?? "it did not answer in 10 seconds", started.output() && `its output: ${started.output()}`].filter(Boolean).join("; ")
         throw new Error(`no router answers at ${this.url()}: started "${binary} serve --on-demand", ${why}. Is mmate installed (setting mmate.binary)?`)
       }
     }

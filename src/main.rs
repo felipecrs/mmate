@@ -129,6 +129,15 @@ fn serve(args: &[OsString]) -> ExitCode {
             Some(Err(e)) => return fail(&format!("cannot take the passed listener: {e}")),
             None => match TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)) {
                 Ok(l) => l,
+                // Editors and sessions start a router when none answers, several at once: the one that
+                // binds first serves them all, and the others have nothing to do, which is not a failure.
+                Err(e) if on_demand && e.kind() == std::io::ErrorKind::AddrInUse => {
+                    eprintln!(
+                        "another router already serves {}:{}",
+                        cfg.listen.host, cfg.listen.port
+                    );
+                    return ExitCode::SUCCESS;
+                }
                 Err(e) => return fail(&format!("cannot listen: {e}")),
             },
         };

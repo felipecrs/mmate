@@ -15,3 +15,21 @@ test("the binary mmate recorded is the one to start, and none recorded is no ans
   writeFileSync(join(dir, "bin"), "C:\Users\me\.cargo\bin\mmate.exe\n")
   expect(recordedBinary(dir)).toBe("C:\Users\me\.cargo\bin\mmate.exe")
 })
+
+import { findOnPath, resolveBinary } from "../../src/state.ts"
+
+test("mmate is found on the PATH the way a shell finds it", () => {
+  const has = (...files: string[]) => (p: string) => files.includes(p)
+  expect(findOnPath("mmate", { PATH: "/a:/b" }, "linux", has("/b/mmate"))).toBe("/b/mmate")
+  expect(findOnPath("mmate", { PATH: "C:\\a;C:\\b", PATHEXT: ".EXE;.CMD" }, "win32", has("C:\\b\\mmate.exe"))).toBe("C:\\b\\mmate.exe")
+  expect(findOnPath("mmate", { PATH: "/a" }, "linux", () => false)).toBeUndefined()
+})
+
+test("the PATH wins, except that a version manager's shim gives way to the recorded file", () => {
+  expect(resolveBinary("custom", "/rec", "/bin/mmate")).toBe("custom")
+  expect(resolveBinary(undefined, "/rec", "/bin/mmate")).toBe("/bin/mmate")
+  expect(resolveBinary(undefined, "/rec", "C:\\mise\\shims\\mmate.exe")).toBe("/rec")
+  expect(resolveBinary(undefined, null, "C:\\mise\\shims\\mmate.exe")).toBe("C:\\mise\\shims\\mmate.exe")
+  expect(resolveBinary(undefined, "/rec", null)).toBe("/rec")
+  expect(resolveBinary(undefined, null, null)).toBe("mmate")
+})
