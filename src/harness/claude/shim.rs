@@ -3,7 +3,9 @@
 //! ids Claude Code was given reach the router unchanged, which maps them per request.
 
 use super::window;
-use crate::config::{Config, default_config_path, local_app_data, state_dir};
+use crate::config::{Config, default_config_path, state_dir};
+#[cfg(windows)]
+use crate::config::local_app_data;
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -444,6 +446,7 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Why a file could not be moved, and what to do about it where that is known.
 fn cannot(action: &str, binary: &Path, e: &std::io::Error) -> String {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut text = format!("cannot {action} {}: {e}", binary.display());
     #[cfg(windows)]
     if matches!(e.raw_os_error(), Some(5 | 32)) {

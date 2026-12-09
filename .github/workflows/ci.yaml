@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      - run: mise exec -- rustup component add rustfmt clippy
       - run: mise exec -- cargo fmt --check
       - run: mise exec -- cargo clippy --locked --all-targets -- -D warnings
       # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
