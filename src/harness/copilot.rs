@@ -10,7 +10,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
 
 pub struct Copilot;
 
@@ -121,7 +120,7 @@ fn environment(
 /// Never returns: runs the real Copilot CLI with its requests going to the router.
 pub fn run(rest: Vec<OsString>) -> ! {
     let (real, router) = launch::start("copilot");
-    let mut command = Command::new(&real);
+    let mut command = launch::command(&real);
     if let Some((cfg, url)) = router {
         let (handle, model) = match requested(&rest, &cfg) {
             Some((h, m)) => (Some(h.to_string()), Some(m)),

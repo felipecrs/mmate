@@ -156,3 +156,16 @@ pub fn default_model(cfg: &crate::config::Config, setting: &Option<String>) -> O
         .clone()
         .or_else(|| cfg.models.keys().next().cloned())
 }
+
+/// The command for the real tool. On Unix Rust forks and execs it (setting `arg0` to what it already is
+/// does that) instead of using posix_spawn, which macOS answers with ENOENT for a script it has not run before.
+pub fn command(real: &Path) -> std::process::Command {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut command = std::process::Command::new(real);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.arg0(real.as_os_str());
+    }
+    command
+}

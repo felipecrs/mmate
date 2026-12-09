@@ -10,7 +10,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::path::Path;
-use std::process::Command;
 
 pub struct Codex;
 
@@ -93,7 +92,7 @@ fn names_a_model(args: &[OsString]) -> bool {
 /// Never returns: runs the real Codex with its requests going to the router.
 pub fn run(rest: Vec<OsString>) -> ! {
     let (real, router) = launch::start("codex");
-    let mut command = Command::new(&real);
+    let mut command = launch::command(&real);
     if let Some((cfg, url)) = router {
         let model = if names_a_model(&rest) {
             None
