@@ -710,8 +710,7 @@ pub async fn refresh(command: &str) -> Result<bool, String> {
 fn command_of(root: &Value) -> String {
     root["opencode"]["command"]
         .as_str()
-        .unwrap_or("opencode")
-        .to_string()
+        .map_or_else(|| crate::launch::resolve("opencode"), str::to_string)
 }
 
 /// For a first start: when the config asks for opencode and there is no model list yet, get one
@@ -838,10 +837,11 @@ fn merge_list(config: &mut Config, built: &Value) {
 
 /// The opencode executable the config names, for the router's loop.
 pub fn command(config: &Config) -> Option<String> {
-    config
-        .opencode
-        .as_ref()
-        .map(|o| o.command.clone().unwrap_or_else(|| "opencode".into()))
+    config.opencode.as_ref().map(|o| {
+        o.command
+            .clone()
+            .unwrap_or_else(|| crate::launch::resolve("opencode"))
+    })
 }
 
 #[cfg(test)]

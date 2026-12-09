@@ -42,11 +42,38 @@ pub fn find_real(name: &str) -> Option<PathBuf> {
         for file in candidates(name) {
             let path = dir.join(file);
             if path.is_file() && path.canonicalize().ok() != me {
-                return Some(path);
+                return Some(unshim(name, path));
             }
         }
     }
     None
+}
+
+/// The program behind a version manager's shim (mise, asdf and the like keep their shims in a folder called `shims`).
+/// A shim is a console program that starts another one: from a process with no console, that second program opens a
+/// window of its own (`mise.exe` flashing up each time the router reads opencode). `mise which` names the real file.
+fn unshim(name: &str, path: PathBuf) -> PathBuf {
+    let in_shims = path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d == "shims");
+    if !in_shims {
+        return path;
+    }
+    let mut which = std::process::Command::new("mise");
+    which.args(["which", name]);
+    match crate::process::hidden(which).output() {
+        Ok(out) if out.status.success() => {
+            let real = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if real.is_file() { real } else { path }
+        }
+        _ => path,
+    }
+}
+
+/// Where to run `name` from, as a string for a `Command`: the real file behind any shim, else the name itself.
+pub fn resolve(name: &str) -> String {
+    find_real(name).map_or_else(|| name.to_string(), |p| p.display().to_string())
 }
 
 /// Whether the tool should run without mmate: `MMATE_BYPASS=1`, or mode `off`.

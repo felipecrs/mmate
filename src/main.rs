@@ -392,6 +392,10 @@ fn cli(args: &[OsString]) -> ExitCode {
             };
             let target = flag(args, "--target").map(PathBuf::from);
             let mut code = ExitCode::SUCCESS;
+            // The editor extension and the shims start this very file, not whatever name the PATH gives it.
+            if command == "install" {
+                let _ = claude::shim::record_bin();
+            }
             for h in chosen {
                 let outcomes = if command == "install" {
                     h.install(target.as_deref())

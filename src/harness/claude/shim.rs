@@ -61,7 +61,7 @@ fn bin_file() -> PathBuf {
     state_dir().join("bin")
 }
 
-fn record_bin() -> Result<(), String> {
+pub fn record_bin() -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     if let Some(dir) = bin_file().parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
