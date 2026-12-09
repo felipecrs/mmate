@@ -49,11 +49,14 @@ impl Setup {
             self.dir.join("tool.sh"),
             "#!/bin/sh\necho ARGS \"$@\" > \"$(dirname \"$0\")/seen.txt\"\necho URL \"$ANTHROPIC_BASE_URL\" >> \"$(dirname \"$0\")/seen.txt\"\n".to_string(),
         );
-        std::fs::write(&path, text).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written once: macOS may refuse to run a script that was rewritten between two runs.
+        if !path.exists() {
+            std::fs::write(&path, text).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
         }
         path
     }
