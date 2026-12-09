@@ -24,6 +24,10 @@ description = "Regenerate schema/config.schema.json from the config types"
 env = { UPDATE_SCHEMA = "1" }
 run = "cargo test --test schema"
 
+[tasks.fresh]
+description = "Locked crates younger than 3 days (supply chain proxies hide them); `mise run fresh -- --fix` steps them back"
+run = "bun scripts/fresh-crates.ts"
+
 [tasks.extension]
 description = "Check, test and package the VS Code extension into vscode/mmate.vsix"
 dir = "vscode"

@@ -1,0 +1,5 @@
+[install]
+# A release younger than this many seconds (3 days) is not picked. Supply chain proxies hide such releases, so a fresh
+# lockfile would not install behind them, and a fresh release is the riskiest to take. `bun update` and `bun install`
+# both keep to it.
+minimumReleaseAge = 259200
