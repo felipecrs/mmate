@@ -413,7 +413,7 @@ fn build(
 }
 
 /// The version `opencode --version` prints (`opencode v2.4.6` or `1.19.6`).
-fn version_of(command: &str) -> Option<String> {
+pub fn version_of(command: &str) -> Option<String> {
     let mut c = Command::new(command);
     c.arg("--version").stdin(Stdio::null());
     let out = process::hidden(c).output().ok()?;
@@ -710,14 +710,65 @@ pub async fn sync(app: &router::App, command: &str) -> Result<bool, String> {
     Ok(changed)
 }
 
-/// Reads opencode every few minutes for as long as the router runs.
-pub async fn keep(app: Arc<router::App>, command: String) {
+/// Reads opencode every few minutes for as long as the router runs, when the config asks for it
+/// (it can be switched on while the router runs).
+pub async fn keep(app: Arc<router::App>) {
     loop {
         tokio::time::sleep(REFRESH).await;
+        let Some(command) = command(&app.cfg()) else {
+            continue;
+        };
         if let Err(e) = sync(&app, &command).await {
             eprintln!("modmate: opencode models: {e}");
         }
     }
+}
+
+/// The config text with opencode's models switched on or off, comments and layout kept. Off removes
+/// a plain `"opencode": { ... }` line or block; anything fancier is left for the user to edit.
+pub fn set_enabled(text: &str, on: bool) -> Result<String, String> {
+    let root = jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default())
+        .map_err(|e| e.to_string())?;
+    if root.get("opencode").is_some() == on {
+        return Ok(text.to_string());
+    }
+    let edited = if on {
+        let open = text.find('{').ok_or("the config has no object")?;
+        let rest = &text[open + 1..];
+        let comma = if root.as_object().is_some_and(|o| o.is_empty()) {
+            ""
+        } else {
+            ","
+        };
+        format!(
+            "{}
+  \"opencode\": {{}}{comma}{rest}",
+            &text[..=open]
+        )
+    } else {
+        let key = text
+            .find("\"opencode\"")
+            .ok_or("cannot find \"opencode\" in the config")?;
+        let open = key
+            + text[key..]
+                .find('{')
+                .ok_or("\"opencode\" is not an object")?;
+        let close = open + text[open..].find('}').ok_or("unbalanced \"opencode\"")?;
+        if text[open + 1..close].contains('{') {
+            return Err(
+                "\"opencode\" is too involved to remove here: delete it from the config".into(),
+            );
+        }
+        let start = text[..key].rfind('\n').unwrap_or(key);
+        let end = close + 1 + usize::from(text[close + 1..].starts_with(','));
+        format!("{}{}", &text[..start], &text[end..])
+    };
+    let check = jsonc_parser::parse_to_serde_value::<Value>(&edited, &Default::default())
+        .map_err(|e| e.to_string())?;
+    if check.get("opencode").is_some() != on {
+        return Err("could not edit the config: change \"opencode\" by hand".into());
+    }
+    Ok(edited)
 }
 
 /// Adds the providers and the models of the last read to a config that asks for opencode.
@@ -1066,6 +1117,43 @@ mod tests {
         assert_eq!(
             expand_env("http://${MODMATE_TEST_HOST}/v1/${MODMATE_TEST_HOST}"),
             "http://h/v1/h"
+        );
+    }
+
+    #[test]
+    fn opencode_is_switched_on_and_off_in_the_config_text() {
+        let text = "// mine
+{
+  \"listen\": { \"port\": 1 },
+  \"providers\": {}
+}
+";
+        let on = set_enabled(text, true).unwrap();
+        assert!(
+            on.starts_with(
+                "// mine
+{
+  \"opencode\": {},"
+            ),
+            "{on}"
+        );
+        assert_eq!(set_enabled(&on, true).unwrap(), on);
+        let off = set_enabled(&on, false).unwrap();
+        assert_eq!(off, text);
+        let with_command = "{
+  \"opencode\": { \"command\": \"/x/opencode\" },
+  \"providers\": {}
+}";
+        assert_eq!(
+            set_enabled(with_command, false).unwrap(),
+            "{
+  \"providers\": {}
+}"
+        );
+        assert_eq!(
+            set_enabled("{}", true).unwrap(),
+            "{
+  \"opencode\": {}}"
         );
     }
 }

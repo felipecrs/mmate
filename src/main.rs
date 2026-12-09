@@ -13,6 +13,9 @@ const USAGE: &str = "modmate <command> [--config path]
   status [--json] [--minutes N] [--session ID] [--model ID]
                      is it working: requests per model over the last N minutes (default 60) and
                      what a harness needs repaired
+  opencode [on|off|status]
+                     use the models and credentials of your installed opencode (on), or stop (off)
+  refresh            read opencode's models and credentials now (the router reloads them)
   models             print the configured models and what each harness maps to them
   check [HANDLE] [--json]
                      send a 1-token request to every configured model (or just HANDLE)
@@ -62,6 +65,7 @@ fn main() -> ExitCode {
                     | "status"
                     | "models"
                     | "refresh"
+                    | "opencode"
                     | "check"
                     | "logs"
                     | "debug"
@@ -130,11 +134,8 @@ fn serve(args: &[OsString]) -> ExitCode {
             "listening on http://{}",
             listener.local_addr().expect("local address")
         );
-        let opencode = modmate::opencode::command(&cfg);
         let (router, state) = router::app(cfg);
-        if let Some(command) = opencode {
-            tokio::spawn(modmate::opencode::keep(state.clone(), command));
-        }
+        tokio::spawn(modmate::opencode::keep(state.clone()));
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),
@@ -277,6 +278,7 @@ fn cli(args: &[OsString]) -> ExitCode {
             Err(e) => fail(&e),
         },
         "refresh" => refresh(),
+        "opencode" => opencode(args),
         "mode" => mode(args),
         "login" => login(args),
         "logout" => logout(args),
@@ -334,6 +336,15 @@ fn cli(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Whether the config uses opencode's models, and whether opencode is installed to offer it.
+fn opencode_state(cfg: Option<&Config>) -> serde_json::Value {
+    let command = cfg.and_then(modmate::opencode::command);
+    let enabled = command.is_some();
+    let installed = enabled
+        || modmate::opencode::version_of(&command.unwrap_or_else(|| "opencode".into())).is_some();
+    serde_json::json!({ "enabled": enabled, "installed": installed })
+}
+
 fn status(args: &[OsString]) -> ExitCode {
     let minutes: u64 = flag(args, "--minutes")
         .and_then(|m| m.parse().ok())
@@ -379,7 +390,7 @@ fn status(args: &[OsString]) -> ExitCode {
     let saved = modmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode_state(cfg.as_ref()), "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -741,6 +752,46 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.to_string_lossy().into_owned())
         .collect()
+}
+
+/// `modmate opencode on|off|status`: use opencode's models and credentials, or stop.
+fn opencode(args: &[OsString]) -> ExitCode {
+    let path = default_config_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("status");
+    let on = match word {
+        "on" | "enable" => true,
+        "off" | "disable" => false,
+        "status" => {
+            let cfg = Config::load(&path).ok();
+            let enabled = cfg
+                .as_ref()
+                .is_some_and(|c| modmate::opencode::command(c).is_some());
+            let version = modmate::opencode::version_of(
+                &cfg.as_ref()
+                    .and_then(modmate::opencode::command)
+                    .unwrap_or_else(|| "opencode".into()),
+            );
+            println!(
+                "{}",
+                serde_json::json!({ "enabled": enabled, "installed": version.is_some(), "version": version })
+            );
+            return ExitCode::SUCCESS;
+        }
+        _ => return fail("usage: opencode on|off|status"),
+    };
+    match modmate::opencode::set_enabled(&text, on) {
+        Ok(new) => {
+            if new != text
+                && let Err(e) = std::fs::write(&path, new)
+            {
+                return fail(&format!("cannot write {}: {e}", path.display()));
+            }
+            println!("opencode models {}", if on { "on" } else { "off" });
+            if on { refresh() } else { ExitCode::SUCCESS }
+        }
+        Err(e) => fail(&e),
+    }
 }
 
 /// Reads opencode's models and credentials now: through the running router when there is one, so

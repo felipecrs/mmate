@@ -20,3 +20,7 @@ run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo 
 [tasks.install]
 description = "Install modmate from this checkout into ~/.cargo/bin and point the harnesses at it"
 run = ["cargo install --path . --locked --force", "modmate install"]
+
+[tasks.e2e-mock]
+description = "Run the router against a Dockerised mock of the OpenAI, Anthropic and Responses APIs"
+run = "cargo test --test mock_llm -- --ignored --test-threads=1"

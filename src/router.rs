@@ -469,8 +469,12 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         }
         "/__refresh" => {
             // Reads opencode now (the band's Refresh button), then answers with what changed.
-            let cfg = app.cfg();
+            // The file, not the loaded config: the band may have just switched opencode on or off.
+            let cfg = Config::load(&crate::config::default_config_path())
+                .map(Arc::new)
+                .unwrap_or_else(|_| app.cfg());
             let Some(command) = crate::opencode::command(&cfg) else {
+                app.reload((*cfg).clone());
                 return json_response(StatusCode::OK, &json!({ "ok": true, "opencode": false }));
             };
             return match crate::opencode::sync(&app, &command).await {
