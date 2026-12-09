@@ -93,7 +93,7 @@ From a shell: `claude plugin install modmate --marketplace felipecrs/modmate`. I
 - `count_tokens` follows each provider's `countTokens` setting.
 - A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.
 - The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MODMATE_BIN`, so UI mods can run `modmate` without relying on PATH.
-- The shared router is started on demand on the first session and held open by one registration connection per session: it exits ten seconds after the last registration closes (a crashed session unregisters itself when the kernel closes its socket), and a new binary on disk takes over the same port within two seconds.
+- The shared router is started on demand on the first session and held open by one registration connection per session: it exits ten seconds after the last registration closes (a crashed session unregisters itself when the kernel closes its socket), and a new binary on disk takes over the same port within two seconds; if the router is lost mid-session, a session's shim starts the next one on demand.
 
 ## Delegation and modes
 

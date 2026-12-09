@@ -375,7 +375,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             let body = Body::from_stream(futures_util::stream::once(async move {
                 let _unregister = Unregister(clients);
                 let _ = retired.changed().await;
-                Ok::<Bytes, std::io::Error>(Bytes::new())
+                // Abort, not end: a clean end-of-body leaves the keep-alive socket open and the
+                // session's register thread blocked in read until this process exits, far past the
+                // successor's idle exit. An aborted read makes it reconnect at once.
+                Err::<Bytes, _>(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "router retiring"))
             }));
             return Response::new(body);
         }

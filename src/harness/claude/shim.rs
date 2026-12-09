@@ -95,6 +95,19 @@ fn shared_router(cfg: &Config) -> Result<String, String> {
     if answers(&host_port, "/__healthz") {
         return Ok(format!("http://{host_port}"));
     }
+    spawn_router()?;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(250));
+        if answers(&host_port, "/__healthz") {
+            return Ok(format!("http://{host_port}"));
+        }
+    }
+    Err("the router did not answer after starting".into())
+}
+
+/// Starts a shared router in the background, whether one is running or not: a second one finds
+/// the port taken and exits, so a stray call is harmless.
+fn spawn_router() -> Result<(), String> {
     let bin = recorded_bin()
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "cannot find the modmate binary".to_string())?;
@@ -105,16 +118,9 @@ fn shared_router(cfg: &Config) -> Result<String, String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    if let Err(e) = spawned {
-        return Err(format!("cannot start {} serve: {e}", bin.display()));
-    }
-    for _ in 0..20 {
-        std::thread::sleep(Duration::from_millis(250));
-        if answers(&host_port, "/__healthz") {
-            return Ok(format!("http://{host_port}"));
-        }
-    }
-    Err("the router did not answer after starting".into())
+    spawned
+        .map(|_| ())
+        .map_err(|e| format!("cannot start {} serve: {e}", bin.display()))
 }
 
 /// One tiny blocking HTTP GET: a reply starting with `HTTP/1.1 2` means a router answers here.
@@ -145,7 +151,11 @@ fn register(host_port: &str) {
                 // The router never answers; the socket stays open until it exits.
                 while matches!(stream.read(&mut buf), Ok(n) if n > 0) {}
             }
-            // Covers a handover: the next router accepts the registration again.
+            // Covers a handover and a router lost mid-session: the next one is started on demand,
+            // so requests keep working instead of retrying into a dead port until a restart.
+            if !answers(&host_port, "/__healthz") {
+                let _ = spawn_router();
+            }
             std::thread::sleep(Duration::from_millis(500));
         }
     });

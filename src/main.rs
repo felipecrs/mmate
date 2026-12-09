@@ -36,7 +36,15 @@ fn main() -> ExitCode {
         .and_then(|p| p.file_name().map(|n| n != "modmate"))
         .unwrap_or(false);
 
-    if installed_as_shim {
+    // The shim spawns `serve --on-demand` from its own exe when the recorded binary is gone, so a
+    // subcommand must win over shim mode even when this file is installed as one.
+    let command = args.get(1).and_then(|a| a.to_str());
+    if installed_as_shim
+        && !matches!(
+            command,
+            Some("serve" | "status" | "models" | "check" | "logs" | "install" | "uninstall" | "mode" | "doctor" | "health" | "probe" | "help")
+        )
+    {
         claude::shim::run(args);
     }
     cli(&args[1..])
