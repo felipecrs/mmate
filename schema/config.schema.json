@@ -73,10 +73,13 @@
           ]
         },
         "headers": {
-          "description": "Extra request headers. `${VAR}` is replaced from the environment.",
+          "description": "Extra request headers. `${VAR}` is replaced from the environment. A `null` value drops that\nheader from the request instead (for a gateway that rejects one the client sends).",
           "type": "object",
           "additionalProperties": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "default": {}
         },

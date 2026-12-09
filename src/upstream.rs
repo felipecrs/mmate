@@ -116,11 +116,18 @@ pub fn headers(
         out.insert(HeaderName::from_static("anthropic-beta"), v);
     }
     for (name, value) in &p.headers {
-        if let (Ok(n), Ok(v)) = (
-            HeaderName::try_from(name.as_str()),
-            HeaderValue::from_str(&expand_env(value, env)),
-        ) {
-            out.insert(n, v);
+        let Ok(n) = HeaderName::try_from(name.as_str()) else {
+            continue;
+        };
+        match value {
+            Some(value) => {
+                if let Ok(v) = HeaderValue::from_str(&expand_env(value, env)) {
+                    out.insert(n, v);
+                }
+            }
+            None => {
+                out.remove(n);
+            }
         }
     }
     if let Some(key) = p
@@ -297,6 +304,29 @@ mod tests {
             prepare(&r, &req("off"), &client, &env, &no_credential, false).body["reasoning_effort"],
             "none"
         );
+    }
+
+    #[test]
+    fn a_null_header_drops_what_the_client_sent() {
+        let c = cfg(
+            r#"{ "m": { "provider": "a", "id": "v/m" } }"#,
+            r#", "headers": { "user-agent": null, "x-kept": "yes" }"#,
+        );
+        let mut client = HeaderMap::new();
+        client.insert("user-agent", "some-agent".parse().unwrap());
+        client.insert("content-type", "application/json".parse().unwrap());
+        let p = prepare(
+            &c.handle("m").unwrap(),
+            &req("low"),
+            &client,
+            &env,
+            &no_credential,
+            false,
+        );
+        assert!(p.headers.get("user-agent").is_none());
+        assert_eq!(p.headers["content-type"], "application/json");
+        assert_eq!(p.headers["x-kept"], "yes");
+        assert_eq!(p.headers["x-api-key"], "secret");
     }
 
     #[test]

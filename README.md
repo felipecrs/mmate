@@ -56,7 +56,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 |---|---|
 | `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
 | `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `modmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
-| `headers` | Extra headers; `${VAR}` comes from the environment. |
+| `headers` | Extra headers; `${VAR}` comes from the environment. A `null` value drops that header from the request (for a gateway that rejects one the client sends). |
 | `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
 | `drop`, `body` | Request fields never sent (default `safeguards`, `metadata`: cwd, git state, account ids) and a JSON merged over every body. |
 

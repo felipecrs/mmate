@@ -50,9 +50,10 @@ pub struct Provider {
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
     pub auth_header: Option<String>,
-    /// Extra request headers. `${VAR}` is replaced from the environment.
+    /// Extra request headers. `${VAR}` is replaced from the environment. A `null` value drops that
+    /// header from the request instead (for a gateway that rejects one the client sends).
     #[serde(default)]
-    pub headers: HashMap<String, String>,
+    pub headers: HashMap<String, Option<String>>,
     #[serde(default)]
     pub count_tokens: CountTokens,
     /// Request fields never sent to this provider.
@@ -264,7 +265,7 @@ impl Config {
             .anthropic
             .trim_end_matches('/')
             .to_string();
-        for p in config.providers.values_mut() {
+        for (_name, p) in config.providers.iter_mut() {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
         }
         for (handle, m) in &config.models {
