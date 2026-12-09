@@ -193,6 +193,49 @@ fn install_updates_a_shim_that_is_running() {
     assert_eq!(code(&setup.launch(args(), true)), 42);
 }
 
+/// Desktop checks the binary it downloaded and puts the original back where the shim was, leaving
+/// the copy a previous install kept, which sessions may still be running. Windows lets a running
+/// program be renamed but not replaced, so the next install must move that copy out of the way
+/// instead of failing.
+#[test]
+fn install_after_desktop_restored_the_original() {
+    let setup = Setup::new();
+    let installed = setup.cli(&["install", "claude"]);
+    assert!(installed.status.success(), "{}", report(&installed));
+
+    // A session started before the restore keeps running the original kept beside the shim.
+    let mut session = Command::new(&setup.binary)
+        .args(hold_args())
+        .env("MMATE_STATE", &setup.state)
+        .env("MMATE_CONFIG", setup.dir.join("missing.jsonc"))
+        .env("MMATE_MODE", "off")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    // Desktop's new original arrives where the shim was, by a rename-aside as it would be done.
+    std::fs::rename(&setup.binary, setup.dir.join("shim.gone")).unwrap();
+    std::fs::copy(setup.real(), &setup.binary).unwrap();
+
+    let again = setup.cli(&["install", "claude"]);
+    let _ = session.kill();
+    let _ = session.wait();
+    assert!(again.status.success(), "{}", report(&again));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("installed"));
+    assert_eq!(code(&setup.launch(args(), true)), 42);
+    assert!(
+        setup.real().is_file(),
+        "the original is kept beside the shim"
+    );
+
+    let restored = setup.cli(&["uninstall", "claude"]);
+    assert!(restored.status.success(), "{}", report(&restored));
+    assert_eq!(code(&setup.launch(args(), true)), 42);
+}
+
 /// Arguments that keep the stand-in original running for a while.
 fn hold_args() -> &'static [&'static str] {
     #[cfg(windows)]

@@ -381,9 +381,6 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let real = original_of(binary);
     let already = is_shim(binary);
-    if !already {
-        rename(binary, &real).map_err(|e| cannot("move", binary, &e))?;
-    }
     // Replace by rename, never in place: running sessions keep the old file mapped.
     let staged = PathBuf::from(format!("{}.new", binary.display()));
     std::fs::copy(&me, &staged).map_err(|e| e.to_string())?;
@@ -405,21 +402,18 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
             return Err("codesign failed".into());
         }
     }
-    // A running shim cannot be replaced on Windows, but it can be renamed: move it aside to
-    // `.old` (swept by the next install, once its sessions are gone) and put the new one in place.
-    let aside = PathBuf::from(format!("{}.old", binary.display()));
-    let _ = std::fs::remove_file(&aside);
-    if rename(&staged, binary).is_err() {
-        if already {
-            rename(binary, &aside).map_err(|e| cannot("move aside", binary, &e))?;
+    // Desktop puts a fresh original back where an earlier shim was, so a copy kept by an earlier
+    // install may still be there, and running: `replace` moves it aside.
+    if !already && let Err(e) = replace(binary, &real) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cannot("move", binary, &e));
+    }
+    if let Err(e) = replace(&staged, binary) {
+        if !already {
+            let _ = rename(&real, binary);
         }
-        if let Err(e) = rename(&staged, binary) {
-            if already {
-                let _ = rename(&aside, binary);
-            }
-            let _ = std::fs::remove_file(&staged);
-            return Err(cannot("replace", binary, &e));
-        }
+        let _ = std::fs::remove_file(&staged);
+        return Err(cannot("replace", binary, &e));
     }
     record_bin()?;
     let _ = std::fs::remove_file(uninstalled_marker());
@@ -431,7 +425,7 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
         return Ok("not installed");
     }
     let real = original_of(binary);
-    rename(&real, binary).map_err(|e| cannot("restore", binary, &e))?;
+    replace(&real, binary).map_err(|e| cannot("restore", binary, &e))?;
     // So `health` stays silent instead of telling agents to reinstall what was removed on purpose.
     let _ = std::fs::write(uninstalled_marker(), b"\n");
     Ok("restored")
@@ -463,15 +457,39 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Renames `from` over `to`. Windows lets a running program be renamed but not replaced, so there
+/// the file in the way is first moved aside to `.old`: a name an earlier install left behind is
+/// removed if its sessions are gone, and otherwise the next free one is used.
+// shortcut: an aside that is still running stays until a later replace finds it gone.
+fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if to.exists() {
+        let aside = (0..)
+            .map(|n| match n {
+                0 => PathBuf::from(format!("{}.old", to.display())),
+                _ => PathBuf::from(format!("{}.old.{n}", to.display())),
+            })
+            .find(|p| !p.exists() || std::fs::remove_file(p).is_ok())
+            .expect("an unbounded range ends at a free name");
+        rename(to, &aside)?;
+        if let Err(e) = rename(from, to) {
+            let _ = rename(&aside, to);
+            return Err(e);
+        }
+        let _ = std::fs::remove_file(&aside);
+        return Ok(());
+    }
+    rename(from, to)
+}
+
 /// Why a file could not be moved, and what to do about it where that is known.
 fn cannot(action: &str, binary: &Path, e: &std::io::Error) -> String {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut text = format!("cannot {action} {}: {e}", binary.display());
     #[cfg(windows)]
     if matches!(e.raw_os_error(), Some(5 | 32)) {
-        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: Windows keeps a running program's file
-        // locked, where other systems let it be renamed.
-        text.push_str(" (close the Claude Code sessions that run it, and Claude Desktop)");
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: another program has the file open.
+        text.push_str(" (another program holds it: close Claude Desktop, or wait for the antivirus, and try again)");
     }
     text
 }
