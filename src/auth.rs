@@ -82,6 +82,9 @@ pub fn api_key(name: &str) -> Option<String> {
     if name == CLAUDE_CODE {
         return claude_code_token();
     }
+    if name == CODEX {
+        return codex_login().map(|l| l.0);
+    }
     load()
         .ok()?
         .get(name)
@@ -91,6 +94,60 @@ pub fn api_key(name: &str) -> Option<String> {
 
 /// The credential name that stands for the Claude subscription `claude auth login` signed in.
 pub const CLAUDE_CODE: &str = "claude-code";
+
+/// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
+pub const CODEX: &str = "codex";
+
+/// Environment lookup for provider settings: the variable, or the account id of the Codex login for
+/// `CODEX_ACCOUNT_ID` (the ChatGPT backend wants it in a header next to the token).
+pub fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().or_else(|| {
+        (name == "CODEX_ACCOUNT_ID")
+            .then(codex_login)
+            .flatten()
+            .map(|l| l.1)
+    })
+}
+
+/// The ChatGPT access token and account id of the Codex CLI, from its own file. The token lasts days;
+/// when it is about to end, `codex` is run once so it renews it (its refresh token rotates).
+fn codex_login() -> Option<(String, String)> {
+    let file = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home().join(".codex"))
+        .join("auth.json");
+    let read = || -> Option<(String, String, u64)> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+        let t = &v["tokens"];
+        let token = t["access_token"].as_str().filter(|t| !t.is_empty())?;
+        let payload = token.split('.').nth(1)?;
+        let claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload.trim_end_matches('='))
+                .ok()?,
+        )
+        .ok()?;
+        Some((
+            token.into(),
+            t["account_id"].as_str().unwrap_or_default().into(),
+            claims["exp"]
+                .as_u64()
+                .unwrap_or(u64::MAX)
+                .saturating_mul(1000),
+        ))
+    };
+    let (token, account, expires) = read()?;
+    if expires > now_ms() + 120_000 {
+        return Some((token, account));
+    }
+    let real = crate::launch::find_real("codex")?;
+    let _ = std::process::Command::new(real)
+        .args(["exec", "--skip-git-repo-check", "."])
+        .env("MMATE_BYPASS", "1")
+        .stdin(std::process::Stdio::null())
+        .output();
+    read().map(|(t, a, _)| (t, a))
+}
 
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
 /// (its refresh token rotates, so mmate never does) and a copy would go stale.

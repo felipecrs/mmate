@@ -581,7 +581,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     record.target = r.provider_name.to_string();
     record.upstream_model = Some(r.model.id.clone());
     record.handle = Some(handle.clone());
-    let env = |n: &str| std::env::var(n).ok();
+    let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
 
     if counting
@@ -724,7 +724,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         record.upstream_model = Some(r.model.id.clone());
         record.handle = Some(model);
         parsed["model"] = json!(r.model.id);
-        let env = |n: &str| std::env::var(n).ok();
+        let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
         let headers = crate::upstream::headers(&parts.headers, r.provider, &env, &credential);
         let url = format!("{}/responses", r.provider.base_url);

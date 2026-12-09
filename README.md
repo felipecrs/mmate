@@ -20,7 +20,17 @@ mmate shim add      # so typing `claude` or `codex` does the same: put the print
 
 Codex speaks OpenAI Responses to the router (`/v1/responses`): a Responses provider gets the request as it is, any other model is reached through the Anthropic path and answered in Responses events, thinking included. `MMATE_BYPASS=1 codex ...` runs the real tool without mmate; `mmate mode off` does the same for Claude Code.
 
-A Claude subscription is available as the credential `claude-code`: mmate reads the token of your own `claude auth login` each time (Claude Code renews it) and sends the OAuth beta and the system line Anthropic asks of it. opencode's Claude Agent models use it.
+A Claude subscription is available as the credential `claude-code`: mmate reads the token of your own `claude auth login` each time (Claude Code renews it) and sends the OAuth beta and the system line Anthropic asks of it. opencode's Claude Agent models use it. When the token has expired, mmate runs `claude -p` once so Claude Code renews it.
+
+The ChatGPT sign-in of the Codex CLI works the same way as the credential `codex` (token from `~/.codex/auth.json`, renewed by running `codex`), with `${CODEX_ACCOUNT_ID}` for the account header:
+
+```jsonc
+"providers": { "chatgpt": { "format": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex", "credential": "codex",
+  "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
+  "drop": ["max_output_tokens"], "sessionBody": "prompt_cache_key", "sessionHeaders": ["session-id"] } }
+```
+
+The model ids come from `~/.codex/models_cache.json`. Claude Code on this provider answers, runs tools and hits the prompt cache.
 
 ## Releases
 
