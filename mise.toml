@@ -22,5 +22,5 @@ description = "Install modmate from this checkout into ~/.cargo/bin and point th
 run = ["cargo install --path . --locked --force", "modmate install"]
 
 [tasks.e2e-mock]
-description = "Run the router against a Dockerised mock of the OpenAI, Anthropic and Responses APIs"
-run = "cargo test --test mock_llm -- --ignored --test-threads=1"
+description = "Run the router against the in-process VidaiMock (also part of cargo test)"
+run = "cargo test --test mock_llm"
