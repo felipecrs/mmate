@@ -34,7 +34,7 @@ const HOP_BY_HOP: [&str; 9] = [
 const MAX_BODY: usize = 512 * 1024 * 1024;
 
 pub struct App {
-    pub cfg: Config,
+    cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
     audit: Option<Mutex<std::fs::File>>,
     seq: AtomicU64,
@@ -66,7 +66,7 @@ pub fn now_ms() -> u64 {
 /// and this is how to see it live.
 fn debug_tail(app: &App, request: &Value) {
     let Some(dir) = app
-        .cfg
+        .cfg()
         .audit_path()
         .and_then(|p| p.parent().map(Path::to_path_buf))
     else {
@@ -156,7 +156,7 @@ fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
     Some(Guard {
-        classifier: app.cfg.harnesses.claude.classifier.clone()?,
+        classifier: app.cfg().harnesses.claude.classifier.clone()?,
         context: entry["classifier_context"].clone(),
         texts: classifier::recent_texts(&parsed["messages"]),
     })
@@ -305,6 +305,20 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
 }
 
 impl App {
+    /// The config as it is now. A request takes one snapshot and uses it throughout, so a reload
+    /// never changes the model or provider under a request already routed.
+    pub fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    /// Swaps in a reloaded config. What was bound at start (`listen`, the audit file) stays.
+    pub fn reload(&self, mut cfg: Config) {
+        let current = self.cfg();
+        cfg.listen = current.listen.clone();
+        cfg.audit_log = current.audit_log.clone();
+        *self.cfg.write().unwrap() = Arc::new(cfg);
+    }
+
     pub fn new(cfg: Config) -> App {
         let audit = cfg.audit_path().and_then(|path| {
             if let Some(dir) = path.parent() {
@@ -323,7 +337,7 @@ impl App {
             .build()
             .expect("http client");
         App {
-            cfg,
+            cfg: std::sync::RwLock::new(Arc::new(cfg)),
             client,
             audit,
             seq: AtomicU64::new(0),
@@ -391,7 +405,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             return Response::new(body);
         }
         "/__models" => {
-            let models: Vec<Value> = app.cfg.models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
+            let models: Vec<Value> = app.cfg().models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
             return json_response(StatusCode::OK, &Value::Array(models));
         }
         _ => {}
@@ -400,7 +414,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     let counting = path == "/v1/messages/count_tokens";
     let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
     let (parts, body) = req.into_parts();
-    let anthropic_url = format!("{}{}{}", app.cfg.harnesses.claude.anthropic, path, query);
+    let cfg = app.cfg();
+    let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
 
     if !is_model_call {
         let record = Record::new(&app, &parts.method, &path, None);
@@ -454,7 +469,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     };
 
     // Delegate ids stand for a configured model, or for Claude when the session chose that.
-    let (handle, claude_fallback) = match route(&app.cfg, &parsed) {
+    let (handle, claude_fallback) = match route(&cfg, &parsed) {
         Route::Native(claude) => {
             if let Some(claude) = claude {
                 parsed["model"] = Value::String(claude.clone());
@@ -464,18 +479,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         }
         Route::Tap { handle, fallback } => (handle, fallback),
     };
-    let Some(mut r) = app.cfg.resolve(&handle) else {
+    let Some(mut r) = cfg.resolve(&handle) else {
         return to_claude(record, &parsed).await;
     };
     let mut handle = handle;
     debug_tail(&app, &parsed);
     if !r.model.vision
         && crate::upstream::has_new_image(&parsed)
-        && let Some(other) = r
-            .model
-            .image_model
-            .as_deref()
-            .and_then(|h| app.cfg.resolve(h))
+        && let Some(other) = r.model.image_model.as_deref().and_then(|h| cfg.resolve(h))
     {
         handle = other.handle.to_string();
         r = other;
@@ -633,7 +644,7 @@ async fn chat_call(
                 if let Some(g) = &guard {
                     let calls = crate::translate::chat::tool_uses_of(&message);
                     message["safeguard_results"] =
-                        classifier::review(&app.cfg, &g.classifier, &g.context, &g.texts, &calls)
+                        classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
                             .await;
                 }
                 json_response(StatusCode::OK, &message)
@@ -662,7 +673,8 @@ async fn chat_call(
             let fut: Tail = Box::pin(async move {
                 let calls = last.lock().unwrap().pending();
                 let results =
-                    classifier::review(&app.cfg, &g.classifier, &g.context, &g.texts, &calls).await;
+                    classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
+                        .await;
                 Ok(Bytes::from(last.lock().unwrap().finish_with(&results)))
             });
             futures_util::stream::once(fut)
@@ -695,6 +707,32 @@ pub fn app(cfg: Config) -> (Router, Arc<App>) {
         Router::new().fallback(handle).with_state(state.clone()),
         state,
     )
+}
+
+/// Reloads the config whenever the file at `path` changes (checked every `every`). A file that
+/// no longer parses is reported once and ignored: the router keeps serving the config it has.
+pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Duration) {
+    let stamp = || {
+        std::fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()))
+    };
+    let mut seen = stamp();
+    loop {
+        tokio::time::sleep(every).await;
+        let now = stamp();
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        match Config::load(&path) {
+            Ok(cfg) => {
+                app.reload(cfg);
+                eprintln!("modmate: reloaded {}", path.display());
+            }
+            Err(e) => eprintln!("modmate: keeping the previous config, {e}"),
+        }
+    }
 }
 
 /// Binds the configured address and serves in the background.

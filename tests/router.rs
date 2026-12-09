@@ -964,3 +964,80 @@ async fn retiring_closes_registrations() {
     drop(n);
     let _ = shim.read(&mut buf); // returns 0: body ended cleanly
 }
+
+#[tokio::test]
+async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
+    init();
+    let dir = std::env::temp_dir().join(format!("modmate-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.jsonc");
+    let write = |models: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
+                    "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://127.0.0.1:1/v1" }} }},
+                    "models": {{ {models} }} }}"#
+            ),
+        )
+        .unwrap();
+    };
+    write(r#""one": { "provider": "g", "id": "m/one" }"#);
+    let (app, state) = router::app(Config::load(&path).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::spawn(router::watch_config(
+        state,
+        path.clone(),
+        Duration::from_millis(50),
+    ));
+    let handles = || async {
+        let list = json(
+            client()
+                .get(format!("http://{addr}/__models"))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let mut handles: Vec<String> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["handle"].as_str().unwrap().to_string())
+            .collect();
+        handles.sort();
+        handles
+    };
+    let wait_for = |want: Vec<&'static str>| {
+        let handles = &handles;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let now = handles().await;
+                if now == want {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "still {now:?}, wanted {want:?}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    assert_eq!(handles().await, ["one"]);
+
+    write(
+        r#""one": { "provider": "g", "id": "m/one" }, "two": { "provider": "g", "id": "m/two" }"#,
+    );
+    wait_for(vec!["one", "two"]).await;
+
+    std::fs::write(&path, "{ not a config").unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(handles().await, ["one", "two"]);
+
+    write(r#""three": { "provider": "g", "id": "m/three" }"#);
+    wait_for(vec!["three"]).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

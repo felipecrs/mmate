@@ -123,6 +123,11 @@ fn serve(args: &[OsString]) -> ExitCode {
             listener.local_addr().expect("local address")
         );
         let (router, state) = router::app(cfg);
+        tokio::spawn(router::watch_config(
+            state.clone(),
+            default_config_path(),
+            std::time::Duration::from_secs(2),
+        ));
         let (stop, mut stopped) = tokio::sync::watch::channel(());
         let mut draining = stopped.clone();
         if on_demand {

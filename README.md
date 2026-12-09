@@ -8,7 +8,7 @@ Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (shared, 
                                                                    '-- anything else   -> api.anthropic.com (login untouched)
 ```
 
-The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
+The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. Edits to the config file are picked up within a couple of seconds too (a file that does not parse is ignored and the previous config keeps serving); `listen` and `auditLog` are read once at start. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
 
 ## Harnesses
 
