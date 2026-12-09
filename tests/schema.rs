@@ -5,6 +5,10 @@ use mmate::config::Config;
 fn the_json_schema_matches_the_config_types() {
     let mut schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
     schema["title"] = "mmate config".into();
+    // The config is JSONC. These are VS Code's own keywords: without them it flags every comment and
+    // trailing comma in the file as a problem.
+    schema["allowComments"] = true.into();
+    schema["allowTrailingCommas"] = true.into();
     let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/config.schema.json");
     if std::env::var_os("UPDATE_SCHEMA").is_some() {
