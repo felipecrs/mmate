@@ -267,6 +267,11 @@ impl Stream for Tracked {
                 self.scan.feed(chunk);
                 if self.record.ttfb_ms.is_none() {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
+                    // A refusal carries its reason in the first chunk; the audit keeps it.
+                    if self.record.status >= 400 && self.record.error.is_none() {
+                        let text = String::from_utf8_lossy(chunk);
+                        self.record.error = Some(text.chars().take(400).collect());
+                    }
                 }
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(e.to_string()),
