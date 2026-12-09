@@ -349,13 +349,30 @@ fn subdirectories(path: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// The shim is a few MB; Claude Code itself is hundreds, so never read that.
 pub fn is_shim(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    meta.len() < 64 * 1024 * 1024
-        && std::fs::read(path)
-            .map(|bytes| bytes.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()))
-            .unwrap_or(false)
+    // The marker is in this program's own text, so it is looked for in chunks: a debug build is
+    // far larger than any size worth refusing, and Claude Code's own binary must not be read whole.
+    let marker = MARKER.as_bytes();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut kept = 0;
+    loop {
+        let Ok(n) = file.read(&mut buf[kept..]) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        let end = kept + n;
+        if buf[..end].windows(marker.len()).any(|w| w == marker) {
+            return true;
+        }
+        // Keep the tail, so a marker split between two chunks is still found.
+        kept = (marker.len() - 1).min(end);
+        buf.copy_within(end - kept..end, 0);
+    }
 }
 
 pub fn install(binary: &Path) -> Result<&'static str, String> {
