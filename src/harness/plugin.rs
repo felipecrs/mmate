@@ -81,7 +81,7 @@ impl Harness for ClaudePlugin {
             .as_ref()
             .ok()
             .and_then(|t| t.split("mmate@mmate").nth(1))
-            .map(|rest| rest.lines().take(4).collect::<String>());
+            .map(|rest| rest.lines().take(8).collect::<Vec<_>>().join(" "));
         vec![Check {
             ok: state
                 .as_deref()

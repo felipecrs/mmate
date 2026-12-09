@@ -60,6 +60,10 @@ The ChatGPT sign-in of the Codex CLI works the same way as the credential `codex
 
 You need none of this: when `codex login` has been run, its models are listed as `codex/<model>` automatically (`harnesses.codex.login: false` turns that off), and request bodies go zstd-compressed, which the backend needs for large conversations (`"compress": "zstd"`). Claude Code on these models answers, runs tools and hits the prompt cache.
 
+## Install everything
+
+`mmate install` (no name) does all of it, and each part can be done alone: `mmate install claude` (the shim Claude Desktop launches), `codex` and `copilot` (the shims that make plain `codex`/`copilot` run under mmate), `plugin` (the status band, through `claude plugin install`; a marketplace you already declare as `mmate` is used first), `vscode` (downloads this version's `mmate.vsix` and installs it in `code` and `code-insiders`). `mmate uninstall [name]` undoes them. Run it again after a Claude Desktop update.
+
 ## VS Code
 
 `vscode/` is an extension that lists the router's models in VS Code's chat model picker (Copilot Chat's "Manage Models" shows an "mmate" group). It starts the router on demand (`mmate.binary`) and talks to it in the Anthropic API, tool calls and images included. Install the `mmate.vsix` of a release with `code --install-extension mmate.vsix`. GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
