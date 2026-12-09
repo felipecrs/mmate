@@ -1,0 +1,83 @@
+---
+title: VS Code
+description: Your models in VS Code's chat picker, as inline completions and as next edit suggestions, and the settings that point Copilot Chat at them.
+sidebar:
+  order: 4
+---
+
+mmate has a VS Code extension, `mmate.vsix`. It needs the `mmate` program, which starts the router
+when none runs.
+
+```sh
+mmate install vscode
+```
+
+This downloads the `mmate.vsix` of your mmate's version, installs it in `code` and
+`code-insiders`, and lists it in `enable-proposed-api` of VS Code's `argv.json`. Restart VS Code
+once. Without the proposed APIs everything else still works. A local file works too:
+`MMATE_VSIX=path\to\mmate.vsix mmate install vscode`.
+
+## Chat
+
+Every model of your router is in the chat model picker, in the `mmate` group, with tool calls,
+images and thinking. Each model answers as its known family (`claude-haiku-4.5`, `gpt-5.4`), so
+Copilot Chat gives it that family's prompts and tools. A model's name carries its provider,
+`GLM-5.3 (gateway-chat)` next to `GLM-5.3 (oc:llmg-coding:openai)`, so two models of one name
+never collide in the picker or in a setting.
+
+## Inline completions
+
+Ghost text from an mmate model, next to Copilot's or instead of it (`mmate.completions.mode`:
+`off`, `alongside` or `replace-copilot`).
+
+The router does the work. `POST /__complete` takes the text around the cursor and the open files
+most like it, builds the prompt, trims the answer to what belongs at the cursor and caches it. The
+extension only sends the context and shows the result.
+
+`harnesses.vscode.completion` names the model. Without one, mmate picks the fastest it knows (a
+haiku, mini or flash).
+
+## Next edit suggestions
+
+After you change something, the lines you are likely to change next: finish the same change
+further down, or update a use of what you renamed. They show as VS Code's inline edits
+(`mmate.nextEdit.mode`, same values as above). The extension tracks your recent edits, and `POST
+/__edit` has a model rewrite the window and works out the lines that changed.
+`harnesses.vscode.roles.nes` names the model. This needs the proposed APIs.
+
+## Settings in one place
+
+Copilot Chat has model settings for its Ask agent, implementation, Explore, search and execution
+subagents. `mmate: Open Settings` shows what each should point at, chosen by model size from the
+models the router recommends (`GET /__vscode/plan`), and one button sets them all.
+`harnesses.vscode.roles` pins any of them:
+
+```jsonc
+{ "harnesses": { "vscode": {
+  "completion": "custom/fast",
+  "roles": { "ask": "custom/big", "implement": "custom/big", "explore": "custom/fast",
+             "search": "custom/fast", "execution": "custom/fast", "nes": "custom/fast" }
+} } }
+```
+
+### For a dotfiles repository
+
+```sh
+mmate vscode settings            # print what the extension would write
+mmate vscode settings --json     # an object to merge into settings.json
+mmate vscode settings --apply    # write it into settings.json, keeping comments
+```
+
+The settings are computed from `harnesses.vscode.roles` and the models, so the roles are set in one
+place. `--apply` keeps the comments of your `settings.json` and the other entries of
+`modelCapabilityOverrides`. `--file PATH` writes to another file.
+
+## How the extension runs mmate
+
+The extension holds one `mmate attach` command open while VS Code runs. mmate starts or finds the
+router, prints its address and stays registered with it until the command's input closes, which
+VS Code ending does by itself, so the router leaves on its own. `mmate up` does the first half for
+scripts: start if needed, print the address.
+
+`mmate` is found on the `PATH`, or by the file `mmate install` recorded when the `PATH` only has a
+version manager's shim. The setting `mmate.binary` names it by hand.

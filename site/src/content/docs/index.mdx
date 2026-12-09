@@ -1,0 +1,74 @@
+---
+title: mmate
+description: One local router that lets Claude Code, Codex, GitHub Copilot and VS Code use the models you choose.
+template: splash
+hero:
+  tagline: Use any model in the coding tools you already use. One local router for Claude Code, Codex, GitHub Copilot and VS Code.
+  image:
+    file: ../../../public/favicon.svg
+  actions:
+    - text: Get started
+      link: /getting-started/install/
+      icon: right-arrow
+    - text: How it works
+      link: /concepts/how-it-works/
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/felipecrs/mmate
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+Your coding tool talks to one provider, and the model you want is somewhere else: a ChatGPT plan
+you pay for, an API key, the models in your opencode, a gateway at work. mmate is a router on
+`127.0.0.1` that sits between the tool and the model. The tool keeps working as it always did, and
+a request for one of your models goes to that model's own endpoint, translated to the wire format
+it speaks.
+
+```sh
+mise use -g github:felipecrs/mmate
+mmate setup
+```
+
+<CardGrid>
+  <Card title="Claude Code" icon="seti:shell">
+    Claude Desktop's Code tab and the `claude` CLI, with your models in the picker and the rest of
+    Claude untouched. [Claude Code](/tools/claude-code/).
+  </Card>
+  <Card title="Codex" icon="rocket">
+    The Codex CLI on any model, not only OpenAI's. [Codex](/tools/codex/).
+  </Card>
+  <Card title="GitHub Copilot CLI" icon="github">
+    `copilot` on the models of your choice. [Copilot CLI](/tools/copilot-cli/).
+  </Card>
+  <Card title="VS Code" icon="puzzle">
+    Your models in the chat picker, inline completions and next edit suggestions.
+    [VS Code](/tools/vscode/).
+  </Card>
+</CardGrid>
+
+## What you get
+
+- **Models from where you already have them.** opencode's models and keys, the Codex ChatGPT
+  login, your Claude login or an API key, and any Anthropic- or OpenAI-compatible endpoint you
+  define. [Where models come from](/models/).
+- **One name for each model, with its source in it.** `oc/<provider>/<model>`, `codex/<model>`
+  and `custom/<name>` never collide in a picker or a setting.
+- **No stalls when a model is rate limited.** A model can name others to try after a 429, a
+  402 or a 5xx. [Fallback models](/guides/fallback/).
+- **One small program.** A single Rust binary, no runtime. The router starts when the first
+  session needs it and leaves when the last one ends.
+
+## Security
+
+- The router listens on `127.0.0.1` only, and a key is sent to the provider it belongs to and to
+  no one else.
+- If mmate cannot start, a tool that was set up for it stops with the reason, instead of quietly
+  running on your Claude subscription.
+- mmate keeps no key of its own except the ones you store with `mmate login` or `mmate credentials
+  set`, in your user's state folder.
+
+<LinkCard title="Why mmate" href="/why/" description="What gets in the way of using the model you want in the tool you use, and what mmate does about it." />
+<LinkCard title="Security model" href="/concepts/security/" description="What mmate sends where, and what it keeps." />

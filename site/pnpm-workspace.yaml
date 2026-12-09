@@ -1,0 +1,3 @@
+# Install only releases that have been out for three days (the value is in minutes), like the
+# extension (vscode/bunfig.toml) and the crates (scripts/fresh-crates.ts).
+minimumReleaseAge: 4320

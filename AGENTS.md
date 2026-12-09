@@ -1,0 +1,50 @@
+# AGENTS.md
+
+Rules for coding agents working in this repository. [CONTRIBUTING.md](CONTRIBUTING.md) has the
+build, test and release details for everyone.
+
+## Commands
+
+- `mise run check` runs fmt, clippy and the tests. Run it before you commit.
+- `mise run schema` regenerates `schema/config.schema.json`, which a test reports as stale.
+- `mise run extension` checks, tests and packages the VS Code extension.
+- The docs site: `cd site && mise install node pnpm && pnpm install && pnpm build`. The build fails
+  on a broken internal link.
+
+## Never touch the user's setup
+
+- Run the router on a private port, with `MMATE_STATE` and `MMATE_CONFIG` pointing at a temporary
+  folder, as the tests do. Never kill or replace the router the user's tools are using.
+- Don't run `mmate install`, `uninstall` or `shim add` against the user's real folders unless asked.
+  `--target PATH` points them at a stand-in.
+- Files you create under `%APPDATA%` or `%LOCALAPPDATA%` by a tool of your own can be invisible to
+  Claude Desktop (a Microsoft Store app sees its own copy). Stage a file in the repository for the
+  user to copy.
+- Never start a visible console window: every process mmate or the extension starts is hidden
+  (`process::hidden`, nano-spawn with `windowsHide: true`).
+
+## Design rules
+
+- Everything is named just `mmate`: the program, the extension, the plugin and the release assets
+  (`mmate.vsix`). No other product name.
+- Use the newest version of every tool and API (VS Code, Rust, bun, the models). The exception is
+  opencode v1, which stays supported next to v2.
+- Providers and models are shared by every tool; each tool has its own section under `harnesses`.
+- The router does what it can for the extension: completions, next edit suggestions and the
+  settings plan live in the router, so the extension stays small.
+- If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the
+  user's subscription quietly.
+- Config: a source's models carry its prefix (`oc/`, `codex/`, `custom/`); the bare name of a
+  custom model is an alias. An unknown key is refused. No migrations are owed before 1.0.
+- A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
+
+## Docs
+
+- User docs are pages in `site/src/content/docs/`; link between them with absolute paths. The
+  README stays short: the problem, how it works, when to use it, security, install.
+- Examples use handles with their prefix (`custom/big`, `oc/anthropic/claude-sonnet-4-6`).
+- Write for a reader who skims. Say what a thing does before how it is built.
+
+## Dependencies
+
+Take releases that are at least three days old: `.claude/skills/update-dependencies/SKILL.md`.

@@ -1,0 +1,68 @@
+# Contributing to mmate
+
+Bug reports and pull requests are welcome. For a security problem, follow
+[Reporting a vulnerability](SECURITY.md#reporting-a-vulnerability) instead of opening an issue.
+
+mmate is before 1.0: a change may break the CLI or the config format when that makes the design
+better. Say so in the pull request. The config has no migrations: an unknown key is refused with its
+name.
+
+## Keep it small
+
+- Before adding code, check whether it can be a field of the config. Prefer removing to adding: an
+  option or code path with a better replacement, or used by almost no one, goes.
+- Delegate to the router whatever can leave the VS Code extension. The extension tracks the editor and
+  shows results; the router builds prompts, picks models and caches.
+- Providers and models are shared by every tool. A new tool is a harness: a module in
+  `src/harness/`, its settings in `config::Harnesses`, and a front in the router for the API it speaks
+  ([How it works](https://mmate.felipecrs.com/concepts/how-it-works/#harnesses)).
+- A decision a later contributor would question gets an [ADR](docs/adr) with its evidence.
+
+## Build and test
+
+The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev), then:
+
+```sh
+mise run check       # fmt, clippy and the tests that need no network
+mise run extension   # check, test and package the VS Code extension into vscode/mmate.vsix
+mise run install     # rebuild everything, install mmate, and point every tool at it
+```
+
+`mise run check` talks to no real provider. The tests that need opencode, a ChatGPT sign-in or a
+network are ignored by default: `mise run e2e` runs the checks against the upstreams in your own
+config through the router (every model answers, calls a tool and streams, accepts every effort
+level, and the delegation ids work), and `mise run e2e-opencode` runs the opencode integration
+against the opencode installed here. Both send a few small requests.
+
+The extension's tests: `bun run test` for the unit tests, and `bun run test:e2e` inside a VS Code
+host against a fake router (`VSCODE_TEST_EXECUTABLE` names an installed VS Code to use).
+
+`mise run schema` regenerates `schema/config.schema.json` from the config types. A test fails when
+it is stale.
+
+## Dependencies
+
+Take the newest release that has been out for at least three days, never the newest one:
+`mise run fresh` lists the locked crates that are younger, `vscode/bunfig.toml` and
+`site/pnpm-workspace.yaml` keep the JavaScript packages to the same age. The
+[`update-dependencies`](.claude/skills/update-dependencies/SKILL.md) skill has the steps.
+
+## Docs
+
+User docs are pages in `site/src/content/docs/`; link between them with absolute paths
+(`/guides/fallback/`). The build fails on a broken internal link:
+
+```sh
+cd site
+mise install node pnpm
+pnpm install
+pnpm build
+```
+
+Contributor docs stay in `docs/` and the root Markdown files.
+
+## Releases
+
+Pushing a `vX.Y.Z` tag builds `mmate-<target>.tar.gz` (`.zip` on Windows) for Linux, macOS and
+Windows on x86_64 and ARM64, builds `mmate.vsix`, stamps both with the tag's version and attaches
+them to the GitHub release.

@@ -2,7 +2,7 @@
 name = "mmate"
 version = "0.0.0-development"
 edition = "2024"
-description = "Use models from any Anthropic- or OpenAI-compatible endpoint in coding harnesses such as Claude Desktop's Code tab"
+description = "A local router that lets Claude Code, Codex, GitHub Copilot CLI and VS Code use models from any provider"
 license = "MIT"
 repository = "https://github.com/felipecrs/mmate"
 

@@ -1,0 +1,65 @@
+---
+title: Your first run
+description: Set up mmate, add a model, and check that a tool is answering from it.
+sidebar:
+  order: 2
+---
+
+import { Steps } from '@astrojs/starlight/components';
+
+<Steps>
+
+1. [Install mmate](/getting-started/install/) and run the setup:
+
+   ```sh
+   mmate setup
+   ```
+
+   It prints what it did and ends with the health check. A first run with opencode installed
+   already lists opencode's models.
+
+2. List the models mmate knows, with the handle each answers to:
+
+   ```sh
+   mmate models
+   ```
+
+   A handle looks like `oc/anthropic/claude-sonnet-4-6`, `codex/<model>` or `custom/big`.
+   [Where models come from](/models/) explains each source. No models yet? Add one under
+   `custom` in the config ([Custom models](/models/custom/)), or sign in to
+   [Codex](/models/subscriptions/).
+
+3. Ask each model one token, to see that it answers and how fast:
+
+   ```sh
+   mmate check
+   ```
+
+4. Start a tool under mmate and pick a model:
+
+   ```sh
+   mmate claude
+   ```
+
+   Or start `codex` or `copilot` the same way, or type `claude`, `codex` and `copilot` as usual
+   after `mmate shim add` ([Shims](/tools/claude-code/#the-claude-cli)).
+
+5. See that the request went through the router:
+
+   ```sh
+   mmate status
+   ```
+
+   It shows the requests per model of the last hour and anything that needs repair.
+
+</Steps>
+
+## What happened
+
+`mmate setup` wrote `config.jsonc` in your config folder and recorded where the `mmate` program
+is. The first session you started found no router, so it started one (`mmate serve --on-demand`,
+detached) on `127.0.0.1:8789` and registered with it. A second session reuses the same router.
+When the last session ends, the router leaves after ten seconds.
+
+[How it works](/concepts/how-it-works/) has the whole picture. If something does not answer,
+[Troubleshooting](/guides/troubleshooting/) starts from `mmate doctor`.

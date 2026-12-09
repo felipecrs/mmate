@@ -1,0 +1,75 @@
+---
+title: Install
+description: Install mmate with mise, a plain download or Cargo on Linux, macOS or Windows, then set up the tools you use.
+sidebar:
+  order: 1
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+mmate is one program, `mmate`. Pick the way that fits you.
+
+| Way | Good for |
+|-----|----------|
+| [mise](#with-mise) | One command, and `mise upgrade` to update. |
+| [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
+| [Cargo](#from-source) | Building from source. |
+
+## With mise
+
+```sh
+mise use -g github:felipecrs/mmate
+```
+
+mise skips a release for its first 24 hours (its `minimum_release_age`). To install a newer one
+sooner, name its version: `mise use -g github:felipecrs/mmate@X.Y.Z`.
+
+## With plain commands
+
+Each [release](https://github.com/felipecrs/mmate/releases) has one archive per platform, holding
+only the `mmate` program:
+
+| Platform | Archive |
+|----------|---------|
+| Linux, x86_64 | `mmate-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, ARM64 | `mmate-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS, Apple silicon | `mmate-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `mmate-x86_64-apple-darwin.tar.gz` |
+| Windows, x86_64 | `mmate-x86_64-pc-windows-msvc.zip` |
+| Windows, ARM64 | `mmate-aarch64-pc-windows-msvc.zip` |
+
+<Tabs>
+  <TabItem label="Linux and macOS">
+    ```sh
+    curl -fsSL https://github.com/felipecrs/mmate/releases/latest/download/mmate-x86_64-unknown-linux-gnu.tar.gz | tar -xz
+    mv mmate ~/.local/bin/
+    ```
+    Use the archive of your platform from the table.
+  </TabItem>
+  <TabItem label="Windows">
+    ```powershell
+    Invoke-WebRequest https://github.com/felipecrs/mmate/releases/latest/download/mmate-x86_64-pc-windows-msvc.zip -OutFile mmate.zip
+    Expand-Archive mmate.zip -DestinationPath "$env:USERPROFILE\.local\bin" -Force
+    ```
+    Put that folder on your `PATH`.
+  </TabItem>
+</Tabs>
+
+## From source
+
+```sh
+cargo install --git https://github.com/felipecrs/mmate --locked
+```
+
+## Then set up your tools
+
+```sh
+mmate setup
+```
+
+It writes a config if there is none, reads your opencode's models when opencode is installed,
+points every tool it finds at the router, and ends with `mmate doctor`. Run it again any time: it
+only adds what is missing. [Your first run](/getting-started/first-run/) walks through it.
+
+To install one part alone, name it: `mmate install claude`, `codex`, `copilot`, `plugin` or
+`vscode`. `mmate uninstall` undoes them.
