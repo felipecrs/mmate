@@ -288,6 +288,8 @@ pub struct Harnesses {
     pub claude: crate::harness::claude::ClaudeSettings,
     #[serde(default)]
     pub codex: crate::harness::codex::CodexSettings,
+    #[serde(default)]
+    pub copilot: crate::harness::copilot::CopilotSettings,
 }
 
 pub struct Resolved<'a> {

@@ -5,6 +5,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod copilot;
 
 use crate::config::Config;
 use std::path::Path;
@@ -31,7 +32,11 @@ pub trait Harness {
 }
 
 pub fn all() -> Vec<Box<dyn Harness>> {
-    vec![Box::new(claude::Claude), Box::new(codex::Codex)]
+    vec![
+        Box::new(claude::Claude),
+        Box::new(codex::Codex),
+        Box::new(copilot::Copilot),
+    ]
 }
 
 pub fn named(name: &str) -> Option<Box<dyn Harness>> {

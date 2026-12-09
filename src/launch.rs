@@ -122,3 +122,37 @@ pub fn shim_wins(tool: &str) -> bool {
     }
     false
 }
+
+/// What every harness launcher needs: the real tool, and, unless bypassed, the config and the URL of the
+/// shared router (started when it is down, with this session registered so it outlives the tool).
+/// Never returns on failure: the tool is not started on a silent fallback.
+pub fn start(tool: &str) -> (PathBuf, Option<(crate::config::Config, String)>) {
+    let Some(real) = find_real(tool) else {
+        eprintln!(
+            "mmate: {tool} is not on the PATH (set MMATE_REAL_{} to its path)",
+            tool.to_uppercase()
+        );
+        std::process::exit(127)
+    };
+    if bypassed() {
+        return (real, None);
+    }
+    let cfg =
+        crate::config::Config::load(&crate::config::default_config_path()).unwrap_or_else(|e| {
+            eprintln!("mmate: cannot load the config: {e}");
+            std::process::exit(78)
+        });
+    let url = crate::harness::claude::shim::shared_router(&cfg).unwrap_or_else(|e| {
+        eprintln!("mmate: {e}");
+        std::process::exit(78)
+    });
+    crate::harness::claude::shim::register(url.trim_start_matches("http://"));
+    (real, Some((cfg, url)))
+}
+
+/// The model a tool starts on: the one it was told (`--model`), else the harness's own setting, else the first.
+pub fn default_model(cfg: &crate::config::Config, setting: &Option<String>) -> Option<String> {
+    setting
+        .clone()
+        .or_else(|| cfg.models.keys().next().cloned())
+}

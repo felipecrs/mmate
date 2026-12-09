@@ -3,7 +3,7 @@
 //! its own config file changes, and without mmate it runs as before.
 
 use super::{Check, Harness, Outcome};
-use crate::config::{Config, default_config_path};
+use crate::config::Config;
 use crate::harness::claude::shim;
 use crate::launch;
 use schemars::JsonSchema;
@@ -92,29 +92,13 @@ fn names_a_model(args: &[OsString]) -> bool {
 
 /// Never returns: runs the real Codex with its requests going to the router.
 pub fn run(rest: Vec<OsString>) -> ! {
-    let Some(real) = launch::find_real("codex") else {
-        eprintln!("mmate: codex is not on the PATH (set MMATE_REAL_CODEX to its path)");
-        std::process::exit(127)
-    };
+    let (real, router) = launch::start("codex");
     let mut command = Command::new(&real);
-    if !launch::bypassed() {
-        let cfg = Config::load(&default_config_path()).unwrap_or_else(|e| {
-            eprintln!("mmate: cannot load the config: {e}");
-            std::process::exit(78)
-        });
-        let url = shim::shared_router(&cfg).unwrap_or_else(|e| {
-            eprintln!("mmate: {e}");
-            std::process::exit(78)
-        });
-        shim::register(url.trim_start_matches("http://"));
+    if let Some((cfg, url)) = router {
         let model = if names_a_model(&rest) {
             None
         } else {
-            cfg.harnesses
-                .codex
-                .model
-                .clone()
-                .or_else(|| cfg.models.keys().next().cloned())
+            launch::default_model(&cfg, &cfg.harnesses.codex.model)
         };
         command.args(overrides(&url, model.as_deref()));
         if let Some(bin) = shim::recorded_bin() {

@@ -424,6 +424,9 @@
         },
         "codex": {
           "$ref": "#/$defs/CodexSettings"
+        },
+        "copilot": {
+          "$ref": "#/$defs/CopilotSettings"
         }
       },
       "additionalProperties": false
@@ -570,6 +573,26 @@
           "description": "Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.",
           "type": [
             "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CopilotSettings": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model Copilot starts on when you pass none (`--model`): a handle from `models`. Defaults to the first model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelId": {
+          "description": "The well-known model Copilot configures its agent for (tools, prompts, limits), whatever model answers.\nA Claude model id by default, since Copilot talks to mmate in the Anthropic API.",
+          "type": [
+            "string",
             "null"
           ]
         }

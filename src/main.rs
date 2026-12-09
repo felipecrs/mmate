@@ -18,7 +18,8 @@ const USAGE: &str = "mmate <command> [--config path]
   refresh            read opencode's models and credentials now (the router reloads them)
   claude [ARGS...]   run Claude Code under mmate (the one on the PATH; Desktop's if none)
   codex [ARGS...]    run Codex under mmate, on the model from harnesses.codex.model or the first one
-  shim add|remove|list [claude|codex]
+  copilot [ARGS...]  run GitHub Copilot CLI under mmate, on the model from harnesses.copilot.model or the first one
+  shim add|remove|list [claude|codex|copilot]
                      launchers so typing `claude` or `codex` does the same (put the folder first on PATH)
   models             print the configured models and what each harness maps to them
   check [HANDLE] [--json]
@@ -72,6 +73,7 @@ fn main() -> ExitCode {
                     | "opencode"
                     | "claude"
                     | "codex"
+                    | "copilot"
                     | "shim"
                     | "check"
                     | "logs"
@@ -308,6 +310,7 @@ fn cli(args: &[OsString]) -> ExitCode {
             claude::shim::launch(real, &"claude".into(), args[1..].to_vec())
         }
         "codex" => harness::codex::run(args[1..].to_vec()),
+        "copilot" => harness::copilot::run(args[1..].to_vec()),
         "shim" => shim_command(args),
         "refresh" => refresh(),
         "opencode" => opencode(args),
@@ -791,7 +794,7 @@ fn shim_command(args: &[OsString]) -> ExitCode {
     let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("list");
     let tools: Vec<&str> = match args.get(2).and_then(|a| a.to_str()) {
         Some(t) => vec![t],
-        None => vec!["claude", "codex"],
+        None => vec!["claude", "codex", "copilot"],
     };
     match word {
         "add" => {
@@ -819,7 +822,7 @@ fn shim_command(args: &[OsString]) -> ExitCode {
             ExitCode::SUCCESS
         }
         "list" => {
-            for t in ["claude", "codex"] {
+            for t in ["claude", "codex", "copilot"] {
                 let real =
                     launch::find_real(t).map_or("not found".into(), |p| p.display().to_string());
                 let wins = if launch::shim_wins(t) {
@@ -831,7 +834,7 @@ fn shim_command(args: &[OsString]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        _ => fail("usage: shim add|remove|list [claude|codex]"),
+        _ => fail("usage: shim add|remove|list [claude|codex|copilot]"),
     }
 }
 
