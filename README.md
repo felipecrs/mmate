@@ -21,7 +21,14 @@ writes a config if there is none (with opencode's models on when opencode is ins
 ## When a model is rate limited
 
 ```jsonc
-"models": { "big": { "provider": "p", "id": "x", "fallback": ["other", "free"] } }
+{
+  "providers": { "p": { "format": "anthropic", "baseUrl": "https://api.anthropic.com", "credential": "claude-code" } },
+  "models": {
+    "big": { "provider": "p", "id": "claude-opus-4-8", "fallback": ["other", "free"] },
+    "other": { "provider": "p", "id": "claude-sonnet-4-6" },
+    "free": { "provider": "p", "id": "claude-haiku-4-5" }
+  }
+}
 ```
 
 When `big` answers 429 (rate limited), 402 (out of quota) or a 5xx, the same request goes to `other`, then `free`, and the session carries on without a pause. A 400 is the request's fault and is returned as it is. The reply's `x-mmate-model` header names the model that answered; the failed attempts show in `mmate logs`.
