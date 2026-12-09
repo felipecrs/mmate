@@ -15,7 +15,8 @@ The same binary is the CLI and the shim. The first session starts a shared route
 ```powershell
 mmate claude        # Claude Code, its requests going through the router
 mmate codex         # Codex, on harnesses.codex.model or the first model
-mmate shim add      # so typing `claude` or `codex` does the same: put the printed folder first on PATH, once
+mmate copilot       # GitHub Copilot CLI (its COPILOT_PROVIDER_* variables, as the Anthropic API)
+mmate shim add      # so typing `claude`, `codex` or `copilot` does the same: put the printed folder first on PATH, once
 ```
 
 Codex speaks OpenAI Responses to the router (`/v1/responses`): a Responses provider gets the request as it is, any other model is reached through the Anthropic path and answered in Responses events, thinking included. `MMATE_BYPASS=1 codex ...` runs the real tool without mmate; `mmate mode off` does the same for Claude Code.
@@ -31,6 +32,14 @@ The ChatGPT sign-in of the Codex CLI works the same way as the credential `codex
 ```
 
 You need none of this: when `codex login` has been run, its models are listed as `codex/<model>` automatically (`harnesses.codex.login: false` turns that off), and request bodies go zstd-compressed, which the backend needs for large conversations (`"compress": "zstd"`). Claude Code on these models answers, runs tools and hits the prompt cache.
+
+## VS Code
+
+`vscode/` is an extension that lists the router's models in VS Code's chat model picker (Copilot Chat's "Manage Models" shows an "mmate" group). It starts the router on demand (`mmate.binary`) and talks to it in the Anthropic API, tool calls and images included. Install the `mmate-vscode.vsix` of a release with `code --install-extension mmate-vscode.vsix`. GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
+
+## What of opencode's plugins is reproduced
+
+opencode plugins can add headers and change the base URL of a request. The ones opencode ships are reproduced: the ChatGPT backend's (`originator`, `session-id`, the Codex base URL, no output limit) and GitHub Copilot's (`Openai-Intent`, `X-GitHub-Api-Version`, `X-Interaction-Type`, `X-Interaction-Id`, `x-initiator` set to `agent` for a tool-result turn, `Copilot-Vision-Request` on images). Plugins you wrote yourself run inside opencode and are not run by mmate: put what they add in the provider's `headers` instead.
 
 ## Releases
 

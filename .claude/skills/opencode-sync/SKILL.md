@@ -33,10 +33,17 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 
 `GET /global/health` answers JSON with `healthy: true` and a `version` on v1 (v2 serves its web app there); the code picks the path from it the way opencode's own client does (`detectServerProtocol` in `packages/app/src/utils/server-protocol.ts`). Each version's routes are in its source: v1 `packages/opencode/src/server/routes/instance/httpapi/groups/*.ts`, v2 `packages/protocol/src/groups/*.ts` (use `git show <tag>:<path>`). v1 is read from one call, `GET /config/providers` (the same one the `vscode-opencode-models-provider` extension uses): keys are on `options.apiKey` or `key`, models on `models.<id>.api.{id,url,npm}`, `limit`, `variants` (a map of effort name to AI SDK options), `capabilities.attachment`, and the user's own config providers are in it. `family_v1()` maps `@ai-sdk/*` packages to a format. A provider whose key is `opencode-oauth-dummy-key` signs in with OAuth and is skipped. To test v1: `npm i opencode-ai@1` in a scratch folder and run `OPENCODE_V1_COMMAND=<that opencode executable> cargo test --test opencode -- --ignored opencode_v1`.
 
-## Known gaps (mirrored from the extension, not yet done)
+## Built-in plugins mirrored
 
-- ChatGPT sign-in: `src/opencode.rs` mirrors `packages/core/src/plugin/provider/openai.ts` of v2 (Codex base URL, `originator`, `chatgpt-account-id`, `session-id`, no output limit). Untested against a real account. opencode also sends zstd-compressed bodies there (the backend refuses uncompressed ones over about 1 MiB); mmate does not.
-- opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); mmate does not run them.
+opencode's own plugins add per-request headers in `ctx.session.hook("model.request", ...)`. mmate copies the ones for the providers it reaches, so re-diff these files when porting:
+
+- `packages/core/src/plugin/provider/openai.ts` (ChatGPT sign-in): Codex base URL, `originator`, `chatgpt-account-id`, `session-id`, no output limit. mmate sends zstd-compressed bodies there (`compress: "zstd"` in `src/chatgpt.rs`), as the backend needs.
+- `packages/core/src/plugin/provider/github-copilot.ts`: `Openai-Intent`, `X-GitHub-Api-Version`, `X-Interaction-Type`, `X-Interaction-Id`, `x-initiator` (`agent` on a tool-result turn), `Copilot-Vision-Request`. mmate builds them in `assemble` (`initiatorHeader`, `visionHeader`).
+- `packages/core/src/plugin/provider/claude-agent/*`: opencode reaches Claude through the user's own Claude Code login; mmate reads that token (`auth::CODEX`/`CLAUDE_CODE` credentials) and adds the OAuth beta and the Claude Code system line.
+
+## Known gaps
+
+- Plugins the user wrote run JavaScript inside opencode (`chat.params`, `chat.headers`, v2 `model.request`); mmate does not run them. The answer is the provider's `headers` in the config.
 - Provider settings beyond `baseURL`/headers (Azure `resourceName`/`apiVersion`, `queryParams`, per-model `options`) are not applied.
 
 ## Port a newer opencode
