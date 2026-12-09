@@ -38,6 +38,8 @@ pub fn all() -> Vec<Box<dyn Harness>> {
         Box::new(claude::Claude),
         Box::new(codex::Codex),
         Box::new(copilot::Copilot),
+        Box::new(plugin::ClaudePlugin),
+        Box::new(vscode::VsCode),
     ]
 }
 

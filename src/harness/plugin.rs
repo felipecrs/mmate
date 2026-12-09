@@ -40,22 +40,25 @@ impl Harness for ClaudePlugin {
     /// `target` is a checkout of this repository to install from, instead of GitHub.
     fn install(&self, target: Option<&Path>) -> Vec<Outcome> {
         let source = target.map_or_else(|| MARKETPLACE.to_string(), |p| p.display().to_string());
-        let result = claude(&[
-            "plugin",
-            "install",
-            "mmate",
-            "--marketplace",
-            &source,
-            "--scope",
-            "user",
-            "-y",
-        ])
-        .map(|first| {
-            // An installed copy is refreshed from the marketplace, so a new release reaches it.
-            let _ = claude(&["plugin", "marketplace", "update", "mmate"]);
+        // A marketplace the user's settings already declare under this name wins; the repository's is added
+        // only when there is none (Claude Code refuses a second source for the same name).
+        let _ = claude(&["plugin", "marketplace", "update", "mmate"]);
+        let first = claude(&["plugin", "install", ID, "--scope", "user", "-y"]).or_else(|_| {
+            claude(&[
+                "plugin",
+                "install",
+                "mmate",
+                "--marketplace",
+                &source,
+                "--scope",
+                "user",
+                "-y",
+            ])
+        });
+        let result = first.map(|text| {
             let _ = claude(&["plugin", "update", ID]);
             let _ = claude(&["plugin", "enable", ID]);
-            first.lines().next().unwrap_or("installed").to_string()
+            text.lines().next().unwrap_or("installed").to_string()
         });
         vec![Outcome {
             target: "Claude Code plugin".into(),
