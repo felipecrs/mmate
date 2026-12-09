@@ -83,10 +83,10 @@ fn serve(args: &[OsString]) -> ExitCode {
         );
         let (router, state) = router::app(cfg);
         let (stop, mut stopped) = tokio::sync::watch::channel(());
+        let mut draining = stopped.clone();
         if on_demand {
             tokio::spawn(supervise(listener.as_raw_fd(), state, stop));
         }
-        // A retiring router must not be pinned forever by one stuck stream.
         let served = axum::serve(listener, router).with_graceful_shutdown(async move {
             if on_demand {
                 let _ = stopped.changed().await;
@@ -94,7 +94,20 @@ fn serve(args: &[OsString]) -> ExitCode {
                 std::future::pending::<()>().await;
             }
         });
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), served).await;
+        // Once told to stop, a retiring router waits for in-flight requests, but not forever:
+        // a stuck stream or a session's open registration must not pin it.
+        let drain_limit = async move {
+            if on_demand {
+                let _ = draining.changed().await;
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            _ = served => {}
+            _ = drain_limit => {}
+        }
         ExitCode::SUCCESS
     })
 }
@@ -107,7 +120,7 @@ async fn supervise(
     stop: tokio::sync::watch::Sender<()>,
 ) {
     let exe = || std::env::current_exe().ok().and_then(|p| p.metadata().ok().and_then(|m| m.modified().ok()));
-    let started = exe();
+    let mut started = exe();
     let mut empty_since = None;
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -120,32 +133,43 @@ async fn supervise(
         } else {
             empty_since = None;
         }
-        if exe() != started && handover(fd) {
-            let _ = stop.send(());
-            return;
+        let now = exe();
+        if now != started {
+            // Whatever happens, this build is not tried again: a new binary changes `now` again.
+            started = now;
+            if let Some(mut child) = handover(fd) {
+                // The old router keeps serving until the new one has proved it starts: macOS kills
+                // an exec of a binary rewritten in place, and a dead child would leave the port unserved.
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                if matches!(child.try_wait(), Ok(None)) {
+                    let _ = stop.send(());
+                    return;
+                }
+            }
         }
     }
 }
 
-/// Passes the listening socket to a fresh copy of this binary and reports whether it took it.
-fn handover(fd: std::os::fd::RawFd) -> bool {
+/// Passes the listening socket to a fresh copy of this binary and returns it.
+fn handover(fd: std::os::fd::RawFd) -> Option<std::process::Child> {
     use std::os::unix::process::CommandExt;
     // dup clears close-on-exec: the child keeps the socket, and with it the port, across exec.
     let kept = unsafe { libc::dup(fd) };
     if kept < 0 {
-        return false;
+        return None;
     }
-    let Ok(me) = std::env::current_exe() else {
-        return false;
-    };
-    Command::new(me)
-        .args(["serve", "--on-demand", "--fd", &kept.to_string()])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    let child = std::env::current_exe().ok().and_then(|me| {
+        Command::new(me)
+            .args(["serve", "--on-demand", "--fd", &kept.to_string()])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+    });
+    unsafe { libc::close(kept) };
+    child
 }
 
 fn fail(message: &str) -> ExitCode {
