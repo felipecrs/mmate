@@ -186,7 +186,7 @@ async fn supervise(
     stop: tokio::sync::watch::Sender<()>,
 ) {
     let exe = || {
-        std::env::current_exe()
+        process::exe_path()
             .ok()
             .and_then(|p| p.metadata().ok().and_then(|m| m.modified().ok()))
     };
@@ -248,7 +248,10 @@ fn cli(args: &[OsString]) -> ExitCode {
             println!("mmate {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        "serve" => serve(&args[1..]),
+        "serve" => {
+            let _ = process::exe_path();
+            serve(&args[1..])
+        }
         "status" => status(args),
         "models" => match load() {
             Ok(cfg) => {

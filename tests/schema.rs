@@ -11,7 +11,9 @@ fn the_json_schema_matches_the_config_types() {
         std::fs::write(path, &text).unwrap();
     }
     assert_eq!(
-        std::fs::read_to_string(path).unwrap_or_default(),
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n"),
         text,
         "run with UPDATE_SCHEMA=1 to regenerate"
     );
@@ -19,8 +21,9 @@ fn the_json_schema_matches_the_config_types() {
 
 #[test]
 fn the_readme_example_is_a_valid_config() {
-    let readme =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
     let block = readme
         .split("```jsonc\n")
         .nth(1)

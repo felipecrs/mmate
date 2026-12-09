@@ -127,8 +127,18 @@ pub fn take(args: &[OsString]) -> Option<io::Result<TcpListener>> {
 /// Starts a fresh copy of this binary to serve in this router's place, on this router's
 /// listener, so no connection is refused between the two. The successor only proves it starts
 /// once it is running: the caller keeps serving until then.
+/// Where this program's file was when it started. Linux reports a file renamed while it runs under its
+/// new name, so a router replaced by `cargo install` would otherwise look at the old file.
+pub fn exe_path() -> io::Result<std::path::PathBuf> {
+    static START: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    START
+        .get_or_init(|| std::env::current_exe().ok())
+        .clone()
+        .ok_or_else(|| io::Error::other("cannot find the program's own file"))
+}
+
 pub fn hand_over(listener: &TcpListener) -> io::Result<Child> {
-    let me = std::env::current_exe()?;
+    let me = exe_path()?;
     let mut command = detached(Command::new(me));
     command
         .args(["serve", "--on-demand"])
