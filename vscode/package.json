@@ -53,8 +53,8 @@
       "properties": {
         "mmate.binary": {
           "type": "string",
-          "default": "mmate",
-          "markdownDescription": "The `mmate` program, started in the background when its router is not running."
+          "default": "",
+          "markdownDescription": "The `mmate` program, started in the background when its router is not running. Empty: the file `mmate install` recorded, else `mmate` from the PATH."
         },
         "mmate.url": {
           "type": "string",

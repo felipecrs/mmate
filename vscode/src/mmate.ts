@@ -66,9 +66,13 @@ export class Router {
   async #start(): Promise<void> {
     const up = () => this.#get("/__healthz").then(() => true, () => false)
     if (!(await up())) {
-      startDetached(this.settings.binary(), ["serve", "--on-demand"])
-      for (let i = 0; i < 40 && !(await up()); i++) await new Promise((r) => setTimeout(r, 250))
-      if (!(await up())) throw new Error(`no router answers at ${this.url()}; is mmate installed (setting mmate.binary)?`)
+      const binary = this.settings.binary()
+      const started = startDetached(binary, ["serve", "--on-demand"])
+      for (let i = 0; i < 40 && !(await up()) && !started.failed(); i++) await new Promise((r) => setTimeout(r, 250))
+      if (!(await up())) {
+        const why = started.failed() ?? "it did not answer in 10 seconds"
+        throw new Error(`no router answers at ${this.url()}: started "${binary} serve --on-demand", ${why}. Is mmate installed (setting mmate.binary)?`)
+      }
     }
     if (!this.#registered) {
       this.#registered = true
