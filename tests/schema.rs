@@ -1,10 +1,10 @@
-use modmate::config::Config;
+use mmate::config::Config;
 
 /// `schema/config.schema.json` is what editors use to check a config. Regenerate it with `UPDATE_SCHEMA=1 cargo test --test schema`.
 #[test]
 fn the_json_schema_matches_the_config_types() {
     let mut schema = serde_json::to_value(schemars::schema_for!(Config)).unwrap();
-    schema["title"] = "modmate config".into();
+    schema["title"] = "mmate config".into();
     let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/schema/config.schema.json");
     if std::env::var_os("UPDATE_SCHEMA").is_some() {

@@ -2,7 +2,7 @@
 //! reads its models and credentials, sends requests straight to the models' endpoints, and a real
 //! Claude Code session works on top. Ignored by default; run with `mise run e2e-opencode`.
 //!
-//! Each test starts the real `modmate` binary with its own config and state folder, so nothing of
+//! Each test starts the real `mmate` binary with its own config and state folder, so nothing of
 //! yours is read or changed. They send a handful of small requests with opencode's Anthropic credential.
 //! `OPENCODE_E2E_MODEL` picks another model (a handle such as `oc/anthropic/claude-sonnet-4-6`).
 
@@ -22,12 +22,12 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// `modmate` with the folders of one test run, so nothing of the user's is read or changed.
-fn modmate(dir: &std::path::Path, args: &[&str]) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_modmate"));
+/// `mmate` with the folders of one test run, so nothing of the user's is read or changed.
+fn mmate(dir: &std::path::Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mmate"));
     c.args(args)
-        .env("MODMATE_STATE", dir.join("state"))
-        .env("MODMATE_CONFIG", dir.join("config.jsonc"));
+        .env("MMATE_STATE", dir.join("state"))
+        .env("MMATE_CONFIG", dir.join("config.jsonc"));
     c
 }
 
@@ -40,7 +40,7 @@ struct Live {
 
 impl Live {
     fn command(&self, args: &[&str]) -> Command {
-        modmate(&self.dir, args)
+        mmate(&self.dir, args)
     }
 
     fn start() -> Live {
@@ -66,7 +66,7 @@ impl Live {
             ),
         )
         .unwrap();
-        let mut router = modmate(&dir, &["serve"]);
+        let mut router = mmate(&dir, &["serve"]);
         if isolated {
             let home = dir.join("opencode-home");
             let config = home.join("config/opencode");
@@ -92,7 +92,7 @@ impl Live {
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("router.log")).unwrap())
             .spawn()
-            .expect("the modmate binary starts");
+            .expect("the mmate binary starts");
         let live = Live {
             dir,
             router,
@@ -117,9 +117,9 @@ router log:
         format!("http://127.0.0.1:{}/v1/messages", self.router_port)
     }
 
-    /// The handles `modmate models` lists.
+    /// The handles `mmate models` lists.
     fn models(&self) -> Vec<String> {
-        let out = self.command(&["models"]).output().expect("modmate models");
+        let out = self.command(&["models"]).output().expect("mmate models");
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|l| l.split('\t').next())
@@ -156,7 +156,7 @@ async fn ask(url: &str, body: Value) -> (u16, String) {
         .header("anthropic-version", "2023-06-01")
         .header("content-type", "application/json")
         // One session for every request, as one Claude Code conversation: the key of the prompt cache.
-        .header("x-claude-code-session-id", "modmate-e2e")
+        .header("x-claude-code-session-id", "mmate-e2e")
         .body(body.to_string())
         .send()
         .await
@@ -336,7 +336,7 @@ async fn a_claude_code_session_works_on_an_opencode_model() {
         .current_dir(&work)
         .env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", live.router_port))
         .env("ANTHROPIC_API_KEY", "not-used")
-        .args(["-p", "Use the Write tool to create hello.txt containing exactly: modmate via opencode. Then read it back with the Read tool and tell me what it contains, in one sentence.",
+        .args(["-p", "Use the Write tool to create hello.txt containing exactly: mmate via opencode. Then read it back with the Read tool and tell me what it contains, in one sentence.",
             "--bare", "--effort", "high", "--max-turns", "10", "--permission-mode", "acceptEdits", "--allowedTools", "Write,Read", "--model"])
         .arg(live.model())
         .output()
@@ -353,11 +353,11 @@ async fn a_claude_code_session_works_on_an_opencode_model() {
             work.display()
         )
     });
-    assert_eq!(written.trim(), "modmate via opencode");
-    assert!(text.contains("modmate via opencode"), "the answer: {text}");
+    assert_eq!(written.trim(), "mmate via opencode");
+    assert!(text.contains("mmate via opencode"), "the answer: {text}");
 }
 
-/// A model on the OpenAI Responses API, which modmate translates: tool calls, streamed and not, the
+/// A model on the OpenAI Responses API, which mmate translates: tool calls, streamed and not, the
 /// encrypted reasoning item riding in the thinking block's signature, and the prompt cache.
 #[tokio::test]
 #[ignore = "needs opencode installed; sends a few small requests"]

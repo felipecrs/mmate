@@ -68,7 +68,7 @@ pub fn debug_dir(cfg: &Config) -> PathBuf {
         .unwrap_or_else(crate::config::state_dir)
 }
 
-/// The directory to write debugging output to, only while `modmate debug on` has been run.
+/// The directory to write debugging output to, only while `mmate debug on` has been run.
 fn debug_dir_when_on(app: &App) -> Option<PathBuf> {
     let dir = debug_dir(&app.cfg());
     dir.join("debug").exists().then_some(dir)
@@ -127,7 +127,7 @@ fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, 
     }
 }
 
-/// While debugging is on (`modmate debug on`), append the tail shape of every
+/// While debugging is on (`mmate debug on`), append the tail shape of every
 /// request to `debug.log` beside it: the shape Claude Code sends is the router's contract,
 /// and this is how to see it live.
 fn debug_tail(app: &App, request: &Value) {
@@ -222,7 +222,7 @@ fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response<Body> {
-    let body = json!({ "type": "error", "error": { "type": "api_error", "message": format!("modmate: {message}") } });
+    let body = json!({ "type": "error", "error": { "type": "api_error", "message": format!("mmate: {message}") } });
     json_response(status, &body)
 }
 
@@ -264,7 +264,7 @@ struct Record {
     session: Option<String>,
     effort: Option<String>,
     upstream_effort: Option<String>,
-    /// The file `modmate debug` wrote this request to, while debugging is on.
+    /// The file `mmate debug` wrote this request to, while debugging is on.
     dump: Option<String>,
     usage: crate::usage::Tokens,
 }
@@ -714,7 +714,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(r) = cfg.resolve(&model) else {
         return openai_error(
             StatusCode::NOT_FOUND,
-            &format!("modmate has no model \"{model}\": see `modmate models`"),
+            &format!("mmate has no model \"{model}\": see `mmate models`"),
         );
     };
     let streaming = parsed["stream"] == true;
@@ -982,9 +982,9 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
         match Config::load(&path) {
             Ok(cfg) => {
                 app.reload(cfg);
-                eprintln!("modmate: reloaded {}", path.display());
+                eprintln!("mmate: reloaded {}", path.display());
             }
-            Err(e) => eprintln!("modmate: keeping the previous config, {e}"),
+            Err(e) => eprintln!("mmate: keeping the previous config, {e}"),
         }
     }
 }

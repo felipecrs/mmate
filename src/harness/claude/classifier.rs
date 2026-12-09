@@ -172,7 +172,7 @@ async fn ask(
     prompt: &str,
 ) -> Result<(String, String), String> {
     let body = json!({ "model": c.model, "max_tokens": 800, "output_config": { "effort": "off" }, "system": system, "messages": [{ "role": "user", "content": prompt }] });
-    let base = std::env::var("MODMATE_URL")
+    let base = std::env::var("MMATE_URL")
         .unwrap_or_else(|_| format!("http://{}:{}", cfg.listen.host, cfg.listen.port));
     let url = format!("{base}/v1/messages");
     let res = reqwest::Client::builder()

@@ -6,7 +6,7 @@
 //! summary ones the ChatGPT backend sends; `anyllm_translate` 0.17 has no Responses; `genai` is a client
 //! with its own message model, so signatures, cache breakpoints and the raw stream are lost; `async-openai`
 //! has the Responses types but no translation. Revisit `llm_bridge_core` when it keeps reasoning and
-//! images, or when modmate serves OpenAI clients (Codex), where its other directions would help.
+//! images, or when mmate serves OpenAI clients (Codex), where its other directions would help.
 //! The mock of `tests/mock_llm.rs` checks these translators against an independent implementation.
 
 pub mod chat;

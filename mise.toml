@@ -18,8 +18,8 @@ description = "fmt, clippy and the tests that need no network"
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
 
 [tasks.install]
-description = "Install modmate from this checkout into ~/.cargo/bin and point the harnesses at it"
-run = ["cargo install --path . --locked --force", "modmate install"]
+description = "Install mmate from this checkout into ~/.cargo/bin and point the harnesses at it"
+run = ["cargo install --path . --locked --force", "mmate install"]
 
 [tasks.e2e-mock]
 description = "Run the router against the in-process VidaiMock (also part of cargo test)"

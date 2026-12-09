@@ -23,7 +23,7 @@ pub const ENV_NAMES: [&str; 5] = [
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
 
-pub const MARKER: &str = "modmate claude shim";
+pub const MARKER: &str = "mmate claude shim";
 
 /// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
 /// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
@@ -54,7 +54,7 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
     None
 }
 
-/// Where `modmate` lives, recorded by `install` so the shim can export it as `MODMATE_BIN`.
+/// Where `mmate` lives, recorded by `install` so the shim can export it as `MMATE_BIN`.
 fn bin_file() -> PathBuf {
     state_dir().join("bin")
 }
@@ -112,7 +112,7 @@ pub(crate) fn shared_router(cfg: &Config) -> Result<String, String> {
 fn spawn_router() -> Result<(), String> {
     let bin = recorded_bin()
         .or_else(|| std::env::current_exe().ok())
-        .ok_or_else(|| "cannot find the modmate binary".to_string())?;
+        .ok_or_else(|| "cannot find the mmate binary".to_string())?;
     let spawned = process::detached(Command::new(&bin))
         .args(["serve", "--on-demand"])
         .stdin(Stdio::null())
@@ -172,7 +172,7 @@ pub(crate) fn register(host_port: &str) {
 
 fn refuse(reason: &str) -> ! {
     eprintln!(
-        "{MARKER}: {reason}. Fix it (`modmate doctor`), or bypass the router on purpose with `modmate mode off` or MODMATE_MODE=off."
+        "{MARKER}: {reason}. Fix it (`mmate doctor`), or bypass the router on purpose with `mmate mode off` or MMATE_MODE=off."
     );
     std::process::exit(78)
 }
@@ -185,7 +185,7 @@ pub fn run(args: Vec<OsString>) -> ! {
 }
 
 /// Runs Claude Code from `real` under the router: the shim does it for the binary it replaced,
-/// `modmate claude` for the one found on the PATH.
+/// `mmate claude` for the one found on the PATH.
 pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     let mut command = Command::new(&real);
     #[cfg(unix)]
@@ -198,9 +198,9 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     #[cfg(not(unix))]
     let _ = name;
 
-    // UI mods run inside Claude Code and need `modmate` without relying on PATH.
+    // UI mods run inside Claude Code and need `mmate` without relying on PATH.
     if let Some(bin) = recorded_bin() {
-        command.env("MODMATE_BIN", bin);
+        command.env("MMATE_BIN", bin);
     }
 
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
@@ -211,7 +211,7 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         command
             .env("ANTHROPIC_BASE_URL", &url)
-            .env("MODMATE_URL", &url);
+            .env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
         if let Some(delegate) = &cfg.harnesses.claude.delegate {
             // The user's own setting wins.
@@ -534,8 +534,8 @@ mod tests {
             // SAFETY: runs once before any assertion reads the variable back.
             unsafe {
                 std::env::set_var(
-                    "MODMATE_STATE",
-                    std::env::temp_dir().join(format!("modmate-shim-{}", std::process::id())),
+                    "MMATE_STATE",
+                    std::env::temp_dir().join(format!("mmate-shim-{}", std::process::id())),
                 );
             }
         });

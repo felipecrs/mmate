@@ -1,4 +1,4 @@
-//! Starting a coding tool under modmate from the command line: `modmate claude ...`, `modmate codex ...`,
+//! Starting a coding tool under mmate from the command line: `mmate claude ...`, `mmate codex ...`,
 //! and shims, small launchers named like the tool, in a folder you put ahead of the real tool on the PATH
 //! so that typing `claude` or `codex` does the same. The shim folder is skipped when the real tool is
 //! looked up, so a shim never starts itself.
@@ -26,9 +26,9 @@ fn candidates(name: &str) -> Vec<String> {
 }
 
 /// The real `name` on the PATH: the first one outside the shim folder that is not this program.
-/// `MODMATE_REAL_<NAME>` names it outright.
+/// `MMATE_REAL_<NAME>` names it outright.
 pub fn find_real(name: &str) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(format!("MODMATE_REAL_{}", name.to_uppercase())) {
+    if let Some(p) = std::env::var_os(format!("MMATE_REAL_{}", name.to_uppercase())) {
         return Some(PathBuf::from(p));
     }
     let me = std::env::current_exe()
@@ -49,9 +49,9 @@ pub fn find_real(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Whether the tool should run without modmate: `MODMATE_BYPASS=1`, or mode `off`.
+/// Whether the tool should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
 pub fn bypassed() -> bool {
-    std::env::var_os("MODMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
+    std::env::var_os("MMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
         || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
 }
 

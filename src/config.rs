@@ -101,7 +101,7 @@ pub struct Provider {
     pub base_url: String,
     /// Environment variable holding the API key.
     pub api_key_env: Option<String>,
-    /// Name of a key minted by `modmate login` and kept in modmate's state folder. The environment
+    /// Name of a key minted by `mmate login` and kept in mmate's state folder. The environment
     /// variable above wins when it is set.
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
@@ -307,36 +307,36 @@ pub fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
-/// The folder of modmate's config, where each system keeps a user's settings.
+/// The folder of mmate's config, where each system keeps a user's settings.
 fn config_dir() -> PathBuf {
     #[cfg(unix)]
-    return home().join(".config/modmate");
+    return home().join(".config/mmate");
     #[cfg(windows)]
     return std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join("AppData/Roaming"))
-        .join("modmate");
+        .join("mmate");
 }
 
-/// The folder of modmate's state, files no one is meant to edit.
+/// The folder of mmate's state, files no one is meant to edit.
 fn state_root() -> PathBuf {
     #[cfg(unix)]
-    return home().join(".local/state/modmate");
+    return home().join(".local/state/mmate");
     #[cfg(windows)]
     return local_app_data()
         .unwrap_or_else(|| home().join("AppData/Local"))
-        .join("modmate");
+        .join("mmate");
 }
 
 pub fn default_config_path() -> PathBuf {
-    match std::env::var_os("MODMATE_CONFIG") {
+    match std::env::var_os("MMATE_CONFIG") {
         Some(p) => PathBuf::from(p),
         None => config_dir().join("config.jsonc"),
     }
 }
 
 pub fn state_dir() -> PathBuf {
-    match std::env::var_os("MODMATE_STATE") {
+    match std::env::var_os("MMATE_STATE") {
         Some(p) => PathBuf::from(p),
         None => state_root(),
     }

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The binary this test was built with, which is what `cargo install` puts on disk.
-const MODMATE: &str = env!("CARGO_BIN_EXE_modmate");
+const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
 
 /// The name Claude Desktop launches, and the shim replaces.
 fn name() -> &'static str {
@@ -34,7 +34,7 @@ impl Setup {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("modmate-shim-{}-{stamp}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mmate-shim-{}-{stamp}", std::process::id()));
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let binary = dir.join(name());
@@ -58,11 +58,11 @@ impl Setup {
     }
 
     fn cli(&self, args: &[&str]) -> Output {
-        Command::new(MODMATE)
+        Command::new(MMATE)
             .args(args)
             .arg("--target")
             .arg(&self.binary)
-            .env("MODMATE_STATE", &self.state)
+            .env("MMATE_STATE", &self.state)
             .output()
             .unwrap()
     }
@@ -72,11 +72,11 @@ impl Setup {
         let mut command = Command::new(&self.binary);
         command
             .args(args)
-            .env("MODMATE_STATE", &self.state)
-            .env("MODMATE_CONFIG", self.dir.join("missing.jsonc"))
-            .env_remove("MODMATE_MODE");
+            .env("MMATE_STATE", &self.state)
+            .env("MMATE_CONFIG", self.dir.join("missing.jsonc"))
+            .env_remove("MMATE_MODE");
         if mode_off {
-            command.env("MODMATE_MODE", "off");
+            command.env("MMATE_MODE", "off");
         }
         command.output().unwrap()
     }
@@ -152,9 +152,9 @@ fn install_updates_a_shim_that_is_running() {
 
     let mut session = Command::new(&setup.binary)
         .args(hold_args())
-        .env("MODMATE_STATE", &setup.state)
-        .env("MODMATE_CONFIG", setup.dir.join("missing.jsonc"))
-        .env("MODMATE_MODE", "off")
+        .env("MMATE_STATE", &setup.state)
+        .env("MMATE_CONFIG", setup.dir.join("missing.jsonc"))
+        .env("MMATE_MODE", "off")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

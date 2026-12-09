@@ -1,11 +1,11 @@
-//! Models and credentials of the installed opencode, used through modmate's own providers.
+//! Models and credentials of the installed opencode, used through mmate's own providers.
 //!
 //! With `"opencode": {}` in the config the router starts `opencode serve` now and then (hidden, for
 //! a few seconds, and it ends with the router), reads its model list and credentials from the API,
 //! and adds one provider per
 //! opencode provider and API family plus an `oc/<provider>/<model>` handle per model. Requests go
-//! straight from modmate to the model's own endpoint: Anthropic Messages as is, OpenAI-compatible
-//! chat completions translated. opencode's keys are copied into modmate's credential store (never
+//! straight from mmate to the model's own endpoint: Anthropic Messages as is, OpenAI-compatible
+//! chat completions translated. opencode's keys are copied into mmate's credential store (never
 //! into the model list file), and an OAuth token that is about to expire is renewed by asking
 //! opencode for a one-token answer, since opencode refreshes it whenever it makes a request.
 //!
@@ -38,7 +38,7 @@ fn cache_path() -> PathBuf {
     state_dir().join("opencode-models.json")
 }
 
-/// The name a credential of an opencode integration is kept under in modmate's credential store.
+/// The name a credential of an opencode integration is kept under in mmate's credential store.
 fn credential_name(integration: &str) -> String {
     format!("opencode:{integration}")
 }
@@ -72,7 +72,7 @@ fn spawn(command: &str) -> Result<Server, String> {
         .spawn()
         .map_err(|e| format!("cannot start `{command}` (is opencode installed?): {e}"))?;
     if let Err(e) = process::bind(&child) {
-        eprintln!("modmate: opencode is not tied to this router: {e}");
+        eprintln!("mmate: opencode is not tied to this router: {e}");
     }
     let stdout = child.stdout.take().ok_or("no output from opencode")?;
     let mut server = Server {
@@ -131,7 +131,7 @@ fn data(v: &Value) -> &[Value] {
     v["data"].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// The API family modmate can speak to a model's package, and the format it is spoken in.
+/// The API family mmate can speak to a model's package, and the format it is spoken in.
 fn family(package: &str) -> Option<&'static str> {
     if package.ends_with("/anthropic") || package.ends_with("/anthropic-compatible") {
         Some("anthropic")
@@ -186,7 +186,7 @@ fn expiring(credentials: &[Value], now: u64) -> Vec<String> {
         .collect()
 }
 
-/// One model, as either version of opencode describes it, in what modmate needs.
+/// One model, as either version of opencode describes it, in what mmate needs.
 struct Entry {
     provider_id: String,
     model_id: String,
@@ -195,7 +195,7 @@ struct Entry {
     format: &'static str,
     base: String,
     headers: Map<String, Value>,
-    /// Name in modmate's credential store, when the provider has a key.
+    /// Name in mmate's credential store, when the provider has a key.
     credential: Option<String>,
     /// The credential is an OAuth token, sent as a bearer token.
     oauth: bool,
@@ -227,7 +227,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
         let anthropic = e.format == "anthropic";
         let mut provider = json!({
             "format": e.format,
-            // Anthropic format takes the host root; the endpoint's own `/v1` is added by modmate.
+            // Anthropic format takes the host root; the endpoint's own `/v1` is added by mmate.
             "baseUrl": if anthropic { e.base.trim_end_matches('/').trim_end_matches("/v1") } else { e.base.trim_end_matches('/') },
         });
         if let Some(c) = &e.credential {
@@ -279,7 +279,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
                 provider["systemPrefix"] = CLAUDE_CODE_SYSTEM.into();
             }
         }
-        // What opencode itself sends; providers of your own keep modmate's.
+        // What opencode itself sends; providers of your own keep mmate's.
         if let Some(v) = version {
             headers.insert("user-agent".into(), format!("opencode/{v}").into());
         }
@@ -452,10 +452,10 @@ pub fn version_of(command: &str) -> Option<String> {
 }
 
 /// opencode v1 puts the key opencode would use on the provider, or this stand-in when the provider
-/// signs in with OAuth (a token modmate cannot get from v1).
+/// signs in with OAuth (a token mmate cannot get from v1).
 const V1_OAUTH_STAND_IN: &str = "opencode-oauth-dummy-key";
 
-/// The API format of an AI SDK package (v1), when modmate speaks it.
+/// The API format of an AI SDK package (v1), when mmate speaks it.
 fn family_v1(npm: &str) -> Option<&'static str> {
     match npm {
         "@ai-sdk/anthropic" => Some("anthropic"),
@@ -577,7 +577,7 @@ fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
     (out, keys)
 }
 
-/// One read of opencode: the config fragment, after keeping modmate's copies of its keys current.
+/// One read of opencode: the config fragment, after keeping mmate's copies of its keys current.
 async fn snapshot(command: &str) -> Result<Value, String> {
     let command = command.to_string();
     let command_for_version = command.clone();
@@ -635,7 +635,7 @@ fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v[key].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Keeps modmate's copy of each key current, writing only what changed.
+/// Keeps mmate's copy of each key current, writing only what changed.
 fn sync_keys(keys: Vec<(String, String)>) -> Result<(), String> {
     for (name, secret) in keys {
         if auth::api_key(&name).as_deref() != Some(secret.as_str()) {
@@ -673,7 +673,7 @@ async fn renew(at: &Server, integration: &str, models: &[Value], providers: &[Va
     )
     .await
     {
-        eprintln!("modmate: could not renew the opencode credential for {integration}: {e}");
+        eprintln!("mmate: could not renew the opencode credential for {integration}: {e}");
     }
 }
 
@@ -715,7 +715,7 @@ pub async fn first_run(config_text: &str) {
         return;
     }
     if let Err(e) = refresh(&command_of(&root)).await {
-        eprintln!("modmate: opencode models: {e}");
+        eprintln!("mmate: opencode models: {e}");
     }
 }
 
@@ -729,9 +729,9 @@ pub async fn sync(app: &router::App, command: &str) -> Result<bool, String> {
         match Config::load(&default_config_path()) {
             Ok(cfg) => {
                 app.reload(cfg);
-                eprintln!("modmate: opencode models changed, config reloaded");
+                eprintln!("mmate: opencode models changed, config reloaded");
             }
-            Err(e) => eprintln!("modmate: keeping the previous config, {e}"),
+            Err(e) => eprintln!("mmate: keeping the previous config, {e}"),
         }
     }
     Ok(changed)
@@ -746,7 +746,7 @@ pub async fn keep(app: Arc<router::App>) {
             continue;
         };
         if let Err(e) = sync(&app, &command).await {
-            eprintln!("modmate: opencode models: {e}");
+            eprintln!("mmate: opencode models: {e}");
         }
     }
 }
@@ -1137,12 +1137,12 @@ mod tests {
     #[test]
     fn environment_placeholders_in_a_base_url_are_filled_in() {
         assert_eq!(
-            expand_env("http://${MODMATE_NOT_SET_XYZ}/v1"),
-            "http://${MODMATE_NOT_SET_XYZ}/v1"
+            expand_env("http://${MMATE_NOT_SET_XYZ}/v1"),
+            "http://${MMATE_NOT_SET_XYZ}/v1"
         );
-        unsafe { std::env::set_var("MODMATE_TEST_HOST", "h") };
+        unsafe { std::env::set_var("MMATE_TEST_HOST", "h") };
         assert_eq!(
-            expand_env("http://${MODMATE_TEST_HOST}/v1/${MODMATE_TEST_HOST}"),
+            expand_env("http://${MMATE_TEST_HOST}/v1/${MMATE_TEST_HOST}"),
             "http://h/v1/h"
         );
     }

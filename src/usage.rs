@@ -228,7 +228,7 @@ pub fn mark_replaced(rows: &mut [Value], delegates: &Value, ids: &[(&str, &str)]
     }
 }
 
-/// Estimated dollars Claude would have charged for the rows modmate answered: an upper bound,
+/// Estimated dollars Claude would have charged for the rows mmate answered: an upper bound,
 /// at list price with the same tokens, ignoring what the gateway costs.
 pub fn saved(rows: &[Value]) -> f64 {
     rows.iter()
@@ -248,7 +248,7 @@ pub fn saved(rows: &[Value]) -> f64 {
 /// `claude-haiku-5-5 -> LARGE-1 (vendor/model)` or `... -> Claude`.
 pub fn route_line(r: &Value) -> String {
     let to = match r["via"].as_str() {
-        Some("modmate") => format!(
+        Some("mmate") => format!(
             "{} ({})",
             r["handle"].as_str().unwrap_or("?"),
             r["upstreamModel"].as_str().unwrap_or("?")

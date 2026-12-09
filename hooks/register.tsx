@@ -18,24 +18,24 @@ import {
   type Col,
 } from './format'
 
-const status = atom({ plugin: 'modmate', key: 'status' } as const, null, { shape: 'status-1' })
+const status = atom({ plugin: 'mmate', key: 'status' } as const, null, { shape: 'status-1' })
 // null: not run; 'running': in flight; else one entry per model. Cleared by the next refresh.
-const check = atom({ plugin: 'modmate', key: 'check' } as const, null, { shape: 'check-1' })
+const check = atom({ plugin: 'mmate', key: 'check' } as const, null, { shape: 'check-1' })
 
 // Whether the band is folded to one row, kept across sessions. busy: a refresh of opencode's models is running.
-const collapsed = atom({ plugin: 'modmate', key: 'collapsed' } as const, false)
-const settings = atom({ plugin: 'modmate', key: 'settings' } as const, false)
-const busy = atom({ plugin: 'modmate', key: 'busy' } as const, false)
+const collapsed = atom({ plugin: 'mmate', key: 'collapsed' } as const, false)
+const settings = atom({ plugin: 'mmate', key: 'settings' } as const, false)
+const busy = atom({ plugin: 'mmate', key: 'busy' } as const, false)
 
-// The binary the shim exports, or plain `modmate` where PATH holds it.
-const bin = async ($: EngineInterface) => (await $.env.get('MODMATE_BIN')) || 'modmate'
+// The binary the shim exports, or plain `mmate` where PATH holds it.
+const bin = async ($: EngineInterface) => (await $.env.get('MMATE_BIN')) || 'mmate'
 const run = async ($: EngineInterface, args: string[], timeoutMs = 10_000) => $.process.run([await bin($), ...args], { timeoutMs })
 
 // The band's data, refreshed on session start, every turn's end and every minute.
-// The shim sets MODMATE_URL only for sessions that really run through modmate.
+// The shim sets MMATE_URL only for sessions that really run through mmate.
 const refresh = async ($: EngineInterface) => {
   let next: Status | null = null
-  if (await $.env.get('MODMATE_URL').catch(() => undefined)) {
+  if (await $.env.get('MMATE_URL').catch(() => undefined)) {
     try {
       const ran = await run($, [
         'status',
@@ -132,7 +132,7 @@ export const register: Register = on => {
     const copyStatus = async () => {
       const ran = await run($, ['status', '--minutes', '1440', '--session', await $.session.id()]).catch(() => undefined)
       const done = await $.ui.copy({ text: ran?.stdout ?? '', surface: e.surface })
-      $.ui.toast(done.isCopied ? 'modmate status copied' : `Copy failed: ${done.reason}`)
+      $.ui.toast(done.isCopied ? 'mmate status copied' : `Copy failed: ${done.reason}`)
     }
     const test = async () => {
       await update($, check, () => 'running' as const)
@@ -170,7 +170,7 @@ export const register: Register = on => {
       const summary = `${cols[0]!.value}  ·  effort ${cols[1]!.value}  ·  ${diag.value}`
       const compact = (
         <Box flexDirection="row" alignItems="center" gap={1} width={width}>
-          <Button key="toggle" plain label="▸ modmate" onPress={toggle} />
+          <Button key="toggle" plain label="▸ mmate" onPress={toggle} />
           <Text color={diag.ok ? undefined : 'error'} dimColor={diag.ok} wrap="truncate-end">
             {summary}
           </Text>
@@ -213,7 +213,7 @@ export const register: Register = on => {
       // The desktop's SVG draws its own line at the top, which would touch the buttons without the gap.
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" gap={1}>
-          <Button key="toggle" plain label="▾ modmate" onPress={toggle} />
+          <Button key="toggle" plain label="▾ mmate" onPress={toggle} />
           {(['models', 'claude'] as const).map(m => (
             <Button
               key={m}

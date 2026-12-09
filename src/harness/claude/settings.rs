@@ -13,9 +13,9 @@ fn default_anthropic() -> String {
 /// Model ids Claude Code gets for its `haiku`, `sonnet` and `opus` aliases. The router resolves
 /// them per request, which lets a session switch back to Claude without a restart.
 pub const DELEGATE_IDS: [(&str, &str); 3] = [
-    ("haiku", "modmate-haiku"),
-    ("sonnet", "modmate-sonnet"),
-    ("opus", "modmate-opus"),
+    ("haiku", "mmate-haiku"),
+    ("sonnet", "mmate-sonnet"),
+    ("opus", "mmate-opus"),
 ];
 
 /// Claude Code aliases and the model each runs. Any subset.

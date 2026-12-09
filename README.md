@@ -1,4 +1,4 @@
-# modmate
+# mmate
 
 Use models from any Anthropic-compatible or OpenAI-compatible endpoint in your coding harness (today Claude Desktop's Code tab, where everything else keeps using your Claude login). One 1.3 MB Rust binary, no runtime.
 
@@ -8,7 +8,23 @@ Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (shared, 
                                                                    '-- anything else   -> api.anthropic.com (login untouched)
 ```
 
-The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. Edits to the config file are picked up within a couple of seconds too (a file that does not parse is ignored and the previous config keeps serving); `listen` and `auditLog` are read once at start. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MODMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
+The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. Edits to the config file are picked up within a couple of seconds too (a file that does not parse is ignored and the previous config keeps serving); `listen` and `auditLog` are read once at start. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
+
+## Start Claude Code or Codex under mmate
+
+```powershell
+mmate claude        # Claude Code, its requests going through the router
+mmate codex         # Codex, on harnesses.codex.model or the first model
+mmate shim add      # so typing `claude` or `codex` does the same: put the printed folder first on PATH, once
+```
+
+Codex speaks OpenAI Responses to the router (`/v1/responses`): a Responses provider gets the request as it is, any other model is reached through the Anthropic path and answered in Responses events, thinking included. `MMATE_BYPASS=1 codex ...` runs the real tool without mmate; `mmate mode off` does the same for Claude Code.
+
+A Claude subscription is available as the credential `claude-code`: mmate reads the token of your own `claude auth login` each time (Claude Code renews it) and sends the OAuth beta and the system line Anthropic asks of it. opencode's Claude Agent models use it.
+
+## Releases
+
+Pushing a `vX.Y.Z` tag builds `mmate-<target>.tar.gz` (`.zip` on Windows) for Linux, macOS and Windows on x86_64 and arm64, and attaches them to the GitHub release.
 
 ## Harnesses
 
@@ -25,7 +41,7 @@ Providers and models are shared by every harness; each harness has its own secti
 
 ## Config
 
-`~/.config/modmate/config.jsonc` (`%APPDATA%\modmate\config.jsonc` on Windows; override with `--config` or `MODMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/modmate/master/schema/config.schema.json"`.
+`~/.config/mmate/config.jsonc` (`%APPDATA%\mmate\config.jsonc` on Windows; override with `--config` or `MMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json"`.
 
 Three ideas: a **provider** is an endpoint speaking one wire format, a **model** is a handle for one model on a provider, and a **harness** (the coding tool) says under `harnesses.<name>` how it reaches the handles.
 
@@ -55,7 +71,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 | Provider key | Meaning |
 |---|---|
 | `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
-| `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `modmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
+| `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `mmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
 | `sessionHeaders`, `sessionBody` | Header names that carry the session's id (Claude Code's), and the body field (`prompt_cache_key`) set to it: for gateways that keep one conversation on one backend, or cache by a key. |
 | `headers` | Extra headers; `${VAR}` comes from the environment. A `null` value drops that header from the request (for a gateway that rejects one the client sends). |
 | `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
@@ -73,14 +89,14 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 `harnesses.claude`: `delegate`, `picker`, `classifier`, `native` (the Claude ids the aliases mean in `claude` mode, defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`), `fallbackToClaude` and `anthropic` (where Claude's own models go). Top level: `listen` and `auditLog`. An unknown key is refused with its name; there is no migration from older formats.
 
-`modmate login` signs in to Anthropic Console (the pay-as-you-go account, not the subscription) with OAuth and PKCE, then stores the API key the Console mints. A provider with `"credential": "claude-console"` uses it, so no key goes in the config or the environment. Login is independent of a Claude subscription: the plan stays the default until `mode models`.
+`mmate login` signs in to Anthropic Console (the pay-as-you-go account, not the subscription) with OAuth and PKCE, then stores the API key the Console mints. A provider with `"credential": "claude-console"` uses it, so no key goes in the config or the environment. Login is independent of a Claude subscription: the plan stays the default until `mode models`.
 
 
 ### opencode models
 
-Run `modmate opencode on` (or press Settings, then "opencode's models" in the band). It adds the models of your installed [opencode](https://opencode.ai) (v1.x and v2) as `oc/<provider>/<model>`, with the credentials opencode already has, your own models from opencode's config, and a ChatGPT subscription you signed in with (through the Codex backend). `modmate opencode off` undoes it; it only edits the `"opencode"` key of your config.
+Run `mmate opencode on` (or press Settings, then "opencode's models" in the band). It adds the models of your installed [opencode](https://opencode.ai) (v1.x and v2) as `oc/<provider>/<model>`, with the credentials opencode already has, your own models from opencode's config, and a ChatGPT subscription you signed in with (through the Codex backend). `mmate opencode off` undoes it; it only edits the `"opencode"` key of your config.
 
-Every ten minutes, and when you press Refresh in the band (or run `modmate refresh`, or `POST /__refresh`), the router starts `opencode serve` for a few seconds, reads its models and credentials, and stops it. Requests then go straight from modmate to each model's own endpoint, with no conversion when the model speaks Anthropic Messages: Anthropic Messages as is, OpenAI chat completions and OpenAI Responses translated, with the user agent (`opencode/<version>`), session headers and cache key opencode itself sends (providers you define yourself keep modmate's user agent). opencode's keys are copied into modmate's credential store (`opencode:<provider>`), and with v2 an OAuth token about to end is renewed by asking opencode for a one-token answer. `"opencode": { "command": "/path/to/opencode" }` names the executable when it is not on the PATH.
+Every ten minutes, and when you press Refresh in the band (or run `mmate refresh`, or `POST /__refresh`), the router starts `opencode serve` for a few seconds, reads its models and credentials, and stops it. Requests then go straight from mmate to each model's own endpoint, with no conversion when the model speaks Anthropic Messages: Anthropic Messages as is, OpenAI chat completions and OpenAI Responses translated, with the user agent (`opencode/<version>`), session headers and cache key opencode itself sends (providers you define yourself keep mmate's user agent). opencode's keys are copied into mmate's credential store (`opencode:<provider>`), and with v2 an OAuth token about to end is renewed by asking opencode for a one-token answer. `"opencode": { "command": "/path/to/opencode" }` names the executable when it is not on the PATH.
 
 A provider you define yourself can use `"format": "responses"` the same way, for example to plug a Responses-only gateway into Claude Code. The reasoning of those models travels in the thinking block's signature, so it survives the next turn; a ChatGPT sign-in could only be checked against opencode's source and a mock, not a real account.
 
@@ -90,32 +106,32 @@ The band's Settings row sets where sessions that start later run (`models`, `cla
 
 ## Commands
 
-`serve`, `refresh` (read opencode's models and credentials now), `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`, or `%LOCALAPPDATA%\modmate\audit.jsonl` on Windows), `debug [on|off]` (when a provider rejects what Claude Code sends: `modmate debug on`, repeat the request, then `modmate logs` shows a `dump` path on that request's line, a file with the URL, the headers without credentials and the whole body sent to the provider; the conversation is in it, so `modmate debug off` deletes the dumps; the last 30 are kept; no restart needed), `install [harness]`, `uninstall [harness]`, `mode`, `login [--name NAME] [--manual] [--no-browser]` (Anthropic Console sign-in; keys are stored at `~/.local/state/modmate/credentials.json`, or `%LOCALAPPDATA%\modmate\credentials.json` on Windows; the key it mints belongs to a workspace of its own, so it is for plain API use and cannot spend the API credits a Claude plan grants — for those, create a key on platform.claude.com and use `credentials set`), `logout`, `credentials [set]` (list stored credentials, or store one from a key you already have: `modmate credentials set` then paste it), `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
+`serve`, `refresh` (read opencode's models and credentials now), `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/mmate/audit.jsonl`, or `%LOCALAPPDATA%\mmate\audit.jsonl` on Windows), `debug [on|off]` (when a provider rejects what Claude Code sends: `mmate debug on`, repeat the request, then `mmate logs` shows a `dump` path on that request's line, a file with the URL, the headers without credentials and the whole body sent to the provider; the conversation is in it, so `mmate debug off` deletes the dumps; the last 30 are kept; no restart needed), `install [harness]`, `uninstall [harness]`, `mode`, `login [--name NAME] [--manual] [--no-browser]` (Anthropic Console sign-in; keys are stored at `~/.local/state/mmate/credentials.json`, or `%LOCALAPPDATA%\mmate\credentials.json` on Windows; the key it mints belongs to a workspace of its own, so it is for plain API use and cannot spend the API credits a Claude plan grants — for those, create a key on platform.claude.com and use `credentials set`), `logout`, `credentials [set]` (list stored credentials, or store one from a key you already have: `mmate credentials set` then paste it), `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
 
 ## Claude Code plugin
 
-This repository is also a Claude Code plugin: a status band above the prompt in Claude Desktop's Code tab, shown only in sessions routed through modmate (the shim sets `MODMATE_URL`). It shows the session's route, the effort level the provider receives, tokens kept off Claude, the context window and the setup's health, with the session's mode switch (`models`/`claude`), a copyable plain-text status and a per-model test.
+This repository is also a Claude Code plugin: a status band above the prompt in Claude Desktop's Code tab, shown only in sessions routed through mmate (the shim sets `MMATE_URL`). It shows the session's route, the effort level the provider receives, tokens kept off Claude, the context window and the setup's health, with the session's mode switch (`models`/`claude`), a copyable plain-text status and a per-model test.
 
 ```
-/plugin install modmate --marketplace felipecrs/modmate
+/plugin install mmate --marketplace felipecrs/mmate
 ```
 
-From a shell: `claude plugin install modmate --marketplace felipecrs/modmate`. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `felipecrs/modmate`, then Add plugin.
+From a shell: `claude plugin install mmate --marketplace felipecrs/mmate`. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `felipecrs/mmate`, then Add plugin.
 
 ## Behaviour
 
-- A provider gets `user-agent: modmate/<version>` (never the client's; override it, or drop it with `null`, in the provider's `headers`), your configured headers, its own key, and only the client's headers listed in its `forwardHeaders` (default `["content-type"]`; the client's `authorization`, `x-api-key` and `cookie` are refused there). So an `anthropic` provider sets `anthropic-version` in its `headers`, or lists it in `forwardHeaders` to pass the client's on. A header in `headers` can also be an object that edits the client's comma-separated list (no need to list it in `forwardHeaders`), e.g. `"anthropic-beta": { "remove": ["oauth-*"], "add": ["some-beta"] }` (a trailing `*` matches any ending). Tested.
+- A provider gets `user-agent: mmate/<version>` (never the client's; override it, or drop it with `null`, in the provider's `headers`), your configured headers, its own key, and only the client's headers listed in its `forwardHeaders` (default `["content-type"]`; the client's `authorization`, `x-api-key` and `cookie` are refused there). So an `anthropic` provider sets `anthropic-version` in its `headers`, or lists it in `forwardHeaders` to pass the client's on. A header in `headers` can also be an object that edits the client's comma-separated list (no need to list it in `forwardHeaders`), e.g. `"anthropic-beta": { "remove": ["oauth-*"], "add": ["some-beta"] }` (a trailing `*` matches any ending). Tested.
 - Other models are forwarded to Anthropic unchanged. Binds to localhost, stores no credentials.
 - `count_tokens` follows each provider's `countTokens` setting.
 - A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.
-- The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MODMATE_BIN`, so UI mods can run `modmate` without relying on PATH.
+- The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can reach (its picked model, every `picker` entry, every configured `delegate` alias). Claude Code ignores the first variable for ids it recognizes (picker entries are Claude ids), so the auto-compact window is what bounds the session; a session on a model with a bigger window therefore compacts early, including while it runs on Claude after a flip. `install` records its own path in the state dir and the shim exports it as `MMATE_BIN`, so UI mods can run `mmate` without relying on PATH.
 - The shared router is started on demand on the first session and held open by one registration connection per session: it exits ten seconds after the last registration closes (a crashed session unregisters itself when the kernel closes its socket), and a new binary on disk takes over the same port within two seconds; if the router is lost mid-session, a session's shim starts the next one on demand.
 
 ## Delegation and modes
 
-With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=modmate-{haiku,sonnet,opus}` for the aliases you configure (unless you set them). The router resolves those ids per request: a Claude session that spawns a subagent with `model: "haiku"` runs it on your model, and aliases you did not configure stay on Claude. Full model ids (what Desktop's picker passes) also reach the router unchanged: it maps `picker` entries to their handles per request, so the same id can go to your model or to Claude.
+With `delegate` set, the shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=mmate-{haiku,sonnet,opus}` for the aliases you configure (unless you set them). The router resolves those ids per request: a Claude session that spawns a subagent with `model: "haiku"` runs it on your model, and aliases you did not configure stay on Claude. Full model ids (what Desktop's picker passes) also reach the router unchanged: it maps `picker` entries to their handles per request, so the same id can go to your model or to Claude.
 
-`modmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids and the picker entries to Anthropic unchanged; `off` makes the shim leave Claude Code alone at launch (also `MODMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `modmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
+`mmate mode [models|claude|off] [--session ID | --clear]`: `models` is the default; `claude` sends the delegate ids to the `native` ids and the picker entries to Anthropic unchanged; `off` makes the shim leave Claude Code alone at launch (also `MMATE_MODE=off`). A session file overrides the global one and takes effect on the next request, so a session can choose for itself: `mmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`.
 
 Safeguards: a failing provider is an error by default, and `harnesses.claude.fallbackToClaude: true` opts into answering from Claude instead; `doctor` checks the shim in every Desktop binary, that Claude Code still reads the variables used here, and every model; a Desktop update replaces the shim, so re-run `install` afterwards (`health` is the quick check to script).
 
@@ -125,13 +141,13 @@ Many providers grade effort on one API only. Pick the `openai` format for those:
 
 ## Measuring
 
-`modmate probe effort [--model HANDLE]... [--level L]... [--samples N]` sends the same task at each Claude Code level (as Claude Code would, so `->` shows what the model got) straight to the providers and prints median output and reasoning per cell (`-` leaves the field out; 429s are retried). `mise run e2e` runs checks against your own config through the router: every model answers, calls a tool and streams, accepts every effort level, and the delegation ids work. Both read your config, so nothing about a provider lives in this repository.
+`mmate probe effort [--model HANDLE]... [--level L]... [--samples N]` sends the same task at each Claude Code level (as Claude Code would, so `->` shows what the model got) straight to the providers and prints median output and reasoning per cell (`-` leaves the field out; 429s are retried). `mise run e2e` runs checks against your own config through the router: every model answers, calls a tool and streams, accepts every effort level, and the delegation ids work. Both read your config, so nothing about a provider lives in this repository.
 
 ## Limits
 
-- Claude Code's Auto mode check runs on Anthropic's servers, so it cannot run for other endpoints: no pass-through makes a non-Anthropic upstream review anything. With `classifier` set, modmate answers it from here instead. When a request carries the `safeguards` field (the `dangerous-tool-use-2026-09-03` beta), the router judges every tool call of the reply with the configured model and returns `safeguard_results` in the final `message_delta` (top-level for non-streaming), so Claude Code takes the verdicts as the server's own and stops falling back to its own classifier requests. The verdict vocabulary has no "ask": allow maps to `not_flagged`, deny and ask to `flagged` (Claude Code denies and shows the reason), a classifier failure to `unavailable`, which denies the call as unreviewed. The policy is built in (destructive git, irreversible deletion, production and shared systems, external writes, credentials, weakened security, persistence and so on) plus the rules Claude Code compiles into the request's `classifier_context`, so rules you already wrote apply too; the `safeguards` and `metadata` fields are still never sent to an upstream (they carry the working directory, git state and account ids). For requests the router passes through to Anthropic unchanged (`claude` mode), Anthropic's own review applies. The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change it.
+- Claude Code's Auto mode check runs on Anthropic's servers, so it cannot run for other endpoints: no pass-through makes a non-Anthropic upstream review anything. With `classifier` set, mmate answers it from here instead. When a request carries the `safeguards` field (the `dangerous-tool-use-2026-09-03` beta), the router judges every tool call of the reply with the configured model and returns `safeguard_results` in the final `message_delta` (top-level for non-streaming), so Claude Code takes the verdicts as the server's own and stops falling back to its own classifier requests. The verdict vocabulary has no "ask": allow maps to `not_flagged`, deny and ask to `flagged` (Claude Code denies and shows the reason), a classifier failure to `unavailable`, which denies the call as unreviewed. The policy is built in (destructive git, irreversible deletion, production and shared systems, external writes, credentials, weakened security, persistence and so on) plus the rules Claude Code compiles into the request's `classifier_context`, so rules you already wrote apply too; the `safeguards` and `metadata` fields are still never sent to an upstream (they carry the working directory, git state and account ids). For requests the router passes through to Anthropic unchanged (`claude` mode), Anthropic's own review applies. The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change it.
 - Switching mid-session between Claude and an upstream model can fail on thinking-block signatures.
-- A Desktop update unpacks a new binary folder: run `modmate install` again.
+- A Desktop update unpacks a new binary folder: run `mmate install` again.
 
 ## License
 

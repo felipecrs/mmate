@@ -51,7 +51,7 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     }
 }
 
-/// Where a session's requests for `model` end up, for `status`: modmate or Claude, and which model.
+/// Where a session's requests for `model` end up, for `status`: mmate or Claude, and which model.
 pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
     explain_in(cfg, model, session, mode::effective(session))
 }
@@ -79,7 +79,7 @@ fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> V
                 });
                 json!({
                     "model": model,
-                    "via": "modmate",
+                    "via": "mmate",
                     "handle": r.handle,
                     "upstreamModel": r.model.id,
                     "name": r.model.name,
@@ -102,7 +102,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explain_says_whether_modmate_or_claude_answers() {
+    fn explain_says_whether_mmate_or_claude_answers() {
         let cfg = Config::parse(
             r#"{ "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
                  "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
@@ -111,10 +111,10 @@ mod tests {
         )
         .unwrap();
         let e = |m: &str| explain_in(&cfg, m, None, Mode::Models);
-        assert_eq!(e("modmate-sonnet")["handle"], "A");
+        assert_eq!(e("mmate-sonnet")["handle"], "A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
-        assert_eq!(e("modmate-opus")["via"], "claude");
+        assert_eq!(e("mmate-opus")["via"], "claude");
         assert_eq!(e("sonnet")["handle"], "A");
         let tap = e("sonnet");
         assert_eq!(tap["context"], 200000);

@@ -1,10 +1,10 @@
 //! The router against an independent mock of the OpenAI, Anthropic and Responses APIs:
 //! [VidaiMock](https://github.com/vidaiUK/VidaiMock), embedded in the test process (no Docker, no ports
 //! to juggle). Its stream shapes are not ours, so this checks the translators against more than our own
-//! idea of the wire format, and its request record shows what modmate really sent.
+//! idea of the wire format, and its request record shows what mmate really sent.
 
-use modmate::config::Config;
-use modmate::router;
+use mmate::config::Config;
+use mmate::router;
 use serde_json::{Value, json};
 use vidaimock::MockServer;
 
@@ -128,7 +128,7 @@ fn asks(model: &str, stream: bool) -> Value {
         "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] })
 }
 
-/// What Codex and the ChatGPT app do: speak Responses to modmate, whatever the model behind speaks.
+/// What Codex and the ChatGPT app do: speak Responses to mmate, whatever the model behind speaks.
 #[tokio::test]
 async fn a_responses_client_reaches_every_kind_of_model() {
     let server = mock().await;

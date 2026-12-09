@@ -1,0 +1,107 @@
+name: ci
+on:
+  push:
+    branches: [master]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [master]
+  # Builds the release archives without publishing them.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  ci:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- cargo fmt --check
+      - run: mise exec -- cargo clippy --locked --all-targets -- -D warnings
+      # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
+      - run: mise exec -- cargo test --locked
+
+  # One archive per target, named `mmate-<target>.<ext>`, holding the one binary.
+  build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: ci
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - name: Stamp the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          perl -pi -e "s/^version = \"0\.0\.0-development\"\$/version = \"${version}\"/" Cargo.toml Cargo.lock
+          grep -q "^version = \"${version}\"\$" Cargo.toml
+          grep -q "^version = \"${version}\"\$" Cargo.lock
+      - shell: bash
+        run: mise exec -- rustup target add ${{ matrix.target }}
+      - shell: bash
+        run: mise exec -- cargo build --release --locked --target ${{ matrix.target }}
+      # Fail if the binary does not start. Each runner builds for its own architecture.
+      - name: Run it
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          "target/${{ matrix.target }}/release/mmate$ext" --version
+      # The linker signs only arm64 output; sign both macOS architectures the same way.
+      - name: Ad-hoc sign the macOS binary
+        if: runner.os == 'macOS'
+        shell: bash
+        run: codesign --force --sign - "target/${{ matrix.target }}/release/mmate"
+      - name: Package
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          asset="mmate-${{ matrix.target }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$GITHUB_WORKSPACE/${asset}.zip" mmate.exe
+          else
+            tar -czf "$GITHUB_WORKSPACE/${asset}.tar.gz" mmate
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: assets-${{ matrix.target }}
+          path: mmate-${{ matrix.target }}.*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release and upload its assets
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes mmate-*

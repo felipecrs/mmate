@@ -1,11 +1,11 @@
 ---
 name: opencode-sync
-description: Keep modmate's opencode integration (src/opencode.rs) in step with opencode. Use when opencode ships a new version, when `modmate` stops listing or reaching opencode models, or before changing anything in src/opencode.rs.
+description: Keep mmate's opencode integration (src/opencode.rs) in step with opencode. Use when opencode ships a new version, when `mmate` stops listing or reaching opencode models, or before changing anything in src/opencode.rs.
 ---
 
 # opencode integration: what it mirrors and how to keep it current
 
-`src/opencode.rs` does not run opencode's provider code. It reads opencode's model list and credentials from `opencode serve`, and turns them into ordinary modmate providers and models. So it copies a few *facts* about opencode, and goes stale only when those change.
+`src/opencode.rs` does not run opencode's provider code. It reads opencode's model list and credentials from `opencode serve`, and turns them into ordinary mmate providers and models. So it copies a few *facts* about opencode, and goes stale only when those change.
 
 ## Baseline
 
@@ -18,7 +18,7 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 
 ## What is mirrored, and where to diff
 
-| modmate (`src/opencode.rs`) | opencode source to watch | What to look for |
+| mmate (`src/opencode.rs`) | opencode source to watch | What to look for |
 |---|---|---|
 | `GET /api/model?types=chat`, `/api/provider`, `/api/credential` (v2) | `packages/server/src/handlers/{model,provider,credential}.ts`, `packages/protocol/src/groups/{model,provider,credential}.ts` | renamed or moved routes, changed fields (`providerID`, `modelID`, `package`, `settings.baseURL`, `headers`, `variants`, `limit`, `capabilities.input`, `enabled`, `active`, `integrationID`, credential `value` shapes) |
 | `family()`: package name to API format | `packages/ai/src/providers/*` (the `package` ids models carry, e.g. `@opencode/ai/providers/anthropic`) | new packages; a package whose wire format changed. Only Anthropic Messages and OpenAI-compatible chat are supported; others are skipped on purpose |
@@ -35,8 +35,8 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 
 ## Known gaps (mirrored from the extension, not yet done)
 
-- ChatGPT sign-in: `src/opencode.rs` mirrors `packages/core/src/plugin/provider/openai.ts` of v2 (Codex base URL, `originator`, `chatgpt-account-id`, `session-id`, no output limit). Untested against a real account. opencode also sends zstd-compressed bodies there (the backend refuses uncompressed ones over about 1 MiB); modmate does not.
-- opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); modmate does not run them.
+- ChatGPT sign-in: `src/opencode.rs` mirrors `packages/core/src/plugin/provider/openai.ts` of v2 (Codex base URL, `originator`, `chatgpt-account-id`, `session-id`, no output limit). Untested against a real account. opencode also sends zstd-compressed bodies there (the backend refuses uncompressed ones over about 1 MiB); mmate does not.
+- opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); mmate does not run them.
 - Provider settings beyond `baseURL`/headers (Azure `resourceName`/`apiVersion`, `queryParams`, per-model `options`) are not applied.
 
 ## Port a newer opencode
@@ -44,7 +44,7 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 1. In the opencode checkout, list what changed in the files above:
    `git log --oneline <baseline-tag>..<new-tag> -- packages/server/src/handlers packages/protocol/src/groups packages/ai/src/providers packages/ai/src/protocols/anthropic-messages.ts packages/core/src/integration.ts`
    and read the diffs that touch the fields in the table (`git diff <baseline-tag>..<new-tag> -- <path>`).
-2. Install the new opencode, then run the live checks: `mise run e2e-opencode` (starts the real `modmate` with its own config and state, reads the installed opencode, and runs a Claude Code session). To see what the router derived, start `modmate serve` with `"opencode": {}` and run `modmate models`.
+2. Install the new opencode, then run the live checks: `mise run e2e-opencode` (starts the real `mmate` with its own config and state, reads the installed opencode, and runs a Claude Code session). To see what the router derived, start `mmate serve` with `"opencode": {}` and run `mmate models`.
 3. Change `src/opencode.rs` and its unit tests (they use sample JSON shaped like opencode's answers: update the samples from a real answer, with keys removed).
 4. Update the baseline table above.
 

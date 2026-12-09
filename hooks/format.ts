@@ -9,14 +9,14 @@ export const fmtTokens = (t: number): string => {
   return t >= 1e6 ? short(t, 'M') : t >= 1e3 ? short(t, 'k') : String(Math.round(t))
 }
 
-// `modmate status --json`, defensively: a missing field reads as an empty one,
+// `mmate status --json`, defensively: a missing field reads as an empty one,
 // a run that answers nothing still draws with its reason as the one problem.
 export function parseStatus(stdout: string, stderr = ''): Status {
   const failed = (text: string): Status => ({
     ok: false,
     mode: 'models',
     windowMinutes: 0,
-    problems: [`modmate status failed: ${text.trim().slice(0, 120)}`],
+    problems: [`mmate status failed: ${text.trim().slice(0, 120)}`],
     rows: [],
   })
   let s: Record<string, unknown>
@@ -70,7 +70,7 @@ export function effortMap(route: Route | null | undefined): string {
 
 export function routing(route: Route | null | undefined, sessionModel?: string): { value: string; sub: string } {
   if (!route || !route.model) return { value: '-', sub: '' }
-  if (route.via !== 'modmate') return { value: `${route.model} → Claude`, sub: 'not routed' }
+  if (route.via !== 'mmate') return { value: `${route.model} → Claude`, sub: 'not routed' }
   // An id that already is the handle shows once: `LARGE-1 → LARGE-1` says nothing.
   const one = route.model === route.handle || sessionModel === route.handle
   const value = one ? (route.handle ?? '?') : `${route.model} → ${route.handle ?? '?'}`
@@ -98,7 +98,7 @@ export function contextInfo(
 export function health(s: Status): { ok: boolean; value: string; images: string } {
   const ok = s.ok && s.problems.length === 0
   const images =
-    s.route != null && s.route.via === 'modmate' && s.route.vision === false && s.route.imageModel ? `images → ${s.route.imageModel}` : ''
+    s.route != null && s.route.via === 'mmate' && s.route.vision === false && s.route.imageModel ? `images → ${s.route.imageModel}` : ''
   return { ok, value: ok ? 'ok' : (s.problems[0] ?? 'not ok'), images }
 }
 
@@ -108,7 +108,7 @@ export function delegateLine(delegates: Status['delegates']): string {
     .filter(name => delegates?.[name] != null)
     .map(name => {
       const d = delegates?.[name]
-      return `${name} → ${d != null && d.via === 'modmate' && d.handle ? d.handle : 'Claude'}`
+      return `${name} → ${d != null && d.via === 'mmate' && d.handle ? d.handle : 'Claude'}`
     })
     .join(' · ')
 }

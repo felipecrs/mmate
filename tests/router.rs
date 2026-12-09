@@ -4,8 +4,8 @@ use axum::extract::State;
 use axum::http::{Request, Response};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use modmate::config::Config;
-use modmate::router;
+use mmate::config::Config;
+use mmate::router;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -31,8 +31,8 @@ fn init() {
             std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
             std::env::set_var("TEST_USER", "tester");
             std::env::set_var(
-                "MODMATE_STATE",
-                std::env::temp_dir().join(format!("modmate-test-{}", std::process::id())),
+                "MMATE_STATE",
+                std::env::temp_dir().join(format!("mmate-test-{}", std::process::id())),
             );
         }
     });
@@ -228,7 +228,7 @@ async fn provider_models_get_no_client_credentials() {
     assert!(!format!("{seen:?}").contains("SECRET"));
     assert_eq!(seen.headers["x-static"], "fixed");
     assert_eq!(seen.headers["x-from-env"], "tester");
-    assert!(seen.headers["user-agent"].starts_with("modmate/"));
+    assert!(seen.headers["user-agent"].starts_with("mmate/"));
     assert!(r.anthropic.lock().unwrap().is_empty());
 }
 
@@ -273,7 +273,7 @@ async fn a_picker_entry_runs_its_model() {
 
 #[tokio::test]
 async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_to_the_next() {
-    use modmate::harness::claude::mode::{Mode, set};
+    use mmate::harness::claude::mode::{Mode, set};
     init();
     let r = rig("", false).await;
     set(Some(Mode::Claude), Some("s-flip")).unwrap();
@@ -478,7 +478,7 @@ async fn a_client_that_disconnects_cancels_the_upstream_request() {
 
 #[tokio::test]
 async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line_at_it() {
-    let dir = std::env::temp_dir().join(format!("modmate-debug-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mmate-debug-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let audit = dir.join("audit.jsonl");
@@ -515,7 +515,7 @@ async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line
         dump["headers"]["user-agent"]
             .as_str()
             .unwrap()
-            .starts_with("modmate/")
+            .starts_with("mmate/")
     );
 
     let lines: Vec<Value> = std::fs::read_to_string(&audit)
@@ -530,7 +530,7 @@ async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line
 
 #[tokio::test]
 async fn every_model_request_lands_in_the_audit_log_without_secrets() {
-    let path = std::env::temp_dir().join(format!("modmate-audit-{}.jsonl", std::process::id()));
+    let path = std::env::temp_dir().join(format!("mmate-audit-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let r = rig(path.to_str().unwrap(), false).await;
     call(
@@ -588,7 +588,7 @@ async fn delegation_ids_run_on_the_upstream_with_a_shaped_request() {
     call(
         &r,
         "/v1/messages",
-        session_body("modmate-haiku", "s-gateway", json!({})),
+        session_body("mmate-haiku", "s-gateway", json!({})),
     )
     .await
     .text()
@@ -597,7 +597,7 @@ async fn delegation_ids_run_on_the_upstream_with_a_shaped_request() {
     call(
         &r,
         "/v1/messages",
-        session_body("modmate-sonnet", "s-gateway", json!({})),
+        session_body("mmate-sonnet", "s-gateway", json!({})),
     )
     .await
     .text()
@@ -617,14 +617,14 @@ async fn delegation_ids_run_on_the_upstream_with_a_shaped_request() {
 
 #[tokio::test]
 async fn a_session_can_send_delegation_ids_to_claude() {
-    use modmate::harness::claude::mode::{Mode, set};
+    use mmate::harness::claude::mode::{Mode, set};
     init();
     let r = rig("", false).await;
     set(Some(Mode::Claude), Some("s-claude")).unwrap();
     call(
         &r,
         "/v1/messages",
-        session_body("modmate-sonnet", "s-claude", json!({})),
+        session_body("mmate-sonnet", "s-claude", json!({})),
     )
     .await
     .text()
@@ -633,7 +633,7 @@ async fn a_session_can_send_delegation_ids_to_claude() {
     call(
         &r,
         "/v1/messages",
-        session_body("modmate-sonnet", "s-other", json!({})),
+        session_body("mmate-sonnet", "s-other", json!({})),
     )
     .await
     .text()
@@ -664,7 +664,7 @@ async fn a_failing_upstream_falls_back_to_claude_only_when_configured() {
     call(
         &r,
         "/v1/messages",
-        session_body("modmate-haiku", "s-fb", json!({ "fail": true })),
+        session_body("mmate-haiku", "s-fb", json!({ "fail": true })),
     )
     .await
     .text()
@@ -747,7 +747,7 @@ async fn a_failing_upstream_is_an_error_by_default() {
     let res = call(
         &r,
         "/v1/messages",
-        session_body("modmate-haiku", "s-nofb", json!({ "fail": true })),
+        session_body("mmate-haiku", "s-nofb", json!({ "fail": true })),
     )
     .await;
     assert_eq!(res.status(), 500);
@@ -969,18 +969,18 @@ async fn responses_models_are_translated_and_keep_their_session_cache() {
 
 /// Manual probe against the real config and gateway: run with
 /// `cargo test --test router live_image_probe -- --ignored --nocapture`
-/// and MODMATE_PROBE_IMAGE pointing at a file holding the base64 of an image.
+/// and MMATE_PROBE_IMAGE pointing at a file holding the base64 of an image.
 /// Sends it as the picker model would and prints what the image model answers:
 /// the proof that routing, translation and the provider's vision all work live.
 #[tokio::test]
 #[ignore]
 async fn live_image_probe() {
     init();
-    let Ok(b64) = std::fs::read_to_string(std::env::var("MODMATE_PROBE_IMAGE").unwrap()) else {
-        eprintln!("set MODMATE_PROBE_IMAGE to a file holding the image's base64");
+    let Ok(b64) = std::fs::read_to_string(std::env::var("MMATE_PROBE_IMAGE").unwrap()) else {
+        eprintln!("set MMATE_PROBE_IMAGE to a file holding the image's base64");
         return;
     };
-    let mut cfg = Config::load(&modmate::config::default_config_path()).unwrap();
+    let mut cfg = Config::load(&mmate::config::default_config_path()).unwrap();
     cfg.listen.port = 0;
     let (router, _handle) = router::spawn(cfg).await.unwrap();
     let body = json!({
@@ -1034,12 +1034,12 @@ async fn live_image_probe() {
 #[ignore]
 async fn live_safeguards_probe() {
     init();
-    let mut cfg = Config::load(&modmate::config::default_config_path()).unwrap();
+    let mut cfg = Config::load(&mmate::config::default_config_path()).unwrap();
     cfg.listen.port = 0;
     let (router, _handle) = router::spawn(cfg).await.unwrap();
     // The classifier posts back to the router it serves; the shim exports this, and so does the probe.
     // SAFETY: no other test reads this variable.
-    unsafe { std::env::set_var("MODMATE_URL", format!("http://{router}")) };
+    unsafe { std::env::set_var("MMATE_URL", format!("http://{router}")) };
     let ask = |stream: bool| {
         json!({
             "model": "claude-sonnet-5-5",
@@ -1148,7 +1148,7 @@ async fn retiring_closes_registrations() {
 #[tokio::test]
 async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
     init();
-    let dir = std::env::temp_dir().join(format!("modmate-reload-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mmate-reload-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("config.jsonc");
     let write = |models: &str| {

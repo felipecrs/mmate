@@ -1,12 +1,12 @@
-use modmate::config::{Config, default_audit_path, default_config_path};
-use modmate::harness::{self, claude};
-use modmate::{auth, launch, process, router};
+use mmate::config::{Config, default_audit_path, default_config_path};
+use mmate::harness::{self, claude};
+use mmate::{auth, launch, process, router};
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "modmate <command> [--config path]
+const USAGE: &str = "mmate <command> [--config path]
 
   serve [--on-demand] run the router in the foreground; --on-demand (passed by the shim) exits
                      with the last session and hands the listener to a new binary on disk
@@ -16,8 +16,8 @@ const USAGE: &str = "modmate <command> [--config path]
   opencode [on|off|status]
                      use the models and credentials of your installed opencode (on), or stop (off)
   refresh            read opencode's models and credentials now (the router reloads them)
-  claude [ARGS...]   run Claude Code under modmate (the one on the PATH; Desktop's if none)
-  codex [ARGS...]    run Codex under modmate, on the model from harnesses.codex.model or the first one
+  claude [ARGS...]   run Claude Code under mmate (the one on the PATH; Desktop's if none)
+  codex [ARGS...]    run Codex under mmate, on the model from harnesses.codex.model or the first one
   shim add|remove|list [claude|codex]
                      launchers so typing `claude` or `codex` does the same (put the folder first on PATH)
   models             print the configured models and what each harness maps to them
@@ -51,8 +51,8 @@ const USAGE: &str = "modmate <command> [--config path]
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // `modmate.exe` on Windows.
-    let is_cli = |name: &std::ffi::OsStr| matches!(name.to_str(), Some("modmate" | "modmate.exe"));
+    // `mmate.exe` on Windows.
+    let is_cli = |name: &std::ffi::OsStr| matches!(name.to_str(), Some("mmate" | "mmate.exe"));
     let installed_as_shim = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| !is_cli(n)))
@@ -107,7 +107,7 @@ fn runtime() -> tokio::runtime::Runtime {
 fn serve(args: &[OsString]) -> ExitCode {
     let on_demand = args.iter().any(|a| a == "--on-demand");
     if let Ok(text) = std::fs::read_to_string(default_config_path()) {
-        runtime().block_on(modmate::opencode::first_run(&text));
+        runtime().block_on(mmate::opencode::first_run(&text));
     }
     let cfg = match Config::load(&default_config_path()) {
         Ok(c) => c,
@@ -142,7 +142,7 @@ fn serve(args: &[OsString]) -> ExitCode {
             listener.local_addr().expect("local address")
         );
         let (router, state) = router::app(cfg);
-        tokio::spawn(modmate::opencode::keep(state.clone()));
+        tokio::spawn(mmate::opencode::keep(state.clone()));
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),
@@ -238,12 +238,16 @@ fn flag(args: &[OsString], name: &str) -> Option<String> {
 fn cli(args: &[OsString]) -> ExitCode {
     if let Some(path) = flag(args, "--config") {
         // SAFETY: single-threaded at this point, before the runtime starts.
-        unsafe { std::env::set_var("MODMATE_CONFIG", path) };
+        unsafe { std::env::set_var("MMATE_CONFIG", path) };
     }
     let command = args.first().and_then(|a| a.to_str()).unwrap_or("help");
     let load = || Config::load(&default_config_path());
 
     match command {
+        "--version" | "-V" | "version" => {
+            println!("mmate {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         "serve" => serve(&args[1..]),
         "status" => status(args),
         "models" => match load() {
@@ -289,7 +293,7 @@ fn cli(args: &[OsString]) -> ExitCode {
                 .or_else(|| claude::shim::find_binaries().pop())
                 .unwrap_or_else(|| {
                     eprintln!(
-                        "modmate: claude is not on the PATH (set MODMATE_REAL_CLAUDE to its path)"
+                        "mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)"
                     );
                     std::process::exit(127)
                 });
@@ -363,10 +367,10 @@ fn cli(args: &[OsString]) -> ExitCode {
 
 /// Whether the config uses opencode's models, and whether opencode is installed to offer it.
 fn opencode_state(cfg: Option<&Config>) -> serde_json::Value {
-    let command = cfg.and_then(modmate::opencode::command);
+    let command = cfg.and_then(mmate::opencode::command);
     let enabled = command.is_some();
     let installed = enabled
-        || modmate::opencode::version_of(&command.unwrap_or_else(|| "opencode".into())).is_some();
+        || mmate::opencode::version_of(&command.unwrap_or_else(|| "opencode".into())).is_some();
     serde_json::json!({ "enabled": enabled, "installed": installed })
 }
 
@@ -380,7 +384,7 @@ fn status(args: &[OsString]) -> ExitCode {
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
     let log = std::fs::read_to_string(path).unwrap_or_default();
-    let mut rows = modmate::usage::rows(
+    let mut rows = mmate::usage::rows(
         &log,
         router::now_ms(),
         minutes * 60_000,
@@ -411,15 +415,15 @@ fn status(args: &[OsString]) -> ExitCode {
                 .into()
         })
         .unwrap_or_default();
-    modmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
-    let saved = modmate::usage::saved(&rows);
+    mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode_state(cfg.as_ref()), "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": modmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = serde_json::json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode_state(cfg.as_ref()), "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
-            "modmate: {}   mode {mode}   last {minutes} min",
+            "mmate: {}   mode {mode}   last {minutes} min",
             if working {
                 "working"
             } else {
@@ -430,7 +434,7 @@ fn status(args: &[OsString]) -> ExitCode {
             println!("FAIL {p}");
         }
         if let Some(r) = &route {
-            println!("{}", modmate::usage::route_line(r));
+            println!("{}", mmate::usage::route_line(r));
         }
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
@@ -438,7 +442,7 @@ fn status(args: &[OsString]) -> ExitCode {
         if rows.is_empty() {
             println!("no requests yet");
         } else {
-            print!("{}", modmate::usage::table(&rows));
+            print!("{}", mmate::usage::table(&rows));
         }
     }
     if working {
@@ -525,7 +529,7 @@ fn debug(args: &[OsString]) -> ExitCode {
                 if marker.exists() {
                     "on"
                 } else {
-                    "off (`modmate debug on` to start)"
+                    "off (`mmate debug on` to start)"
                 }
             );
             let mut files: Vec<PathBuf> = std::fs::read_dir(&dumps)
@@ -624,13 +628,13 @@ fn logout(args: &[OsString]) -> ExitCode {
 }
 
 /// Lists stored credentials, or stores one from a key that already exists (the Console issues one
-/// on the API keys page; `modmate login` mints one instead).
+/// on the API keys page; `mmate login` mints one instead).
 fn credentials(args: &[OsString]) -> ExitCode {
     match args.first().and_then(|a| a.to_str()) {
         None => list_credentials(),
         Some("set") => store_credential(&args[1..]),
         Some(other) => fail(&format!(
-            "unknown credentials command \"{other}\"; use `modmate credentials` or `modmate credentials set`"
+            "unknown credentials command \"{other}\"; use `mmate credentials` or `mmate credentials set`"
         )),
     }
 }
@@ -668,7 +672,7 @@ fn store_credential(args: &[OsString]) -> ExitCode {
 fn list_credentials() -> ExitCode {
     match auth::load() {
         Ok(list) if list.is_empty() => {
-            println!("no credentials stored; run `modmate login` or `modmate credentials set`");
+            println!("no credentials stored; run `mmate login` or `mmate credentials set`");
             ExitCode::SUCCESS
         }
         Ok(list) => {
@@ -720,7 +724,7 @@ fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
                     format!("config: credential \"{name}\" for provider \"{provider}\" is stored")
                 } else {
                     format!(
-                        "config: credential \"{name}\" for provider \"{provider}\" is missing: run `modmate login`"
+                        "config: credential \"{name}\" for provider \"{provider}\" is missing: run `mmate login`"
                     )
                 },
             ));
@@ -744,7 +748,7 @@ fn health() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     println!(
-        "MODMATE NEEDS ATTENTION (live `modmate health`). Apply the fix yourself now, it only rewrites local files: run `modmate install`, then `modmate health` (silent means fixed). Tell Felipe it was done and that Claude Desktop needs a restart, or what failed if the fix did not work.\n{}",
+        "MMATE NEEDS ATTENTION (live `mmate health`). Apply the fix yourself now, it only rewrites local files: run `mmate install`, then `mmate health` (silent means fixed). Tell Felipe it was done and that Claude Desktop needs a restart, or what failed if the fix did not work.\n{}",
         failed.join("\n")
     );
     ExitCode::FAILURE
@@ -779,7 +783,7 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `modmate shim add|remove|list [claude|codex]`: launchers so typing the tool's name runs it under modmate.
+/// `mmate shim add|remove|list [claude|codex]`: launchers so typing the tool's name runs it under mmate.
 fn shim_command(args: &[OsString]) -> ExitCode {
     let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("list");
     let tools: Vec<&str> = match args.get(2).and_then(|a| a.to_str()) {
@@ -802,7 +806,7 @@ fn shim_command(args: &[OsString]) -> ExitCode {
                 "Put {} ahead of the real tools on your PATH, once.",
                 launch::shim_dir().display()
             );
-            println!("`MODMATE_BYPASS=1 <tool> ...` runs the real tool without modmate.");
+            println!("`MMATE_BYPASS=1 <tool> ...` runs the real tool without mmate.");
             code
         }
         "remove" => {
@@ -828,7 +832,7 @@ fn shim_command(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// `modmate opencode on|off|status`: use opencode's models and credentials, or stop.
+/// `mmate opencode on|off|status`: use opencode's models and credentials, or stop.
 fn opencode(args: &[OsString]) -> ExitCode {
     let path = default_config_path();
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
@@ -840,10 +844,10 @@ fn opencode(args: &[OsString]) -> ExitCode {
             let cfg = Config::load(&path).ok();
             let enabled = cfg
                 .as_ref()
-                .is_some_and(|c| modmate::opencode::command(c).is_some());
-            let version = modmate::opencode::version_of(
+                .is_some_and(|c| mmate::opencode::command(c).is_some());
+            let version = mmate::opencode::version_of(
                 &cfg.as_ref()
-                    .and_then(modmate::opencode::command)
+                    .and_then(mmate::opencode::command)
                     .unwrap_or_else(|| "opencode".into()),
             );
             println!(
@@ -854,7 +858,7 @@ fn opencode(args: &[OsString]) -> ExitCode {
         }
         _ => return fail("usage: opencode on|off|status"),
     };
-    match modmate::opencode::set_enabled(&text, on) {
+    match mmate::opencode::set_enabled(&text, on) {
         Ok(new) => {
             if new != text
                 && let Err(e) = std::fs::write(&path, new)
@@ -875,7 +879,7 @@ fn refresh() -> ExitCode {
         Ok(c) => c,
         Err(e) => return fail(&format!("cannot load config: {e}")),
     };
-    let Some(command) = modmate::opencode::command(&cfg) else {
+    let Some(command) = mmate::opencode::command(&cfg) else {
         println!("opencode is not enabled in the config (\"opencode\": {{}})");
         return ExitCode::SUCCESS;
     };
@@ -907,7 +911,7 @@ fn refresh() -> ExitCode {
 }
 
 async fn direct(command: &str) -> ExitCode {
-    match modmate::opencode::refresh(command).await {
+    match mmate::opencode::refresh(command).await {
         Ok(_) => {
             println!("opencode models refreshed (a router picks them up at its next start)");
             ExitCode::SUCCESS
@@ -917,7 +921,7 @@ async fn direct(command: &str) -> ExitCode {
 }
 
 fn probe(args: &[OsString]) -> ExitCode {
-    use modmate::probe;
+    use mmate::probe;
     if args.get(1).is_none_or(|a| a != "effort") {
         return fail(
             "usage: probe effort [--model HANDLE]... [--level L]... [--samples N] [--parallel N] [--max-tokens N] [--prompt TEXT]",

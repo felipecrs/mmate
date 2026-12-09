@@ -61,7 +61,7 @@ pub fn effective(session: Option<&str>) -> Mode {
 
 /// Mode the shim applies at launch: the environment wins over the global file.
 pub fn at_launch() -> Mode {
-    std::env::var("MODMATE_MODE")
+    std::env::var("MMATE_MODE")
         .ok()
         .and_then(|v| Mode::parse(&v))
         .unwrap_or_else(|| effective(None))

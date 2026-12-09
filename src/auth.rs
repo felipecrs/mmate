@@ -3,12 +3,12 @@
 //! The Console is the pay-as-you-go side of Anthropic: it holds API credits, separate from a
 //! Claude subscription. Claude Code's own Console login is an OAuth flow (PKCE, public client)
 //! whose only scope is `org:create_api_key`: the token is not used to call the API, it mints an
-//! API key. `modmate login` does the same, so a provider can be pointed at the Console without
+//! API key. `mmate login` does the same, so a provider can be pointed at the Console without
 //! anyone pasting a key into the config or the environment.
 //!
 //! The key that endpoint mints belongs to a workspace of its own, so it cannot spend the API
 //! credits a Claude plan grants (that workspace is what the Console shows as a legacy key). Those
-//! credits need a key made on the Console's API keys page instead, which `modmate credentials set`
+//! credits need a key made on the Console's API keys page instead, which `mmate credentials set`
 //! stores.
 
 use base64::Engine;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The credential `modmate login` stores unless `--name` says otherwise.
+/// The credential `mmate login` stores unless `--name` says otherwise.
 pub const DEFAULT_NAME: &str = "claude-console";
 
 /// Claude Code's public Console OAuth client (PKCE, no secret).
@@ -40,7 +40,7 @@ pub struct Credential {
     pub api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
-    /// Unix milliseconds, for `modmate credentials`.
+    /// Unix milliseconds, for `mmate credentials`.
     #[serde(default)]
     pub created_at: u64,
 }
@@ -57,8 +57,8 @@ fn version() -> u32 {
     1
 }
 
-/// Where stored credentials live: `~/.local/state/modmate/credentials.json` on Unix,
-/// `%LOCALAPPDATA%\modmate\credentials.json` on Windows.
+/// Where stored credentials live: `~/.local/state/mmate/credentials.json` on Unix,
+/// `%LOCALAPPDATA%\mmate\credentials.json` on Windows.
 pub fn path() -> PathBuf {
     crate::config::state_dir().join("credentials.json")
 }
@@ -93,7 +93,7 @@ pub fn api_key(name: &str) -> Option<String> {
 pub const CLAUDE_CODE: &str = "claude-code";
 
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
-/// (its refresh token rotates, so modmate never does) and a copy would go stale.
+/// (its refresh token rotates, so mmate never does) and a copy would go stale.
 fn claude_code_token() -> Option<String> {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -193,7 +193,7 @@ pub async fn login(name: &str, manual: bool, open_browser: bool) -> Result<Signe
         let (code, pasted_state) = pasted_code(&pasted)?;
         if pasted_state != state {
             return Err(
-                "the pasted code belongs to a different sign-in; run `modmate login` again".into(),
+                "the pasted code belongs to a different sign-in; run `mmate login` again".into(),
             );
         }
         (redirect, code)
@@ -289,7 +289,7 @@ async fn exchange(
         .ok_or_else(|| "the Console sign-in returned no access token".to_string())
 }
 
-/// The organization the sign-in landed on, so `modmate credentials` can show it. Optional: a
+/// The organization the sign-in landed on, so `mmate credentials` can show it. Optional: a
 /// failure here does not stop the login.
 async fn roles(access_token: &str) -> Option<String> {
     let res = client()
@@ -408,26 +408,26 @@ async fn wait_for_code(
             if code.is_empty() || state != expected {
                 respond(&mut stream, 400, "unexpected state").await;
                 return Err(
-                    "the Console returned an unexpected state; run `modmate login` again".into(),
+                    "the Console returned an unexpected state; run `mmate login` again".into(),
                 );
             }
             respond(
                 &mut stream,
                 200,
-                "modmate: signed in. You can close this tab.",
+                "mmate: signed in. You can close this tab.",
             )
             .await;
             return Ok(code);
         }
     };
     tokio::time::timeout(WAIT, waiting).await.map_err(|_| {
-        "timed out waiting for the browser; run `modmate login --manual` to paste the code instead"
+        "timed out waiting for the browser; run `mmate login --manual` to paste the code instead"
             .to_string()
     })?
 }
 
 async fn respond(stream: &mut tokio::net::TcpStream, status: u16, text: &str) {
-    let body = format!("<!doctype html><meta charset=utf-8><title>modmate</title><p>{text}");
+    let body = format!("<!doctype html><meta charset=utf-8><title>mmate</title><p>{text}");
     let head = format!(
         "HTTP/1.1 {status} {}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         if status == 200 { "OK" } else { "Bad Request" },
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn credentials_round_trip_beside_a_config() {
         let dir =
-            std::env::temp_dir().join(format!("modmate-auth-{}-{}", std::process::id(), now_ms()));
+            std::env::temp_dir().join(format!("mmate-auth-{}-{}", std::process::id(), now_ms()));
         let path = dir.join("credentials.json");
         save_at(
             &path,
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn a_missing_file_reads_as_no_credentials() {
         let path = std::env::temp_dir().join(format!(
-            "modmate-auth-missing-{}-{}",
+            "mmate-auth-missing-{}-{}",
             std::process::id(),
             now_ms()
         ));

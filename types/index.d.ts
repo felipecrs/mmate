@@ -2,7 +2,7 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export type Route = {
   model: string
-  via: 'modmate' | 'claude'
+  via: 'mmate' | 'claude'
   handle?: string | null
   name?: string | null
   upstreamModel?: string | null
@@ -51,7 +51,7 @@ export type CheckRow = { handle: string; provider?: string | null; ok: boolean; 
 
 declare module 'claude-code' {
   interface PluginState {
-    modmate: {
+    mmate: {
       status: Shaped<Status | null>
       check: Shaped<'running' | CheckRow[] | null>
       collapsed: boolean

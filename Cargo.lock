@@ -1433,8 +1433,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "modmate"
-version = "0.1.0"
+name = "mmate"
+version = "0.0.0-development"
 dependencies = [
  "axum",
  "base64 0.23.1",

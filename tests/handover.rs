@@ -3,7 +3,7 @@
 //! start a router, hold a session registration, replace the binary on disk, and watch.
 //! Nothing here talks to a provider.
 
-use modmate::process;
+use mmate::process;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -11,17 +11,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// The binary this test was built with, which is what `cargo install` puts on disk.
-const BUILT: &str = env!("CARGO_BIN_EXE_modmate");
+const BUILT: &str = env!("CARGO_BIN_EXE_mmate");
 
 /// A router's own name, which makes it answer `serve` instead of acting as a shim.
 fn router_name() -> &'static str {
     #[cfg(windows)]
     {
-        "modmate.exe"
+        "mmate.exe"
     }
     #[cfg(not(windows))]
     {
-        "modmate"
+        "mmate"
     }
 }
 
@@ -45,7 +45,7 @@ fn setup() -> Setup {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("modmate-handover-{}-{stamp}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mmate-handover-{}-{stamp}", std::process::id()));
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     put(&dir, std::fs::read(BUILT).unwrap());
@@ -86,8 +86,8 @@ fn put(dir: &Path, bytes: Vec<u8>) -> PathBuf {
 fn start(setup: &Setup) -> Child {
     process::detached(Command::new(setup.dir.join(router_name())))
         .args(["serve", "--on-demand"])
-        .env("MODMATE_CONFIG", &setup.config)
-        .env("MODMATE_STATE", &setup.state)
+        .env("MMATE_CONFIG", &setup.config)
+        .env("MMATE_STATE", &setup.state)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

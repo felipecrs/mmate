@@ -5,9 +5,9 @@ use crate::config::{Format, HeaderSetting, Off, Provider, Reasoning, Resolved, e
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
-/// What modmate calls itself to providers and to Anthropic, whatever the client was.
+/// What mmate calls itself to providers and to Anthropic, whatever the client was.
 pub fn user_agent() -> String {
-    format!("modmate/{}", env!("CARGO_PKG_VERSION"))
+    format!("mmate/{}", env!("CARGO_PKG_VERSION"))
 }
 
 pub struct Prepared {
@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_agent_is_modmates_unless_the_config_says_otherwise() {
+    fn the_user_agent_is_mmates_unless_the_config_says_otherwise() {
         let mut client = HeaderMap::new();
         client.insert("user-agent", "some-agent".parse().unwrap());
         let sent = |headers: &str| {
@@ -412,7 +412,7 @@ mod tests {
             .map(|v| v.to_str().unwrap().to_string())
         };
         assert_eq!(sent(""), Some(user_agent()));
-        assert!(user_agent().starts_with("modmate/") && user_agent().len() > "modmate/".len());
+        assert!(user_agent().starts_with("mmate/") && user_agent().len() > "mmate/".len());
         assert_eq!(
             sent(r#", "headers": { "user-agent": "mine/1" }"#).as_deref(),
             Some("mine/1")

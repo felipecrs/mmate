@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "modmate config",
+  "title": "mmate config",
   "type": "object",
   "properties": {
     "$schema": {
@@ -70,7 +70,7 @@
           ]
         },
         "credential": {
-          "description": "Name of a key minted by `modmate login` and kept in modmate's state folder. The environment\nvariable above wins when it is set.",
+          "description": "Name of a key minted by `mmate login` and kept in mmate's state folder. The environment\nvariable above wins when it is set.",
           "type": [
             "string",
             "null"
@@ -117,6 +117,13 @@
         },
         "sessionBody": {
           "description": "Field of the request body set to the session's id (`prompt_cache_key`, for providers that\ncache by a key).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "systemPrefix": {
+          "description": "Anthropic format: text the first system block must start with. A subscription token (OAuth) is\nonly accepted for requests that say they come from Claude Code; a request that already starts\nwith it is left as it is.",
           "type": [
             "string",
             "null"

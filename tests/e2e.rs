@@ -1,18 +1,18 @@
 //! Checks against the real upstreams in your own config, through the router a session would use.
 //! Ignored by default; run them with `mise run e2e` (or `cargo test --test e2e -- --ignored`).
 //! Nothing here names a gateway or a model: they all come from
-//! `~/.config/modmate/config.jsonc`, or the file `MODMATE_CONFIG` names.
+//! `~/.config/mmate/config.jsonc`, or the file `MMATE_CONFIG` names.
 
-use modmate::config::{Config, default_config_path};
-use modmate::harness::claude::DELEGATE_IDS;
-use modmate::router;
+use mmate::config::{Config, default_config_path};
+use mmate::harness::claude::DELEGATE_IDS;
+use mmate::router;
 use serde_json::{Value, json};
 
 const LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "off"];
 
 async fn serve() -> (Config, String) {
     let mut cfg =
-        Config::load(&default_config_path()).expect("a working config (see `modmate doctor`)");
+        Config::load(&default_config_path()).expect("a working config (see `mmate doctor`)");
     cfg.listen.port = 0;
     cfg.audit_log = Some(String::new());
     let (addr, _server) = router::spawn(cfg.clone()).await.unwrap();
