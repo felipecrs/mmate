@@ -1,0 +1,24 @@
+{
+  "name": "mmate",
+  "displayName": "mmate",
+  "description": "Use the models of your mmate router in VS Code chat, Copilot Chat's model picker included.",
+  "version": "0.0.0-development",
+  "publisher": "felipecrs",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/felipecrs/mmate.git" },
+  "engines": { "vscode": "^1.104.0" },
+  "categories": ["AI", "Chat"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "extensionKind": ["workspace", "ui"],
+  "contributes": {
+    "languageModelChatProviders": [{ "vendor": "mmate", "displayName": "mmate" }],
+    "configuration": {
+      "title": "mmate",
+      "properties": {
+        "mmate.binary": { "type": "string", "default": "mmate", "description": "The mmate program, started in the background when its router is not running." },
+        "mmate.url": { "type": "string", "default": "", "description": "The router's address. Empty: http://127.0.0.1:8789, or the `listen` of your mmate config." }
+      }
+    }
+  }
+}

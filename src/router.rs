@@ -492,7 +492,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             };
         }
         "/__models" => {
-            let models: Vec<Value> = app.cfg().models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
+            let models: Vec<Value> = app.cfg().models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "maxOutput": m.max_output, "vision": m.vision, "provider": m.provider })).collect();
             return json_response(StatusCode::OK, &Value::Array(models));
         }
         _ => {}

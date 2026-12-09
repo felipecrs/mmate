@@ -3,3 +3,5 @@
 !.claude/skills/
 .mbx-*
 
+/vscode/LICENSE
+*.vsix
