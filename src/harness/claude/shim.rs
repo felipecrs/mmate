@@ -3,9 +3,9 @@
 //! ids Claude Code was given reach the router unchanged, which maps them per request.
 
 use super::window;
-use crate::config::{Config, default_config_path, state_dir};
 #[cfg(windows)]
 use crate::config::local_app_data;
+use crate::config::{Config, default_config_path, state_dir};
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};

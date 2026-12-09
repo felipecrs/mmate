@@ -95,15 +95,32 @@ pub const CLAUDE_CODE: &str = "claude-code";
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
 /// (its refresh token rotates, so mmate never does) and a copy would go stale.
 fn claude_code_token() -> Option<String> {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+    let file = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| crate::config::home().join(".claude"));
-    let text = std::fs::read_to_string(dir.join(".credentials.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v["claudeAiOauth"]["accessToken"]
-        .as_str()
-        .filter(|t| !t.is_empty())
-        .map(String::from)
+        .unwrap_or_else(|| crate::config::home().join(".claude"))
+        .join(".credentials.json");
+    let read = || -> Option<(String, u64)> {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
+        let o = &v["claudeAiOauth"];
+        Some((
+            o["accessToken"].as_str().filter(|t| !t.is_empty())?.into(),
+            o["expiresAt"].as_u64().unwrap_or(u64::MAX),
+        ))
+    };
+    let (token, expires) = read()?;
+    if expires > now_ms() + 120_000 {
+        return Some(token);
+    }
+    // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
+    // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
+    let real = crate::launch::find_real("claude")?;
+    let _ = std::process::Command::new(real)
+        .args(["-p", ".", "--model", "haiku", "--tools", ""])
+        .env("MMATE_BYPASS", "1")
+        .env("MMATE_MODE", "off")
+        .stdin(std::process::Stdio::null())
+        .output();
+    read().map(|(t, _)| t)
 }
 
 /// A credential from a key that already exists (created on the Console's API keys page), as
