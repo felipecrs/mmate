@@ -122,6 +122,17 @@
             "null"
           ]
         },
+        "compress": {
+          "description": "Compress request bodies (`\"zstd\"`). The ChatGPT backend refuses large bodies uncompressed.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Compress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "systemPrefix": {
           "description": "Anthropic format: text the first system block must start with. A subscription token (OAuth) is\nonly accepted for requests that say they come from Claude Code; a request that already starts\nwith it is left as it is.",
           "type": [
@@ -210,6 +221,12 @@
         }
       },
       "additionalProperties": false
+    },
+    "Compress": {
+      "type": "string",
+      "enum": [
+        "zstd"
+      ]
     },
     "CountTokens": {
       "oneOf": [
@@ -546,6 +563,13 @@
           "description": "Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "login": {
+          "description": "Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.",
+          "type": [
+            "boolean",
             "null"
           ]
         }

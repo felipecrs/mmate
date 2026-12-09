@@ -19,6 +19,8 @@ pub struct Codex;
 pub struct CodexSettings {
     /// Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.
     pub model: Option<String>,
+    /// Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.
+    pub login: Option<bool>,
 }
 
 impl Harness for Codex {

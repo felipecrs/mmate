@@ -12,6 +12,12 @@ pub const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
+pub enum Compress {
+    Zstd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Anthropic Messages API: `<baseUrl>/v1/messages`.
     Anthropic,
@@ -123,6 +129,8 @@ pub struct Provider {
     /// Field of the request body set to the session's id (`prompt_cache_key`, for providers that
     /// cache by a key).
     pub session_body: Option<String>,
+    /// Compress request bodies (`"zstd"`). The ChatGPT backend refuses large bodies uncompressed.
+    pub compress: Option<Compress>,
     /// Anthropic format: text the first system block must start with. A subscription token (OAuth) is
     /// only accepted for requests that say they come from Claude Code; a request that already starts
     /// with it is left as it is.
@@ -397,6 +405,7 @@ impl Config {
             }
         }
         crate::opencode::merge(&mut config);
+        crate::chatgpt::merge(&mut config);
         config.harnesses.claude.validate(&config.models)?;
         Ok(config)
     }

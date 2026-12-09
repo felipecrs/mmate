@@ -605,8 +605,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         let guard = guard_for(&app, &parsed);
         return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
     }
-    let out = Bytes::from(serde_json::to_vec(&p.body).expect("json value"));
-    dump_request(&app, &mut record, &p.url, &p.headers, &out);
+    let mut p = p;
+    let plain = serde_json::to_vec(&p.body).expect("json value");
+    dump_request(&app, &mut record, &p.url, &p.headers, &plain);
+    let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
         let estimate = json!({ "input_tokens": out.len().div_ceil(4) });
@@ -728,13 +730,16 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         let credential = |n: &str| crate::auth::api_key(n);
         let headers = crate::upstream::headers(&parts.headers, r.provider, &env, &credential);
         let url = format!("{}/responses", r.provider.base_url);
+        let mut headers = headers;
+        let body =
+            crate::upstream::encode(r.provider, &mut headers, parsed.to_string().into_bytes());
         return app
             .forward(
                 record,
                 url,
                 Method::POST,
                 headers,
-                reqwest::Body::from(parsed.to_string()),
+                reqwest::Body::from(body),
             )
             .await;
     }
@@ -854,11 +859,13 @@ async fn chat_call(
         &p.headers,
         p.body.to_string().as_bytes(),
     );
+    let mut headers = p.headers;
+    let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
     let res = match app
         .client
         .post(&p.url)
-        .headers(p.headers)
-        .body(p.body.to_string())
+        .headers(headers)
+        .body(body)
         .send()
         .await
     {

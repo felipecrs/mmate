@@ -25,12 +25,12 @@ A Claude subscription is available as the credential `claude-code`: mmate reads 
 The ChatGPT sign-in of the Codex CLI works the same way as the credential `codex` (token from `~/.codex/auth.json`, renewed by running `codex`), with `${CODEX_ACCOUNT_ID}` for the account header:
 
 ```jsonc
-"providers": { "chatgpt": { "format": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex", "credential": "codex",
+{ "providers": { "chatgpt": { "format": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex", "credential": "codex",
   "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
-  "drop": ["max_output_tokens"], "sessionBody": "prompt_cache_key", "sessionHeaders": ["session-id"] } }
+  "drop": ["max_output_tokens"], "sessionBody": "prompt_cache_key", "sessionHeaders": ["session-id"] } } }
 ```
 
-The model ids come from `~/.codex/models_cache.json`. Claude Code on this provider answers, runs tools and hits the prompt cache.
+You need none of this: when `codex login` has been run, its models are listed as `codex/<model>` automatically (`harnesses.codex.login: false` turns that off), and request bodies go zstd-compressed, which the backend needs for large conversations (`"compress": "zstd"`). Claude Code on these models answers, runs tools and hits the prompt cache.
 
 ## Releases
 

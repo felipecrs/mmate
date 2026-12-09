@@ -79,6 +79,20 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+/// The body as the provider takes it: compressed when the provider asks for it, with the header that says so.
+pub fn encode(p: &Provider, headers: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
+    match p.compress {
+        Some(crate::config::Compress::Zstd) => match zstd::encode_all(&body[..], 3) {
+            Ok(z) => {
+                headers.insert("content-encoding", "zstd".parse().expect("header value"));
+                z
+            }
+            Err(_) => body,
+        },
+        None => body,
+    }
+}
+
 /// Puts `prefix` first in the system prompt unless it is already there.
 fn add_system_prefix(body: &mut Value, prefix: &str) {
     let block = json!({ "type": "text", "text": prefix });
