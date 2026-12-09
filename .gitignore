@@ -1,4 +1,5 @@
 /target/
-.claude/
+.claude/*
+!.claude/skills/
 .mbx-*
 
