@@ -142,6 +142,9 @@ async fn supervise(
                 // an exec of a binary rewritten in place, and a dead child would leave the port unserved.
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 if matches!(child.try_wait(), Ok(None)) {
+                    // Drop the registrations first: the successor counts them from zero and would
+                    // idle-exit before the shims notice this router is gone.
+                    let _ = state.retire.send(());
                     let _ = stop.send(());
                     return;
                 }

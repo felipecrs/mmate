@@ -41,6 +41,9 @@ pub struct App {
     /// Live session registrations: the shim of every running session holds one open, and the
     /// shared router exits when this drops to zero.
     pub clients: Arc<AtomicUsize>,
+    /// Retiring the router closes every registration so sessions re-register with its successor
+    /// instead of pinning a process that no longer accepts requests.
+    pub retire: tokio::sync::watch::Sender<()>,
 }
 
 /// Decrements the registration count when the connection it guards goes away.
@@ -320,6 +323,7 @@ impl App {
             audit,
             seq: AtomicU64::new(0),
             clients: Arc::new(AtomicUsize::new(0)),
+            retire: tokio::sync::watch::channel(()).0,
         }
     }
 
@@ -367,9 +371,11 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             // sessions, and a crashed shim unregisters itself when the kernel closes the socket.
             let clients = app.clients.clone();
             clients.fetch_add(1, Ordering::SeqCst);
+            let mut retired = app.retire.subscribe();
             let body = Body::from_stream(futures_util::stream::once(async move {
                 let _unregister = Unregister(clients);
-                std::future::pending::<Result<Bytes, std::io::Error>>().await
+                let _ = retired.changed().await;
+                Ok::<Bytes, std::io::Error>(Bytes::new())
             }));
             return Response::new(body);
         }

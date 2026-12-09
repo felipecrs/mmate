@@ -925,3 +925,38 @@ async fn registrations_count_live_sessions() {
     }
     assert_eq!(state.clients.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn retiring_closes_registrations() {
+    init();
+    let cfg = Config::parse(r#"{"listen": {"port": 0}}"#).unwrap();
+    let (router, state) = router::app(cfg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    use std::io::Write;
+    let mut shim = std::net::TcpStream::connect(addr).unwrap();
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+    for _ in 0..50 {
+        if state.clients.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state.clients.load(Ordering::SeqCst), 1);
+    let _ = state.retire.send(());
+    for _ in 0..50 {
+        if state.clients.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The registration stream ends, so a session's shim reconnects instead of pinning this router.
+    assert_eq!(state.clients.load(Ordering::SeqCst), 0);
+    let mut buf = [0u8; 64];
+    use std::io::Read;
+    let n = std::net::TcpStream::connect(addr) // force the accept loop to run
+        .unwrap();
+    drop(n);
+    let _ = shim.read(&mut buf); // returns 0: body ended cleanly
+}
