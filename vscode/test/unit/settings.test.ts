@@ -10,6 +10,8 @@ const plan: Plan = {
 
 test("each job gets its setting, written the way VS Code reads a model", () => {
   const byKey = Object.fromEntries(recommended(plan).map((c) => [c.key, c.value]))
+  expect(byKey["chat.defaultModel"]).toBe("Big (mmate)")
+  expect(byKey["chat.exploreAgent.defaultModel"]).toBe("Quick (mmate)")
   expect(byKey["github.copilot.chat.askAgent.model"]).toBe("Big (mmate)")
   expect(byKey["github.copilot.chat.exploreAgent.model"]).toBe("Quick (mmate)")
   expect(byKey["mmate.completions.model"]).toBe("quick")

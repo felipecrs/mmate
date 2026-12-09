@@ -17,8 +17,10 @@ const label = (m: ModelInfo | undefined, handle: string) => `${m?.name ?? handle
 /** The VS Code settings that point a job at a model, and what mmate recommends for each. These are spread over
  *  several Copilot Chat settings that nobody keeps up by hand. */
 const ROLE_SETTINGS: [role: string, key: string, text: string][] = [
+  ["ask", "chat.defaultModel", "Default chat model"],
   ["ask", "github.copilot.chat.askAgent.model", "Ask agent"],
   ["implement", "github.copilot.chat.implementAgent.model", "Implementation after planning"],
+  ["explore", "chat.exploreAgent.defaultModel", "Explore agent (VS Code)"],
   ["explore", "github.copilot.chat.exploreAgent.model", "Explore subagent"],
   ["search", "github.copilot.chat.searchSubagent.model", "Search subagent"],
   ["execution", "github.copilot.chat.executionSubagent.model", "Execution subagent"],
