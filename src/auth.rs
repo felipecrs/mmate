@@ -79,11 +79,31 @@ pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
 
 /// The key stored under `name`, or `None` when there is none (or the file cannot be read).
 pub fn api_key(name: &str) -> Option<String> {
+    if name == CLAUDE_CODE {
+        return claude_code_token();
+    }
     load()
         .ok()?
         .get(name)
         .map(|c| c.api_key.clone())
         .filter(|k| !k.is_empty())
+}
+
+/// The credential name that stands for the Claude subscription `claude auth login` signed in.
+pub const CLAUDE_CODE: &str = "claude-code";
+
+/// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
+/// (its refresh token rotates, so modmate never does) and a copy would go stale.
+fn claude_code_token() -> Option<String> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home().join(".claude"));
+    let text = std::fs::read_to_string(dir.join(".credentials.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v["claudeAiOauth"]["accessToken"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(String::from)
 }
 
 /// A credential from a key that already exists (created on the Console's API keys page), as

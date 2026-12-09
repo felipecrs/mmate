@@ -123,6 +123,10 @@ pub struct Provider {
     /// Field of the request body set to the session's id (`prompt_cache_key`, for providers that
     /// cache by a key).
     pub session_body: Option<String>,
+    /// Anthropic format: text the first system block must start with. A subscription token (OAuth) is
+    /// only accepted for requests that say they come from Claude Code; a request that already starts
+    /// with it is left as it is.
+    pub system_prefix: Option<String>,
     #[serde(default)]
     pub count_tokens: CountTokens,
     /// Request fields never sent to this provider.

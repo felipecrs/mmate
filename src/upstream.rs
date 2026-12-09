@@ -79,6 +79,27 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+/// Puts `prefix` first in the system prompt unless it is already there.
+fn add_system_prefix(body: &mut Value, prefix: &str) {
+    let block = json!({ "type": "text", "text": prefix });
+    let first = match &body["system"] {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(a) => a.first().and_then(|b| b["text"].as_str()).map(String::from),
+        _ => None,
+    };
+    if first.is_some_and(|t| t.starts_with(prefix)) {
+        return;
+    }
+    body["system"] = match body["system"].take() {
+        Value::String(s) if !s.is_empty() => json!([block, { "type": "text", "text": s }]),
+        Value::Array(mut a) => {
+            a.insert(0, block);
+            Value::Array(a)
+        }
+        _ => json!([block]),
+    };
+}
+
 pub fn headers(
     client: &HeaderMap,
     p: &Provider,
@@ -278,6 +299,11 @@ pub fn prepare(
         && let Some(l) = level.as_deref().filter(|l| *l != "off")
     {
         set_path(&mut body, "output_config.effort", json!(l));
+    }
+    if let Some(prefix) = &p.system_prefix
+        && p.format == Format::Anthropic
+    {
+        add_system_prefix(&mut body, prefix);
     }
     if let Some(over) = &p.body {
         merge(&mut body, over);
@@ -642,5 +668,23 @@ mod tests {
         );
         assert!(sent.headers.get("x-session-affinity").is_none());
         assert!(sent.body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn the_claude_code_line_goes_first_once() {
+        let line = "You are Claude Code.";
+        let mut a = json!({ "system": "be brief" });
+        add_system_prefix(&mut a, line);
+        add_system_prefix(&mut a, line);
+        assert_eq!(
+            a["system"],
+            json!([{ "type": "text", "text": line }, { "type": "text", "text": "be brief" }])
+        );
+        let mut b = json!({ "system": [{ "type": "text", "text": "You are Claude Code. More" }] });
+        add_system_prefix(&mut b, line);
+        assert_eq!(b["system"].as_array().unwrap().len(), 1);
+        let mut c = json!({});
+        add_system_prefix(&mut c, line);
+        assert_eq!(c["system"][0]["text"], line);
     }
 }

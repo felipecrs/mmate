@@ -212,6 +212,11 @@ struct Entry {
 }
 
 /// Where a ChatGPT subscription sends its requests: the Codex backend, which speaks only Responses.
+/// First line of the system prompt Anthropic requires for a subscription token.
+pub const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+const CLAUDE_AGENT_PACKAGE: &str = "@opencode/claude-agent";
+
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
 /// The providers and models for the config.
@@ -264,7 +269,14 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
             // it on an API key ("credit balance is too low"); as an SDK call it is plain API traffic.
             provider["replace"] = json!([{ "path": "system.*.text", "find": "cc_entrypoint=claude-desktop", "with": "cc_entrypoint=sdk-cli" }]);
             if e.oauth {
+                // What Anthropic asks of a subscription token: a bearer token, the OAuth beta, and a
+                // request that says it comes from Claude Code.
                 provider["authHeader"] = "authorization".into();
+                headers.insert(
+                    "anthropic-beta".into(),
+                    json!({ "add": ["oauth-2025-04-20"] }),
+                );
+                provider["systemPrefix"] = CLAUDE_CODE_SYSTEM.into();
             }
         }
         // What opencode itself sends; providers of your own keep modmate's.
@@ -344,10 +356,21 @@ fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> V
         if m["enabled"] == false {
             continue;
         }
-        let Some(format) = m["package"].as_str().and_then(family) else {
+        // The Claude subscription opencode reaches through the user's own Claude Code login.
+        let agent = m["package"] == CLAUDE_AGENT_PACKAGE;
+        if agent && !model_id.starts_with("claude-") {
+            continue;
+        }
+        let Some(format) = agent
+            .then_some("anthropic")
+            .or_else(|| m["package"].as_str().and_then(family))
+        else {
             continue;
         };
-        let Some(base) = m["settings"]["baseURL"].as_str() else {
+        let Some(base) = agent
+            .then_some("https://api.anthropic.com")
+            .or_else(|| m["settings"]["baseURL"].as_str())
+        else {
             continue;
         };
         let integration = integration_of(provider_id);
@@ -379,8 +402,12 @@ fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> V
             format,
             base: base.into(),
             headers: strings(&m["headers"]),
-            credential: cred.map(|_| credential_name(&integration)),
-            oauth: cred.is_some_and(|c| c["value"]["type"] == "oauth"),
+            credential: if agent {
+                Some(crate::auth::CLAUDE_CODE.to_string())
+            } else {
+                cred.map(|_| credential_name(&integration))
+            },
+            oauth: agent || cred.is_some_and(|c| c["value"]["type"] == "oauth"),
             context: m["limit"]["context"].as_u64(),
             output: m["limit"]["output"].as_u64(),
             vision: m["capabilities"]["input"]
@@ -1155,5 +1182,20 @@ mod tests {
             "{
   \"opencode\": {}}"
         );
+    }
+
+    #[test]
+    fn a_subscription_token_gets_what_anthropic_asks_for_it() {
+        let models = vec![
+            json!({ "providerID": "claude-agent", "modelID": "claude-sonnet-5-5", "name": "S", "package": "@opencode/claude-agent", "settings": {}, "limit": { "context": 10, "output": 5 } }),
+            json!({ "providerID": "claude-agent", "modelID": "default", "name": "D", "package": "@opencode/claude-agent", "settings": {} }),
+        ];
+        let c = build(&models, &[], &[], None);
+        let p = &c["providers"]["oc:claude-agent:anthropic"];
+        assert_eq!(p["credential"], "claude-code");
+        assert_eq!(p["authHeader"], "authorization");
+        assert_eq!(p["headers"]["anthropic-beta"]["add"][0], "oauth-2025-04-20");
+        assert_eq!(p["systemPrefix"], CLAUDE_CODE_SYSTEM);
+        assert!(c["models"]["oc/claude-agent/default"].is_null());
     }
 }
