@@ -77,9 +77,8 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 ### opencode models
 
-`"opencode": {}` in the config adds the models of your installed [opencode](https://opencode.ai) (v2) as `oc/<provider>/<model>`, with the credentials opencode already has: modmate never sees a key. The router starts a sidecar (`modmate-sidecar`, next to the `modmate` binary) that runs opencode's own provider code and speaks Anthropic Messages, so thinking blocks and cache breakpoints reach the provider as Claude Code sent them, and providers modmate has no format for (OpenAI Responses, Google) work too. The sidecar and the opencode server it starts end with the router. The model list is checked every 30 seconds. `"opencode": { "port": 8790 }` moves the sidecar's port.
+`"opencode": {}` in the config adds the models of your installed [opencode](https://opencode.ai) as `oc/<provider>/<model>`, with the credentials opencode already has. Every ten minutes (and when you press Refresh in the band, or `POST /__refresh`) the router starts `opencode serve` for a few seconds, reads its models and credentials, and stops it. Requests then go straight from modmate to each model's own endpoint: Anthropic Messages as is, OpenAI-compatible chat completions translated. opencode's keys are copied into modmate's credential store (`opencode:<integration>`), and an OAuth token that is about to end is renewed by asking opencode for a one-token answer. Models on other APIs (OpenAI Responses, Google, Azure) are left out. `"opencode": { "command": "/path/to/opencode" }` names the executable when it is not on the PATH.
 
-Build the sidecar with `bun build.ts` in `sidecar/` (needs bun and a checkout of opencode, `OPENCODE_SOURCE`, default `D:/Repos/opencode`).
 
 ## Commands
 

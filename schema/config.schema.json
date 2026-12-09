@@ -39,7 +39,7 @@
       ]
     },
     "opencode": {
-      "description": "Use the models of the installed opencode (v2): `{}` turns it on. The router starts a sidecar\nthat sends the requests with opencode's own credentials, and adds its models as `oc/<provider>/<model>`.",
+      "description": "Use the models and credentials of the installed opencode: `{}` turns it on. The router runs\n`opencode serve`, and adds its models as `oc/<provider>/<model>`.",
       "anyOf": [
         {
           "$ref": "#/$defs/Opencode"
@@ -529,13 +529,12 @@
     "Opencode": {
       "type": "object",
       "properties": {
-        "port": {
-          "description": "Local port of the sidecar that sends requests through opencode.",
-          "type": "integer",
-          "format": "uint16",
-          "minimum": 0,
-          "maximum": 65535,
-          "default": 8790
+        "command": {
+          "description": "The opencode executable, when it is not `opencode` on the PATH.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

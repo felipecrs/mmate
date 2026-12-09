@@ -4,28 +4,19 @@
 rust = { version = "1.100", mr_boxington = true }
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
 mr-boxington = "2.0.1"
-bun = "1.4.4"
 
 [tasks.e2e]
 description = "Checks against the upstreams in your own config (talks to them; needs a working config)"
 run = "cargo test --test e2e -- --ignored --test-threads=1"
 
-[tasks.sidecar-build]
-description = "Compile the opencode sidecar to sidecar/dist (needs a checkout of opencode, OPENCODE_SOURCE)"
-dir = "sidecar"
-# TODO: use plain `bun build.ts` once `compile.trim` ships in a stable Bun (1.4.5 ignores it; canary has it, 110 -> 83 MB)
-run = ["bun install", "bunx --bun bun@canary run build.ts"]
-
 [tasks.e2e-opencode]
-description = "The opencode integration against the opencode installed here: router, sidecar, thinking, caching, a Claude Code session (sends a few small requests)"
-depends = ["sidecar-build"]
+description = "The opencode integration against the opencode installed here: models, credentials, thinking, caching, a Claude Code session (sends a few small requests)"
 run = "cargo test --test opencode -- --ignored --test-threads=1"
 
 [tasks.check]
 description = "fmt, clippy and the tests that need no network"
-run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test", "cd sidecar && bun install --frozen-lockfile && bun test"]
+run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
 
 [tasks.install]
-description = "Install modmate from this checkout into ~/.cargo/bin (with the opencode sidecar inside) and point the harnesses at it"
-depends = ["sidecar-build"]
+description = "Install modmate from this checkout into ~/.cargo/bin and point the harnesses at it"
 run = ["cargo install --path . --locked --force", "modmate install"]

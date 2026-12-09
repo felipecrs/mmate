@@ -247,8 +247,8 @@ pub struct Config {
     pub listen: Listen,
     /// JSON lines, one per model request. Empty string turns it off.
     pub audit_log: Option<String>,
-    /// Use the models of the installed opencode (v2): `{}` turns it on. The router starts a sidecar
-    /// that sends the requests with opencode's own credentials, and adds its models as `oc/<provider>/<model>`.
+    /// Use the models and credentials of the installed opencode: `{}` turns it on. The router runs
+    /// `opencode serve`, and adds its models as `oc/<provider>/<model>`.
     pub opencode: Option<crate::opencode::Opencode>,
 }
 

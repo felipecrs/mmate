@@ -26,6 +26,47 @@ pub fn detached(mut command: Command) -> Command {
     command
 }
 
+/// A helper child that shows no window: a console program started from a process without a console
+/// (as the router often is) would open one of its own on Windows.
+pub fn hidden(mut command: Command) -> Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW (winbase.h): the console program gets a console nobody sees.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
+/// Ends a child and everything it started (a launcher that starts the real program, as a version
+/// manager's shim does, would otherwise leave the program running).
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    // SAFETY: signals the process group `hidden` gave the child; no memory is touched.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Makes a child die with this process, whatever ends this one, so a helper never outlives the
 /// router that needed it. Call before `spawn`, and `bind` after it.
 ///
@@ -50,7 +91,7 @@ pub fn die_with_me(command: &mut Command) {
     let _ = command;
 }
 
-/// The other half of `die_with_me`. Children of the child (opencode, started by the sidecar) join
+/// The other half of `die_with_me`. Children of the child join
 /// the same job, so they go with it.
 pub fn bind(child: &Child) -> io::Result<()> {
     #[cfg(windows)]

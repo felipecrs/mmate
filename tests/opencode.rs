@@ -1,14 +1,13 @@
 //! Checks of the opencode integration against the opencode installed on this machine: the router
-//! starts the sidecar, the sidecar sends requests through opencode's own provider code, and a real
-//! Claude Code session works on top. Ignored by default; run with `mise run e2e-opencode` (build the
-//! sidecar first: `bun build.ts` in `sidecar/`).
+//! reads its models and credentials, sends requests straight to the models' endpoints, and a real
+//! Claude Code session works on top. Ignored by default; run with `mise run e2e-opencode`.
 //!
 //! Each test starts the real `modmate` binary with its own config and state folder, so nothing of
 //! yours is read or changed. They send a handful of small requests with opencode's Anthropic credential.
 //! `OPENCODE_E2E_MODEL` picks another model (a handle such as `oc/anthropic/claude-sonnet-4-6`).
 
 use serde_json::{Value, json};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -37,7 +36,6 @@ struct Live {
     dir: PathBuf,
     router: Child,
     router_port: u16,
-    sidecar_port: u16,
 }
 
 impl Live {
@@ -50,10 +48,12 @@ impl Live {
             .join(format!("opencode-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("state")).unwrap();
-        let (router_port, sidecar_port) = (free_port(), free_port());
+        let router_port = free_port();
         std::fs::write(
             dir.join("config.jsonc"),
-            format!(r#"{{ "opencode": {{ "port": {sidecar_port} }}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#),
+            format!(
+                r#"{{ "opencode": {{}}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#
+            ),
         )
         .unwrap();
         let router = modmate(&dir, &["serve"])
@@ -66,7 +66,6 @@ impl Live {
             dir,
             router,
             router_port,
-            sidecar_port,
         };
         let until = Instant::now() + Duration::from_secs(150);
         while Instant::now() < until {
@@ -77,7 +76,7 @@ impl Live {
         }
         let log = std::fs::read_to_string(live.dir.join("router.log")).unwrap_or_default();
         panic!(
-            "no opencode models within 150s (is opencode installed and the sidecar built?)
+            "no opencode models within 150s (is opencode installed?)
 router log:
 {log}"
         );
@@ -234,18 +233,19 @@ async fn opencode_models_work_through_the_router() {
         "no cache hit on the second request (first: {first}, second: {second})"
     );
 
-    // The sidecar, and the opencode it started, end with the router, even when it is killed.
-    assert!(
-        TcpStream::connect(("127.0.0.1", live.sidecar_port)).is_ok(),
-        "the sidecar is not running"
+    // Refresh on demand: reads opencode again and answers.
+    let refreshed = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/__refresh", live.router_port))
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refreshed.status(),
+        200,
+        "{}",
+        refreshed.text().await.unwrap()
     );
-    let port = live.sidecar_port;
-    drop(live);
-    let until = Instant::now() + Duration::from_secs(20);
-    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        assert!(Instant::now() < until, "the sidecar outlived the router");
-        std::thread::sleep(Duration::from_millis(250));
-    }
 }
 
 /// A Claude Code session on an opencode model: the tools run, the answer comes back, the files exist.
@@ -278,25 +278,4 @@ async fn a_claude_code_session_works_on_an_opencode_model() {
     });
     assert_eq!(written.trim(), "modmate via opencode");
     assert!(text.contains("modmate via opencode"), "the answer: {text}");
-}
-
-/// The sidecar starts hidden: a program with a console of its own would open a window each time the
-/// router starts it, and so would the opencode it starts.
-#[cfg(windows)]
-#[test]
-#[ignore = "needs the sidecar built"]
-fn the_sidecar_executable_opens_no_console() {
-    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("sidecar/dist/modmate-sidecar.exe");
-    let head = std::fs::read(&exe).unwrap_or_else(|e| {
-        panic!(
-            "{}: {e} (build it: `bun build.ts` in sidecar/)",
-            exe.display()
-        )
-    });
-    let pe = u32::from_le_bytes(head[0x3c..0x40].try_into().unwrap()) as usize;
-    let subsystem = u16::from_le_bytes(head[pe + 24 + 68..pe + 24 + 70].try_into().unwrap());
-    assert_eq!(
-        subsystem, 2,
-        "the PE subsystem is {subsystem} (2 is Windows GUI, no console; 3 is console)"
-    );
 }

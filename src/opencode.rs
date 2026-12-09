@@ -1,189 +1,367 @@
-//! Models of the installed opencode (v2). A sidecar (`sidecar/`: TypeScript on opencode's own
-//! `@opencode/ai` provider code, compiled to one executable) holds opencode's credentials and sends
-//! the requests, so modmate never sees a key. It speaks Anthropic Messages (and OpenAI chat completions) on a local port.
+//! Models and credentials of the installed opencode, used through modmate's own providers.
 //!
-//! With `"opencode": {}` in the config, the router starts the sidecar when it is not running, asks
-//! it for the model list now and then, keeps the list in the state folder (no secrets in it), and
-//! every config load adds the provider and the models from that file.
+//! With `"opencode": {}` in the config the router starts `opencode serve` now and then (hidden, for
+//! a few seconds, and it ends with the router), reads its model list and credentials from the API,
+//! and adds one provider per
+//! opencode provider and API family plus an `oc/<provider>/<model>` handle per model. Requests go
+//! straight from modmate to the model's own endpoint: Anthropic Messages as is, OpenAI-compatible
+//! chat completions translated. opencode's keys are copied into modmate's credential store (never
+//! into the model list file), and an OAuth token that is about to expire is renewed by asking
+//! opencode for a one-token answer, since opencode refreshes it whenever it makes a request.
+//!
+//! Models that use another API (OpenAI Responses, Google, Azure, ...) are left out for now.
 
 use crate::config::{Config, Model, Provider, default_config_path, state_dir};
 use crate::{auth, process, router};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The name of the key the sidecar's token is kept under, in modmate's credential store.
-const CREDENTIAL: &str = "opencode-sidecar";
-/// How often the router asks the sidecar for the models, which also starts it again when it is gone:
-/// it dies with the router that started it, so after a router hand-over the successor brings it back.
-const REFRESH: Duration = Duration::from_secs(30);
+/// How often the router reads opencode's models and credentials (the band's Refresh does it at once).
+const REFRESH: Duration = Duration::from_secs(10 * 60);
+/// An OAuth token that ends before the next read plus this much is renewed now.
+const RENEW_MARGIN_MS: u64 = REFRESH.as_millis() as u64 + 5 * 60 * 1000;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Opencode {
-    /// Local port of the sidecar that sends requests through opencode.
-    #[serde(default = "default_port")]
-    pub port: u16,
-}
-
-fn default_port() -> u16 {
-    8790
+    /// The opencode executable, when it is not `opencode` on the PATH.
+    pub command: Option<String>,
 }
 
 fn cache_path() -> PathBuf {
     state_dir().join("opencode-models.json")
 }
 
-const EMBEDDED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sidecar.gz"));
-const EMBEDDED_ID: &str = include_str!(concat!(env!("OUT_DIR"), "/sidecar.id"));
-
-/// The sidecar built into this binary, unpacked once into the state folder (a folder per version,
-/// since a running sidecar keeps its file locked on Windows). None when it was built without one.
-fn unpack() -> Option<PathBuf> {
-    if EMBEDDED.is_empty() {
-        return None;
-    }
-    let root = state_dir().join("sidecar");
-    let dir = root.join(EMBEDDED_ID);
-    let exe = dir.join(format!("modmate-sidecar{}", std::env::consts::EXE_SUFFIX));
-    if exe.exists() {
-        return Some(exe);
-    }
-    let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&dir)?;
-        let part = exe.with_extension("part");
-        let mut out = std::fs::File::create(&part)?;
-        std::io::copy(&mut flate2::read::GzDecoder::new(EMBEDDED), &mut out)?;
-        drop(out);
-        #[cfg(unix)]
-        std::os::unix::fs::PermissionsExt::set_mode(
-            &mut std::fs::metadata(&part)?.permissions(),
-            0o755,
-        );
-        std::fs::rename(&part, &exe)
-    };
-    if let Err(e) = write() {
-        eprintln!(
-            "modmate: cannot unpack the sidecar to {}: {e}",
-            exe.display()
-        );
-        return None;
-    }
-    // Older versions go; one still running keeps its folder.
-    for old in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        if old.path() != dir {
-            let _ = std::fs::remove_dir_all(old.path());
-        }
-    }
-    Some(exe)
+/// The name a credential of an opencode integration is kept under in modmate's credential store.
+fn credential_name(integration: &str) -> String {
+    format!("opencode:{integration}")
 }
 
-/// The sidecar: `MODMATE_SIDECAR`, else the one built into this binary, else one next to the
-/// executable, else this checkout's.
-fn executable() -> PathBuf {
-    if let Some(p) = std::env::var_os("MODMATE_SIDECAR") {
-        return p.into();
-    }
-    if let Some(p) = unpack() {
-        return p;
-    }
-    let name = format!("modmate-sidecar{}", std::env::consts::EXE_SUFFIX);
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join(&name)));
-    match beside {
-        Some(p) if p.exists() => p,
-        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("sidecar/dist")
-            .join(name),
+// ---- the opencode server -------------------------------------------------------------------------
+
+/// A running `opencode serve`, stopped when this is dropped.
+struct Server {
+    child: Child,
+    url: String,
+    password: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        process::kill_tree(&mut self.child);
     }
 }
 
-/// The sidecar's token: a random key made once and kept in the credential store.
-fn token() -> Result<String, String> {
-    if let Some(t) = auth::api_key(CREDENTIAL) {
-        return Ok(t);
-    }
-    let t = auth::random_token()?;
-    auth::save(CREDENTIAL, auth::from_key(&t))?;
-    Ok(t)
-}
-
-fn start(port: u16, token: &str) -> Result<(), String> {
-    let exe = executable();
-    if !exe.exists() {
-        return Err(format!(
-            "{} not found; build it with `bun build.ts` in sidecar/ (or set MODMATE_SIDECAR)",
-            exe.display()
-        ));
-    }
-    let mut command = process::detached(Command::new(&exe));
-    command
-        .env("MODMATE_SIDECAR_PORT", port.to_string())
-        .env("MODMATE_SIDECAR_TOKEN", token)
+fn spawn(command: &str) -> Result<Server, String> {
+    let password = auth::random_token()?;
+    let mut c = Command::new(command);
+    c.args(["serve", "--port", "0", "--hostname", "127.0.0.1"])
+        .env("OPENCODE_SERVER_PASSWORD", &password)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // The sidecar, and the opencode server it starts, end when this router does.
-    process::die_with_me(&mut command);
-    let child = command
+    let mut c = process::hidden(c);
+    process::die_with_me(&mut c);
+    let mut child = c
         .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+        .map_err(|e| format!("cannot start `{command}` (is opencode installed?): {e}"))?;
     if let Err(e) = process::bind(&child) {
-        eprintln!("modmate: the sidecar is not tied to this router: {e}");
+        eprintln!("modmate: opencode is not tied to this router: {e}");
     }
-    Ok(())
-}
-
-/// The model list, or why not: `Err((true, _))` when nothing is listening yet.
-async fn models(port: u16, token: &str) -> Result<Value, (bool, String)> {
-    let failed = |e: reqwest::Error| (e.is_connect(), e.to_string());
-    let response = reqwest::Client::new()
-        .get(format!("http://127.0.0.1:{port}/v1/models"))
-        .bearer_auth(token)
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(failed)?
-        .error_for_status()
-        .map_err(failed)?;
-    let bytes = response.bytes().await.map_err(failed)?;
-    serde_json::from_slice(&bytes).map_err(|e| (false, e.to_string()))
-}
-
-/// The sidecar's model list, starting the sidecar first when nothing answers on its port.
-async fn fetch(port: u16) -> Result<Value, String> {
-    let token = token()?;
-    match models(port, &token).await {
-        Ok(v) => return Ok(v["data"].clone()),
-        Err((false, e)) => return Err(format!("sidecar: {e}")),
-        Err((true, _)) => {}
-    }
-    start(port, &token)?;
-    let mut last = String::new();
-    for _ in 0..40 {
-        match models(port, &token).await {
-            Ok(v) => return Ok(v["data"].clone()),
-            Err((true, _)) => tokio::time::sleep(Duration::from_millis(500)).await,
-            Err((false, e)) => {
-                last = e;
-                break;
+    let stdout = child.stdout.take().ok_or("no output from opencode")?;
+    let mut server = Server {
+        child,
+        url: String::new(),
+        password,
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Reads on for as long as opencode runs, so its output never fills the pipe.
+    std::thread::spawn(move || {
+        let mut tx = Some(tx);
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let (Some(sender), Some(at)) = (&tx, line.find("listening on ")) {
+                let _ = sender.send(line[at + "listening on ".len()..].trim().to_string());
+                tx = None;
             }
         }
-    }
-    Err(format!(
-        "the sidecar did not come up on port {port}: {last}"
-    ))
+    });
+    server.url = rx
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(|_| "opencode did not report its address".to_string())?;
+    Ok(server)
 }
 
-/// Writes the model list to the state folder. True when it changed.
-async fn refresh(port: u16) -> Result<bool, String> {
-    let data = fetch(port).await?;
-    let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+async fn call(
+    Server { url, password, .. }: &Server,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let mut r = reqwest::Client::new()
+        .request(method, format!("{url}{path}"))
+        .basic_auth("opencode", Some(password))
+        .timeout(Duration::from_secs(90));
+    if let Some(b) = body {
+        r = r
+            .header("content-type", "application/json")
+            .body(b.to_string());
+    }
+    let res = r.send().await.map_err(|e| format!("{path}: {e}"))?;
+    let status = res.status();
+    let bytes = res.bytes().await.map_err(|e| format!("{path}: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("{path}: HTTP {status}"));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
+}
+
+async fn get(at: &Server, path: &str) -> Result<Value, String> {
+    call(at, reqwest::Method::GET, path, None).await
+}
+
+// ---- opencode v2: /api/model, /api/provider, /api/credential --------------------------------------
+
+fn data(v: &Value) -> &[Value] {
+    v["data"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The API family modmate can speak to a model's package, and the format it is spoken in.
+fn family(package: &str) -> Option<&'static str> {
+    if package.ends_with("/anthropic") || package.ends_with("/anthropic-compatible") {
+        Some("anthropic")
+    } else if package.ends_with("/openai-compatible") || package.ends_with("/openai/chat") {
+        Some("openai")
+    } else {
+        None
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The secret of every active credential, by the name it is kept under.
+fn secrets(credentials: &[Value]) -> Vec<(String, String)> {
+    credentials
+        .iter()
+        .filter(|c| c["active"].as_bool().unwrap_or(true))
+        .filter_map(|c| {
+            let v = &c["value"];
+            let secret = match v["type"].as_str()? {
+                "key" => v["key"].as_str()?,
+                "oauth" => v["access"].as_str()?,
+                _ => return None,
+            };
+            Some((
+                credential_name(c["integrationID"].as_str()?),
+                secret.to_string(),
+            ))
+        })
+        .filter(|(_, s)| !s.is_empty())
+        .collect()
+}
+
+/// Integrations whose OAuth token ends within the margin.
+fn expiring(credentials: &[Value], now: u64) -> Vec<String> {
+    credentials
+        .iter()
+        .filter(|c| c["value"]["type"] == "oauth")
+        .filter(|c| {
+            let at = c["value"]["expires"].as_u64().unwrap_or(0);
+            at != 0 && at <= now + RENEW_MARGIN_MS
+        })
+        .filter_map(|c| c["integrationID"].as_str().map(String::from))
+        .collect()
+}
+
+/// The providers and models for the config, from opencode's lists.
+fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value {
+    let integration_of = |provider: &str| {
+        providers
+            .iter()
+            .find(|p| p["id"] == provider)
+            .and_then(|p| p["integrationID"].as_str())
+            .unwrap_or(provider)
+            .to_string()
+    };
+    let oauth = |integration: &str| {
+        credentials.iter().any(|c| {
+            c["integrationID"] == integration
+                && c["active"].as_bool().unwrap_or(true)
+                && c["value"]["type"] == "oauth"
+        })
+    };
+    let mut out_providers = Map::new();
+    let mut out_models = Map::new();
+    for m in models {
+        let (Some(provider_id), Some(model_id)) = (m["providerID"].as_str(), m["modelID"].as_str())
+        else {
+            continue;
+        };
+        if m["enabled"] == false {
+            continue;
+        }
+        let Some(format) = m["package"].as_str().and_then(family) else {
+            continue;
+        };
+        let Some(base) = m["settings"]["baseURL"].as_str() else {
+            continue;
+        };
+        let integration = integration_of(provider_id);
+        let mut provider = json!({
+            "format": format,
+            // Anthropic format takes the host root; the endpoint's own `/v1` is added by modmate.
+            "baseUrl": if format == "anthropic" { base.trim_end_matches('/').trim_end_matches("/v1") } else { base.trim_end_matches('/') },
+            "credential": credential_name(&integration),
+        });
+        if format == "anthropic" {
+            // Anthropic bills a request that says it comes from Claude Desktop to the plan, and refuses
+            // it on an API key ("credit balance is too low"); as an SDK call it is plain API traffic.
+            // Claude Code's own betas (thinking, context management, ...) go on to the provider.
+            provider["forwardHeaders"] = json!(["content-type", "anthropic-beta"]);
+            provider["replace"] = json!([{ "path": "system.*.text", "find": "cc_entrypoint=claude-desktop", "with": "cc_entrypoint=sdk-cli" }]);
+            if oauth(&integration) {
+                provider["authHeader"] = "authorization".into();
+            }
+        }
+        let mut headers = Map::new();
+        if format == "anthropic" {
+            headers.insert("anthropic-version".into(), "2023-06-01".into());
+        }
+        for (k, v) in m["headers"].as_object().into_iter().flatten() {
+            if v.is_string() {
+                headers.insert(k.clone(), v.clone());
+            }
+        }
+        if !headers.is_empty() {
+            provider["headers"] = Value::Object(headers);
+        }
+        // One provider per distinct definition: models of one opencode provider may differ in endpoint.
+        let base_name = format!("oc:{provider_id}:{format}");
+        let mut name = base_name.clone();
+        let mut n = 1;
+        while out_providers.get(&name).is_some_and(|p| *p != provider) {
+            n += 1;
+            name = format!("{base_name}:{n}");
+        }
+        out_providers.insert(name.clone(), provider);
+
+        let mut model = json!({ "provider": name, "id": model_id, "name": m["name"] });
+        if let Some(v) = m["limit"]["context"].as_u64() {
+            model["context"] = v.into();
+        }
+        if let Some(v) = m["limit"]["output"].as_u64() {
+            model["maxOutput"] = v.into();
+        }
+        if m["capabilities"]["input"]
+            .as_array()
+            .is_some_and(|i| !i.iter().any(|x| x == "image"))
+        {
+            model["vision"] = false.into();
+        }
+        let variants = m["variants"].as_array().map_or(&[][..], Vec::as_slice);
+        let levels: Vec<&str> = variants
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .filter(|id| *id != "none")
+            .collect();
+        if !levels.is_empty() {
+            let mut reasoning = json!({ "levels": levels });
+            if variants.iter().any(|v| v["id"] == "none") {
+                reasoning["off"] = if format == "anthropic" {
+                    json!({ "param": "thinking", "value": { "type": "disabled" } })
+                } else {
+                    "none".into()
+                };
+            }
+            model["reasoning"] = reasoning;
+        }
+        out_models.insert(format!("oc/{provider_id}/{model_id}"), model);
+    }
+    json!({ "providers": out_providers, "models": out_models })
+}
+
+/// One read of opencode: the config fragment, after keeping modmate's copies of its keys current.
+async fn snapshot(command: &str) -> Result<Value, String> {
+    let command = command.to_string();
+    let at = tokio::task::spawn_blocking(move || spawn(&command))
+        .await
+        .map_err(|e| e.to_string())??;
+    // The model list fills in a few seconds after the server starts.
+    let mut models = Value::Null;
+    for _ in 0..30 {
+        models = get(&at, "/api/model?types=chat").await?;
+        if !data(&models).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if data(&models).is_empty() {
+        return Err("opencode reported no models".into());
+    }
+    let providers = get(&at, "/api/provider").await?;
+    let mut credentials = get(&at, "/api/credential").await?;
+    let due = expiring(data(&credentials), now_ms());
+    if !due.is_empty() {
+        for integration in &due {
+            renew(&at, integration, data(&models), data(&providers)).await;
+        }
+        credentials = get(&at, "/api/credential").await?;
+    }
+    for (name, secret) in secrets(data(&credentials)) {
+        if auth::api_key(&name).as_deref() != Some(secret.as_str()) {
+            auth::save(&name, auth::from_key(&secret))?;
+        }
+    }
+    Ok(build(data(&models), data(&providers), data(&credentials)))
+}
+
+/// Asks opencode for a one-token answer from a model of the integration: opencode renews an
+/// OAuth token that is about to end when it makes a request, and has no call that only does that.
+async fn renew(at: &Server, integration: &str, models: &[Value], providers: &[Value]) {
+    let in_integration = |provider: &str| {
+        providers
+            .iter()
+            .find(|p| p["id"] == provider)
+            .and_then(|p| p["integrationID"].as_str())
+            .unwrap_or(provider)
+            == integration
+    };
+    let cheapest = models
+        .iter()
+        .filter(|m| m["providerID"].as_str().is_some_and(in_integration))
+        .min_by(|a, b| {
+            let price = |m: &Value| m["cost"][0]["output"].as_f64().unwrap_or(f64::MAX);
+            price(a).total_cmp(&price(b))
+        });
+    let Some(m) = cheapest else { return };
+    let body = json!({ "prompt": "Reply with: 1", "model": { "id": m["modelID"], "providerID": m["providerID"] } });
+    if let Err(e) = call(
+        at,
+        reqwest::Method::POST,
+        "/api/experimental/generate/text",
+        Some(body),
+    )
+    .await
+    {
+        eprintln!("modmate: could not renew the opencode credential for {integration}: {e}");
+    }
+}
+
+// ---- keeping the config current ------------------------------------------------------------------
+
+/// Writes the config fragment to the state folder. True when it changed.
+async fn refresh(command: &str) -> Result<bool, String> {
+    let text =
+        serde_json::to_string_pretty(&snapshot(command).await?).map_err(|e| e.to_string())?;
     let path = cache_path();
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(false);
@@ -198,49 +376,62 @@ async fn refresh(port: u16) -> Result<bool, String> {
     Ok(true)
 }
 
+fn command_of(root: &Value) -> String {
+    root["opencode"]["command"]
+        .as_str()
+        .unwrap_or("opencode")
+        .to_string()
+}
+
 /// For a first start: when the config asks for opencode and there is no model list yet, get one
 /// before the config is loaded, so models the config names (`delegate`, `classifier`) exist.
 pub async fn first_run(config_text: &str) {
-    let Ok(Some(Value::Object(root))) =
-        jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default()).map(Some)
+    let Ok(root) = jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default())
     else {
         return;
     };
-    let Some(settings) = root.get("opencode") else {
-        return;
-    };
-    if cache_path().exists() {
+    if root.get("opencode").is_none() || cache_path().exists() {
         return;
     }
-    let port = settings["port"]
-        .as_u64()
-        .map_or(default_port(), |p| p as u16);
-    if let Err(e) = refresh(port).await {
+    if let Err(e) = refresh(&command_of(&root)).await {
         eprintln!("modmate: opencode models: {e}");
     }
 }
 
-/// Keeps the model list fresh for as long as the router runs, and reloads the config when it changes.
-pub async fn keep(app: Arc<router::App>, port: u16) {
-    loop {
-        match refresh(port).await {
-            Ok(true) => match Config::load(&default_config_path()) {
-                Ok(cfg) => {
-                    app.reload(cfg);
-                    eprintln!("modmate: opencode models changed, config reloaded");
-                }
-                Err(e) => eprintln!("modmate: keeping the previous config, {e}"),
-            },
-            Ok(false) => {}
-            Err(e) => eprintln!("modmate: opencode models: {e}"),
+/// Reads opencode now, and reloads the config when the model list changed. The loop below and the
+/// band's Refresh (`/__refresh`) both come through here, one at a time.
+pub async fn sync(app: &router::App, command: &str) -> Result<bool, String> {
+    static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = BUSY.lock().await;
+    let changed = refresh(command).await?;
+    if changed {
+        match Config::load(&default_config_path()) {
+            Ok(cfg) => {
+                app.reload(cfg);
+                eprintln!("modmate: opencode models changed, config reloaded");
+            }
+            Err(e) => eprintln!("modmate: keeping the previous config, {e}"),
         }
+    }
+    Ok(changed)
+}
+
+/// Reads opencode every few minutes for as long as the router runs.
+pub async fn keep(app: Arc<router::App>, command: String) {
+    loop {
         tokio::time::sleep(REFRESH).await;
+        if let Err(e) = sync(&app, &command).await {
+            eprintln!("modmate: opencode models: {e}");
+        }
     }
 }
 
-/// Adds the provider and the models of the last model list to a config that asks for opencode.
+/// Adds the providers and the models of the last read to a config that asks for opencode.
 /// Anything the config defines under the same name wins.
 pub fn merge(config: &mut Config) {
+    if config.opencode.is_none() {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(cache_path()) else {
         return;
     };
@@ -250,14 +441,11 @@ pub fn merge(config: &mut Config) {
     merge_list(config, &list);
 }
 
-fn merge_list(config: &mut Config, list: &Value) {
-    let Some(settings) = &config.opencode else {
-        return;
-    };
-    let base = format!("http://127.0.0.1:{}", settings.port);
-    let built = build(&base, list);
-    if let Ok(p) = serde_json::from_value::<Provider>(built["providers"]["opencode"].clone()) {
-        config.providers.entry("opencode".into()).or_insert(p);
+fn merge_list(config: &mut Config, built: &Value) {
+    for (name, p) in built["providers"].as_object().into_iter().flatten() {
+        if let Ok(p) = serde_json::from_value::<Provider>(p.clone()) {
+            config.providers.entry(name.clone()).or_insert(p);
+        }
     }
     for (handle, m) in built["models"].as_object().into_iter().flatten() {
         if let Ok(m) = serde_json::from_value::<Model>(m.clone()) {
@@ -266,34 +454,12 @@ fn merge_list(config: &mut Config, list: &Value) {
     }
 }
 
-fn build(base: &str, models: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    for m in models.as_array().into_iter().flatten() {
-        let Some(id) = m["id"].as_str() else { continue };
-        let mut model = json!({ "provider": "opencode", "id": id, "name": m["name"] });
-        if let Some(v) = m["context"].as_u64() {
-            model["context"] = v.into();
-        }
-        if let Some(v) = m["output"].as_u64() {
-            model["maxOutput"] = v.into();
-        }
-        if m["vision"] == false {
-            model["vision"] = false.into();
-        }
-        if let Some(levels) = m["efforts"].as_array().filter(|e| !e.is_empty()) {
-            model["reasoning"] = json!({ "levels": levels });
-        }
-        out.insert(format!("oc/{id}"), model);
-    }
-    json!({
-        // Anthropic format: Claude Code's requests reach the sidecar as they are, with thinking
-        // signatures and cache breakpoints, and the sidecar does the translation for other providers.
-        "providers": { "opencode": { "format": "anthropic", "baseUrl": base, "credential": CREDENTIAL, "countTokens": "estimate",
-            // Anthropic bills a request that says it comes from Claude Desktop to the plan, and refuses
-            // it on an API key ("credit balance is too low"); as an SDK call it is plain API traffic.
-            "replace": [{ "path": "system.*.text", "find": "cc_entrypoint=claude-desktop", "with": "cc_entrypoint=sdk-cli" }] } },
-        "models": out,
-    })
+/// The opencode executable the config names, for the router's loop.
+pub fn command(config: &Config) -> Option<String> {
+    config
+        .opencode
+        .as_ref()
+        .map(|o| o.command.clone().unwrap_or_else(|| "opencode".into()))
 }
 
 #[cfg(test)]
@@ -304,74 +470,158 @@ mod tests {
         Config::parse(text).unwrap()
     }
 
-    fn list() -> Value {
-        json!([
-            { "id": "anthropic/a", "name": "A", "context": 10, "output": 5, "vision": false, "efforts": ["low", "high"] },
-            { "id": "opencode/b", "name": "B" },
-        ])
+    fn models() -> Vec<Value> {
+        vec![
+            json!({ "providerID": "anthropic", "modelID": "claude-a", "name": "A", "package": "@opencode/ai/providers/anthropic",
+                "settings": { "baseURL": "https://api.anthropic.com/v1" }, "limit": { "context": 10, "output": 5 },
+                "capabilities": { "input": ["text"] },
+                "variants": [{ "id": "none" }, { "id": "low" }, { "id": "high" }] }),
+            json!({ "providerID": "opencode-go", "modelID": "glm", "name": "G", "package": "@opencode/ai/providers/openai-compatible",
+                "settings": { "baseURL": "https://x.example/go/openai/v1" }, "headers": { "x-org": "o1" },
+                "capabilities": { "input": ["text", "image"] }, "variants": [{ "id": "low" }, { "id": "max" }] }),
+            json!({ "providerID": "opencode", "modelID": "resp", "package": "@opencode/ai/providers/openai/responses",
+                "settings": { "baseURL": "https://x.example/openai/v1" } }),
+            json!({ "providerID": "opencode", "modelID": "off", "enabled": false, "package": "@opencode/ai/providers/openai-compatible",
+                "settings": { "baseURL": "https://x.example/openai/v1" } }),
+        ]
+    }
+
+    fn providers() -> Vec<Value> {
+        vec![
+            json!({ "id": "anthropic", "integrationID": "anthropic" }),
+            json!({ "id": "opencode-go", "integrationID": "opencode" }),
+        ]
+    }
+
+    fn credentials() -> Vec<Value> {
+        vec![
+            json!({ "integrationID": "anthropic", "active": true, "value": { "type": "key", "key": "sk-1" } }),
+            json!({ "integrationID": "opencode", "active": true, "value": { "type": "oauth", "access": "tok", "refresh": "r", "expires": 1000 } }),
+            json!({ "integrationID": "other", "active": false, "value": { "type": "key", "key": "unused" } }),
+        ]
     }
 
     #[test]
-    fn models_become_handles_with_levels_and_vision() {
-        let c = build("http://x", &list());
-        assert_eq!(c["providers"]["opencode"]["baseUrl"], "http://x");
-        let m = &c["models"]["oc/anthropic/a"];
-        assert_eq!(m["vision"], false);
-        assert_eq!(m["reasoning"]["levels"], json!(["low", "high"]));
-        assert_eq!(m["maxOutput"], 5);
-        assert!(c["models"]["oc/opencode/b"].get("reasoning").is_none());
-        assert!(serde_json::from_value::<Model>(m.clone()).is_ok());
-        assert!(serde_json::from_value::<Provider>(c["providers"]["opencode"].clone()).is_ok());
+    fn models_become_handles_on_providers_of_their_own_api() {
+        let c = build(&models(), &providers(), &credentials());
+        let a = &c["providers"]["oc:anthropic:anthropic"];
+        assert_eq!(a["format"], "anthropic");
+        assert_eq!(a["baseUrl"], "https://api.anthropic.com");
+        assert_eq!(a["credential"], "opencode:anthropic");
+        assert_eq!(a["headers"]["anthropic-version"], "2023-06-01");
+        assert_eq!(
+            a["forwardHeaders"],
+            json!(["content-type", "anthropic-beta"])
+        );
+        let g = &c["providers"]["oc:opencode-go:openai"];
+        assert_eq!(g["format"], "openai");
+        assert_eq!(g["baseUrl"], "https://x.example/go/openai/v1");
+        assert_eq!(g["credential"], "opencode:opencode");
+        assert_eq!(g["headers"]["x-org"], "o1");
+        assert_eq!(
+            c["models"]["oc/anthropic/claude-a"]["provider"],
+            "oc:anthropic:anthropic"
+        );
+        assert_eq!(c["models"]["oc/opencode-go/glm"]["id"], "glm");
+        for (_, p) in c["providers"].as_object().unwrap() {
+            assert!(serde_json::from_value::<Provider>(p.clone()).is_ok());
+        }
+        for (_, m) in c["models"].as_object().unwrap() {
+            assert!(serde_json::from_value::<Model>(m.clone()).is_ok());
+        }
+    }
+
+    #[test]
+    fn models_on_an_unsupported_api_or_disabled_are_left_out() {
+        let c = build(&models(), &providers(), &credentials());
+        assert_eq!(c["models"].as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn effort_variants_become_levels_and_none_switches_thinking_off() {
+        let c = build(&models(), &providers(), &credentials());
+        let a = &c["models"]["oc/anthropic/claude-a"];
+        assert_eq!(a["reasoning"]["levels"], json!(["low", "high"]));
+        assert_eq!(a["reasoning"]["off"]["param"], "thinking");
+        assert_eq!(a["vision"], false);
+        assert_eq!(a["context"], 10);
+        assert_eq!(a["maxOutput"], 5);
+        let g = &c["models"]["oc/opencode-go/glm"];
+        assert_eq!(g["reasoning"]["levels"], json!(["low", "max"]));
+        assert!(g["reasoning"].get("off").is_none() && g.get("vision").is_none());
+    }
+
+    #[test]
+    fn anthropic_requests_are_not_billed_to_claude_desktop() {
+        let c = build(&models(), &providers(), &credentials());
+        let rule = &c["providers"]["oc:anthropic:anthropic"]["replace"][0];
+        assert_eq!(rule["find"], "cc_entrypoint=claude-desktop");
+        assert_eq!(rule["with"], "cc_entrypoint=sdk-cli");
+    }
+
+    #[test]
+    fn an_oauth_token_to_an_anthropic_api_goes_as_a_bearer_token() {
+        let mut m = models();
+        m[0]["package"] = "@opencode/ai/providers/anthropic-compatible".into();
+        m[0]["providerID"] = "opencode-go".into();
+        let c = build(&m, &providers(), &credentials());
+        assert_eq!(
+            c["providers"]["oc:opencode-go:anthropic"]["authHeader"],
+            "authorization"
+        );
+    }
+
+    #[test]
+    fn two_endpoints_of_one_provider_get_two_providers() {
+        let mut m = models();
+        m.push(json!({ "providerID": "opencode-go", "modelID": "glm2", "package": "@opencode/ai/providers/openai-compatible",
+            "settings": { "baseURL": "https://y.example/v1" } }));
+        let c = build(&m, &providers(), &credentials());
+        assert_eq!(
+            c["models"]["oc/opencode-go/glm2"]["provider"],
+            "oc:opencode-go:openai:2"
+        );
+    }
+
+    #[test]
+    fn active_keys_and_tokens_are_copied_by_integration() {
+        let s = secrets(&credentials());
+        assert_eq!(s.len(), 2);
+        assert!(s.contains(&("opencode:anthropic".into(), "sk-1".into())));
+        assert!(s.contains(&("opencode:opencode".into(), "tok".into())));
+    }
+
+    #[test]
+    fn a_token_near_its_end_is_due_for_renewal_and_a_key_never_is() {
+        assert_eq!(expiring(&credentials(), 1000), vec!["opencode"]);
+        assert!(!expiring(&credentials(), 0).is_empty());
+        let later = vec![
+            json!({ "integrationID": "o", "value": { "type": "oauth", "access": "t", "expires": 10_000_000 } }),
+        ];
+        assert!(expiring(&later, 1000).is_empty());
+        let never = vec![
+            json!({ "integrationID": "o", "value": { "type": "oauth", "access": "t", "expires": 0 } }),
+        ];
+        assert!(expiring(&never, 1000).is_empty());
     }
 
     #[test]
     fn nothing_is_added_unless_the_config_asks() {
         let mut c = config("{}");
-        merge_list(&mut c, &list());
+        merge(&mut c);
         assert!(c.models.is_empty() && c.providers.is_empty());
-    }
-
-    #[test]
-    fn the_models_join_the_config_on_the_sidecars_port() {
-        let mut c = config(r#"{ "opencode": { "port": 9001 } }"#);
-        merge_list(&mut c, &list());
-        assert_eq!(c.providers["opencode"].base_url, "http://127.0.0.1:9001");
-        assert_eq!(c.models["oc/anthropic/a"].provider, "opencode");
-        assert_eq!(c.models.len(), 2);
     }
 
     #[test]
     fn a_name_the_config_defines_is_not_replaced() {
         let mut c = config(
-            r#"{ "opencode": {}, "providers": { "opencode": { "format": "openai", "baseUrl": "http://mine" },
+            r#"{ "opencode": {}, "providers": { "oc:opencode-go:openai": { "format": "openai", "baseUrl": "http://mine" },
                  "p": { "format": "openai", "baseUrl": "http://p" } },
-               "models": { "oc/anthropic/a": { "provider": "p", "id": "mine" } } }"#,
+               "models": { "oc/anthropic/claude-a": { "provider": "p", "id": "mine" } } }"#,
         );
-        merge_list(&mut c, &list());
-        assert_eq!(c.providers["opencode"].base_url, "http://mine");
-        assert_eq!(c.models["oc/anthropic/a"].id, "mine");
-        assert!(c.models.contains_key("oc/opencode/b"));
-    }
-
-    /// Anthropic refuses a request that says it comes from Claude Desktop on an API key ("credit
-    /// balance is too low"); the provider rewrites that to an SDK call, as a user's own provider does.
-    #[test]
-    fn requests_that_claim_to_come_from_claude_desktop_are_rewritten() {
-        let mut c = config(r#"{ "opencode": {} }"#);
-        merge_list(&mut c, &list());
-        let rule = &c.providers["opencode"].replace[0];
-        assert_eq!(rule.path.as_deref(), Some("system.*.text"));
-        assert_eq!(rule.find, "cc_entrypoint=claude-desktop");
-        assert_eq!(rule.with, "cc_entrypoint=sdk-cli");
-    }
-
-    #[test]
-    fn the_provider_speaks_anthropic_and_never_asks_the_sidecar_to_count() {
-        let mut c = config(r#"{ "opencode": {} }"#);
-        merge_list(&mut c, &list());
-        let p = &c.providers["opencode"];
-        assert_eq!(p.format, crate::config::Format::Anthropic);
-        assert_eq!(p.count_tokens, crate::config::CountTokens::Estimate);
-        assert_eq!(p.credential.as_deref(), Some(CREDENTIAL));
+        merge_list(&mut c, &build(&models(), &providers(), &credentials()));
+        assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
+        assert_eq!(c.models["oc/anthropic/claude-a"].id, "mine");
+        assert!(c.models.contains_key("oc/opencode-go/glm"));
     }
 }

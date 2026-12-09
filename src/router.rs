@@ -467,6 +467,22 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             }));
             return Response::new(body);
         }
+        "/__refresh" => {
+            // Reads opencode now (the band's Refresh button), then answers with what changed.
+            let cfg = app.cfg();
+            let Some(command) = crate::opencode::command(&cfg) else {
+                return json_response(StatusCode::OK, &json!({ "ok": true, "opencode": false }));
+            };
+            return match crate::opencode::sync(&app, &command).await {
+                Ok(changed) => json_response(
+                    StatusCode::OK,
+                    &json!({ "ok": true, "opencode": true, "changed": changed }),
+                ),
+                Err(e) => {
+                    json_response(StatusCode::BAD_GATEWAY, &json!({ "ok": false, "error": e }))
+                }
+            };
+        }
         "/__models" => {
             let models: Vec<Value> = app.cfg().models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "provider": m.provider })).collect();
             return json_response(StatusCode::OK, &Value::Array(models));

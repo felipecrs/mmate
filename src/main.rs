@@ -129,10 +129,10 @@ fn serve(args: &[OsString]) -> ExitCode {
             "listening on http://{}",
             listener.local_addr().expect("local address")
         );
-        let opencode = cfg.opencode.as_ref().map(|o| o.port);
+        let opencode = modmate::opencode::command(&cfg);
         let (router, state) = router::app(cfg);
-        if let Some(port) = opencode {
-            tokio::spawn(modmate::opencode::keep(state.clone(), port));
+        if let Some(command) = opencode {
+            tokio::spawn(modmate::opencode::keep(state.clone(), command));
         }
         tokio::spawn(router::watch_config(
             state.clone(),
