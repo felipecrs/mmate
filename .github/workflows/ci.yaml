@@ -103,7 +103,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: bun install --frozen-lockfile
@@ -113,12 +113,11 @@ jobs:
       - run: xvfb-run -a bun run test:e2e
       - name: Package
         run: |
-          cp ../LICENSE .
           version="0.0.0-development"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           npm version --no-git-tag-version --allow-same-version "$version"
-          bun run build
-          bunx vsce package --no-dependencies --allow-missing-repository -o "$GITHUB_WORKSPACE/mmate.vsix"
+          bun run package
+          mv mmate.vsix "$GITHUB_WORKSPACE/mmate.vsix"
       - uses: actions/upload-artifact@v7
         with:
           name: assets-vscode

@@ -62,7 +62,7 @@ You need none of this: when `codex login` has been run, its models are listed as
 
 ## Install everything
 
-`mmate install` (no name) does all of it, and each part can be done alone: `mmate install claude` (the shim Claude Desktop launches), `codex` and `copilot` (the shims that make plain `codex`/`copilot` run under mmate), `plugin` (the status band, through `claude plugin install`; a marketplace you already declare as `mmate` is used first), `vscode` (downloads this version's `mmate.vsix` and installs it in `code` and `code-insiders`). `mmate uninstall [name]` undoes them. Run it again after a Claude Desktop update.
+`mmate install` (no name) does all of it, and each part can be done alone: `mmate install claude` (the shim Claude Desktop launches), `codex` and `copilot` (the shims that make plain `codex`/`copilot` run under mmate), `plugin` (the status band, through `claude plugin install`; a marketplace you already declare as `mmate` is used first), `vscode` (downloads this version's `mmate.vsix` and installs it in `code` and `code-insiders`). `mmate uninstall [name]` undoes them. Run it again after a Claude Desktop update. From a checkout, `mise run install` first regenerates the schema and builds, tests and packages the VS Code extension, then installs mmate and runs `mmate install` with the extension from that fresh file (`MMATE_VSIX` names a local `.vsix` for `mmate install vscode`).
 
 ## VS Code
 

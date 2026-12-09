@@ -4,6 +4,8 @@
 rust = { version = "1.100", mr_boxington = true }
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
 mr-boxington = "2.0.1"
+# The VS Code extension is built, tested and packaged with bun.
+bun = "latest"
 
 [tasks.e2e]
 description = "Checks against the upstreams in your own config (talks to them; needs a working config)"
@@ -17,8 +19,20 @@ run = "cargo test --test opencode -- --ignored --test-threads=1"
 description = "fmt, clippy and the tests that need no network"
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
 
+[tasks.schema]
+description = "Regenerate schema/config.schema.json from the config types"
+env = { UPDATE_SCHEMA = "1" }
+run = "cargo test --test schema"
+
+[tasks.extension]
+description = "Check, test and package the VS Code extension into vscode/mmate.vsix"
+dir = "vscode"
+run = ["bun install --frozen-lockfile", "bun run typecheck", "bun run test", "bun run package"]
+
 [tasks.install]
-description = "Install mmate from this checkout into ~/.cargo/bin and point the harnesses at it"
+description = "Rebuild everything and install it: the schema, the extension, mmate itself into ~/.cargo/bin, and the harnesses pointed at them (the VS Code extension from the file just built)"
+depends = ["schema", "extension"]
+env = { MMATE_VSIX = "{{config_root}}/vscode/mmate.vsix" }
 run = ["cargo install --path . --locked --force", "mmate install"]
 
 [tasks.e2e-mock]

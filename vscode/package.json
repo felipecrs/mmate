@@ -134,7 +134,7 @@
     "test": "bun test test/unit",
     "build": "bun scripts/build.ts",
     "test:e2e": "bun run build && vscode-test",
-    "package": "bun run build && vsce package --no-dependencies --allow-missing-repository"
+    "package": "bun scripts/package.ts"
   },
   "dependencies": {
     "nano-spawn": "^3.0.0",
@@ -143,11 +143,11 @@
   "devDependencies": {
     "@types/bun": "^1.4.5",
     "@types/mocha": "^10.0.10",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.11",
     "@types/vscode": "^1.146.0",
     "@vscode/test-cli": "^0.0.15",
     "@vscode/test-electron": "^3.1.0",
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "typescript": "^7.0.2"
   },
   "trustedDependencies": [

@@ -228,8 +228,12 @@ impl Harness for VsCode {
                 result: Err("`code` is not on the PATH".into()),
             }];
         }
-        let file = match target {
-            Some(p) => Ok(p.to_path_buf()),
+        // A file named with `--target`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
+        let local = target
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
+        let file = match local {
+            Some(p) => Ok(p),
             None => download(&vsix_url(env!("CARGO_PKG_VERSION"))),
         };
         let mut outcomes: Vec<Outcome> = argv_files()
