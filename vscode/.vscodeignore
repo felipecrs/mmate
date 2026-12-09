@@ -1,2 +1,5 @@
-test/**
-.vscodeignore
+**
+!out/extension.js
+!package.json
+!README.md
+!LICENSE

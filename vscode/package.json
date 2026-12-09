@@ -1,51 +1,107 @@
 {
   "name": "mmate",
   "displayName": "mmate",
-  "description": "Use the models of your mmate router in VS Code chat, Copilot Chat's model picker included.",
+  "description": "Your mmate models in VS Code: chat, inline completions, and one place to point VS Code's settings at them.",
   "version": "0.0.0-development",
   "publisher": "felipecrs",
   "license": "MIT",
+  "type": "module",
+  "private": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/felipecrs/mmate.git"
   },
   "engines": {
-    "vscode": "^1.149.0"
+    "vscode": "^1.149.0",
+    "node": ">=22"
   },
-  "categories": [
-    "AI",
-    "Chat"
-  ],
-  "main": "./extension.js",
-  "activationEvents": [
-    "onStartupFinished"
-  ],
-  "extensionKind": [
-    "workspace",
-    "ui"
-  ],
+  "categories": ["AI", "Chat"],
+  "activationEvents": ["onStartupFinished"],
+  "enabledApiProposals": ["inlineCompletionsAdditions", "languageModelThinkingPart"],
+  "extensionKind": ["workspace", "ui"],
+  "main": "./out/extension.js",
   "contributes": {
-    "languageModelChatProviders": [
+    "commands": [
       {
-        "vendor": "mmate",
-        "displayName": "mmate"
+        "command": "mmate.settings",
+        "title": "Open Settings",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.refresh",
+        "title": "Refresh Models",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.applyRecommended",
+        "title": "Point VS Code at mmate's Recommended Models",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.pickCompletionModel",
+        "title": "Pick the Inline Completion Model",
+        "category": "mmate"
       }
     ],
+    "languageModelChatProviders": [{
+      "vendor": "mmate",
+      "displayName": "mmate",
+      "managementCommand": "mmate.settings"
+    }],
     "configuration": {
       "title": "mmate",
       "properties": {
         "mmate.binary": {
           "type": "string",
           "default": "mmate",
-          "description": "The mmate program, started in the background when its router is not running."
+          "markdownDescription": "The `mmate` program, started in the background when its router is not running."
         },
         "mmate.url": {
           "type": "string",
           "default": "",
-          "description": "The router's address. Empty: http://127.0.0.1:8789, or the `listen` of your mmate config."
+          "markdownDescription": "The router's address. Empty: `MMATE_URL`, else `http://127.0.0.1:8789`."
+        },
+        "mmate.completions.mode": {
+          "type": "string",
+          "enum": ["off", "alongside", "replace-copilot"],
+          "enumDescriptions": ["No inline completions from mmate.", "mmate's suggestions next to GitHub Copilot's.", "mmate's suggestions instead of GitHub Copilot's."],
+          "default": "alongside",
+          "markdownDescription": "Inline completions (ghost text) from an mmate model."
+        },
+        "mmate.completions.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Handle of the model for inline completions. Empty: the one mmate picks (a small, fast model)."
+        },
+        "mmate.completions.debounceMs": {
+          "type": "number",
+          "default": 120,
+          "minimum": 0,
+          "markdownDescription": "Wait this long after typing stops before asking for a completion."
         }
       }
     }
   },
-  "type": "module"
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit",
+    "test": "bun test test/unit",
+    "build": "bun scripts/build.ts",
+    "test:e2e": "bun run build && vscode-test",
+    "package": "bun run build && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {
+    "nano-spawn": "^3.0.0",
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^24.0.0",
+    "@types/vscode": "^1.146.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "^4.0.0",
+    "typescript": "^7.0.2"
+  },
+  "trustedDependencies": ["@vscode/vsce-sign"]
 }

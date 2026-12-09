@@ -1,0 +1,119 @@
+// Conversions between VS Code's language model messages and the Anthropic Messages API the router serves. No
+// `vscode` import, so `bun test` runs them.
+
+/** The role numbers VS Code uses (`LanguageModelChatMessageRole`). */
+const USER = 1
+
+/** What a message part looks like, by its shape: these are classes in VS Code, plain objects in tests. */
+type Part = { value?: string; callId?: string; name?: string; input?: unknown; content?: Part[]; mimeType?: string; data?: Uint8Array }
+
+export interface ChatMessage {
+  role: number
+  content: Part[]
+}
+
+export interface ChatOptions {
+  tools?: readonly { name: string; description?: string; inputSchema?: object }[]
+  /** 2 is `Required`: the model must call a tool. */
+  toolMode?: number
+  modelOptions?: { [name: string]: unknown }
+}
+
+type Block = Record<string, unknown>
+
+const isText = (p: Part) => typeof p.value === "string"
+const isToolCall = (p: Part) => typeof p.callId === "string" && typeof p.name === "string" && "input" in p
+const isToolResult = (p: Part) => typeof p.callId === "string" && Array.isArray(p.content)
+const isImage = (p: Part) => typeof p.mimeType === "string" && p.data instanceof Uint8Array && p.mimeType.startsWith("image/")
+
+function blocksOf(content: Part[]): Block[] {
+  const blocks: Block[] = []
+  for (const p of content) {
+    if (isToolResult(p)) {
+      const inner = (p.content ?? []).filter(isText).map((c) => ({ type: "text", text: c.value }))
+      blocks.push({ type: "tool_result", tool_use_id: p.callId, content: inner.length ? inner : [{ type: "text", text: "" }] })
+    } else if (isToolCall(p)) {
+      blocks.push({ type: "tool_use", id: p.callId, name: p.name, input: p.input ?? {} })
+    } else if (isImage(p)) {
+      blocks.push({ type: "image", source: { type: "base64", media_type: p.mimeType, data: Buffer.from(p.data!).toString("base64") } })
+    } else if (isText(p) && p.value) {
+      blocks.push({ type: "text", text: p.value })
+    }
+  }
+  return blocks
+}
+
+/** The request body for `/v1/messages`. VS Code puts the system prompt in a leading user message, so none is sent. */
+export function request(model: string, messages: readonly ChatMessage[], options?: ChatOptions) {
+  const out: { role: string; content: Block[] }[] = []
+  for (const m of messages) {
+    const role = m.role === USER ? "user" : "assistant"
+    const content = blocksOf(m.content)
+    if (!content.length) continue
+    const last = out.at(-1)
+    if (last?.role === role) last.content.push(...content)
+    else out.push({ role, content })
+  }
+  const tools = (options?.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? "", input_schema: t.inputSchema ?? { type: "object" } }))
+  return {
+    model,
+    max_tokens: Number(options?.modelOptions?.max_tokens ?? 8192),
+    stream: true,
+    messages: out,
+    ...(tools.length ? { tools } : {}),
+    ...(tools.length && options?.toolMode === 2 ? { tool_choice: { type: "any" } } : {}),
+  }
+}
+
+export type Event =
+  | { text: string }
+  | { thinking: string; done?: boolean }
+  | { call: { id: string; name: string; input: object } }
+
+/** Turns SSE text into events. Returns the function to feed chunks into; it throws on an error event. */
+export function stream(emit: (e: Event) => void): (chunk: string) => void {
+  let buffer = ""
+  const tools = new Map<number, { id: string; name: string; json: string }>()
+  const thinking = new Set<number>()
+  return (chunk) => {
+    buffer += chunk
+    let at: number
+    while ((at = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, at).trimEnd()
+      buffer = buffer.slice(at + 1)
+      if (!line.startsWith("data:")) continue
+      let e: any
+      try {
+        e = JSON.parse(line.slice(5))
+      } catch {
+        continue
+      }
+      if (e.type === "content_block_start") {
+        if (e.content_block?.type === "tool_use") tools.set(e.index, { id: e.content_block.id, name: e.content_block.name, json: "" })
+        else if (e.content_block?.type === "thinking") thinking.add(e.index)
+      } else if (e.type === "content_block_delta") {
+        const d = e.delta
+        if (d?.type === "text_delta") emit({ text: d.text })
+        else if (d?.type === "thinking_delta") emit({ thinking: d.thinking })
+        else if (d?.type === "input_json_delta") {
+          const t = tools.get(e.index)
+          if (t) t.json += d.partial_json
+        }
+      } else if (e.type === "content_block_stop") {
+        const t = tools.get(e.index)
+        if (t) {
+          tools.delete(e.index)
+          let input: object = {}
+          try {
+            input = t.json ? JSON.parse(t.json) : {}
+          } catch {
+            // a call the model cut short
+          }
+          emit({ call: { id: t.id, name: t.name, input } })
+        } else if (thinking.delete(e.index)) emit({ thinking: "", done: true })
+      } else if (e.type === "error") {
+        throw new Error(e.error?.message ?? "the model failed")
+      }
+    }
+  }
+}

@@ -1,0 +1,67 @@
+import * as vscode from "vscode"
+import { request, stream } from "./convert.ts"
+import type { ModelInfo, Router } from "./mmate.ts"
+
+// The thinking part is a proposed API: without it enabled, thinking is simply not shown.
+const ThinkingPart = (vscode as unknown as { LanguageModelThinkingPart?: new (text: string, id?: string, metadata?: Record<string, unknown>) => vscode.LanguageModelResponsePart }).LanguageModelThinkingPart
+
+export function describe(m: ModelInfo): vscode.LanguageModelChatInformation {
+  const context = m.context ?? 128_000
+  const output = Math.min(m.maxOutput ?? 16_000, Math.floor(context / 2))
+  return {
+    id: m.handle,
+    name: m.name ?? m.handle,
+    // Copilot Chat tunes its prompts and tools to the family, so a model answers as the family it is.
+    family: m.family,
+    version: "1",
+    detail: m.provider,
+    tooltip: `${m.handle} on ${m.provider}`,
+    maxInputTokens: context - output,
+    maxOutputTokens: output,
+    capabilities: { toolCalling: true, imageInput: m.vision },
+  }
+}
+
+export class ModelProvider implements vscode.LanguageModelChatProvider {
+  readonly #changed = new vscode.EventEmitter<void>()
+  readonly onDidChangeLanguageModelChatInformation = this.#changed.event
+  models: ModelInfo[] = []
+
+  constructor(readonly router: Router) {}
+
+  refresh() {
+    this.#changed.fire()
+  }
+
+  async provideLanguageModelChatInformation(options: { silent: boolean }): Promise<vscode.LanguageModelChatInformation[]> {
+    try {
+      this.models = await this.router.models()
+      return this.models.map(describe)
+    } catch (e) {
+      if (!options.silent) void vscode.window.showErrorMessage(`mmate: ${(e as Error).message}`)
+      return []
+    }
+  }
+
+  async provideLanguageModelChatResponse(
+    model: vscode.LanguageModelChatInformation,
+    messages: readonly vscode.LanguageModelChatRequestMessage[],
+    options: vscode.ProvideLanguageModelChatResponseOptions,
+    progress: vscode.Progress<vscode.LanguageModelResponsePart>,
+    token: vscode.CancellationToken,
+  ): Promise<void> {
+    const abort = new AbortController()
+    token.onCancellationRequested(() => abort.abort())
+    const res = await this.router.messages(request(model.id, messages as never, options as never), abort.signal)
+    const feed = stream((e) => {
+      if ("text" in e) progress.report(new vscode.LanguageModelTextPart(e.text))
+      else if ("call" in e) progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input))
+      else if (ThinkingPart) progress.report(e.done ? new ThinkingPart("", "", { vscode_reasoning_done: true }) : new ThinkingPart(e.thinking))
+    })
+    for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) feed(chunk)
+  }
+
+  async provideTokenCount(_model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage): Promise<number> {
+    return Math.ceil((typeof text === "string" ? text : JSON.stringify(text.content)).length / 4)
+  }
+}

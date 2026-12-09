@@ -1,0 +1,97 @@
+import assert from "node:assert/strict"
+import * as vscode from "vscode"
+import type { Api } from "../../src/extension.ts"
+import { fakeRouter } from "./fake-router.ts"
+
+const wait = async <T>(what: string, get: () => Promise<T | undefined> | T | undefined, ms = 20_000): Promise<T> => {
+  const until = Date.now() + ms
+  for (;;) {
+    const v = await get()
+    if (v) return v
+    if (Date.now() > until) assert.fail(`${what} did not happen within ${ms} ms`)
+    await new Promise((r) => setTimeout(r, 200))
+  }
+}
+
+suite("mmate", () => {
+  let router: Awaited<ReturnType<typeof fakeRouter>>
+  let api: Api
+
+  suiteSetup(async () => {
+    router = await fakeRouter()
+    await vscode.workspace.getConfiguration("mmate").update("url", router.url, vscode.ConfigurationTarget.Global)
+    const extension = vscode.extensions.getExtension<Api>("felipecrs.mmate")
+    assert.ok(extension, "the extension under test is not loaded")
+    api = await extension.activate()
+  })
+
+  suiteTeardown(async () => {
+    await vscode.workspace.getConfiguration("mmate").update("url", undefined, vscode.ConfigurationTarget.Global)
+    router.close()
+  })
+
+  test("registers its commands, its provider and its settings", async () => {
+    const commands = await vscode.commands.getCommands(true)
+    for (const c of ["mmate.settings", "mmate.refresh", "mmate.applyRecommended", "mmate.pickCompletionModel"]) assert.ok(commands.includes(c), c)
+    const contributes = vscode.extensions.getExtension("felipecrs.mmate")!.packageJSON.contributes
+    assert.equal(contributes.languageModelChatProviders[0].vendor, "mmate")
+  })
+
+  test("the router's models appear in the chat model picker, each as its family", async () => {
+    const models = await wait("the models", async () => {
+      const m = await vscode.lm.selectChatModels({ vendor: "mmate" })
+      return m.length === 2 ? m : undefined
+    })
+    const big = models.find((m) => m.id === "big")!
+    assert.equal(big.family, "claude-opus-4.8")
+    assert.equal(big.maxInputTokens, 200_000 - 32_000)
+  })
+
+  test("a chat request streams text and tool calls back", async () => {
+    const [model] = await vscode.lm.selectChatModels({ vendor: "mmate", id: "big" })
+    assert.ok(model)
+    const text: string[] = []
+    const first = await model.sendRequest([vscode.LanguageModelChatMessage.User("hi")], {}, new vscode.CancellationTokenSource().token)
+    for await (const part of first.stream) if (part instanceof vscode.LanguageModelTextPart) text.push(part.value)
+    assert.equal(text.join(""), "hello from mmate")
+
+    const calls: vscode.LanguageModelToolCallPart[] = []
+    const second = await model.sendRequest(
+      [vscode.LanguageModelChatMessage.User("use a tool")],
+      { tools: [{ name: "lookup", description: "d", inputSchema: { type: "object" } }] },
+      new vscode.CancellationTokenSource().token,
+    )
+    for await (const part of second.stream) if (part instanceof vscode.LanguageModelToolCallPart) calls.push(part)
+    assert.deepEqual([calls[0]?.name, calls[0]?.input], ["lookup", { q: "x" }])
+    const sent = router.seen.filter((s) => s.path === "/v1/messages").at(-1)!.body
+    assert.equal(sent.model, "big")
+    assert.equal(sent.tools[0].name, "lookup")
+  })
+
+  test("an inline completion asks the router with the text around the cursor and the open files like it", async () => {
+    await vscode.workspace.getConfiguration("mmate").update("completions.debounceMs", 0, vscode.ConfigurationTarget.Global)
+    await vscode.workspace.openTextDocument({ language: "typescript", content: "export function completed() { return parseConfig(text) }" })
+    const doc = await vscode.workspace.openTextDocument({ language: "typescript", content: "const a = parseConfig(text)\nconst b = \nconst c = 1\n" })
+    const items = await api.completions.provideInlineCompletionItems(
+      doc,
+      new vscode.Position(1, 10),
+      { triggerKind: vscode.InlineCompletionTriggerKind.Automatic, selectedCompletionInfo: undefined } as vscode.InlineCompletionContext,
+      new vscode.CancellationTokenSource().token,
+    )
+    assert.equal(items[0]?.insertText, "completed()")
+    const sent = router.seen.filter((s) => s.path === "/__complete").at(-1)!.body
+    assert.equal(sent.prefix, "const a = parseConfig(text)\nconst b = ")
+    assert.equal(sent.suffix, "\nconst c = 1\n")
+    assert.equal(sent.language, "typescript")
+    assert.equal(sent.multiline, true)
+    assert.equal(sent.neighbors.length, 1)
+  })
+
+  test("one command points VS Code's settings at the recommended models, and skips what this VS Code does not have", async () => {
+    // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
+    const skipped = (await vscode.commands.executeCommand("mmate.applyRecommended")) as string[]
+    assert.ok(skipped.includes("github.copilot.chat.askAgent.model"), `${skipped}`)
+    assert.equal(vscode.workspace.getConfiguration("mmate").get("completions.model"), "quick")
+    await vscode.workspace.getConfiguration("mmate").update("completions.model", undefined, vscode.ConfigurationTarget.Global)
+  })
+})
