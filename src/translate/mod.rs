@@ -10,4 +10,5 @@
 //! The mock of `tests/mock_llm.rs` checks these translators against an independent implementation.
 
 pub mod chat;
+pub mod codex;
 pub mod responses;

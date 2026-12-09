@@ -1,0 +1,124 @@
+//! Starting a coding tool under modmate from the command line: `modmate claude ...`, `modmate codex ...`,
+//! and shims, small launchers named like the tool, in a folder you put ahead of the real tool on the PATH
+//! so that typing `claude` or `codex` does the same. The shim folder is skipped when the real tool is
+//! looked up, so a shim never starts itself.
+
+use crate::config::state_dir;
+use std::path::{Path, PathBuf};
+
+/// Where the launchers live.
+pub fn shim_dir() -> PathBuf {
+    state_dir().join("shims")
+}
+
+fn candidates(name: &str) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        ["exe", "cmd", "bat"]
+            .iter()
+            .map(|e| format!("{name}.{e}"))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![name.to_string()]
+    }
+}
+
+/// The real `name` on the PATH: the first one outside the shim folder that is not this program.
+/// `MODMATE_REAL_<NAME>` names it outright.
+pub fn find_real(name: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(format!("MODMATE_REAL_{}", name.to_uppercase())) {
+        return Some(PathBuf::from(p));
+    }
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    let shims = shim_dir().canonicalize().ok();
+    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
+        if shims.is_some() && dir.canonicalize().ok() == shims {
+            continue;
+        }
+        for file in candidates(name) {
+            let path = dir.join(file);
+            if path.is_file() && path.canonicalize().ok() != me {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Whether the tool should run without modmate: `MODMATE_BYPASS=1`, or mode `off`.
+pub fn bypassed() -> bool {
+    std::env::var_os("MODMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
+        || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
+}
+
+/// The launcher for `tool`, which runs `<this program> <tool> <arguments>`.
+fn launcher(tool: &str, me: &Path) -> (String, String) {
+    #[cfg(windows)]
+    {
+        (
+            format!("{tool}.cmd"),
+            format!("@echo off\r\n\"{}\" {tool} %*\r\n", me.display()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        (
+            tool.to_string(),
+            format!("#!/bin/sh\nexec \"{}\" {tool} \"$@\"\n", me.display()),
+        )
+    }
+}
+
+/// Writes the launcher for `tool` and returns where it is.
+pub fn add_shim(tool: &str) -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (file, text) = launcher(tool, &me);
+    let dir = shim_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(file);
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+pub fn remove_shim(tool: &str) -> Result<String, String> {
+    let mut removed = false;
+    for file in candidates(tool).into_iter().chain([format!("{tool}.cmd")]) {
+        let path = shim_dir().join(file);
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+            removed = true;
+        }
+    }
+    Ok(if removed {
+        "shim removed".into()
+    } else {
+        "no shim".into()
+    })
+}
+
+/// Whether the shim folder comes before the real tool on the PATH, so typing the name runs the shim.
+pub fn shim_wins(tool: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let shims = shim_dir().canonicalize().ok();
+    for dir in std::env::split_paths(&path) {
+        if shims.is_some() && dir.canonicalize().ok() == shims {
+            return true;
+        }
+        if candidates(tool).iter().any(|f| dir.join(f).is_file()) {
+            return false;
+        }
+    }
+    false
+}

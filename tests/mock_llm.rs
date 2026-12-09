@@ -111,3 +111,65 @@ async fn a_tool_loop_ends_when_the_result_is_in() {
         );
     }
 }
+
+async fn codex(router: std::net::SocketAddr, body: Value) -> (u16, String) {
+    let res = reqwest::Client::new()
+        .post(format!("http://{router}/v1/responses"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.text().await.unwrap())
+}
+
+fn asks(model: &str, stream: bool) -> Value {
+    json!({ "model": model, "stream": stream, "instructions": "be brief", "reasoning": { "effort": "low" },
+        "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }] })
+}
+
+/// What Codex and the ChatGPT app do: speak Responses to modmate, whatever the model behind speaks.
+#[tokio::test]
+async fn a_responses_client_reaches_every_kind_of_model() {
+    let server = mock().await;
+    let (router, _h) = router::spawn(config(&server.base_url())).await.unwrap();
+    for model in ["r", "c", "a"] {
+        let (status, sse) = codex(router, asks(model, true)).await;
+        assert_eq!(status, 200, "{model}: {sse}");
+        for needle in [
+            "event: response.created",
+            "response.output_text.delta",
+            "event: response.completed",
+        ] {
+            assert!(sse.contains(needle), "{model} stream lacks {needle}: {sse}");
+        }
+        let (status, body) = codex(router, asks(model, false)).await;
+        assert_eq!(status, 200, "{model}: {body}");
+        let v: Value =
+            serde_json::from_str(&body).unwrap_or_else(|e| panic!("{model}: {e}: {body}"));
+        assert_eq!(v["status"], "completed", "{model}: {v}");
+        assert!(
+            v["output"].as_array().is_some_and(|o| !o.is_empty()),
+            "{model}: {v}"
+        );
+    }
+    // The Responses provider got the client's request as it was (only the model is the provider's).
+    let seen = server.requests();
+    let direct = seen
+        .iter()
+        .find(|r| r.path == "/v1/responses" && r.json["instructions"] == "be brief")
+        .unwrap();
+    assert_eq!(direct.json["model"], "gpt-4o");
+    // The others were rebuilt in their own API.
+    assert!(seen.iter().any(
+        |r| r.path == "/v1/chat/completions" && r.json["messages"][0]["content"] == "be brief"
+    ));
+    assert!(
+        seen.iter()
+            .any(|r| r.path == "/v1/messages" && r.json["system"] == "be brief")
+    );
+    // An unknown model is the client's mistake, said in OpenAI's error shape.
+    let (status, body) = codex(router, asks("nope", false)).await;
+    assert_eq!(status, 404);
+    assert!(body.contains("\"error\""));
+}

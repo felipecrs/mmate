@@ -440,6 +440,10 @@ impl App {
 
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
+    // A Responses client (Codex, the ChatGPT app) asks for a configured model.
+    if req.method() == Method::POST && matches!(path.as_str(), "/v1/responses" | "/responses") {
+        return responses_call(app, req).await;
+    }
     let query = req
         .uri()
         .query()
@@ -677,6 +681,118 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             to_claude(record, &parsed).await
         }
     }
+}
+
+fn openai_error(status: StatusCode, message: &str) -> Response<Body> {
+    json_response(
+        status,
+        &json!({ "error": { "message": message, "type": "invalid_request_error", "code": status.as_u16().to_string() } }),
+    )
+}
+
+/// A request in the OpenAI Responses format, as Codex and the ChatGPT app send it. A provider that speaks
+/// Responses gets it as is; any other gets it through the Anthropic path, and the reply comes back as
+/// Responses events.
+async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return openai_error(
+                StatusCode::BAD_REQUEST,
+                &format!("cannot read request body: {e}"),
+            );
+        }
+    };
+    let Ok(mut parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return openai_error(StatusCode::BAD_REQUEST, "request body is not JSON");
+    };
+    let cfg = app.cfg();
+    let Some(model) = parsed["model"].as_str().map(str::to_string) else {
+        return openai_error(StatusCode::BAD_REQUEST, "the request names no model");
+    };
+    let Some(r) = cfg.resolve(&model) else {
+        return openai_error(
+            StatusCode::NOT_FOUND,
+            &format!("modmate has no model \"{model}\": see `modmate models`"),
+        );
+    };
+    let streaming = parsed["stream"] == true;
+    if r.provider.format == Format::Responses {
+        let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(model.clone()));
+        record.target = r.provider_name.to_string();
+        record.upstream_model = Some(r.model.id.clone());
+        record.handle = Some(model);
+        parsed["model"] = json!(r.model.id);
+        let env = |n: &str| std::env::var(n).ok();
+        let credential = |n: &str| crate::auth::api_key(n);
+        let headers = crate::upstream::headers(&parts.headers, r.provider, &env, &credential);
+        let url = format!("{}/responses", r.provider.base_url);
+        return app
+            .forward(
+                record,
+                url,
+                Method::POST,
+                headers,
+                reqwest::Body::from(parsed.to_string()),
+            )
+            .await;
+    }
+    let mut anthropic = crate::translate::codex::request(&parsed);
+    anthropic["stream"] = json!(streaming);
+    let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
+    for (k, v) in &parts.headers {
+        if k != "content-length" && k != "content-type" {
+            inner = inner.header(k, v);
+        }
+    }
+    let inner = inner
+        .header("content-type", "application/json")
+        .body(Body::from(anthropic.to_string()))
+        .expect("request");
+    let res = Box::pin(handle(State(app), inner)).await;
+    let (head, body) = res.into_parts();
+    if !head.status.is_success() {
+        let bytes = axum::body::to_bytes(body, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        return openai_error(
+            head.status,
+            v["error"]["message"].as_str().unwrap_or("the model failed"),
+        );
+    }
+    if !streaming {
+        let bytes = axum::body::to_bytes(body, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        return match serde_json::from_slice::<Value>(&bytes) {
+            Ok(m) => {
+                let mut out = crate::translate::codex::message(&m);
+                out["model"] = json!(model);
+                json_response(StatusCode::OK, &out)
+            }
+            Err(_) => openai_error(StatusCode::BAD_GATEWAY, "the model sent no JSON"),
+        };
+    }
+    use futures_util::StreamExt;
+    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(&model)));
+    let last = translator.clone();
+    let chunks = body
+        .into_data_stream()
+        .map(move |c| c.map(|b| Bytes::from(translator.lock().unwrap().feed(&b))));
+    let tail = futures_util::stream::once(async move {
+        Ok::<Bytes, axum::Error>(Bytes::from(last.lock().unwrap().finish()))
+    });
+    let mut response = Response::new(Body::from_stream(chunks.chain(tail)));
+    response.headers_mut().insert(
+        "content-type",
+        HeaderValue::from_static("text/event-stream"),
+    );
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-cache"));
+    response
 }
 
 /// The reply stream of a translated model: chat completions or Responses.

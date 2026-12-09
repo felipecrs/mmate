@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod harness;
+pub mod launch;
 pub mod opencode;
 pub mod probe;
 pub mod process;

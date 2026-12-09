@@ -1,6 +1,6 @@
 use modmate::config::{Config, default_audit_path, default_config_path};
 use modmate::harness::{self, claude};
-use modmate::{auth, process, router};
+use modmate::{auth, launch, process, router};
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -16,6 +16,10 @@ const USAGE: &str = "modmate <command> [--config path]
   opencode [on|off|status]
                      use the models and credentials of your installed opencode (on), or stop (off)
   refresh            read opencode's models and credentials now (the router reloads them)
+  claude [ARGS...]   run Claude Code under modmate (the one on the PATH; Desktop's if none)
+  codex [ARGS...]    run Codex under modmate, on the model from harnesses.codex.model or the first one
+  shim add|remove|list [claude|codex]
+                     launchers so typing `claude` or `codex` does the same (put the folder first on PATH)
   models             print the configured models and what each harness maps to them
   check [HANDLE] [--json]
                      send a 1-token request to every configured model (or just HANDLE)
@@ -66,6 +70,9 @@ fn main() -> ExitCode {
                     | "models"
                     | "refresh"
                     | "opencode"
+                    | "claude"
+                    | "codex"
+                    | "shim"
                     | "check"
                     | "logs"
                     | "debug"
@@ -277,6 +284,24 @@ fn cli(args: &[OsString]) -> ExitCode {
             ),
             Err(e) => fail(&e),
         },
+        "claude" => {
+            let real = launch::find_real("claude")
+                .or_else(|| claude::shim::find_binaries().pop())
+                .unwrap_or_else(|| {
+                    eprintln!(
+                        "modmate: claude is not on the PATH (set MODMATE_REAL_CLAUDE to its path)"
+                    );
+                    std::process::exit(127)
+                });
+            if launch::bypassed() {
+                let mut plain = std::process::Command::new(&real);
+                plain.args(&args[1..]);
+                claude::shim::supervise(plain, &real)
+            }
+            claude::shim::launch(real, &"claude".into(), args[1..].to_vec())
+        }
+        "codex" => harness::codex::run(args[1..].to_vec()),
+        "shim" => shim_command(args),
         "refresh" => refresh(),
         "opencode" => opencode(args),
         "mode" => mode(args),
@@ -752,6 +777,55 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.to_string_lossy().into_owned())
         .collect()
+}
+
+/// `modmate shim add|remove|list [claude|codex]`: launchers so typing the tool's name runs it under modmate.
+fn shim_command(args: &[OsString]) -> ExitCode {
+    let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("list");
+    let tools: Vec<&str> = match args.get(2).and_then(|a| a.to_str()) {
+        Some(t) => vec![t],
+        None => vec!["claude", "codex"],
+    };
+    match word {
+        "add" => {
+            let mut code = ExitCode::SUCCESS;
+            for t in &tools {
+                match launch::add_shim(t) {
+                    Ok(p) => println!("{t}: {}", p.display()),
+                    Err(e) => {
+                        eprintln!("{t}: {e}");
+                        code = ExitCode::FAILURE;
+                    }
+                }
+            }
+            println!(
+                "Put {} ahead of the real tools on your PATH, once.",
+                launch::shim_dir().display()
+            );
+            println!("`MODMATE_BYPASS=1 <tool> ...` runs the real tool without modmate.");
+            code
+        }
+        "remove" => {
+            for t in &tools {
+                println!("{t}: {}", launch::remove_shim(t).unwrap_or_else(|e| e));
+            }
+            ExitCode::SUCCESS
+        }
+        "list" => {
+            for t in ["claude", "codex"] {
+                let real =
+                    launch::find_real(t).map_or("not found".into(), |p| p.display().to_string());
+                let wins = if launch::shim_wins(t) {
+                    "typing it runs the shim"
+                } else {
+                    "not first on the PATH"
+                };
+                println!("{t}: real {real}; {wins}");
+            }
+            ExitCode::SUCCESS
+        }
+        _ => fail("usage: shim add|remove|list [claude|codex]"),
+    }
 }
 
 /// `modmate opencode on|off|status`: use opencode's models and credentials, or stop.

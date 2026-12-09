@@ -4,6 +4,7 @@
 //! `config::Harnesses`, and a front for its API in `router`.
 
 pub mod claude;
+pub mod codex;
 
 use crate::config::Config;
 use std::path::Path;
@@ -30,7 +31,7 @@ pub trait Harness {
 }
 
 pub fn all() -> Vec<Box<dyn Harness>> {
-    vec![Box::new(claude::Claude)]
+    vec![Box::new(claude::Claude), Box::new(codex::Codex)]
 }
 
 pub fn named(name: &str) -> Option<Box<dyn Harness>> {

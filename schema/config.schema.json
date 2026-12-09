@@ -397,6 +397,9 @@
       "properties": {
         "claude": {
           "$ref": "#/$defs/ClaudeSettings"
+        },
+        "codex": {
+          "$ref": "#/$defs/CodexSettings"
         }
       },
       "additionalProperties": false
@@ -528,6 +531,19 @@
       "required": [
         "model"
       ]
+    },
+    "CodexSettings": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Listen": {
       "type": "object",

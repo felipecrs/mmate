@@ -89,7 +89,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 /// The shared router's URL, started on demand: the first session spawns `serve --on-demand` and
 /// later ones reuse it. It exits by itself once the last session's registration closes, and a new
 /// binary takes over its listening socket without touching any session.
-fn shared_router(cfg: &Config) -> Result<String, String> {
+pub(crate) fn shared_router(cfg: &Config) -> Result<String, String> {
     if cfg.listen.port == 0 {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
@@ -148,7 +148,7 @@ fn answers(host_port: &str, path: &str) -> bool {
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits
 /// when the last one closes, which a crashed shim's kernel-closed socket does by itself.
-fn register(host_port: &str) {
+pub(crate) fn register(host_port: &str) {
     let host_port = host_port.to_string();
     std::thread::spawn(move || {
         let request = format!("GET /__register HTTP/1.1\r\nhost: {host_port}\r\n\r\n");
@@ -181,16 +181,22 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-    let real = original_of(&exe);
+    launch(original_of(&exe), &args[0], args[1..].to_vec())
+}
+
+/// Runs Claude Code from `real` under the router: the shim does it for the binary it replaced,
+/// `modmate claude` for the one found on the PATH.
+pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     let mut command = Command::new(&real);
-    let rest: Vec<OsString> = args[1..].to_vec();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // The original runs as a child, under the name this shim was launched with; this
+        // The original runs as a child, under the name it was launched with; this
         // process waits for it and exits with its status.
-        command.arg0(&args[0]);
+        command.arg0(name);
     }
+    #[cfg(not(unix))]
+    let _ = name;
 
     // UI mods run inside Claude Code and need `modmate` without relying on PATH.
     if let Some(bin) = recorded_bin() {
@@ -227,7 +233,13 @@ pub fn run(args: Vec<OsString>) -> ! {
         }
     }
 
-    let mut child = match command.args(rest).spawn() {
+    command.args(rest);
+    supervise(command, &real)
+}
+
+/// Runs the command as a child, passes signals on and exits with its status. A missing binary exits 127.
+pub fn supervise(mut command: Command, real: &Path) -> ! {
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(error) => {
             eprintln!("{MARKER}: cannot start {}: {error}", real.display());
