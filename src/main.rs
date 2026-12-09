@@ -61,6 +61,7 @@ fn main() -> ExitCode {
                 "serve"
                     | "status"
                     | "models"
+                    | "refresh"
                     | "check"
                     | "logs"
                     | "debug"
@@ -275,6 +276,7 @@ fn cli(args: &[OsString]) -> ExitCode {
             ),
             Err(e) => fail(&e),
         },
+        "refresh" => refresh(),
         "mode" => mode(args),
         "login" => login(args),
         "logout" => logout(args),
@@ -739,6 +741,46 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.to_string_lossy().into_owned())
         .collect()
+}
+
+/// Reads opencode's models and credentials now: through the running router when there is one, so
+/// it reloads its config, else into the model list the next start uses.
+fn refresh() -> ExitCode {
+    let cfg = match Config::load(&default_config_path()) {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("cannot load config: {e}")),
+    };
+    let Some(command) = modmate::opencode::command(&cfg) else {
+        println!("opencode is not enabled in the config (\"opencode\": {{}})");
+        return ExitCode::SUCCESS;
+    };
+    let host = match cfg.listen.host.as_str() {
+        "0.0.0.0" | "::" => "127.0.0.1",
+        h => h,
+    };
+    let url = format!("http://{host}:{}/__refresh", cfg.listen.port);
+    runtime().block_on(async {
+        match reqwest::Client::new()
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => {
+                println!("opencode models refreshed (router reloaded)");
+                ExitCode::SUCCESS
+            }
+            Ok(r) => fail(&format!("the router answered {}", r.status())),
+            Err(e) if e.is_connect() => match modmate::opencode::refresh(&command).await {
+                Ok(_) => {
+                    println!("no router is running; the model list is updated for the next start");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            },
+            Err(e) => fail(&e.to_string()),
+        }
+    })
 }
 
 fn probe(args: &[OsString]) -> ExitCode {

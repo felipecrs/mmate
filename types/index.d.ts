@@ -52,6 +52,8 @@ declare module 'claude-code' {
     modmate: {
       status: Shaped<Status | null>
       check: Shaped<'running' | CheckRow[] | null>
+      collapsed: boolean
+      busy: boolean
     }
   }
 }

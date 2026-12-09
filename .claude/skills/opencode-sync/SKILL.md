@@ -23,6 +23,7 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 | `GET /api/model?types=chat`, `/api/provider`, `/api/credential` (v2) | `packages/server/src/handlers/{model,provider,credential}.ts`, `packages/protocol/src/groups/{model,provider,credential}.ts` | renamed or moved routes, changed fields (`providerID`, `modelID`, `package`, `settings.baseURL`, `headers`, `variants`, `limit`, `capabilities.input`, `enabled`, `active`, `integrationID`, credential `value` shapes) |
 | `family()`: package name to API format | `packages/ai/src/providers/*` (the `package` ids models carry, e.g. `@opencode/ai/providers/anthropic`) | new packages; a package whose wire format changed. Only Anthropic Messages and OpenAI-compatible chat are supported; others are skipped on purpose |
 | variants to `reasoning.levels` / `off` | model `variants` in `packages/core` model resolution; `packages/ai/src/protocols/anthropic-messages.ts` | variant ids (`none`, `low`, ...) and what they set |
+| `user-agent: opencode/<version>` on generated providers (version from `/global/health` on v1, `opencode --version` on v2); session headers `x-opencode-session-id`, `x-session-affinity`, `x-session-id` and `prompt_cache_key` | `packages/ai/src/protocols/*`, the session runtime in `packages/core` | what opencode sends on every request |
 | `anthropic-version: 2023-06-01`, forwarding `anthropic-beta` | `packages/ai/src/protocols/anthropic-messages.ts` (`headers:`) | a new default version header |
 | `cc_entrypoint` rewrite | Anthropic's behavior, not opencode's | if Anthropic stops answering "credit balance is too low" to `claude-desktop` entrypoints, drop the rule |
 | token renewal through `POST /api/experimental/generate/text` | `packages/core/src/integration.ts` (`connection.resolve` refreshes), `packages/protocol/src/groups/generate.ts` | opencode only renews a token when it makes a request; if it gains a refresh route, call that instead |
@@ -30,14 +31,13 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 
 ## opencode v1
 
-`GET /global/health` answers JSON with a `version` on v1 (v2 serves its web app there); the code picks the path from it. v1 is read from one call, `GET /config/providers` (the same one the `vscode-opencode-models-provider` extension uses): keys are on `options.apiKey` or `key`, models on `models.<id>.api.{id,url,npm}`, `limit`, `variants` (a map of effort name to AI SDK options), `capabilities.attachment`, and the user's own config providers are in it. `family_v1()` maps `@ai-sdk/*` packages to a format. A provider whose key is `opencode-oauth-dummy-key` signs in with OAuth and is skipped. To test v1: `npm i opencode-ai@1` in a scratch folder and run `OPENCODE_V1_COMMAND=<that opencode executable> cargo test --test opencode -- --ignored opencode_v1`.
+`GET /global/health` answers JSON with `healthy: true` and a `version` on v1 (v2 serves its web app there); the code picks the path from it the way opencode's own client does (`detectServerProtocol` in `packages/app/src/utils/server-protocol.ts`). Each version's routes are in its source: v1 `packages/opencode/src/server/routes/instance/httpapi/groups/*.ts`, v2 `packages/protocol/src/groups/*.ts` (use `git show <tag>:<path>`). v1 is read from one call, `GET /config/providers` (the same one the `vscode-opencode-models-provider` extension uses): keys are on `options.apiKey` or `key`, models on `models.<id>.api.{id,url,npm}`, `limit`, `variants` (a map of effort name to AI SDK options), `capabilities.attachment`, and the user's own config providers are in it. `family_v1()` maps `@ai-sdk/*` packages to a format. A provider whose key is `opencode-oauth-dummy-key` signs in with OAuth and is skipped. To test v1: `npm i opencode-ai@1` in a scratch folder and run `OPENCODE_V1_COMMAND=<that opencode executable> cargo test --test opencode -- --ignored opencode_v1`.
 
 ## Known gaps (mirrored from the extension, not yet done)
 
 - OpenAI Responses (`@opencode/ai/providers/openai/responses`, `@ai-sdk/openai`, and the ChatGPT/Codex OAuth that rides on it) needs a Responses translator in modmate.
 - opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); modmate does not run them.
 - Provider settings beyond `baseURL`/headers (Azure `resourceName`/`apiVersion`, `queryParams`, per-model `options`) are not applied.
-- opencode sends `User-Agent: opencode/<version>`; modmate sends its own on purpose.
 
 ## Port a newer opencode
 

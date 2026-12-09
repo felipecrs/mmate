@@ -140,7 +140,7 @@ test('the band draws the strip on every surface, with the buttons beside it', as
   for (const surface of ['desktop', 'vscode', 'terminal'] as const) {
     const ui = await mount($, surface)
     const buttons = (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
-    expect(buttons).toEqual(['models', 'claude', 'Copy session ID', 'Test models', 'Copy status', 'Refresh'])
+    expect(buttons).toEqual(['▾ modmate', 'models', 'claude', 'Copy session ID', 'Test models', 'Copy status', 'Refresh'])
     if (surface === 'desktop') {
       const svg = await ui.find({ type: 'Svg' })
       expect(String(svg?.props?.source)).toContain('sonnet → LAR…')
@@ -234,5 +234,37 @@ test('the mode switch runs modmate mode, and the copies reach the clipboard', as
   await ui.press({ key: 'copy' })
   expect(copied[1]).toContain('"ok"')
   expect(toasts).toContain('modmate status copied')
+  await ui.unmount()
+})
+
+test('the band folds to one row, remembered for the next session, and unfolds', async ($: any, on: any) => {
+  const kept: Record<string, unknown> = {}
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  on('store.set', (_: any, e: any) => {
+    kept[e.key] = e.value
+    return { value: { isSet: true, version: 1 } }
+  })
+  await start($, on, status())
+  const ui = await mount($, 'vscode')
+  await ui.press({ key: 'toggle' })
+  const labels = async () => (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
+  expect(await labels()).toEqual(['▸ modmate', 'Refresh'])
+  const t = await all(ui)
+  expect(t).toContain('sonnet → LARGE-1')
+  expect(t).not.toContain('z-ai/glm-5.3')
+  expect(kept.collapsed).toBe(true)
+  await ui.press({ key: 'toggle' })
+  expect((await labels())[0]).toBe('▾ modmate')
+  expect(kept.collapsed).toBe(false)
+  await ui.unmount()
+})
+
+test('Refresh reads opencode again before the status', async ($: any, on: any) => {
+  const { ran } = await start($, on, status())
+  const ui = await mount($, 'vscode')
+  ran.length = 0
+  await ui.press({ key: 'refresh' })
+  expect(ran[0]).toEqual(['/bin/modmate', 'refresh'])
+  expect(ran[1]?.slice(0, 3)).toEqual(['/bin/modmate', 'status', '--json'])
   await ui.unmount()
 })

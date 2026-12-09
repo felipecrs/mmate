@@ -22,6 +22,10 @@ const status = atom({ plugin: 'modmate', key: 'status' } as const, null, { shape
 // null: not run; 'running': in flight; else one entry per model. Cleared by the next refresh.
 const check = atom({ plugin: 'modmate', key: 'check' } as const, null, { shape: 'check-1' })
 
+// Whether the band is folded to one row, kept across sessions. busy: a refresh of opencode's models is running.
+const collapsed = atom({ plugin: 'modmate', key: 'collapsed' } as const, false)
+const busy = atom({ plugin: 'modmate', key: 'busy' } as const, false)
+
 // The binary the shim exports, or plain `modmate` where PATH holds it.
 const bin = async ($: EngineInterface) => (await $.env.get('MODMATE_BIN')) || 'modmate'
 const run = async ($: EngineInterface, args: string[], timeoutMs = 10_000) => $.process.run([await bin($), ...args], { timeoutMs })
@@ -56,8 +60,23 @@ const refresh = async ($: EngineInterface) => {
   }
 }
 
+// Refresh button: read opencode's models and credentials again (a no-op when it is not enabled), then the status.
+const refreshAll = async ($: EngineInterface) => {
+  await update($, busy, () => true)
+  try {
+    const ran = await run($, ['refresh'], 120_000).catch(err => ({ stdout: '', stderr: String(err) }))
+    const line = ran.stdout.trim().split(String.fromCharCode(10)).pop()?.trim() ?? ''
+    if (line.includes('refreshed') || line.includes('updated')) $.ui.toast(line)
+    await refresh($)
+  } finally {
+    await update($, busy, () => false)
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    const saved = await $.store.get('collapsed').catch(() => undefined)
+    if (saved === true) await update($, collapsed, () => true).catch(() => {})
     void refresh($)
     $.clock.every(60_000, () => void refresh($))
     return next(e)
@@ -74,6 +93,8 @@ export const register: Register = on => {
     // Other mods share this slot: draw theirs below ours instead of replacing it.
     // next(e) rejects only when nothing answers beneath (the test harness): the band still draws.
     const below = await next(e).catch(() => undefined)
+    const folded = await read($, collapsed)
+    const working = await read($, busy)
 
     const tested = await read($, check)
     const usage = await $.session.usage().catch(() => undefined)
@@ -119,6 +140,34 @@ export const register: Register = on => {
       { key: 'health', label: 'health', value: diag.value, sub: diag.images, tone: diag.ok ? 'success' : 'error' },
     ]
     const delegates = delegateLine(s.delegates)
+    const toggle = async () => {
+      const nowFolded = !folded
+      await update($, collapsed, () => nowFolded)
+      await $.store.set('collapsed', nowFolded).catch(() => {})
+    }
+    const refreshButton = (
+      <Button key="refresh" plain label={working ? 'Refreshing...' : 'Refresh'} onPress={() => refreshAll($)} />
+    )
+    if (folded) {
+      // One row: what a glance needs, and the way back.
+      const summary = `${cols[0]!.value}  ·  effort ${cols[1]!.value}  ·  ${diag.value}`
+      const compact = (
+        <Box flexDirection="row" alignItems="center" gap={1} width={width}>
+          <Button key="toggle" plain label="▸ modmate" onPress={toggle} />
+          <Text color={diag.ok ? undefined : 'error'} dimColor={diag.ok} wrap="truncate-end">
+            {summary}
+          </Text>
+          <Box flexGrow={1} />
+          {refreshButton}
+        </Box>
+      )
+      return below ? (
+        <Box flexDirection="column">
+          {compact}
+          {below}
+        </Box>
+      ) : compact
+    }
 
     let strip = (
       <Box flexDirection="row" gap={2}>
@@ -147,6 +196,7 @@ export const register: Register = on => {
       // The desktop's SVG draws its own line at the top, which would touch the buttons without the gap.
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" gap={1}>
+          <Button key="toggle" plain label="▾ modmate" onPress={toggle} />
           {(['models', 'claude'] as const).map(m => (
             <Button
               key={m}
@@ -159,7 +209,7 @@ export const register: Register = on => {
           <Button key="id" plain label="Copy session ID" onPress={copyId} />
           <Button key="test" plain label={tested === 'running' ? 'Testing...' : 'Test models'} onPress={test} />
           <Button key="copy" plain label="Copy status" onPress={copyStatus} />
-          <Button key="refresh" plain label="Refresh" onPress={() => refresh($)} />
+          {refreshButton}
         </Box>
         {strip}
         {(delegates !== '' || Array.isArray(tested)) && (

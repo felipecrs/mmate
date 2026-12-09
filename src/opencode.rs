@@ -206,7 +206,7 @@ struct Entry {
 }
 
 /// The providers and models for the config.
-fn assemble(entries: Vec<Entry>) -> Value {
+fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
     let mut out_providers = Map::new();
     let mut out_models = Map::new();
     for e in entries {
@@ -240,6 +240,10 @@ fn assemble(entries: Vec<Entry>) -> Value {
             if e.oauth {
                 provider["authHeader"] = "authorization".into();
             }
+        }
+        // What opencode itself sends; providers of your own keep modmate's.
+        if let Some(v) = version {
+            headers.insert("user-agent".into(), format!("opencode/{v}").into());
         }
         headers.extend(e.headers);
         if !headers.is_empty() {
@@ -351,8 +355,25 @@ fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> V
 }
 
 /// The providers and models for the config, from opencode v2's lists.
-fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value {
-    assemble(entries_v2(models, providers, credentials))
+fn build(
+    models: &[Value],
+    providers: &[Value],
+    credentials: &[Value],
+    version: Option<&str>,
+) -> Value {
+    assemble(entries_v2(models, providers, credentials), version)
+}
+
+/// The version `opencode --version` prints (`opencode v2.4.6` or `1.19.6`).
+fn version_of(command: &str) -> Option<String> {
+    let mut c = Command::new(command);
+    c.arg("--version").stdin(Stdio::null());
+    let out = process::hidden(c).output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .map(|w| w.trim_start_matches('v'))
+        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(String::from)
 }
 
 /// opencode v1 puts the key opencode would use on the provider, or this stand-in when the provider
@@ -477,24 +498,22 @@ fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
 /// One read of opencode: the config fragment, after keeping modmate's copies of its keys current.
 async fn snapshot(command: &str) -> Result<Value, String> {
     let command = command.to_string();
+    let command_for_version = command.clone();
     let at = tokio::task::spawn_blocking(move || spawn(&command))
         .await
         .map_err(|e| e.to_string())??;
-    // v1 answers its health check with JSON that names the version; v2 serves its web app there.
-    let v1 = get(&at, "/global/health")
-        .await
-        .ok()
-        .and_then(|h| {
-            h["version"]
-                .as_str()
-                .map(|v| v.starts_with("0.") || v.starts_with("1."))
-        })
-        .unwrap_or(false);
+    // opencode's own client tells them apart this way (`detectServerProtocol` in packages/app):
+    // v1 answers `/global/health` with JSON that says it is healthy, v2 serves its web app there.
+    let health = get(&at, "/global/health").await.ok();
+    let v1 = health.as_ref().is_some_and(|h| h["healthy"] == true);
+    let v1_version = health
+        .as_ref()
+        .and_then(|h| h["version"].as_str().map(String::from));
     if v1 {
         let providers = get(&at, "/config/providers").await?;
         let (entries, keys) = entries_v1(data_key(&providers, "providers"));
         sync_keys(keys)?;
-        return Ok(assemble(entries));
+        return Ok(assemble(entries, v1_version.as_deref()));
     }
     // The model list fills in a few seconds after the server starts.
     let mut models = Value::Null;
@@ -518,7 +537,16 @@ async fn snapshot(command: &str) -> Result<Value, String> {
         credentials = get(&at, "/api/credential").await?;
     }
     sync_keys(secrets(data(&credentials)))?;
-    Ok(build(data(&models), data(&providers), data(&credentials)))
+    let version = tokio::task::spawn_blocking(move || version_of(&command_for_version))
+        .await
+        .ok()
+        .flatten();
+    Ok(build(
+        data(&models),
+        data(&providers),
+        data(&credentials),
+        version.as_deref(),
+    ))
 }
 
 fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -570,7 +598,7 @@ async fn renew(at: &Server, integration: &str, models: &[Value], providers: &[Va
 // ---- keeping the config current ------------------------------------------------------------------
 
 /// Writes the config fragment to the state folder. True when it changed.
-async fn refresh(command: &str) -> Result<bool, String> {
+pub async fn refresh(command: &str) -> Result<bool, String> {
     let text =
         serde_json::to_string_pretty(&snapshot(command).await?).map_err(|e| e.to_string())?;
     let path = cache_path();
@@ -714,7 +742,7 @@ mod tests {
 
     #[test]
     fn models_become_handles_on_providers_of_their_own_api() {
-        let c = build(&models(), &providers(), &credentials());
+        let c = build(&models(), &providers(), &credentials(), None);
         let a = &c["providers"]["oc:anthropic:anthropic"];
         assert_eq!(a["format"], "anthropic");
         assert_eq!(a["baseUrl"], "https://api.anthropic.com");
@@ -744,13 +772,13 @@ mod tests {
 
     #[test]
     fn models_on_an_unsupported_api_or_disabled_are_left_out() {
-        let c = build(&models(), &providers(), &credentials());
+        let c = build(&models(), &providers(), &credentials(), None);
         assert_eq!(c["models"].as_object().unwrap().len(), 2);
     }
 
     #[test]
     fn effort_variants_become_levels_and_none_switches_thinking_off() {
-        let c = build(&models(), &providers(), &credentials());
+        let c = build(&models(), &providers(), &credentials(), None);
         let a = &c["models"]["oc/anthropic/claude-a"];
         assert_eq!(a["reasoning"]["levels"], json!(["low", "high"]));
         assert_eq!(a["reasoning"]["off"]["param"], "thinking");
@@ -763,15 +791,29 @@ mod tests {
     }
 
     #[test]
+    fn generated_providers_send_opencodes_user_agent() {
+        let c = build(&models(), &providers(), &credentials(), Some("2.4.6"));
+        for (_, p) in c["providers"].as_object().unwrap() {
+            assert_eq!(p["headers"]["user-agent"], "opencode/2.4.6");
+        }
+        let none = build(&models(), &providers(), &credentials(), None);
+        assert!(
+            none["providers"]["oc:anthropic:anthropic"]["headers"]
+                .get("user-agent")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn the_session_id_goes_to_providers_as_opencode_sends_it() {
-        let c = build(&models(), &providers(), &credentials());
+        let c = build(&models(), &providers(), &credentials(), None);
         for (_, p) in c["providers"].as_object().unwrap() {
             assert_eq!(p["sessionHeaders"][0], "x-opencode-session-id");
             assert!(p.get("sessionBody").is_none());
         }
         let mut m = models();
         m[1]["settings"]["setCacheKey"] = true.into();
-        let c = build(&m, &providers(), &credentials());
+        let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
             c["providers"]["oc:opencode-go:openai"]["sessionBody"],
             "prompt_cache_key"
@@ -780,7 +822,7 @@ mod tests {
 
     #[test]
     fn anthropic_requests_are_not_billed_to_claude_desktop() {
-        let c = build(&models(), &providers(), &credentials());
+        let c = build(&models(), &providers(), &credentials(), None);
         let rule = &c["providers"]["oc:anthropic:anthropic"]["replace"][0];
         assert_eq!(rule["find"], "cc_entrypoint=claude-desktop");
         assert_eq!(rule["with"], "cc_entrypoint=sdk-cli");
@@ -791,7 +833,7 @@ mod tests {
         let mut m = models();
         m[0]["package"] = "@opencode/ai/providers/anthropic-compatible".into();
         m[0]["providerID"] = "opencode-go".into();
-        let c = build(&m, &providers(), &credentials());
+        let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
             c["providers"]["oc:opencode-go:anthropic"]["authHeader"],
             "authorization"
@@ -803,7 +845,7 @@ mod tests {
         let mut m = models();
         m.push(json!({ "providerID": "opencode-go", "modelID": "glm2", "package": "@opencode/ai/providers/openai-compatible",
             "settings": { "baseURL": "https://y.example/v1" } }));
-        let c = build(&m, &providers(), &credentials());
+        let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
             c["models"]["oc/opencode-go/glm2"]["provider"],
             "oc:opencode-go:openai:2"
@@ -846,7 +888,10 @@ mod tests {
                  "p": { "format": "openai", "baseUrl": "http://p" } },
                "models": { "oc/anthropic/claude-a": { "provider": "p", "id": "mine" } } }"#,
         );
-        merge_list(&mut c, &build(&models(), &providers(), &credentials()));
+        merge_list(
+            &mut c,
+            &build(&models(), &providers(), &credentials(), None),
+        );
         assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
         assert_eq!(c.models["oc/anthropic/claude-a"].id, "mine");
         assert!(c.models.contains_key("oc/opencode-go/glm"));
@@ -875,7 +920,7 @@ mod tests {
     #[test]
     fn v1_models_come_from_config_providers_including_local_ones() {
         let (entries, keys) = entries_v1(&v1_providers());
-        let c = assemble(entries);
+        let c = assemble(entries, None);
         let models = c["models"].as_object().unwrap();
         assert_eq!(models.len(), 3, "{models:?}");
         let local = &c["models"]["oc/local/llama"];
@@ -893,7 +938,7 @@ mod tests {
 
     #[test]
     fn v1_anthropic_levels_only_when_variants_are_efforts() {
-        let c = assemble(entries_v1(&v1_providers()).0);
+        let c = assemble(entries_v1(&v1_providers()).0, None);
         assert!(
             c["models"]["oc/anthropic/claude-x"]
                 .get("reasoning")
@@ -911,7 +956,7 @@ mod tests {
 
     #[test]
     fn v1_oauth_and_responses_models_are_left_out() {
-        let c = assemble(entries_v1(&v1_providers()).0);
+        let c = assemble(entries_v1(&v1_providers()).0, None);
         assert!(c["models"].get("oc/openai/gpt").is_none());
         assert!(c["models"].get("oc/responses/gpt").is_none());
         assert!(c["models"].get("oc/anthropic/old").is_none());
