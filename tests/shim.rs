@@ -161,12 +161,19 @@ fn install_updates_a_shim_that_is_running() {
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(session.try_wait().unwrap().is_none(), "the session ended early");
+    assert!(
+        session.try_wait().unwrap().is_none(),
+        "the session ended early"
+    );
 
     let updated = setup.cli(&["install", "claude"]);
     let _ = session.kill();
     let _ = session.wait();
-    assert!(updated.status.success(), "{}", String::from_utf8_lossy(&updated.stderr));
+    assert!(
+        updated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&updated.stderr)
+    );
     assert!(String::from_utf8_lossy(&updated.stdout).contains("updated"));
 
     // The new shim runs the original, as the one it replaced did.

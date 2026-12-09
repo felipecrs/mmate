@@ -6,8 +6,12 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
 /// Client request headers a provider may receive. Everything else, credentials included, is dropped.
-const ALLOWED: [&str; 2] = ["content-type", "user-agent"];
-const ANTHROPIC_ALLOWED: [&str; 2] = ["accept", "anthropic-version"];
+const ALLOWED: [&str; 1] = ["content-type"];
+
+/// What modmate calls itself to providers and to Anthropic, whatever the client was.
+pub fn user_agent() -> String {
+    format!("modmate/{}", env!("CARGO_PKG_VERSION"))
+}
 
 pub struct Prepared {
     pub url: String,
@@ -15,16 +19,6 @@ pub struct Prepared {
     /// In the provider's own format.
     pub body: Value,
     pub format: Format,
-}
-
-/// Beta flags that mean "the bearer is a Claude subscription login": never for a third party.
-pub fn without_oauth_beta(value: &str) -> String {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with("oauth-"))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 fn set_path(body: &mut Value, path: &str, value: Value) {
@@ -95,25 +89,13 @@ pub fn headers(
     credential: &dyn Fn(&str) -> Option<String>,
 ) -> HeaderMap {
     let mut out = HeaderMap::new();
-    let allowed = ALLOWED.iter().chain(if p.format == Format::Anthropic {
-        ANTHROPIC_ALLOWED.iter()
-    } else {
-        [].iter()
-    });
-    for name in allowed {
-        if let Some(v) = client.get(*name) {
+    for name in ALLOWED {
+        if let Some(v) = client.get(name) {
             out.insert(HeaderName::from_static(name), v.clone());
         }
     }
-    if p.format == Format::Anthropic
-        && let Some(beta) = client
-            .get("anthropic-beta")
-            .and_then(|v| v.to_str().ok())
-            .map(without_oauth_beta)
-            .filter(|b| !b.is_empty())
-        && let Ok(v) = HeaderValue::from_str(&beta)
-    {
-        out.insert(HeaderName::from_static("anthropic-beta"), v);
+    if let Ok(v) = HeaderValue::from_str(&user_agent()) {
+        out.insert(HeaderName::from_static("user-agent"), v);
     }
     for (name, value) in &p.headers {
         let Ok(n) = HeaderName::try_from(name.as_str()) else {
@@ -303,6 +285,32 @@ mod tests {
         assert_eq!(
             prepare(&r, &req("off"), &client, &env, &no_credential, false).body["reasoning_effort"],
             "none"
+        );
+    }
+
+    #[test]
+    fn the_user_agent_is_modmates_unless_the_config_says_otherwise() {
+        let mut client = HeaderMap::new();
+        client.insert("user-agent", "some-agent".parse().unwrap());
+        let sent = |headers: &str| {
+            let c = cfg(r#"{ "m": { "provider": "a", "id": "v/m" } }"#, headers);
+            prepare(
+                &c.handle("m").unwrap(),
+                &req("low"),
+                &client,
+                &env,
+                &no_credential,
+                false,
+            )
+            .headers
+            .get("user-agent")
+            .map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(sent(""), Some(user_agent()));
+        assert!(user_agent().starts_with("modmate/") && user_agent().len() > "modmate/".len());
+        assert_eq!(
+            sent(r#", "headers": { "user-agent": "mine/1" }"#).as_deref(),
+            Some("mine/1")
         );
     }
 

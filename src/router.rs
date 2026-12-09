@@ -759,11 +759,4 @@ mod tests {
         assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso(1_796_737_594_256), "2026-12-08T13:46:34.256Z");
     }
-
-    #[test]
-    fn drops_oauth_beta() {
-        use crate::upstream::without_oauth_beta;
-        assert_eq!(without_oauth_beta("oauth-2025-04-20, a ,b"), "a,b");
-        assert_eq!(without_oauth_beta("oauth-2025-04-20"), "");
-    }
 }

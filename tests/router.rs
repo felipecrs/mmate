@@ -216,17 +216,19 @@ async fn provider_models_get_no_client_credentials() {
     assert!(text.contains("gateway-2"));
     let seen = r.gateway.lock().unwrap()[0].clone();
     assert_eq!(seen.path, "/prefix/path/v1/messages");
-    for name in ["authorization", "x-api-key", "cookie"] {
+    for name in [
+        "authorization",
+        "x-api-key",
+        "cookie",
+        "anthropic-beta",
+        "anthropic-version",
+    ] {
         assert!(!seen.headers.contains_key(name), "{name} leaked");
     }
     assert!(!format!("{seen:?}").contains("SECRET"));
-    assert_eq!(
-        seen.headers["anthropic-beta"],
-        "interleaved-thinking-2025-05-14"
-    );
     assert_eq!(seen.headers["x-static"], "fixed");
     assert_eq!(seen.headers["x-from-env"], "tester");
-    assert_eq!(seen.headers["anthropic-version"], "2023-06-01");
+    assert!(seen.headers["user-agent"].starts_with("modmate/"));
     assert!(r.anthropic.lock().unwrap().is_empty());
 }
 

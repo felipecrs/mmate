@@ -34,7 +34,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
   "providers": {
     "openrouter": { "format": "openai", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY" },
     "ollama": { "format": "openai", "baseUrl": "http://localhost:11434/v1" },
-    "native": { "format": "anthropic", "baseUrl": "https://llm.example.com", "apiKeyEnv": "LLM_KEY", "headers": { "x-user": "${USER}" } }
+    "native": { "format": "anthropic", "baseUrl": "https://llm.example.com", "apiKeyEnv": "LLM_KEY", "headers": { "anthropic-version": "2023-06-01", "x-user": "${USER}" } }
   },
   "models": {
     "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000, "maxOutput": 32768,
@@ -90,7 +90,7 @@ From a shell: `claude plugin install modmate --marketplace felipecrs/modmate`. I
 
 ## Behaviour
 
-- A provider gets only `content-type`, `user-agent`, your configured headers and its own key (`anthropic` format also `accept`, `anthropic-version` and `anthropic-beta` minus `oauth-*`). Never the client's `authorization`, `x-api-key` or cookies. Tested.
+- A provider gets only `content-type`, `user-agent: modmate/<version>` (never the client's; override it, or drop it with `null`, in the provider's `headers`), your configured headers and its own key. Nothing else of the client's is forwarded, so an `anthropic` provider sets `anthropic-version` (and any `anthropic-beta`) in its `headers`. Tested.
 - Other models are forwarded to Anthropic unchanged. Binds to localhost, stores no credentials.
 - `count_tokens` follows each provider's `countTokens` setting.
 - A `picker` entry keeps its Claude id: the router maps it to the handle per request, so `mode claude --session ID` moves a running session to Claude from its next request without touching Desktop's picker.

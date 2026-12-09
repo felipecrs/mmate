@@ -341,9 +341,7 @@ fn client() -> reqwest::Client {
         .expect("http client")
 }
 
-fn user_agent() -> String {
-    format!("modmate/{}", env!("CARGO_PKG_VERSION"))
-}
+use crate::upstream::user_agent;
 
 async fn wait_for_code(
     listener: tokio::net::TcpListener,
