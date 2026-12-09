@@ -11,23 +11,47 @@ mmate is one program, `mmate`. Pick the way that fits you.
 
 | Way | Good for |
 |-----|----------|
-| [mise](#with-mise) | One command, and `mise upgrade` to update. |
+| [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
+| [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
 | [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
 | [Cargo](#from-source) | Building from source. |
 
 ## With mise
 
+Install [mise](https://mise.jdx.dev) 2026.9.16 or later, then:
+
 ```sh
-mise use -g github:felipecrs/mmate
+mise use -g packslip:github.com/felipecrs/mmate
 ```
 
+Every release publishes a signed [packslip](https://packslip.dev): a manifest of its builds, signed
+by the repository's release workflow. mise checks that signature against the repository, picks the
+build for your OS and CPU, and checks the download's digest before it unpacks anything. Each archive
+also has a build-provenance attestation: `gh attestation verify <archive> -R felipecrs/mmate`.
+
 mise skips a release for its first 24 hours (its `minimum_release_age`). To install a newer one
-sooner, name its version: `mise use -g github:felipecrs/mmate@X.Y.Z`.
+sooner, name its version:
+
+```sh
+mise use -g packslip:github.com/felipecrs/mmate@X.Y.Z
+```
+
+## With Homebrew
+
+```sh
+brew tap felipecrs/tap https://github.com/felipecrs/tap
+brew install felipecrs/tap/mmate
+```
+
+Homebrew installs on macOS and Linux. Installing by the full name `felipecrs/tap/mmate` also trusts
+that one formula, which Homebrew asks for with any tap that isn't its own
+([Tap Trust](https://docs.brew.sh/Tap-Trust)). `brew upgrade mmate` updates it. Homebrew checks the
+download's SHA-256 against the formula, which the release workflow writes for each release.
 
 ## With plain commands
 
 Each [release](https://github.com/felipecrs/mmate/releases) has one archive per platform, holding
-only the `mmate` program:
+only the `mmate` program, and `SHA256SUMS` to check them against:
 
 | Platform | Archive |
 |----------|---------|

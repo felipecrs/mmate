@@ -37,7 +37,7 @@ run = ["bun install --frozen-lockfile", "bun run typecheck", "bun run test", "bu
 description = "Rebuild everything and install it: the schema, the extension, mmate itself into ~/.cargo/bin, and the harnesses pointed at them (the VS Code extension from the file just built)"
 depends = ["schema", "extension"]
 env = { MMATE_VSIX = "{{config_root}}/vscode/mmate.vsix" }
-run = ["cargo install --path . --locked --force", "mmate install"]
+run = ["bun scripts/free-binary.ts", "cargo install --path . --locked --force", "mmate install"]
 
 [tasks.e2e-mock]
 description = "Run the router against the in-process VidaiMock (also part of cargo test)"

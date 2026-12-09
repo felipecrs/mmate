@@ -123,18 +123,127 @@ jobs:
           name: assets-vscode
           path: mmate.vsix
 
-  release:
+  # A signed packslip: a manifest of the binary's archives (digest, platform, executable) signed
+  # keylessly with this workflow's identity, which mise's packslip backend verifies against this
+  # repository before it installs anything. This job also attests each archive with a build-provenance
+  # attestation (`gh attestation verify <asset> -R felipecrs/mmate`). Only it holds the signing
+  # identity (`id-token: write`), and it cannot change the release (`contents: read`): the release
+  # job uploads the bundle. The actions here are pinned to a commit, since each one handles the files
+  # that get signed. mise remembers the signer (this workflow file) and that every archive links
+  # provenance, so do not rename this file or set `attest: false` (packaging/README.md).
+  packslip:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, extension]
+    needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      contents: read # read the release; cannot change it
+      id-token: write # sign keylessly with this workflow's identity
+      attestations: write # record each archive's build-provenance attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: assets-*
+          merge-multiple: true
+          path: dist
+      - uses: jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749 # v1.11.6
+        id: packslip
+        with:
+          artifacts: dist/mmate-*
+          bin: mmate
+          upload: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packslip
+          path: ${{ steps.packslip.outputs.bundle }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    # After packslip, so the release goes up with its signed bundle or not at all.
+    needs: [build, packslip, extension]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # No `id-token`: the job that can change the release must not be able to sign as this workflow.
+    permissions:
       contents: write # create the release and upload its assets
     steps:
+      # The archives, `mmate.vsix` and the packslip bundle (`packslip.sigstore.json`).
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      - name: Check that the packslip is there
+        run: test -f packslip.sigstore.json
+      - name: Checksum the assets
+        run: sha256sum mmate* | tee SHA256SUMS
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes mmate*
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes mmate* SHA256SUMS packslip.sigstore.json
+
+  # Update the Homebrew tap, felipecrs/tap, with each release: the formula template in
+  # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from
+  # SHA256SUMS. Runs once the repository variable HOMEBREW_TAP is `true`, and then fails if the
+  # environment lacks the secret HOMEBREW_TAP_DEPLOY_KEY, a deploy key with write access to that one
+  # repository. Only this job reads that environment, which admits only release tags. It cannot
+  # change the release (packaging/README.md).
+  homebrew-tap:
+    if: >-
+      !failure() && !cancelled() && startsWith(github.ref, 'refs/tags/v') && vars.HOMEBREW_TAP == 'true'
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: homebrew-tap
+    concurrency: homebrew-tap # one push at a time: a second one would not fast-forward
+    permissions:
+      contents: read # read the formula template; cannot change the release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "::error title=Homebrew tap::The homebrew-tap environment needs the secret HOMEBREW_TAP_DEPLOY_KEY (packaging/README.md)."
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/tap
+          path: tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }} # a deploy key of that one repository, with write access
+      - name: Update the formula in the tap
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          curl -fsSLO "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/SHA256SUMS"
+          formula=$(<packaging/homebrew/mmate.rb.in)
+          formula=${formula//@VERSION@/$version}
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            sha=$(awk -v name="mmate-$target.tar.gz" '$2 == name { print $1 }' SHA256SUMS)
+            if [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error title=Homebrew tap::SHA256SUMS has no valid SHA-256 for mmate-$target.tar.gz."
+              exit 1
+            fi
+            key=${target//-/_}
+            formula=${formula//@SHA256_${key^^}@/$sha}
+          done
+          if [[ $formula =~ @[A-Z0-9_]+@ ]]; then
+            echo "::error title=Homebrew tap::The formula still has a placeholder."
+            exit 1
+          fi
+          mkdir -p tap/Formula
+          printf '%s\n' "$formula" > tap/Formula/mmate.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/mmate.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has mmate $version."
+            exit 0
+          fi
+          git commit -m "mmate $version"
+          git push

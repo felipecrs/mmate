@@ -78,15 +78,16 @@ URL. [Why mmate](https://mmate.felipecrs.com/why/) says when each fits, and
 
 ## Install
 
-With [mise](https://mise.jdx.dev):
+With [mise](https://mise.jdx.dev) (2026.9.16 or later), which checks the release's signature before it
+installs:
 
 ```sh
-mise use -g github:felipecrs/mmate
+mise use -g packslip:github.com/felipecrs/mmate
 ```
 
 Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
-[install page](https://mmate.felipecrs.com/getting-started/install/) has plain download commands
-and the Cargo build.
+[install page](https://mmate.felipecrs.com/getting-started/install/) has Homebrew, plain download
+commands and the Cargo build.
 
 Then set up every tool it finds:
 
