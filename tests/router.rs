@@ -135,13 +135,15 @@ async fn rig_with(audit: &str, slow_anthropic: bool, count: &str) -> Rig {
 
 async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: bool) -> Rig {
     init();
+    // A path in JSON as text: a Windows path's backslashes would else be escapes.
+    let audit = serde_json::to_string(audit).unwrap();
     let (gw, gateway, _) = fake("gateway", false).await;
     let (an, anthropic, anthropic_dropped) = fake("anthropic", slow_anthropic).await;
     let cfg = Config::parse(&format!(
         r#"{{
           // jsonc on purpose
           "listen": {{ "port": 0 }},
-          "auditLog": "{audit}",
+          "auditLog": {audit},
           "providers": {{ "gateway": {{
             "format": "anthropic",
             "countTokens": "{count}",
@@ -908,7 +910,8 @@ async fn registrations_count_live_sessions() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+        .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {
             break;
@@ -936,7 +939,8 @@ async fn retiring_closes_registrations() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+        .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {
             break;

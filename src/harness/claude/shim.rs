@@ -1,17 +1,16 @@
-//! The shim is this same binary installed where Claude Desktop keeps Claude Code. Desktop only
-//! launches Mach-O files, so it cannot be a script. It starts the router when it is down, points
-//! Claude Code at it and then execs the original binary: the model ids Claude Code was given
-//! reach the router unchanged, which maps them per request.
+//! The shim is this same binary installed where Claude Desktop keeps Claude Code. It starts the
+//! router when it is down, points Claude Code at it and then runs the original binary: the model
+//! ids Claude Code was given reach the router unchanged, which maps them per request.
 
 use super::window;
-use crate::config::{Config, default_config_path, home, state_dir};
+use crate::config::{Config, default_config_path, local_app_data, state_dir};
+use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
@@ -74,8 +73,11 @@ pub fn recorded_bin() -> Option<PathBuf> {
         .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
 }
 
+#[cfg(unix)]
 static CHILD: AtomicI32 = AtomicI32::new(0);
 
+/// Forwards a signal to the original binary, which is this process's child until the exec.
+#[cfg(unix)]
 extern "C" fn forward_signal(sig: libc::c_int) {
     let child = CHILD.load(Ordering::SeqCst);
     if child > 0 {
@@ -111,9 +113,8 @@ fn spawn_router() -> Result<(), String> {
     let bin = recorded_bin()
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "cannot find the modmate binary".to_string())?;
-    let spawned = Command::new(&bin)
+    let spawned = process::detached(Command::new(&bin))
         .args(["serve", "--on-demand"])
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -133,8 +134,16 @@ fn answers(host_port: &str, path: &str) -> bool {
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
+    // More than one read: a reply can arrive in pieces, and a closed connection reads 0.
     let mut head = [0u8; 12];
-    matches!(stream.read(&mut head), Ok(n) if n > 0 && head.starts_with(b"HTTP/1.1 2"))
+    let mut filled = 0;
+    while filled < head.len() {
+        match stream.read(&mut head[filled..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => filled += n,
+        }
+    }
+    head.starts_with(b"HTTP/1.1 2")
 }
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits
@@ -172,10 +181,16 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-    let real = PathBuf::from(format!("{}.real", exe.display()));
+    let real = original_of(&exe);
     let mut command = Command::new(&real);
-    command.arg0(&args[0]);
     let rest: Vec<OsString> = args[1..].to_vec();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // The original runs as a child, under the name this shim was launched with; this
+        // process waits for it and exits with its status.
+        command.arg0(&args[0]);
+    }
 
     // UI mods run inside Claude Code and need `modmate` without relying on PATH.
     if let Some(bin) = recorded_bin() {
@@ -219,15 +234,18 @@ pub fn run(args: Vec<OsString>) -> ! {
             std::process::exit(127)
         }
     };
-    CHILD.store(child.id() as i32, Ordering::SeqCst);
-    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        // SAFETY: the handler only calls kill.
-        unsafe {
-            libc::signal(
-                sig,
-                forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            )
-        };
+    #[cfg(unix)]
+    {
+        CHILD.store(child.id() as i32, Ordering::SeqCst);
+        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
+            // SAFETY: the handler only calls kill.
+            unsafe {
+                libc::signal(
+                    sig,
+                    forward_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                )
+            };
+        }
     }
     let status = loop {
         match child.wait() {
@@ -236,34 +254,83 @@ pub fn run(args: Vec<OsString>) -> ! {
             Err(_) => std::process::exit(1),
         }
     };
-    use std::os::unix::process::ExitStatusExt;
-    std::process::exit(
-        status
-            .code()
-            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
-    )
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::exit(
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+        )
+    }
+    #[cfg(not(unix))]
+    std::process::exit(status.code().unwrap_or(1))
 }
 
+/// Where `install` moved the binary a shim replaced, so the shim can run it from there.
+pub fn original_of(shim: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.real", shim.display()))
+}
+
+/// Every Claude Code binary Claude Desktop has downloaded: one per version, under its data
+/// folder. Desktop removes the older versions itself, so these are the ones it can still launch.
 pub fn find_binaries() -> Vec<PathBuf> {
-    let root = home().join("Library/Application Support/Claude/claude-code");
-    let dirs = |p: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(p)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mut found: Vec<PathBuf> = dirs(&root)
-        .iter()
-        .flat_map(|version| dirs(version))
-        .map(|hash| hash.join("claude.app/Contents/MacOS/claude"))
-        .filter(|p| p.is_file())
-        .collect();
+    let mut found = Vec::new();
+    for root in data_folders() {
+        // `<data>/claude-code/<version>/<checksum>/`, then the binary.
+        for version in subdirectories(&root) {
+            for install in subdirectories(&version) {
+                let binary = install.join(binary_inside_install());
+                if binary.is_file() {
+                    found.push(binary);
+                }
+            }
+        }
+    }
     found.sort();
     found
+}
+
+/// The `claude-code` folders under Claude Desktop's data folders.
+fn data_folders() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        use crate::config::home;
+        vec![home().join("Library/Application Support/Claude/claude-code")]
+    }
+    #[cfg(windows)]
+    {
+        // The data folder of the Store package is `Claude-Data`, with a folder per package, and
+        // `Claude-3p` is the one of Desktop's other distribution. Not every computer has each.
+        let Some(local) = local_app_data() else {
+            return vec![];
+        };
+        let mut roots: Vec<PathBuf> = subdirectories(&local.join("Claude-Data"))
+            .map(|package| package.join("claude-code"))
+            .collect();
+        roots.extend(["Claude-3p", "Claude"].map(|name| local.join(name).join("claude-code")));
+        roots
+    }
+}
+
+/// The path of Claude Code's binary inside an install folder.
+fn binary_inside_install() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from("claude.app/Contents/MacOS/claude")
+    }
+    #[cfg(windows)]
+    {
+        PathBuf::from("claude.exe")
+    }
+}
+
+fn subdirectories(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(path)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.is_dir())
 }
 
 /// The shim is a few MB; Claude Code itself is hundreds, so never read that.
@@ -279,25 +346,33 @@ pub fn is_shim(path: &Path) -> bool {
 
 pub fn install(binary: &Path) -> Result<&'static str, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let real = PathBuf::from(format!("{}.real", binary.display()));
+    let real = original_of(binary);
     let already = is_shim(binary);
     if !already {
-        std::fs::rename(binary, &real)
-            .map_err(|e| format!("cannot move {}: {e}", binary.display()))?;
+        rename(binary, &real).map_err(|e| cannot("move", binary, &e))?;
     }
     // Replace by rename, never in place: running sessions keep the old file mapped.
     let staged = PathBuf::from(format!("{}.new", binary.display()));
     std::fs::copy(&me, &staged).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
-    let signed = Command::new("codesign")
-        .args(["--force", "-s", "-"])
-        .arg(&staged)
-        .output();
-    if !matches!(signed, Ok(ref o) if o.status.success()) {
-        return Err("codesign failed".into());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&staged, binary).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    {
+        // Desktop only launches a Mach-O whose header it checks, and the system only runs one
+        // that is signed: so the shim is this binary, signed again now that it is copied.
+        let signed = Command::new("codesign")
+            .args(["--force", "-s", "-"])
+            .arg(&staged)
+            .output();
+        if !matches!(signed, Ok(ref o) if o.status.success()) {
+            return Err("codesign failed".into());
+        }
+    }
+    rename(&staged, binary).map_err(|e| cannot("replace", binary, &e))?;
     record_bin()?;
     let _ = std::fs::remove_file(uninstalled_marker());
     Ok(if already { "updated" } else { "installed" })
@@ -307,8 +382,8 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
     if !is_shim(binary) {
         return Ok("not installed");
     }
-    let real = PathBuf::from(format!("{}.real", binary.display()));
-    std::fs::rename(&real, binary).map_err(|e| e.to_string())?;
+    let real = original_of(binary);
+    rename(&real, binary).map_err(|e| cannot("restore", binary, &e))?;
     // So `health` stays silent instead of telling agents to reinstall what was removed on purpose.
     let _ = std::fs::write(uninstalled_marker(), b"\n");
     Ok("restored")
@@ -317,6 +392,39 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
 /// Set by `uninstall`, cleared by `install`: the setup is deliberately not in place.
 pub fn uninstalled_marker() -> PathBuf {
     state_dir().join("uninstalled")
+}
+
+/// Renames a file, giving Windows a moment: it can keep a program's file locked for a short while
+/// after the process exits, so an uninstall right behind a session would otherwise fail.
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    return std::fs::rename(from, to);
+    #[cfg(windows)]
+    {
+        for _ in 0..10 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION.
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        std::fs::rename(from, to)
+    }
+}
+
+/// Why a file could not be moved, and what to do about it where that is known.
+fn cannot(action: &str, binary: &Path, e: &std::io::Error) -> String {
+    let mut text = format!("cannot {action} {}: {e}", binary.display());
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(5 | 32)) {
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: Windows keeps a running program's file
+        // locked, where other systems let it be renamed.
+        text.push_str(" (close the Claude Code sessions that run it, and Claude Desktop)");
+    }
+    text
 }
 
 #[cfg(test)]
@@ -329,6 +437,10 @@ mod tests {
         let addr = listener.local_addr().unwrap().to_string();
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
+            // As a real server does: the request is read before the reply, since Windows resets a
+            // connection closed with unread data in it.
+            let mut request = [0u8; 256];
+            let _ = s.read(&mut request);
             s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
         });
         assert!(answers(&addr, "/__healthz"));

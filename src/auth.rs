@@ -1,0 +1,612 @@
+//! Signing in to Anthropic Console with OAuth, and the API key it mints for a provider.
+//!
+//! The Console is the pay-as-you-go side of Anthropic: it holds API credits, separate from a
+//! Claude subscription. Claude Code's own Console login is an OAuth flow (PKCE, public client)
+//! whose only scope is `org:create_api_key`: the token is not used to call the API, it mints an
+//! API key. `modmate login` does the same, so a provider can be pointed at the Console without
+//! anyone pasting a key into the config or the environment.
+//!
+//! The key that endpoint mints belongs to a workspace of its own, so it cannot spend the API
+//! credits a Claude plan grants (that workspace is what the Console shows as a legacy key). Those
+//! credits need a key made on the Console's API keys page instead, which `modmate credentials set`
+//! stores.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// The credential `modmate login` stores unless `--name` says otherwise.
+pub const DEFAULT_NAME: &str = "claude-console";
+
+/// Claude Code's public Console OAuth client (PKCE, no secret).
+const CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const AUTHORIZE_URL: &str = "https://platform.claude.com/oauth/authorize";
+const TOKEN_URL: &str = "https://platform.claude.com/v1/oauth/token";
+const API_KEY_URL: &str = "https://api.anthropic.com/api/oauth/claude_cli/create_api_key";
+const ROLES_URL: &str = "https://api.anthropic.com/api/oauth/claude_cli/roles";
+const MANUAL_REDIRECT: &str = "https://platform.claude.com/oauth/code/callback";
+const SCOPES: &str = "org:create_api_key user:profile";
+/// How long the browser flow waits before suggesting the manual one.
+const WAIT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Credential {
+    /// The key the Console minted, sent as the provider's API key.
+    pub api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    /// Unix milliseconds, for `modmate credentials`.
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct File {
+    #[serde(default = "version")]
+    version: u32,
+    #[serde(default)]
+    credentials: BTreeMap<String, Credential>,
+}
+
+fn version() -> u32 {
+    1
+}
+
+/// Where stored credentials live: `~/.local/state/modmate/credentials.json` on Unix,
+/// `%LOCALAPPDATA%\modmate\credentials.json` on Windows.
+pub fn path() -> PathBuf {
+    crate::config::state_dir().join("credentials.json")
+}
+
+pub fn load() -> Result<BTreeMap<String, Credential>, String> {
+    load_at(&path())
+}
+
+pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str::<File>(&text)
+            .map(|f| f.credentials)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The key stored under `name`, or `None` when there is none (or the file cannot be read).
+pub fn api_key(name: &str) -> Option<String> {
+    load()
+        .ok()?
+        .get(name)
+        .map(|c| c.api_key.clone())
+        .filter(|k| !k.is_empty())
+}
+
+/// A credential from a key that already exists (created on the Console's API keys page), as
+/// opposed to one `login` mints.
+pub fn from_key(key: &str) -> Credential {
+    Credential {
+        api_key: key.trim().to_string(),
+        organization: None,
+        created_at: now_ms(),
+    }
+}
+
+pub fn save(name: &str, credential: Credential) -> Result<(), String> {
+    save_at(&path(), name, credential)
+}
+
+pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
+    let mut file = match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str::<File>(&text).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => File {
+            version: version(),
+            credentials: BTreeMap::new(),
+        },
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    file.version = version();
+    file.credentials.insert(name.to_string(), credential);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&temporary, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn remove(name: &str) -> Result<bool, String> {
+    let path = path();
+    let mut file = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            serde_json::from_str::<File>(&text).map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let removed = file.credentials.remove(name).is_some();
+    if removed {
+        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(removed)
+}
+
+pub struct SignedIn {
+    pub name: String,
+    pub organization: Option<String>,
+}
+
+/// Runs the Console sign-in and stores the API key it mints. `manual` skips the local callback
+/// (for a machine where the browser cannot reach `127.0.0.1`) and asks for the pasted code;
+/// `open_browser` only controls whether it tries to launch one, the URL is always printed.
+pub async fn login(name: &str, manual: bool, open_browser: bool) -> Result<SignedIn, String> {
+    let verifier = random_token()?;
+    let state = random_token()?;
+    let challenge = code_challenge(&verifier);
+
+    let (redirect, code) = if manual {
+        let redirect = MANUAL_REDIRECT.to_string();
+        let url = authorize_url(&redirect, &challenge, &state);
+        println!("Sign in to Anthropic Console (the account with API credits):\n\n{url}\n");
+        if open_browser {
+            open(&url);
+        }
+        let pasted = read_manual()?;
+        let (code, pasted_state) = pasted_code(&pasted)?;
+        if pasted_state != state {
+            return Err(
+                "the pasted code belongs to a different sign-in; run `modmate login` again".into(),
+            );
+        }
+        (redirect, code)
+    } else {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|e| format!("cannot open a local callback port: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("cannot read the callback port: {e}"))?
+            .port();
+        let redirect = format!("http://localhost:{port}/callback");
+        let url = authorize_url(&redirect, &challenge, &state);
+        println!(
+            "Sign in to Anthropic Console (the account with API credits) in your browser:\n\n{url}\n"
+        );
+        if open_browser {
+            open(&url);
+        }
+        println!("Waiting for the sign-in to finish (Ctrl+C to cancel)...");
+        (redirect, wait_for_code(listener, &state).await?)
+    };
+
+    let access_token = exchange(&code, &redirect, &verifier, &state).await?;
+    let organization = roles(&access_token).await;
+    let key = create_api_key(&access_token).await?;
+    save(
+        name,
+        Credential {
+            api_key: key,
+            organization: organization.clone(),
+            created_at: now_ms(),
+        },
+    )?;
+    Ok(SignedIn {
+        name: name.to_string(),
+        organization,
+    })
+}
+
+fn authorize_url(redirect: &str, challenge: &str, state: &str) -> String {
+    let params = [
+        ("code", "true"),
+        ("client_id", CLIENT_ID),
+        ("response_type", "code"),
+        ("redirect_uri", redirect),
+        ("scope", SCOPES),
+        ("code_challenge", challenge),
+        ("code_challenge_method", "S256"),
+        ("state", state),
+    ];
+    let query = params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", percent_encode(v)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{AUTHORIZE_URL}?{query}")
+}
+
+/// The code and state the Console shows after a manual sign-in: `<code>#<state>`, or the whole
+/// callback URL.
+fn pasted_code(text: &str) -> Result<(String, String), String> {
+    let text = text.trim();
+    if let Some((code, state)) = text.split_once('#') {
+        return Ok((code.trim().to_string(), state.trim().to_string()));
+    }
+    let query = text.split_once('?').map(|(_, q)| q).unwrap_or(text);
+    match (query_param(query, "code"), query_param(query, "state")) {
+        (Some(code), Some(state)) if !code.is_empty() => Ok((code, state)),
+        _ => Err("paste the code the page shows (it looks like <code>#<state>)".into()),
+    }
+}
+
+async fn exchange(
+    code: &str,
+    redirect: &str,
+    verifier: &str,
+    state: &str,
+) -> Result<String, String> {
+    let body = json!({
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": redirect,
+        "client_id": CLIENT_ID,
+        "code_verifier": verifier,
+        "state": state,
+    });
+    let answer = post(TOKEN_URL, body, None).await?;
+    answer["access_token"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "the Console sign-in returned no access token".to_string())
+}
+
+/// The organization the sign-in landed on, so `modmate credentials` can show it. Optional: a
+/// failure here does not stop the login.
+async fn roles(access_token: &str) -> Option<String> {
+    let res = client()
+        .get(ROLES_URL)
+        .header("authorization", format!("Bearer {access_token}"))
+        .send()
+        .await
+        .ok()?;
+    let text = res.text().await.ok()?;
+    let answer: Value = serde_json::from_str(&text).ok()?;
+    answer["organization_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The Console token's only useful scope: mint an API key for the account.
+async fn create_api_key(access_token: &str) -> Result<String, String> {
+    let res = client()
+        .post(API_KEY_URL)
+        .header("authorization", format!("Bearer {access_token}"))
+        .header("user-agent", user_agent())
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach Anthropic Console: {e}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!(
+            "Anthropic Console refused to create an API key ({status}): {}",
+            text.trim()
+        ));
+    }
+    let answer: Value =
+        serde_json::from_str(&text).map_err(|e| format!("unreadable answer: {e}"))?;
+    answer["raw_key"]
+        .as_str()
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "Anthropic Console created no API key".to_string())
+}
+
+async fn post(url: &str, body: Value, authorization: Option<&str>) -> Result<Value, String> {
+    let mut request = client()
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .header("user-agent", user_agent())
+        .body(serde_json::to_vec(&body).map_err(|e| e.to_string())?);
+    if let Some(token) = authorization {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let res = request
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach Anthropic: {e}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Anthropic answered {status}: {}", text.trim()));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("unreadable answer: {e}"))
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("http client")
+}
+
+fn user_agent() -> String {
+    format!("modmate/{}", env!("CARGO_PKG_VERSION"))
+}
+
+async fn wait_for_code(
+    listener: tokio::net::TcpListener,
+    expected: &str,
+) -> Result<String, String> {
+    let waiting = async {
+        loop {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .map_err(|e| format!("callback listener: {e}"))?;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16 * 1024 {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&buf);
+            let target = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if path != "/callback" {
+                respond(&mut stream, 404, "not found").await;
+                continue;
+            }
+            if let Some(error) = query_param(query, "error") {
+                let description = query_param(query, "error_description").unwrap_or_default();
+                respond(&mut stream, 400, "the sign-in failed").await;
+                return Err(format!("the Console sign-in failed: {error} {description}")
+                    .trim()
+                    .to_string());
+            }
+            let code = query_param(query, "code").unwrap_or_default();
+            let state = query_param(query, "state").unwrap_or_default();
+            if code.is_empty() || state != expected {
+                respond(&mut stream, 400, "unexpected state").await;
+                return Err(
+                    "the Console returned an unexpected state; run `modmate login` again".into(),
+                );
+            }
+            respond(
+                &mut stream,
+                200,
+                "modmate: signed in. You can close this tab.",
+            )
+            .await;
+            return Ok(code);
+        }
+    };
+    tokio::time::timeout(WAIT, waiting).await.map_err(|_| {
+        "timed out waiting for the browser; run `modmate login --manual` to paste the code instead"
+            .to_string()
+    })?
+}
+
+async fn respond(stream: &mut tokio::net::TcpStream, status: u16, text: &str) {
+    let body = format!("<!doctype html><meta charset=utf-8><title>modmate</title><p>{text}");
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        if status == 200 { "OK" } else { "Bad Request" },
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
+
+fn read_manual() -> Result<String, String> {
+    use std::io::BufRead;
+    eprintln!("Paste the code the page shows (it looks like <code>#<state>), then Enter:");
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| format!("cannot read the code: {e}"))?;
+    if line.trim().is_empty() {
+        return Err("no code pasted".into());
+    }
+    Ok(line)
+}
+
+fn random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("cannot read randomness: {e}"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn code_challenge(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+/// Launches the browser without a shell, so `&` in the query is not parsed by one.
+fn open(url: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    .ok()
+                    .and_then(|h| u8::from_str_radix(h, 16).ok());
+                match hex {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then(|| percent_decode(value))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_matches_the_rfc_vector() {
+        // RFC 7636, Appendix B.
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        assert_eq!(
+            code_challenge(verifier),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn random_tokens_are_url_safe_and_unique() {
+        let a = random_token().unwrap();
+        let b = random_token().unwrap();
+        assert_eq!(a.len(), 43);
+        assert_ne!(a, b);
+        assert!(
+            a.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        );
+    }
+
+    #[test]
+    fn authorize_url_carries_the_console_flow() {
+        let url = authorize_url("http://localhost:1234/callback", "challenge", "state");
+        assert!(url.starts_with("https://platform.claude.com/oauth/authorize?"));
+        assert!(url.contains("client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e"));
+        assert!(url.contains("scope=org%3Acreate_api_key%20user%3Aprofile"));
+        assert!(url.contains("redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback"));
+        assert!(url.contains("code_challenge=challenge"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert!(url.contains("state=state"));
+        assert!(url.contains("code=true"));
+    }
+
+    #[test]
+    fn pasted_codes_and_callback_urls_both_parse() {
+        assert_eq!(
+            pasted_code("abc#xyz").unwrap(),
+            ("abc".to_string(), "xyz".to_string())
+        );
+        assert_eq!(
+            pasted_code("https://platform.claude.com/oauth/code/callback?code=a%2Fb&state=xyz")
+                .unwrap(),
+            ("a/b".to_string(), "xyz".to_string())
+        );
+        assert!(pasted_code("just-a-code").is_err());
+    }
+
+    #[test]
+    fn credentials_round_trip_beside_a_config() {
+        let dir =
+            std::env::temp_dir().join(format!("modmate-auth-{}-{}", std::process::id(), now_ms()));
+        let path = dir.join("credentials.json");
+        save_at(
+            &path,
+            "console",
+            Credential {
+                api_key: "sk-ant-api03-secret".into(),
+                organization: Some("Acme".into()),
+                created_at: 42,
+            },
+        )
+        .unwrap();
+        let stored = load_at(&path).unwrap();
+        assert_eq!(stored["console"].api_key, "sk-ant-api03-secret");
+        assert_eq!(stored["console"].organization.as_deref(), Some("Acme"));
+        assert_eq!(stored["console"].created_at, 42);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pasted_key_is_trimmed() {
+        let c = from_key("  sk-ant-api03-pasted\n");
+        assert_eq!(c.api_key, "sk-ant-api03-pasted");
+        assert!(c.organization.is_none());
+        assert!(c.created_at > 0);
+    }
+
+    #[test]
+    fn a_missing_file_reads_as_no_credentials() {
+        let path = std::env::temp_dir().join(format!(
+            "modmate-auth-missing-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        assert!(load_at(&path).unwrap().is_empty());
+    }
+}

@@ -58,6 +58,13 @@
             "null"
           ]
         },
+        "credential": {
+          "description": "Name of a key minted by `modmate login` and kept in modmate's state folder. The environment\nvariable above wins when it is set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "authHeader": {
           "description": "Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.",
           "type": [

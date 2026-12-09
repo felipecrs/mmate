@@ -13,11 +13,11 @@ pub use settings::{Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS, Delegate
 
 use super::{Check, Harness, Outcome};
 use crate::config::Config;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct Claude;
 
-fn targets(target: Option<&Path>) -> Vec<PathBuf> {
+fn targets(target: Option<&Path>) -> Vec<std::path::PathBuf> {
     target
         .map(|b| vec![b.to_path_buf()])
         .unwrap_or_else(shim::find_binaries)
@@ -66,7 +66,7 @@ impl Harness for Claude {
             ),
         );
         for b in &binaries {
-            let real = PathBuf::from(format!("{}.real", b.display()));
+            let real = shim::original_of(b);
             say(
                 shim::is_shim(b) && real.is_file(),
                 format!(

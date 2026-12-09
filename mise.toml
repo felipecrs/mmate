@@ -1,5 +1,9 @@
 [tools]
-rust = "1.100"
+# `mr_boxington` makes the Cargo that mise runs (tasks, `mise exec`, activated shells) go through
+# mbx, which caches compiled work across checkouts. Plain `cargo` outside mise is not wrapped.
+rust = { version = "1.100", mr_boxington = true }
+# An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
+mr-boxington = "2.0.1"
 
 [tasks.e2e]
 description = "Checks against the upstreams in your own config (talks to them; needs a working config)"

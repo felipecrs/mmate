@@ -45,6 +45,9 @@ pub struct Provider {
     pub base_url: String,
     /// Environment variable holding the API key.
     pub api_key_env: Option<String>,
+    /// Name of a key minted by `modmate login` and kept in modmate's state folder. The environment
+    /// variable above wins when it is set.
+    pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
     pub auth_header: Option<String>,
     /// Extra request headers. `${VAR}` is replaced from the environment.
@@ -194,23 +197,56 @@ pub struct Resolved<'a> {
     pub model: &'a Model,
 }
 
+/// The user's home folder.
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME")
+    #[cfg(unix)]
+    return std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    #[cfg(windows)]
+    return std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\"));
+}
+
+/// Windows' per-user folder for program data that is not settings (`%LOCALAPPDATA%`).
+#[cfg(windows)]
+pub fn local_app_data() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+}
+
+/// The folder of modmate's config, where each system keeps a user's settings.
+fn config_dir() -> PathBuf {
+    #[cfg(unix)]
+    return home().join(".config/modmate");
+    #[cfg(windows)]
+    return std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join("AppData/Roaming"))
+        .join("modmate");
+}
+
+/// The folder of modmate's state, files no one is meant to edit.
+fn state_root() -> PathBuf {
+    #[cfg(unix)]
+    return home().join(".local/state/modmate");
+    #[cfg(windows)]
+    return local_app_data()
+        .unwrap_or_else(|| home().join("AppData/Local"))
+        .join("modmate");
 }
 
 pub fn default_config_path() -> PathBuf {
     match std::env::var_os("MODMATE_CONFIG") {
         Some(p) => PathBuf::from(p),
-        None => home().join(".config/modmate/config.jsonc"),
+        None => config_dir().join("config.jsonc"),
     }
 }
 
 pub fn state_dir() -> PathBuf {
     match std::env::var_os("MODMATE_STATE") {
         Some(p) => PathBuf::from(p),
-        None => home().join(".local/state/modmate"),
+        None => state_root(),
     }
 }
 

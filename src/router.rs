@@ -378,7 +378,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
                 // Abort, not end: a clean end-of-body leaves the keep-alive socket open and the
                 // session's register thread blocked in read until this process exits, far past the
                 // successor's idle exit. An aborted read makes it reconnect at once.
-                Err::<Bytes, _>(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "router retiring"))
+                Err::<Bytes, _>(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "router retiring",
+                ))
             }));
             return Response::new(body);
         }
@@ -476,18 +479,19 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     record.upstream_model = Some(r.model.id.clone());
     record.handle = Some(handle.clone());
     let env = |n: &str| std::env::var(n).ok();
+    let credential = |n: &str| crate::auth::api_key(n);
 
     if counting
         && (r.provider.format == Format::Openai || r.provider.count_tokens == CountTokens::Estimate)
     {
-        let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, true);
+        let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;
         return json_response(
             StatusCode::OK,
             &json!({ "input_tokens": p.body.to_string().len().div_ceil(4) }),
         );
     }
-    let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, counting);
+    let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, counting);
     record.upstream_effort = p.body["reasoning_effort"]
         .as_str()
         .or(p.body["output_config"]["effort"].as_str())

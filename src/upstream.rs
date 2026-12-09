@@ -92,6 +92,7 @@ pub fn headers(
     client: &HeaderMap,
     p: &Provider,
     env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
 ) -> HeaderMap {
     let mut out = HeaderMap::new();
     let allowed = ALLOWED.iter().chain(if p.format == Format::Anthropic {
@@ -127,6 +128,12 @@ pub fn headers(
         .as_deref()
         .and_then(env)
         .filter(|k| !k.is_empty())
+        .or_else(|| {
+            p.credential
+                .as_deref()
+                .and_then(credential)
+                .filter(|k| !k.is_empty())
+        })
     {
         let name = p
             .auth_header
@@ -178,6 +185,7 @@ pub fn prepare(
     anthropic: &Value,
     client: &HeaderMap,
     env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
     count: bool,
 ) -> Prepared {
     let (p, m) = (r.provider, r.model);
@@ -241,7 +249,7 @@ pub fn prepare(
     };
     Prepared {
         url,
-        headers: headers(client, p, env),
+        headers: headers(client, p, env, credential),
         body,
         format: p.format,
     }
@@ -261,6 +269,9 @@ mod tests {
     fn env(n: &str) -> Option<String> {
         (n == "K").then(|| "secret".into())
     }
+    fn no_credential(_: &str) -> Option<String> {
+        None
+    }
     fn req(effort: &str) -> Value {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
     }
@@ -274,7 +285,7 @@ mod tests {
         let r = c.handle("m").unwrap();
         let mut client = HeaderMap::new();
         client.insert("x-api-key", "client-secret".parse().unwrap());
-        let p = prepare(&r, &req("medium"), &client, &env, false);
+        let p = prepare(&r, &req("medium"), &client, &env, &no_credential, false);
         assert_eq!(p.url, "http://o/v1/chat/completions");
         assert_eq!(p.headers["authorization"], "Bearer secret");
         assert!(p.headers.get("x-api-key").is_none());
@@ -283,7 +294,7 @@ mod tests {
         assert_eq!(p.body["max_tokens"], 4096);
         assert!(p.body.get("metadata").is_none());
         assert_eq!(
-            prepare(&r, &req("off"), &client, &env, false).body["reasoning_effort"],
+            prepare(&r, &req("off"), &client, &env, &no_credential, false).body["reasoning_effort"],
             "none"
         );
     }
@@ -295,14 +306,29 @@ mod tests {
             "",
         );
         let client = HeaderMap::new();
-        let p = prepare(&c.handle("m").unwrap(), &req("max"), &client, &env, false);
+        let p = prepare(
+            &c.handle("m").unwrap(),
+            &req("max"),
+            &client,
+            &env,
+            &no_credential,
+            false,
+        );
         assert_eq!(
             (p.url.as_str(), p.headers["x-api-key"].to_str().unwrap()),
             ("http://a/v1/messages", "secret")
         );
         assert_eq!(p.body["output_config"]["effort"], "high");
         assert!(p.body.get("safeguards").is_none());
-        let off = prepare(&c.handle("m").unwrap(), &req("off"), &client, &env, false).body;
+        let off = prepare(
+            &c.handle("m").unwrap(),
+            &req("off"),
+            &client,
+            &env,
+            &no_credential,
+            false,
+        )
+        .body;
         assert_eq!(off["thinking"], json!({ "type": "disabled" }));
         assert!(off.get("output_config").is_none());
         // No reasoning setup: Claude Code's level passes through, `off` is dropped.
@@ -312,6 +338,7 @@ mod tests {
                 &req("high"),
                 &client,
                 &env,
+                &no_credential,
                 false
             )
             .body["output_config"]["effort"],
@@ -323,6 +350,7 @@ mod tests {
                 &req("off"),
                 &client,
                 &env,
+                &no_credential,
                 false
             )
             .body
@@ -335,6 +363,7 @@ mod tests {
                 &req("high"),
                 &client,
                 &env,
+                &no_credential,
                 true
             )
             .url,
@@ -355,6 +384,7 @@ mod tests {
             &body,
             &HeaderMap::new(),
             &env,
+            &no_credential,
             false,
         );
         assert!(p.body.to_string().contains("cannot read images"));
@@ -363,5 +393,21 @@ mod tests {
         assert!(p.body.get("max_tokens").is_none());
         assert_eq!(p.body["extra"]["b"], 2);
         assert!(p.body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn a_stored_credential_fills_in_when_the_environment_does_not() {
+        let c = Config::parse(
+            r#"{ "providers": { "a": { "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K", "credential": "console" } }, "models": { "m": { "provider": "a", "id": "x" } } }"#,
+        )
+        .unwrap();
+        let r = c.handle("m").unwrap();
+        let stored = |n: &str| (n == "console").then(|| "stored-key".to_string());
+        let unset = |_: &str| None;
+        let p = prepare(&r, &req("low"), &HeaderMap::new(), &unset, &stored, false);
+        assert_eq!(p.headers["x-api-key"], "stored-key");
+        // An environment variable still wins when it is set.
+        let p = prepare(&r, &req("low"), &HeaderMap::new(), &env, &stored, false);
+        assert_eq!(p.headers["x-api-key"], "secret");
     }
 }

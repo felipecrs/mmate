@@ -25,7 +25,7 @@ Providers and models are shared by every harness; each harness has its own secti
 
 ## Config
 
-`~/.config/modmate/config.jsonc` (override with `--config` or `MODMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/modmate/master/schema/config.schema.json"`.
+`~/.config/modmate/config.jsonc` (`%APPDATA%\modmate\config.jsonc` on Windows; override with `--config` or `MODMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/modmate/master/schema/config.schema.json"`.
 
 Three ideas: a **provider** is an endpoint speaking one wire format, a **model** is a handle for one model on a provider, and a **harness** (the coding tool) says under `harnesses.<name>` how it reaches the handles.
 
@@ -55,7 +55,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 | Provider key | Meaning |
 |---|---|
 | `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
-| `apiKeyEnv`, `authHeader` | Environment variable with the key and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
+| `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `modmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
 | `headers` | Extra headers; `${VAR}` comes from the environment. |
 | `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
 | `drop`, `body` | Request fields never sent (default `safeguards`, `metadata`: cwd, git state, account ids) and a JSON merged over every body. |
@@ -72,9 +72,11 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 `harnesses.claude`: `delegate`, `picker`, `classifier`, `native` (the Claude ids the aliases mean in `claude` mode, defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`), `fallbackToClaude` and `anthropic` (where Claude's own models go). Top level: `listen` and `auditLog`. An unknown key is refused with its name; there is no migration from older formats.
 
+`modmate login` signs in to Anthropic Console (the pay-as-you-go account, not the subscription) with OAuth and PKCE, then stores the API key the Console mints. A provider with `"credential": "claude-console"` uses it, so no key goes in the config or the environment. Login is independent of a Claude subscription: the plan stays the default until `mode models`.
+
 ## Commands
 
-`serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`), `install [harness]`, `uninstall [harness]`, `mode`, `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
+`serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`, or `%LOCALAPPDATA%\modmate\audit.jsonl` on Windows), `install [harness]`, `uninstall [harness]`, `mode`, `login [--name NAME] [--manual] [--no-browser]` (Anthropic Console sign-in; keys are stored at `~/.local/state/modmate/credentials.json`, or `%LOCALAPPDATA%\modmate\credentials.json` on Windows; the key it mints belongs to a workspace of its own, so it is for plain API use and cannot spend the API credits a Claude plan grants — for those, create a key on platform.claude.com and use `credentials set`), `logout`, `credentials [set]` (list stored credentials, or store one from a key you already have: `modmate credentials set` then paste it), `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.
 
 ## Claude Code plugin
 

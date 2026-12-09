@@ -25,6 +25,10 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+fn credential(name: &str) -> Option<String> {
+    crate::auth::api_key(name)
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
@@ -66,7 +70,7 @@ async fn call_once(
     if level != "-" {
         asked["output_config"] = json!({ "effort": level });
     }
-    let p = crate::upstream::prepare(r, &asked, &HeaderMap::new(), &env, false);
+    let p = crate::upstream::prepare(r, &asked, &HeaderMap::new(), &env, &credential, false);
     let mut req = client
         .post(&p.url)
         .header("content-type", "application/json")
@@ -195,7 +199,7 @@ pub struct EffortArgs {
 fn sent(r: &Resolved<'_>, level: &str) -> String {
     let asked =
         json!({ "model": r.model.id, "output_config": { "effort": level }, "messages": [] });
-    let p = crate::upstream::prepare(r, &asked, &HeaderMap::new(), &env, false);
+    let p = crate::upstream::prepare(r, &asked, &HeaderMap::new(), &env, &credential, false);
     let param = r
         .model
         .reasoning

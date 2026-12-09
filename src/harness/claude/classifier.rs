@@ -134,7 +134,11 @@ fn system_prompt(c: &Classifier, extra: String) -> String {
 
 /// While the debug marker sits next to the audit log, append what each review concluded (or what
 /// the classifier model answered instead of a verdict) to `debug.log` beside it.
-fn debug_review(cfg: &Config, calls: &[PendingCall], verdicts: &[Result<(String, String), String>]) {
+fn debug_review(
+    cfg: &Config,
+    calls: &[PendingCall],
+    verdicts: &[Result<(String, String), String>],
+) {
     use std::io::Write;
     let Some(dir) = cfg
         .audit_path()

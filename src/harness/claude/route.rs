@@ -17,16 +17,20 @@ pub enum Route {
 }
 
 pub fn route(cfg: &Config, body: &Value) -> Route {
+    let session = mode::session_of(body);
+    route_in(cfg, body, mode::effective(session.as_deref()))
+}
+
+fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     let model = body["model"].as_str().unwrap_or("");
     let s = &cfg.harnesses.claude;
-    let session = mode::session_of(body);
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
         let target = s
             .delegate
             .as_ref()
             .and_then(|d| d.get(alias))
-            .filter(|_| mode::effective(session.as_deref()) != Mode::Claude);
+            .filter(|_| mode != Mode::Claude);
         return match target {
             Some(handle) => Route::Tap {
                 handle: handle.clone(),
@@ -37,7 +41,7 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
     }
     // A picker entry stands for a Claude id, so like the aliases it moves to Claude when the
     // session asked for that. The id the client sent is already the one Anthropic knows.
-    if s.picker.contains_key(model) && mode::effective(session.as_deref()) == Mode::Claude {
+    if s.picker.contains_key(model) && mode == Mode::Claude {
         return Route::Native(None);
     }
     let handle = s.picker.get(model).map(String::as_str).unwrap_or(model);
@@ -49,6 +53,10 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
 
 /// Where a session's requests for `model` end up, for `status`: modmate or Claude, and which model.
 pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
+    explain_in(cfg, model, session, mode::effective(session))
+}
+
+fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> Value {
     let user_id = json!({ "session_id": session }).to_string();
     // `/model sonnet` is the alias Claude Code resolves to the delegate id.
     let sent = DELEGATE_IDS
@@ -57,7 +65,7 @@ pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
         .map_or(model, |(_, id)| *id);
     let body = json!({ "model": sent, "metadata": { "user_id": user_id } });
     let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id, "effort": null, "context": null, "maxOutput": null });
-    match route(cfg, &body) {
+    match route_in(cfg, &body, mode) {
         Route::Native(id) => claude(id.as_deref().unwrap_or(model)),
         Route::Tap { handle, .. } => match cfg.resolve(&handle) {
             Some(r) => {
@@ -102,7 +110,7 @@ mod tests {
                  "harnesses": { "claude": { "delegate": { "sonnet": "A" }, "picker": { "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
-        let e = |m: &str| explain(&cfg, m, None);
+        let e = |m: &str| explain_in(&cfg, m, None, Mode::Models);
         assert_eq!(e("modmate-sonnet")["handle"], "A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");

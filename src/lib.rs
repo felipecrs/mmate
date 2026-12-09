@@ -1,6 +1,8 @@
+pub mod auth;
 pub mod config;
 pub mod harness;
 pub mod probe;
+pub mod process;
 pub mod router;
 pub mod translate;
 pub mod upstream;

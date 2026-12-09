@@ -1,9 +1,10 @@
 use modmate::config::{Config, default_audit_path, default_config_path};
 use modmate::harness::{self, claude};
-use modmate::router;
+use modmate::{auth, process, router};
 use std::ffi::OsString;
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 const USAGE: &str = "modmate <command> [--config path]
 
@@ -23,6 +24,15 @@ const USAGE: &str = "modmate <command> [--config path]
                      undo that
   mode [models|claude|off] [--session ID|--clear]
                      show or set where the Claude harness's delegate models (haiku, sonnet, opus) run
+  login [--name NAME] [--manual] [--no-browser]
+                     sign in to Anthropic Console with OAuth and store the API key it mints; that
+                     key is for plain API use, not the API credits a Claude plan grants (for those,
+                     make a key on platform.claude.com and run `credentials set`)
+  logout [--name NAME]
+                     forget a stored credential
+  credentials [set] [--name NAME] [--key KEY]
+                     list stored credentials (names and organizations, not the keys), or store one
+                     from a key you already have: --key, or paste it on stdin
   probe effort [--model HANDLE]... [--level L]... [--samples N] [--parallel N]
                      [--max-tokens N] [--prompt TEXT|--prompt-file F]
                      measure how each effort level changes output, straight against the providers
@@ -31,9 +41,11 @@ const USAGE: &str = "modmate <command> [--config path]
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
+    // `modmate.exe` on Windows.
+    let is_cli = |name: &std::ffi::OsStr| matches!(name.to_str(), Some("modmate" | "modmate.exe"));
     let installed_as_shim = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_name().map(|n| n != "modmate"))
+        .and_then(|p| p.file_name().map(|n| !is_cli(n)))
         .unwrap_or(false);
 
     // The shim spawns `serve --on-demand` from its own exe when the recorded binary is gone, so a
@@ -42,7 +54,23 @@ fn main() -> ExitCode {
     if installed_as_shim
         && !matches!(
             command,
-            Some("serve" | "status" | "models" | "check" | "logs" | "install" | "uninstall" | "mode" | "doctor" | "health" | "probe" | "help")
+            Some(
+                "serve"
+                    | "status"
+                    | "models"
+                    | "check"
+                    | "logs"
+                    | "install"
+                    | "uninstall"
+                    | "mode"
+                    | "login"
+                    | "logout"
+                    | "credentials"
+                    | "doctor"
+                    | "health"
+                    | "probe"
+                    | "help"
+            )
         )
     {
         claude::shim::run(args);
@@ -59,10 +87,9 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// Runs the router in the foreground. `--on-demand` (what the shim passes) exits once the last
 /// session's registration closes and hands the listening socket to a new binary when this one is
-/// replaced on disk; `--fd` is that socket, passed by a retiring router.
+/// replaced on disk; a successor is started with `--fd` to receive that socket.
 fn serve(args: &[OsString]) -> ExitCode {
     let on_demand = args.iter().any(|a| a == "--on-demand");
-    let adopted = flag(args, "--fd").and_then(|v| v.parse::<i32>().ok());
     let cfg = match Config::load(&default_config_path()) {
         Ok(c) => c,
         Err(e) => return fail(&format!("cannot load config: {e}")),
@@ -71,20 +98,26 @@ fn serve(args: &[OsString]) -> ExitCode {
         return fail("the shared router needs a fixed `listen` port, not 0");
     }
     runtime().block_on(async move {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        let listener = match adopted {
-            Some(fd) => {
-                // SAFETY: the retiring router passed its own listening socket.
-                let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
-                tokio::net::TcpListener::from_std(std_listener).expect("passed listener")
-            }
-            None => match tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port))
-                .await
-            {
+        // The listener stays as a plain socket too: axum accepts on one handle and the supervisor
+        // hands another to this router's successor. Both must be non-blocking for tokio.
+        let owned = match process::take(args) {
+            Some(Ok(passed)) => passed,
+            Some(Err(e)) => return fail(&format!("cannot take the passed listener: {e}")),
+            None => match TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)) {
                 Ok(l) => l,
                 Err(e) => return fail(&format!("cannot listen: {e}")),
             },
         };
+        let shared = match owned.try_clone() {
+            Ok(l) => l,
+            Err(e) => return fail(&format!("cannot share the listener: {e}")),
+        };
+        // Set on the copy itself: on Windows the duplicate starts out blocking again, even when
+        // the socket it came from does not, and tokio would stall the whole runtime in `accept`.
+        if let Err(e) = shared.set_nonblocking(true) {
+            return fail(&format!("cannot prepare the listener: {e}"));
+        }
+        let listener = tokio::net::TcpListener::from_std(shared).expect("non-blocking listener");
         println!(
             "listening on http://{}",
             listener.local_addr().expect("local address")
@@ -93,7 +126,7 @@ fn serve(args: &[OsString]) -> ExitCode {
         let (stop, mut stopped) = tokio::sync::watch::channel(());
         let mut draining = stopped.clone();
         if on_demand {
-            tokio::spawn(supervise(listener.as_raw_fd(), state, stop));
+            tokio::spawn(supervise(owned, state, stop));
         }
         let served = axum::serve(listener, router).with_graceful_shutdown(async move {
             if on_demand {
@@ -123,11 +156,15 @@ fn serve(args: &[OsString]) -> ExitCode {
 /// What an on-demand router watches for: the last session ending, and its own binary being
 /// replaced, which it answers by handing the listening socket to the new copy.
 async fn supervise(
-    fd: std::os::fd::RawFd,
+    listener: TcpListener,
     state: std::sync::Arc<router::App>,
     stop: tokio::sync::watch::Sender<()>,
 ) {
-    let exe = || std::env::current_exe().ok().and_then(|p| p.metadata().ok().and_then(|m| m.modified().ok()));
+    let exe = || {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.metadata().ok().and_then(|m| m.modified().ok()))
+    };
     let mut started = exe();
     let mut empty_since = None;
     loop {
@@ -145,7 +182,7 @@ async fn supervise(
         if now != started {
             // Whatever happens, this build is not tried again: a new binary changes `now` again.
             started = now;
-            if let Some(mut child) = handover(fd) {
+            if let Ok(mut child) = process::hand_over(&listener) {
                 // The old router keeps serving until the new one has proved it starts: macOS kills
                 // an exec of a binary rewritten in place, and a dead child would leave the port unserved.
                 tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -159,28 +196,6 @@ async fn supervise(
             }
         }
     }
-}
-
-/// Passes the listening socket to a fresh copy of this binary and returns it.
-fn handover(fd: std::os::fd::RawFd) -> Option<std::process::Child> {
-    use std::os::unix::process::CommandExt;
-    // dup clears close-on-exec: the child keeps the socket, and with it the port, across exec.
-    let kept = unsafe { libc::dup(fd) };
-    if kept < 0 {
-        return None;
-    }
-    let child = std::env::current_exe().ok().and_then(|me| {
-        Command::new(me)
-            .args(["serve", "--on-demand", "--fd", &kept.to_string()])
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()
-    });
-    unsafe { libc::close(kept) };
-    child
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -245,6 +260,9 @@ fn cli(args: &[OsString]) -> ExitCode {
             Err(e) => fail(&e),
         },
         "mode" => mode(args),
+        "login" => login(args),
+        "logout" => logout(args),
+        "credentials" => credentials(&args[1..]),
         "doctor" => doctor(),
         "health" => health(),
         "probe" => probe(args),
@@ -464,6 +482,112 @@ fn mode(args: &[OsString]) -> ExitCode {
     }
 }
 
+/// Signs in to Anthropic Console and stores the API key it mints for a provider credential.
+fn login(args: &[OsString]) -> ExitCode {
+    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
+    let manual = args.iter().any(|a| a == "--manual");
+    let open_browser = !args.iter().any(|a| a == "--no-browser");
+    match runtime().block_on(auth::login(&name, manual, open_browser)) {
+        Ok(done) => {
+            println!(
+                "signed in: credential \"{}\"{}",
+                done.name,
+                done.organization
+                    .map(|o| format!(" ({o})"))
+                    .unwrap_or_default()
+            );
+            println!("stored in {}", auth::path().display());
+            println!(
+                "point a provider at it with \"credential\": \"{}\"",
+                done.name
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn logout(args: &[OsString]) -> ExitCode {
+    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
+    match auth::remove(&name) {
+        Ok(true) => {
+            println!("removed credential \"{name}\"");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => fail(&format!("no credential named \"{name}\"")),
+        Err(e) => fail(&e),
+    }
+}
+
+/// Lists stored credentials, or stores one from a key that already exists (the Console issues one
+/// on the API keys page; `modmate login` mints one instead).
+fn credentials(args: &[OsString]) -> ExitCode {
+    match args.first().and_then(|a| a.to_str()) {
+        None => list_credentials(),
+        Some("set") => store_credential(&args[1..]),
+        Some(other) => fail(&format!(
+            "unknown credentials command \"{other}\"; use `modmate credentials` or `modmate credentials set`"
+        )),
+    }
+}
+
+fn store_credential(args: &[OsString]) -> ExitCode {
+    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
+    let key = match flag(args, "--key") {
+        Some(key) => key,
+        None => {
+            eprint!("paste the API key for \"{name}\": ");
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+            let mut line = String::new();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) => return fail("no key on stdin"),
+                Ok(_) => line,
+                Err(e) => return fail(&e.to_string()),
+            }
+        }
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        return fail("the key is empty");
+    }
+    match auth::save(&name, auth::from_key(key)) {
+        Ok(()) => {
+            println!("stored credential \"{name}\" {}", masked(key));
+            println!("stored in {}", auth::path().display());
+            println!("point a provider at it with \"credential\": \"{name}\"");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn list_credentials() -> ExitCode {
+    match auth::load() {
+        Ok(list) if list.is_empty() => {
+            println!("no credentials stored; run `modmate login` or `modmate credentials set`");
+            ExitCode::SUCCESS
+        }
+        Ok(list) => {
+            for (name, c) in list {
+                println!(
+                    "{name}\t{}\t{}",
+                    c.organization.unwrap_or_default(),
+                    masked(&c.api_key)
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn masked(key: &str) -> String {
+    if key.len() <= 8 {
+        return "…".into();
+    }
+    format!("…{}", &key[key.len() - 4..])
+}
+
 /// The config and every harness check, without touching the network.
 fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
     let mut out = vec![];
@@ -480,6 +604,22 @@ fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
     for h in harness::all() {
         for c in h.doctor(cfg.as_ref()) {
             out.push((c.ok, format!("{}: {}", h.name(), c.text)));
+        }
+    }
+    if let Some(cfg) = &cfg {
+        for (provider, p) in &cfg.providers {
+            let Some(name) = &p.credential else { continue };
+            let stored = auth::api_key(name).is_some();
+            out.push((
+                stored,
+                if stored {
+                    format!("config: credential \"{name}\" for provider \"{provider}\" is stored")
+                } else {
+                    format!(
+                        "config: credential \"{name}\" for provider \"{provider}\" is missing: run `modmate login`"
+                    )
+                },
+            ));
         }
     }
     (cfg, out)
