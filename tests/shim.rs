@@ -96,6 +96,19 @@ impl Drop for Setup {
 }
 
 /// The exit code of a run, with its output in the failure message.
+fn report(out: &Output) -> String {
+    format!(
+        "exit {:?}
+stdout:
+{}
+stderr:
+{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
 fn code(out: &Output) -> i32 {
     let text = format!(
         "stdout:\n{}\nstderr:\n{}",
@@ -111,7 +124,7 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
     let setup = Setup::new();
 
     let installed = setup.cli(&["install", "claude"]);
-    assert!(installed.status.success(), "{}", code(&installed));
+    assert!(installed.status.success(), "{}", report(&installed));
     assert!(String::from_utf8_lossy(&installed.stdout).contains("installed"));
     assert!(
         setup.real().is_file(),
@@ -130,12 +143,12 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
 
     // A second install is an update in place, which must also survive the file being the shim.
     let updated = setup.cli(&["install", "claude"]);
-    assert!(updated.status.success(), "{}", code(&updated));
+    assert!(updated.status.success(), "{}", report(&updated));
     assert!(String::from_utf8_lossy(&updated.stdout).contains("updated"));
     assert_eq!(code(&setup.launch(args(), true)), 42);
 
     let restored = setup.cli(&["uninstall", "claude"]);
-    assert!(restored.status.success(), "{}", code(&restored));
+    assert!(restored.status.success(), "{}", report(&restored));
     assert!(String::from_utf8_lossy(&restored.stdout).contains("restored"));
     assert!(!setup.real().exists());
     assert_eq!(code(&setup.launch(args(), true)), 42);
@@ -150,7 +163,7 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
 fn install_updates_a_shim_that_is_running() {
     let setup = Setup::new();
     let installed = setup.cli(&["install", "claude"]);
-    assert!(installed.status.success(), "{}", code(&installed));
+    assert!(installed.status.success(), "{}", report(&installed));
 
     let mut session = Command::new(&setup.binary)
         .args(hold_args())
