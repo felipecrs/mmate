@@ -155,6 +155,8 @@ async fn ask(url: &str, body: Value) -> (u16, String) {
         .post(url)
         .header("anthropic-version", "2023-06-01")
         .header("content-type", "application/json")
+        // One session for every request, as one Claude Code conversation: the key of the prompt cache.
+        .header("x-claude-code-session-id", "modmate-e2e")
         .body(body.to_string())
         .send()
         .await
@@ -353,4 +355,83 @@ async fn a_claude_code_session_works_on_an_opencode_model() {
     });
     assert_eq!(written.trim(), "modmate via opencode");
     assert!(text.contains("modmate via opencode"), "the answer: {text}");
+}
+
+/// A model on the OpenAI Responses API, which modmate translates: tool calls, streamed and not, the
+/// encrypted reasoning item riding in the thinking block's signature, and the prompt cache.
+#[tokio::test]
+#[ignore = "needs opencode installed; sends a few small requests"]
+async fn a_responses_model_works_through_the_router() {
+    let live = Live::start();
+    let model = std::env::var("OPENCODE_E2E_RESPONSES_MODEL")
+        .unwrap_or("oc/opencode/muse-ember-1.1-free".into());
+    assert!(
+        live.models().contains(&model),
+        "{model} is not among the opencode models"
+    );
+    let url = live.url();
+
+    let streamed = json!({ "model": model, "max_tokens": 600, "stream": true, "tools": [weather_tool()],
+        "messages": [{ "role": "user", "content": "What is the weather in Paris? Use the tool." }] });
+    let (status, sse) = ask(&url, streamed).await;
+    assert_eq!(status, 200, "{sse}");
+    for needle in [
+        "event: message_start",
+        "\"type\":\"tool_use\"",
+        "input_json_delta",
+        "\"stop_reason\":\"tool_use\"",
+        "event: message_stop",
+    ] {
+        assert!(sse.contains(needle), "the stream lacks {needle}: {sse}");
+    }
+
+    let ask_weather = json!({ "model": model, "max_tokens": 4000, "stream": false, "tools": [weather_tool()],
+        "output_config": { "effort": "high" }, "thinking": { "type": "adaptive" },
+        "messages": [{ "role": "user", "content": "What is the weather in Paris? Use the tool." }] });
+    let (status, body) = ask(&url, ask_weather).await;
+    assert_eq!(status, 200, "{body}");
+    let content = json_of(&body)["content"]
+        .as_array()
+        .expect("content")
+        .clone();
+    let call = content
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .unwrap_or_else(|| panic!("no tool call: {body}"));
+    // The reasoning item comes back in the signature and goes out again with the tool's result.
+    let second = json!({ "model": model, "max_tokens": 4000, "stream": false, "tools": [weather_tool()],
+        "output_config": { "effort": "high" }, "thinking": { "type": "adaptive" },
+        "messages": [
+            { "role": "user", "content": "What is the weather in Paris? Use the tool." },
+            { "role": "assistant", "content": content },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": call["id"], "content": "18C and sunny" }] } ] });
+    let (status, body) = ask(&url, second).await;
+    assert_eq!(status, 200, "the reasoning did not round-trip: {body}");
+    assert!(
+        body.contains("18"),
+        "the answer ignores the tool result: {body}"
+    );
+
+    // The prompt cache: a long shared prefix is read back by the second request of one session.
+    let prefix = "The quick brown fox jumps over the lazy dog. ".repeat(900);
+    let cached = |n: u32| {
+        json!({ "model": model, "max_tokens": 20, "stream": false,
+        "system": [{ "type": "text", "text": prefix }],
+        "messages": [{ "role": "user", "content": format!("Reply with the number {n}.") }] })
+    };
+    let (_, first) = ask(&url, cached(1)).await;
+    let (status, second) = ask(&url, cached(2)).await;
+    assert_eq!(status, 200, "{second}");
+    let read = json_of(&second)["usage"]["cache_read_input_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    eprintln!(
+        "cache: first {:?}, second {:?}",
+        json_of(&first)["usage"],
+        json_of(&second)["usage"]
+    );
+    assert!(
+        read > 0,
+        "the second request read nothing from the cache: {first} then {second}"
+    );
 }

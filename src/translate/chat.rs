@@ -373,6 +373,20 @@ impl Stream {
                 json!({ "type": "content_block_delta", "index": i, "delta": { "type": "thinking_delta", "thinking": r } }),
             );
         }
+        // Set by the Responses translator: the encrypted reasoning item, kept in the block's signature.
+        if let Some(sig) = delta["reasoning_signature"].as_str() {
+            self.start(out);
+            let i = self.block(
+                out,
+                Open::Thinking,
+                json!({ "type": "thinking", "thinking": "", "signature": "" }),
+            );
+            sse(
+                out,
+                "content_block_delta",
+                json!({ "type": "content_block_delta", "index": i, "delta": { "type": "signature_delta", "signature": sig } }),
+            );
+        }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
             self.start(out);
             let i = self.block(out, Open::Text, json!({ "type": "text", "text": "" }));

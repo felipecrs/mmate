@@ -577,7 +577,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     let credential = |n: &str| crate::auth::api_key(n);
 
     if counting
-        && (r.provider.format == Format::Openai || r.provider.count_tokens == CountTokens::Estimate)
+        && (r.provider.format.translated() || r.provider.count_tokens == CountTokens::Estimate)
     {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;
@@ -591,7 +591,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         .as_str()
         .or(p.body["output_config"]["effort"].as_str())
         .map(str::to_string);
-    if p.format == Format::Openai {
+    if p.format.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
         let guard = guard_for(&app, &parsed);
@@ -675,6 +675,46 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     }
 }
 
+/// The reply stream of a translated model: chat completions or Responses.
+enum Translator {
+    Chat(crate::translate::chat::Stream),
+    Responses(crate::translate::responses::Stream),
+}
+
+impl Translator {
+    fn new(responses: bool, model: &str, hold: bool) -> Translator {
+        if responses {
+            Translator::Responses(crate::translate::responses::Stream::new(model, hold))
+        } else {
+            Translator::Chat(crate::translate::chat::Stream::new(model, hold))
+        }
+    }
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        match self {
+            Translator::Chat(s) => s.feed(bytes),
+            Translator::Responses(s) => s.feed(bytes),
+        }
+    }
+    fn pending(&self) -> Vec<crate::translate::chat::PendingCall> {
+        match self {
+            Translator::Chat(s) => s.pending(),
+            Translator::Responses(s) => s.pending(),
+        }
+    }
+    fn finish(&mut self) -> Vec<u8> {
+        match self {
+            Translator::Chat(s) => s.finish(),
+            Translator::Responses(s) => s.finish(),
+        }
+    }
+    fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
+        match self {
+            Translator::Chat(s) => s.finish_with(safeguards),
+            Translator::Responses(s) => s.finish_with(safeguards),
+        }
+    }
+}
+
 /// A model served through a chat-completions API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
@@ -686,6 +726,7 @@ async fn chat_call(
     guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
+    let responses = p.format == Format::Responses;
     dump_request(
         app,
         &mut record,
@@ -724,10 +765,19 @@ async fn chat_call(
         record.status = 200;
         let bytes = res.bytes().await.unwrap_or_default();
         record.bytes = bytes.len() as u64;
-        record.usage = crate::usage::Tokens::of_json(&bytes);
-        return match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) => {
-                let mut message = crate::translate::chat::response(&v, id);
+        // The Responses API is always streamed upstream: the finished message is the stream's last event.
+        let parsed = if responses {
+            match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
+                Ok(v) => Ok(crate::translate::responses::response(&v, id)),
+                Err(e) => return json_response(StatusCode::BAD_GATEWAY, &e),
+            }
+        } else {
+            record.usage = crate::usage::Tokens::of_json(&bytes);
+            serde_json::from_slice::<Value>(&bytes)
+                .map(|v| crate::translate::chat::response(&v, id))
+        };
+        return match parsed {
+            Ok(mut message) => {
                 if let Some(g) = &guard {
                     let calls = crate::translate::chat::tool_uses_of(&message);
                     message["safeguard_results"] =
@@ -743,10 +793,7 @@ async fn chat_call(
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(crate::translate::chat::Stream::new(
-        id,
-        guard.is_some(),
-    )));
+    let translator = Arc::new(Mutex::new(Translator::new(responses, id, guard.is_some())));
     let (live, last) = (translator.clone(), translator);
     let chunks = res
         .bytes_stream()

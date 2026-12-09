@@ -1,0 +1,499 @@
+//! Anthropic Messages <-> OpenAI Responses (`/responses`), for models that only speak that API, the
+//! ChatGPT subscription's Codex backend among them. The request is rebuilt; the reply stream is turned
+//! into chat-completions chunks and finished by the chat translator, which already knows how to emit
+//! Anthropic blocks, tool calls and the held tail for the safeguard review.
+
+use serde_json::{Value, json};
+
+use super::chat;
+
+/// Marks a thinking block's signature as an encrypted reasoning item: `rs:<item id>:<encrypted content>`.
+/// Claude Code sends thinking blocks back unchanged, which is how the item reaches the next request
+/// (the backend keeps nothing: `store` is false).
+const SIGNED: &str = "rs:";
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|p| p["type"] == "text")
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn image(block: &Value) -> Option<Value> {
+    let src = &block["source"];
+    let url = match src["type"].as_str()? {
+        "base64" => format!(
+            "data:{};base64,{}",
+            src["media_type"].as_str()?,
+            src["data"].as_str()?
+        ),
+        "url" => src["url"].as_str()?.to_string(),
+        _ => return None,
+    };
+    Some(json!({ "type": "input_image", "image_url": url }))
+}
+
+/// Responses request for an Anthropic one. Always streams: the ChatGPT backend does not answer otherwise,
+/// and a non-streaming caller gets the finished message assembled from the stream's last event.
+/// The reasoning effort is the caller's to set (`reasoning.effort`).
+pub fn request(body: &Value, model: &str) -> Value {
+    let mut input: Vec<Value> = vec![];
+    for m in body["messages"].as_array().into_iter().flatten() {
+        let assistant = m["role"] == "assistant";
+        let Some(blocks) = m["content"].as_array() else {
+            let text = text_of(&m["content"]);
+            if !text.is_empty() {
+                input.push(message(assistant, vec![text_part(assistant, &text)]));
+            }
+            continue;
+        };
+        let mut parts: Vec<Value> = vec![];
+        // A message splits where a tool call or result interrupts it, so the order is kept.
+        let flush = |parts: &mut Vec<Value>, input: &mut Vec<Value>| {
+            if !parts.is_empty() {
+                input.push(message(assistant, std::mem::take(parts)));
+            }
+        };
+        for b in blocks {
+            match b["type"].as_str().unwrap_or("") {
+                "text" => parts.push(text_part(assistant, b["text"].as_str().unwrap_or(""))),
+                "image" if !assistant => parts.extend(image(b)),
+                "thinking" => {
+                    if let Some((id, enc)) = b["signature"]
+                        .as_str()
+                        .and_then(|s| s.strip_prefix(SIGNED))
+                        .and_then(|s| s.split_once(':'))
+                    {
+                        flush(&mut parts, &mut input);
+                        input.push(json!({ "type": "reasoning", "id": id, "encrypted_content": enc, "summary": [] }));
+                    }
+                }
+                "tool_use" => {
+                    flush(&mut parts, &mut input);
+                    input.push(json!({ "type": "function_call", "call_id": b["id"], "name": b["name"], "arguments": b["input"].to_string() }));
+                }
+                "tool_result" => {
+                    flush(&mut parts, &mut input);
+                    let mut output = text_of(&b["content"]);
+                    if b["is_error"] == true && !output.starts_with("Error") {
+                        output = format!("Error: {output}");
+                    }
+                    input.push(json!({ "type": "function_call_output", "call_id": b["tool_use_id"], "output": output }));
+                }
+                _ => {}
+            }
+        }
+        flush(&mut parts, &mut input);
+    }
+    let mut out = json!({
+        "model": model,
+        "instructions": text_of(&body["system"]),
+        "input": input,
+        "stream": true,
+        // The backend keeps nothing; reasoning comes back encrypted so the next turn can carry it.
+        "store": false,
+        "include": ["reasoning.encrypted_content"],
+        "reasoning": { "summary": "auto" },
+        "parallel_tool_calls": true,
+    });
+    if !body["max_tokens"].is_null() {
+        out["max_output_tokens"] = body["max_tokens"].clone();
+    }
+    let tools: Vec<Value> = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["type"].is_null() || t["type"] == "custom")
+        .map(|t| json!({ "type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"], "strict": false }))
+        .collect();
+    if !tools.is_empty() {
+        out["tools"] = Value::Array(tools);
+        let choice = match body["tool_choice"]["type"].as_str() {
+            Some("any") => Some(json!("required")),
+            Some("none") => Some(json!("none")),
+            Some("tool") => {
+                Some(json!({ "type": "function", "name": body["tool_choice"]["name"] }))
+            }
+            Some("auto") => Some(json!("auto")),
+            _ => None,
+        };
+        if let Some(c) = choice {
+            out["tool_choice"] = c;
+        }
+    }
+    out
+}
+
+fn text_part(assistant: bool, text: &str) -> Value {
+    json!({ "type": if assistant { "output_text" } else { "input_text" }, "text": text })
+}
+
+fn message(assistant: bool, content: Vec<Value>) -> Value {
+    json!({ "type": "message", "role": if assistant { "assistant" } else { "user" }, "content": content })
+}
+
+fn signature(item: &Value) -> Option<String> {
+    let enc = item["encrypted_content"]
+        .as_str()
+        .filter(|e| !e.is_empty())?;
+    Some(format!(
+        "{SIGNED}{}:{enc}",
+        item["id"].as_str().unwrap_or_default()
+    ))
+}
+
+fn usage(u: &Value) -> Value {
+    json!({ "prompt_tokens": u["input_tokens"], "completion_tokens": u["output_tokens"],
+        "prompt_tokens_details": { "cached_tokens": u["input_tokens_details"]["cached_tokens"] } })
+}
+
+fn finish(response: &Value) -> &'static str {
+    let calls = response["output"]
+        .as_array()
+        .is_some_and(|o| o.iter().any(|i| i["type"] == "function_call"));
+    if calls {
+        "tool_calls"
+    } else if response["incomplete_details"]["reason"] == "max_output_tokens" {
+        "length"
+    } else {
+        "stop"
+    }
+}
+
+/// The Anthropic message for a finished Responses object (the `response` of `response.completed`).
+pub fn response(r: &Value, model: &str) -> Value {
+    let mut content = vec![];
+    for item in r["output"].as_array().into_iter().flatten() {
+        match item["type"].as_str().unwrap_or("") {
+            "reasoning" => {
+                let text: Vec<&str> = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s["text"].as_str())
+                    .collect();
+                let sig = signature(item);
+                if !text.is_empty() || sig.is_some() {
+                    content.push(json!({ "type": "thinking", "thinking": text.join("\n\n"), "signature": sig.unwrap_or_default() }));
+                }
+            }
+            "message" => {
+                for part in item["content"].as_array().into_iter().flatten() {
+                    if let Some(t) = part["text"].as_str().filter(|t| !t.is_empty()) {
+                        content.push(json!({ "type": "text", "text": t }));
+                    }
+                }
+            }
+            "function_call" => {
+                let input = serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
+                    .unwrap_or_else(|_| json!({}));
+                content.push(json!({ "type": "tool_use", "id": item["call_id"], "name": item["name"], "input": input }));
+            }
+            _ => {}
+        }
+    }
+    let stop = match finish(r) {
+        "tool_calls" => "tool_use",
+        "length" => "max_tokens",
+        _ => "end_turn",
+    };
+    let u = usage(&r["usage"]);
+    let cached = u["prompt_tokens_details"]["cached_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    json!({ "id": format!("msg_{}", r["id"].as_str().unwrap_or("0").trim_start_matches("resp_")), "type": "message", "role": "assistant",
+        "model": model, "content": content, "stop_reason": stop, "stop_sequence": null,
+        "usage": { "input_tokens": u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached), "cache_read_input_tokens": cached,
+            "cache_creation_input_tokens": 0, "output_tokens": u["completion_tokens"].as_u64().unwrap_or(0) } })
+}
+
+/// The `response` object of the last `response.completed` (or `.incomplete`) event of a whole SSE body.
+pub fn completed(sse: &str) -> Result<Value, Value> {
+    let mut found = None;
+    for data in sse.lines().filter_map(|l| l.strip_prefix("data:")) {
+        let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("response.completed" | "response.incomplete") => {
+                found = Some(v["response"].clone())
+            }
+            Some("response.failed" | "error") => return Err(failure(&v)),
+            _ => {}
+        }
+    }
+    found.ok_or_else(|| json!({ "type": "error", "error": { "type": "api_error", "message": "the stream ended without a response" } }))
+}
+
+fn failure(v: &Value) -> Value {
+    let e = if v["type"] == "error" {
+        &v["error"]
+    } else {
+        &v["response"]["error"]
+    };
+    let message = e["message"]
+        .as_str()
+        .or(v["message"].as_str())
+        .unwrap_or("the model failed");
+    json!({ "type": "error", "error": { "type": "api_error", "message": message } })
+}
+
+/// Responses SSE in, Anthropic SSE out.
+pub struct Stream {
+    chat: chat::Stream,
+    buffer: Vec<u8>,
+    /// Item ids of the tool calls so far: a call's chat index is its place here.
+    calls: Vec<String>,
+    failed: bool,
+}
+
+impl Stream {
+    pub fn new(model: &str, hold_tail: bool) -> Stream {
+        Stream {
+            chat: chat::Stream::new(model, hold_tail),
+            buffer: vec![],
+            calls: vec![],
+            failed: false,
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.buffer.extend_from_slice(bytes);
+        let mut out = vec![];
+        while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            if let Some(data) = line.trim_end().strip_prefix("data:")
+                && let Ok(v) = serde_json::from_str::<Value>(data.trim())
+            {
+                self.event(&v, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Hands the chat translator one chunk: `delta` and `finish`, with `usage` at the end.
+    fn chunk(
+        &mut self,
+        out: &mut Vec<u8>,
+        delta: Value,
+        finish: Option<&str>,
+        usage: Option<Value>,
+    ) {
+        let mut c = json!({ "id": "resp", "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] });
+        if let Some(u) = usage {
+            c["usage"] = u;
+        }
+        out.extend(self.chat.feed(format!("data: {c}\n").as_bytes()));
+    }
+
+    fn event(&mut self, v: &Value, out: &mut Vec<u8>) {
+        if self.failed {
+            return;
+        }
+        match v["type"].as_str().unwrap_or("") {
+            "response.reasoning_summary_text.delta" => {
+                self.chunk(out, json!({ "reasoning_content": v["delta"] }), None, None)
+            }
+            "response.reasoning_summary_part.added" => {
+                // Summary parts after the first are separate paragraphs.
+                if v["summary_index"].as_u64().unwrap_or(0) > 0 {
+                    self.chunk(out, json!({ "reasoning_content": "\n\n" }), None, None);
+                }
+            }
+            "response.output_text.delta" => {
+                self.chunk(out, json!({ "content": v["delta"] }), None, None)
+            }
+            "response.refusal.delta" => {
+                self.chunk(out, json!({ "content": v["delta"] }), None, None)
+            }
+            "response.output_item.added" if v["item"]["type"] == "function_call" => {
+                let n = self.calls.len();
+                self.calls
+                    .push(v["item"]["id"].as_str().unwrap_or_default().to_string());
+                let delta = json!({ "tool_calls": [{ "index": n, "id": v["item"]["call_id"], "function": { "name": v["item"]["name"], "arguments": "" } }] });
+                self.chunk(out, delta, None, None);
+            }
+            "response.function_call_arguments.delta" => {
+                if let Some(n) = self.calls.iter().position(|id| v["item_id"] == id.as_str()) {
+                    self.chunk(out, json!({ "tool_calls": [{ "index": n, "function": { "arguments": v["delta"] } }] }), None, None);
+                }
+            }
+            "response.output_item.done" if v["item"]["type"] == "reasoning" => {
+                if let Some(sig) = signature(&v["item"]) {
+                    self.chunk(out, json!({ "reasoning_signature": sig }), None, None);
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                let r = &v["response"];
+                self.chunk(out, json!({}), Some(finish(r)), Some(usage(&r["usage"])));
+                out.extend(self.chat.feed(b"data: [DONE]\n"));
+            }
+            "response.failed" | "error" => {
+                self.failed = true;
+                let e = failure(v);
+                out.extend(format!("event: error\ndata: {e}\n\n").as_bytes());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn pending(&self) -> Vec<chat::PendingCall> {
+        self.chat.pending()
+    }
+
+    pub fn finish(&mut self) -> Vec<u8> {
+        if self.failed {
+            vec![]
+        } else {
+            self.chat.finish()
+        }
+    }
+
+    pub fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
+        if self.failed {
+            vec![]
+        } else {
+            self.chat.finish_with(safeguards)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sse(events: &[Value]) -> Vec<u8> {
+        events
+            .iter()
+            .map(|e| format!("event: x\ndata: {e}\n\n"))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    #[test]
+    fn a_conversation_becomes_input_items_in_order() {
+        let body = json!({ "system": [{ "type": "text", "text": "be brief" }], "max_tokens": 100,
+            "tools": [{ "name": "ls", "description": "d", "input_schema": { "type": "object" } }], "tool_choice": { "type": "any" },
+            "messages": [
+                { "role": "user", "content": "hi" },
+                { "role": "assistant", "content": [
+                    { "type": "thinking", "thinking": "t", "signature": "rs:rs_1:ENC" },
+                    { "type": "thinking", "thinking": "from elsewhere", "signature": "sig" },
+                    { "type": "text", "text": "checking" },
+                    { "type": "tool_use", "id": "call_1", "name": "ls", "input": { "p": "." } } ] },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "call_1", "content": "a.txt", "is_error": true },
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA" } },
+                    { "type": "text", "text": "next" } ] } ] });
+        let r = request(&body, "gpt-x");
+        assert_eq!(r["instructions"], "be brief");
+        assert_eq!(r["stream"], true);
+        assert_eq!(r["store"], false);
+        assert_eq!(r["include"][0], "reasoning.encrypted_content");
+        assert_eq!(r["max_output_tokens"], 100);
+        assert_eq!(r["tool_choice"], "required");
+        assert_eq!(r["tools"][0]["name"], "ls");
+        let kinds: Vec<&str> = r["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "message",
+                "reasoning",
+                "message",
+                "function_call",
+                "function_call_output",
+                "message"
+            ]
+        );
+        assert_eq!(r["input"][1]["id"], "rs_1");
+        assert_eq!(r["input"][1]["encrypted_content"], "ENC");
+        assert_eq!(r["input"][2]["content"][0]["type"], "output_text");
+        assert_eq!(r["input"][3]["arguments"], "{\"p\":\".\"}");
+        assert_eq!(r["input"][4]["output"], "Error: a.txt");
+        assert_eq!(r["input"][5]["content"][0]["type"], "input_image");
+        assert_eq!(r["input"][5]["content"][1]["type"], "input_text");
+    }
+
+    #[test]
+    fn a_finished_response_becomes_a_message() {
+        let r = json!({ "id": "resp_9", "usage": { "input_tokens": 100, "output_tokens": 7, "input_tokens_details": { "cached_tokens": 60 } },
+            "output": [
+                { "type": "reasoning", "id": "rs_1", "summary": [{ "text": "hm" }], "encrypted_content": "ENC" },
+                { "type": "message", "content": [{ "type": "output_text", "text": "ok" }] },
+                { "type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{\"a\":1}" } ] });
+        let m = response(&r, "gpt-x");
+        assert_eq!(m["content"][0]["signature"], "rs:rs_1:ENC");
+        assert_eq!(m["content"][1]["text"], "ok");
+        assert_eq!(m["content"][2]["input"]["a"], 1);
+        assert_eq!(m["stop_reason"], "tool_use");
+        assert_eq!(m["usage"]["input_tokens"], 40);
+        assert_eq!(m["usage"]["cache_read_input_tokens"], 60);
+    }
+
+    #[test]
+    fn a_stream_becomes_anthropic_events() {
+        let mut s = Stream::new("gpt-x", false);
+        let mut out = s.feed(&sse(&[
+            json!({ "type": "response.reasoning_summary_text.delta", "delta": "think" }),
+            json!({ "type": "response.output_item.done", "item": { "type": "reasoning", "id": "rs_1", "encrypted_content": "ENC" } }),
+            json!({ "type": "response.output_text.delta", "delta": "hello" }),
+            json!({ "type": "response.output_item.added", "item": { "type": "function_call", "id": "fc_1", "call_id": "c1", "name": "ls" } }),
+            json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{\"a\"" }),
+            json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": ":1}" }),
+            json!({ "type": "response.completed", "response": { "output": [{ "type": "function_call" }],
+                "usage": { "input_tokens": 10, "output_tokens": 3, "input_tokens_details": { "cached_tokens": 4 } } } }),
+        ]));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        for needle in [
+            "thinking_delta",
+            "signature_delta",
+            "rs:rs_1:ENC",
+            "text_delta",
+            "hello",
+            "\"tool_use\"",
+            "input_json_delta",
+            "\"stop_reason\":\"tool_use\"",
+            "\"cache_read_input_tokens\":4",
+            "message_stop",
+        ] {
+            assert!(text.contains(needle), "{needle} missing in {text}");
+        }
+        assert_eq!(s.pending()[0].input, json!({ "a": 1 }));
+    }
+
+    #[test]
+    fn a_failure_ends_the_stream_with_an_error_event() {
+        let mut s = Stream::new("gpt-x", false);
+        let mut out = s.feed(&sse(&[
+            json!({ "type": "response.failed", "response": { "error": { "message": "quota" } } }),
+        ]));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("event: error"));
+        assert!(text.contains("quota") && !text.contains("message_stop"));
+    }
+
+    #[test]
+    fn a_whole_stream_body_gives_its_last_response() {
+        let body = String::from_utf8(sse(&[
+            json!({ "type": "response.created" }),
+            json!({ "type": "response.completed", "response": { "id": "resp_1" } }),
+        ]))
+        .unwrap();
+        assert_eq!(completed(&body).unwrap()["id"], "resp_1");
+        assert!(completed("data: {\"type\":\"error\",\"message\":\"no\"}\n").is_err());
+    }
+}

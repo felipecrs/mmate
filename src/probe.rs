@@ -104,6 +104,7 @@ async fn call_once(
             reasoning: v["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             seconds,
         }),
+        Format::Responses => Err("probe does not speak the Responses API yet".into()),
         Format::Anthropic => Ok(Sample {
             output_tokens: v["usage"]["output_tokens"].as_u64().ok_or("no usage")?,
             reasoning: Some(
@@ -205,10 +206,10 @@ fn sent(r: &Resolved<'_>, level: &str) -> String {
         .reasoning
         .as_ref()
         .and_then(|x| x.param.as_deref())
-        .unwrap_or(if r.provider.format == Format::Openai {
-            "reasoning_effort"
-        } else {
-            "output_config.effort"
+        .unwrap_or(match r.provider.format {
+            Format::Openai => "reasoning_effort",
+            Format::Responses => "reasoning.effort",
+            Format::Anthropic => "output_config.effort",
         });
     let found = param.split('.').try_fold(&p.body, |at, key| at.get(key));
     match found {

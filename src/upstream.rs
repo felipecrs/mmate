@@ -208,14 +208,11 @@ fn replace_text_at(v: &mut Value, rest: Option<&str>, find: &str, with: &str) {
 }
 
 fn apply_reasoning(body: &mut Value, r: &Reasoning, format: Format, claude_level: Option<&str>) {
-    let param = r
-        .param
-        .as_deref()
-        .unwrap_or(if format == Format::Anthropic {
-            "output_config.effort"
-        } else {
-            "reasoning_effort"
-        });
+    let param = r.param.as_deref().unwrap_or(match format {
+        Format::Anthropic => "output_config.effort",
+        Format::Openai => "reasoning_effort",
+        Format::Responses => "reasoning.effort",
+    });
     match claude_level {
         Some("off") => match &r.off {
             Some(Off::Level(v)) => set_path(body, param, json!(v)),
@@ -263,6 +260,17 @@ pub fn prepare(
             src
         }
         Format::Openai => crate::translate::chat::request(&src, &m.id),
+        Format::Responses => {
+            let mut body = crate::translate::responses::request(&src, &m.id);
+            // A model with no reasoning setup may refuse the parameter.
+            if m.reasoning.is_none()
+                && let Some(map) = body.as_object_mut()
+            {
+                map.remove("reasoning");
+                map.remove("include");
+            }
+            body
+        }
     };
     if let (Some(rs), Some(l)) = (&m.reasoning, level.as_deref()) {
         apply_reasoning(&mut body, rs, p.format, Some(l));
@@ -305,6 +313,7 @@ pub fn prepare(
         (Format::Anthropic, false) => format!("{}/v1/messages", p.base_url),
         (Format::Anthropic, true) => format!("{}/v1/messages/count_tokens", p.base_url),
         (Format::Openai, _) => format!("{}/chat/completions", p.base_url),
+        (Format::Responses, _) => format!("{}/responses", p.base_url),
     };
     Prepared {
         url,

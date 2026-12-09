@@ -17,6 +17,16 @@ pub enum Format {
     Anthropic,
     /// OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.
     Openai,
+    /// OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex
+    /// backend speaks only this. Requests and replies are translated.
+    Responses,
+}
+
+impl Format {
+    /// The format is not Anthropic's own, so requests and replies are translated.
+    pub fn translated(self) -> bool {
+        self != Format::Anthropic
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]

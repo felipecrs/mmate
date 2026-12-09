@@ -841,6 +841,132 @@ async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     );
 }
 
+/// A Responses API that streams a reasoning summary, text and a tool call, and records what it was sent.
+async fn responses_gateway(seen: Log) -> SocketAddr {
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let headers = req
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+            .collect();
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        seen.lock().unwrap().push(Seen {
+            path,
+            headers,
+            body: serde_json::from_slice(&bytes).ok(),
+        });
+        let events = [
+            json!({ "type": "response.reasoning_summary_text.delta", "delta": "hm" }),
+            json!({ "type": "response.output_item.done", "item": { "type": "reasoning", "id": "rs_1", "encrypted_content": "ENC" } }),
+            json!({ "type": "response.output_text.delta", "delta": "hello" }),
+            json!({ "type": "response.output_item.added", "item": { "type": "function_call", "id": "fc_1", "call_id": "c1", "name": "ls" } }),
+            json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{\"a\":1}" }),
+            json!({ "type": "response.completed", "response": { "id": "resp_1",
+                "output": [{ "type": "reasoning", "id": "rs_1", "summary": [{ "text": "hm" }], "encrypted_content": "ENC" },
+                    { "type": "message", "content": [{ "type": "output_text", "text": "hello" }] },
+                    { "type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{\"a\":1}" }],
+                "usage": { "input_tokens": 100, "output_tokens": 2, "input_tokens_details": { "cached_tokens": 64 } } } }),
+        ];
+        let sse: String = events
+            .iter()
+            .map(|e| {
+                format!(
+                    "event: x
+data: {e}
+
+"
+                )
+            })
+            .collect();
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(sse))
+            .unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler).with_state(seen))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+#[tokio::test]
+async fn responses_models_are_translated_and_keep_their_session_cache() {
+    init();
+    let seen = Log::default();
+    let gw = responses_gateway(seen.clone()).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
+            "providers": {{ "g": {{ "format": "responses", "baseUrl": "http://{gw}/codex", "headers": {{ "originator": "opencode" }},
+                "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key", "drop": ["max_output_tokens"] }} }},
+            "models": {{ "gpt": {{ "provider": "g", "id": "gpt-x", "reasoning": {{ "levels": ["low", "high"] }} }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let ask = |stream: bool| {
+        let body = json!({ "model": "gpt", "stream": stream, "max_tokens": 9, "output_config": { "effort": "high" },
+            "messages": [{ "role": "user", "content": "hi" }] });
+        let c = client()
+            .post(format!("http://{}/v1/messages", r.router))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", "sess-7")
+            .body(body.to_string());
+        async move { c.send().await.unwrap() }
+    };
+
+    let text = ask(true).await.text().await.unwrap();
+    for needle in [
+        "thinking_delta",
+        "rs:rs_1:ENC",
+        "\"text\":\"hello\"",
+        "input_json_delta",
+        "\"stop_reason\":\"tool_use\"",
+        "\"cache_read_input_tokens\":64",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in {text}");
+    }
+    let sent = seen.lock().unwrap()[0].clone();
+    assert_eq!(sent.path, "/codex/responses");
+    assert_eq!(sent.headers["session-id"], "sess-7");
+    assert_eq!(sent.headers["originator"], "opencode");
+    let b = sent.body.unwrap();
+    assert_eq!(b["prompt_cache_key"], "sess-7");
+    assert_eq!(b["reasoning"]["effort"], "high");
+    assert_eq!(b["store"], false);
+    assert!(b.get("max_output_tokens").is_none());
+
+    // A caller that does not stream still gets one message; upstream is always streamed.
+    let v = json(ask(false).await).await;
+    assert_eq!(v["content"][1]["text"], "hello");
+    assert_eq!(v["content"][2]["input"]["a"], 1);
+    assert_eq!(v["usage"]["cache_read_input_tokens"], 64);
+    assert_eq!(
+        seen.lock().unwrap()[1].body.as_ref().unwrap()["stream"],
+        true
+    );
+
+    // The thinking block comes back unchanged and rides the next request as the reasoning item.
+    let again = json!({ "model": "gpt", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" },
+        { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "rs:rs_1:ENC" }, { "type": "text", "text": "hello" }] },
+        { "role": "user", "content": "more" }] });
+    call(&r, "/v1/messages", again).await;
+    let input = seen.lock().unwrap()[2].body.clone().unwrap()["input"].clone();
+    assert_eq!(input[1]["type"], "reasoning");
+    assert_eq!(input[1]["encrypted_content"], "ENC");
+}
+
 /// Manual probe against the real config and gateway: run with
 /// `cargo test --test router live_image_probe -- --ignored --nocapture`
 /// and MODMATE_PROBE_IMAGE pointing at a file holding the base64 of an image.

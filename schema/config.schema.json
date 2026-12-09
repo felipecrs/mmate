@@ -164,6 +164,11 @@
           "description": "OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.",
           "type": "string",
           "const": "openai"
+        },
+        {
+          "description": "OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex\nbackend speaks only this. Requests and replies are translated.",
+          "type": "string",
+          "const": "responses"
         }
       ]
     },

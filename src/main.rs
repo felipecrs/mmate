@@ -760,27 +760,35 @@ fn refresh() -> ExitCode {
     };
     let url = format!("http://{host}:{}/__refresh", cfg.listen.port);
     runtime().block_on(async {
-        match reqwest::Client::new()
+        let sent = reqwest::Client::new()
             .post(&url)
             .timeout(std::time::Duration::from_secs(120))
             .send()
-            .await
-        {
+            .await;
+        match sent {
             Ok(r) if r.status().is_success() => {
                 println!("opencode models refreshed (router reloaded)");
                 ExitCode::SUCCESS
             }
-            Ok(r) => fail(&format!("the router answered {}", r.status())),
-            Err(e) if e.is_connect() => match modmate::opencode::refresh(&command).await {
-                Ok(_) => {
-                    println!("no router is running; the model list is updated for the next start");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(&e),
-            },
+            // Nothing is listening, or an older router without the route: update the file directly.
+            Ok(r) if r.status().as_u16() != 404 => {
+                fail(&format!("the router answered {}", r.status()))
+            }
+            Ok(_) => direct(&command).await,
+            Err(e) if e.is_connect() => direct(&command).await,
             Err(e) => fail(&e.to_string()),
         }
     })
+}
+
+async fn direct(command: &str) -> ExitCode {
+    match modmate::opencode::refresh(command).await {
+        Ok(_) => {
+            println!("opencode models refreshed (a router picks them up at its next start)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
 }
 
 fn probe(args: &[OsString]) -> ExitCode {

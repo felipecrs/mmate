@@ -137,6 +137,10 @@ fn family(package: &str) -> Option<&'static str> {
         Some("anthropic")
     } else if package.ends_with("/openai-compatible") || package.ends_with("/openai/chat") {
         Some("openai")
+    } else if package.ends_with("/openai/responses")
+        || package.ends_with("/openai-compatible/responses")
+    {
+        Some("responses")
     } else {
         None
     }
@@ -187,7 +191,7 @@ struct Entry {
     provider_id: String,
     model_id: String,
     name: Value,
-    /// `anthropic` or `openai`.
+    /// `anthropic`, `openai` (chat completions) or `responses`.
     format: &'static str,
     base: String,
     headers: Map<String, Value>,
@@ -203,7 +207,12 @@ struct Entry {
     can_turn_off: bool,
     /// The provider caches by a key opencode sets to the session's id.
     cache_key: bool,
+    /// The credential is a ChatGPT subscription sign-in, with the account it belongs to.
+    chatgpt: Option<String>,
 }
+
+/// Where a ChatGPT subscription sends its requests: the Codex backend, which speaks only Responses.
+const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
 /// The providers and models for the config.
 fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
@@ -230,6 +239,23 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
             provider["sessionBody"] = "prompt_cache_key".into();
         }
         let mut headers = Map::new();
+        if e.format == "responses" {
+            // ChatGPT routes its prompt cache on this header.
+            provider["sessionHeaders"] = json!([
+                "x-opencode-session-id",
+                "x-session-affinity",
+                "x-session-id",
+                "session-id"
+            ]);
+        }
+        if let Some(account) = &e.chatgpt {
+            headers.insert("originator".into(), "opencode".into());
+            if !account.is_empty() {
+                headers.insert("chatgpt-account-id".into(), account.clone().into());
+            }
+            // The backend refuses a requested output limit.
+            provider["drop"] = json!(["max_output_tokens"]);
+        }
         if anthropic {
             headers.insert("anthropic-version".into(), "2023-06-01".into());
             // Claude Code's own betas (thinking, context management, ...) go on to the provider.
@@ -326,6 +352,25 @@ fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> V
         };
         let integration = integration_of(provider_id);
         let cred = active(&integration);
+        // opencode's ChatGPT sign-in: only the Codex backend accepts its token.
+        let chatgpt = cred
+            .filter(|c| {
+                c["value"]["type"] == "oauth"
+                    && c["value"]["methodID"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("chatgpt"))
+            })
+            .map(|c| {
+                c["value"]["metadata"]["accountID"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            });
+        let base = if chatgpt.is_some() {
+            CHATGPT_BASE
+        } else {
+            base
+        };
         let variants = m["variants"].as_array().map_or(&[][..], Vec::as_slice);
         out.push(Entry {
             provider_id: provider_id.into(),
@@ -348,7 +393,10 @@ fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> V
                 .map(String::from)
                 .collect(),
             can_turn_off: variants.iter().any(|v| v["id"] == "none"),
-            cache_key: m["settings"]["setCacheKey"] == true,
+            // opencode caches OpenAI Responses models by session unless the model says no.
+            cache_key: m["settings"]["setCacheKey"] == true
+                || (format == "responses" && m["settings"]["setCacheKey"] != false),
+            chatgpt,
         });
     }
     out
@@ -384,7 +432,9 @@ const V1_OAUTH_STAND_IN: &str = "opencode-oauth-dummy-key";
 fn family_v1(npm: &str) -> Option<&'static str> {
     match npm {
         "@ai-sdk/anthropic" => Some("anthropic"),
-        // These speak OpenAI chat completions (`@ai-sdk/openai` uses the Responses API: left out).
+        // `@ai-sdk/openai` speaks the Responses API.
+        "@ai-sdk/openai" => Some("responses"),
+        // These speak OpenAI chat completions.
         "@ai-sdk/openai-compatible" | "@ai-sdk/xai" | "@openrouter/ai-sdk-provider" => {
             Some("openai")
         }
@@ -450,6 +500,9 @@ fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
                 .filter_map(Value::as_str)
                 .find(|s| !s.is_empty())
                 .map(expand_env);
+            let base = base.or_else(|| {
+                (m["api"]["npm"] == "@ai-sdk/openai").then(|| "https://api.openai.com/v1".into())
+            });
             let Some(base) = base else { continue };
             let model_id = m["api"]["id"]
                 .as_str()
@@ -462,7 +515,7 @@ fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
             // levels to map then.
             let effort_variants = variants.is_some_and(|v| {
                 v.values()
-                    .all(|o| format == "openai" || o.get("effort").is_some())
+                    .all(|o| format != "anthropic" || o.get("effort").is_some())
             });
             out.push(Entry {
                 provider_id: provider_id.into(),
@@ -487,8 +540,10 @@ fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
                 // opencode caches xAI by session unless the model says no, and others only when it says yes.
                 cache_key: match m["options"]["setCacheKey"].as_bool() {
                     Some(b) => b,
-                    None => m["api"]["npm"] == "@ai-sdk/xai",
+                    None => ["@ai-sdk/xai", "@ai-sdk/openai"]
+                        .contains(&m["api"]["npm"].as_str().unwrap_or("")),
                 },
+                chatgpt: None,
             });
         }
     }
@@ -773,7 +828,41 @@ mod tests {
     #[test]
     fn models_on_an_unsupported_api_or_disabled_are_left_out() {
         let c = build(&models(), &providers(), &credentials(), None);
-        assert_eq!(c["models"].as_object().unwrap().len(), 2);
+        // The Responses model is in, the disabled one is not.
+        assert_eq!(c["models"].as_object().unwrap().len(), 3);
+        assert!(c["models"].get("oc/opencode/off").is_none());
+        let r = &c["providers"]["oc:opencode:responses"];
+        assert_eq!(r["format"], "responses");
+        assert_eq!(r["sessionBody"], "prompt_cache_key");
+        assert_eq!(r["sessionHeaders"][3], "session-id");
+    }
+
+    #[test]
+    fn a_chatgpt_sign_in_goes_to_the_codex_backend_as_opencode_does() {
+        let models = [
+            json!({ "providerID": "openai", "modelID": "gpt-5.6", "package": "@opencode/ai/providers/openai/responses",
+            "settings": { "baseURL": "https://api.openai.com/v1" }, "variants": [{ "id": "low" }, { "id": "high" }] }),
+        ];
+        let providers = [json!({ "id": "openai", "integrationID": "openai" })];
+        let creds = [json!({ "integrationID": "openai", "active": true,
+            "value": { "type": "oauth", "access": "tok", "methodID": "chatgpt-browser", "metadata": { "accountID": "acc-1" } } })];
+        let c = build(&models, &providers, &creds, Some("2.4.6"));
+        let p = &c["providers"]["oc:openai:responses"];
+        assert_eq!(p["baseUrl"], "https://chatgpt.com/backend-api/codex");
+        assert_eq!(p["credential"], "opencode:openai");
+        assert_eq!(p["headers"]["chatgpt-account-id"], "acc-1");
+        assert_eq!(p["headers"]["originator"], "opencode");
+        assert_eq!(p["drop"], json!(["max_output_tokens"]));
+        // An API key on the same provider keeps the public endpoint.
+        let key = [
+            json!({ "integrationID": "openai", "active": true, "value": { "type": "key", "key": "sk" } }),
+        ];
+        let c = build(&models, &providers, &key, None);
+        assert_eq!(
+            c["providers"]["oc:openai:responses"]["baseUrl"],
+            "https://api.openai.com/v1"
+        );
+        assert!(c["providers"]["oc:openai:responses"].get("drop").is_none());
     }
 
     #[test]
@@ -809,7 +898,9 @@ mod tests {
         let c = build(&models(), &providers(), &credentials(), None);
         for (_, p) in c["providers"].as_object().unwrap() {
             assert_eq!(p["sessionHeaders"][0], "x-opencode-session-id");
-            assert!(p.get("sessionBody").is_none());
+            if p["format"] != "responses" {
+                assert!(p.get("sessionBody").is_none());
+            }
         }
         let mut m = models();
         m[1]["settings"]["setCacheKey"] = true.into();
@@ -922,7 +1013,7 @@ mod tests {
         let (entries, keys) = entries_v1(&v1_providers());
         let c = assemble(entries, None);
         let models = c["models"].as_object().unwrap();
-        assert_eq!(models.len(), 3, "{models:?}");
+        assert_eq!(models.len(), 4, "{models:?}");
         let local = &c["models"]["oc/local/llama"];
         assert_eq!(local["vision"], false);
         assert_eq!(local["maxOutput"], 2048);
@@ -955,10 +1046,13 @@ mod tests {
     }
 
     #[test]
-    fn v1_oauth_and_responses_models_are_left_out() {
+    fn v1_oauth_models_are_left_out_and_openai_models_use_responses() {
         let c = assemble(entries_v1(&v1_providers()).0, None);
         assert!(c["models"].get("oc/openai/gpt").is_none());
-        assert!(c["models"].get("oc/responses/gpt").is_none());
+        assert_eq!(
+            c["providers"]["oc:responses:responses"]["sessionBody"],
+            "prompt_cache_key"
+        );
         assert!(c["models"].get("oc/anthropic/old").is_none());
     }
 
