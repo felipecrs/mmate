@@ -213,10 +213,25 @@ async fn supervise(
             // Whatever happens, this build is not tried again: a new binary changes `now` again.
             started = now;
             if let Ok(mut child) = process::hand_over(&listener) {
-                // The old router keeps serving until the new one has proved it starts: macOS kills
-                // an exec of a binary rewritten in place, and a dead child would leave the port unserved.
-                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-                if matches!(child.try_wait(), Ok(None)) {
+                // The old router keeps serving, and accepting next to its successor on the same socket, until
+                // the successor has answered a request itself: macOS kills an exec of a binary rewritten in
+                // place and takes a moment to vet a new one, and a router that is alive but not yet
+                // accepting would leave the port's callers waiting.
+                let addr = listener.local_addr().ok();
+                let mut answering = false;
+                for _ in 0..150 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        break;
+                    }
+                    if let Some(addr) = addr
+                        && answered_by_another(addr).await
+                    {
+                        answering = true;
+                        break;
+                    }
+                }
+                if answering {
                     // Drop the registrations first: the successor counts them from zero and would
                     // idle-exit before the shims notice this router is gone.
                     let _ = state.retire.send(());
@@ -226,6 +241,33 @@ async fn supervise(
             }
         }
     }
+}
+
+/// Whether a request to the router's port is answered by a different process than this one.
+async fn answered_by_another(addr: std::net::SocketAddr) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let ask = async {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.ok()?;
+        stream
+            .write_all(
+                b"GET /__healthz HTTP/1.1
+host: router
+connection: close
+
+",
+            )
+            .await
+            .ok()?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.ok()?;
+        let pid = reply
+            .split("\"pid\":")
+            .nth(1)?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?;
+        pid.parse::<u32>().ok()
+    };
+    matches!(tokio::time::timeout(std::time::Duration::from_millis(500), ask).await, Ok(Some(pid)) if pid != std::process::id())
 }
 
 fn fail(message: &str) -> ExitCode {

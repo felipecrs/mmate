@@ -515,7 +515,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .unwrap_or_default();
 
     match path.as_str() {
-        "/__healthz" => return json_response(StatusCode::OK, &json!({ "ok": true })),
+        "/__healthz" => {
+            return json_response(
+                StatusCode::OK,
+                &json!({ "ok": true, "pid": std::process::id() }),
+            );
+        }
         "/__register" => {
             // A session's shim holds this open for its lifetime: open registrations are live
             // sessions, and a crashed shim unregisters itself when the kernel closes the socket.
