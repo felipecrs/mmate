@@ -37,6 +37,17 @@
         "string",
         "null"
       ]
+    },
+    "opencode": {
+      "description": "Use the models of the installed opencode (v2): `{}` turns it on. The router starts a sidecar\nthat sends the requests with opencode's own credentials, and adds its models as `oc/<provider>/<model>`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Opencode"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -511,6 +522,20 @@
           "minimum": 0,
           "maximum": 65535,
           "default": 8789
+        }
+      },
+      "additionalProperties": false
+    },
+    "Opencode": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "Local port of the sidecar that sends requests through opencode.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 8790
         }
       },
       "additionalProperties": false

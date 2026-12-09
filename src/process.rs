@@ -26,6 +26,42 @@ pub fn detached(mut command: Command) -> Command {
     command
 }
 
+/// Makes a child die with this process, whatever ends this one, so a helper never outlives the
+/// router that needed it. Call before `spawn`, and `bind` after it.
+///
+/// Linux: the kernel sends the child SIGKILL when the parent thread that spawned it ends. Windows
+/// does it in `bind`, with a job object. (Other Unixes have neither, so a helper there is left to
+/// notice the router is gone.)
+pub fn die_with_me(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: prctl is async-signal-safe and touches nothing but this process's own flag.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
+}
+
+/// The other half of `die_with_me`. Children of the child (opencode, started by the sidecar) join
+/// the same job, so they go with it.
+pub fn bind(child: &Child) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::bind(child);
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(())
+    }
+}
+
 /// The listener a retiring router passed to this one. `None` when this process was started
 /// ordinarily; an error when one was meant to come and did not arrive intact.
 pub fn take(args: &[OsString]) -> Option<io::Result<TcpListener>> {
@@ -122,6 +158,52 @@ mod windows {
                 std::mem::size_of::<WSAPROTOCOL_INFOW>(),
             )
         }
+    }
+
+    /// One job for the whole process, kept open until it exits: when the last handle closes, Windows
+    /// ends everything in it.
+    pub(super) fn bind(child: &Child) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::OnceLock;
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        static JOB: OnceLock<usize> = OnceLock::new();
+        let job = match JOB.get() {
+            Some(job) => *job,
+            None => {
+                // SAFETY: a fresh unnamed job, configured through a zeroed plain C struct, whose
+                // handle is stored for the life of the process and never closed.
+                let handle = unsafe {
+                    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                    if job.is_null() {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    if SetInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        (&raw const limits).cast(),
+                        std::mem::size_of_val(&limits) as u32,
+                    ) == 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    job as usize
+                };
+                *JOB.get_or_init(|| handle)
+            }
+        };
+        // SAFETY: both handles are valid: the job lives for the process, the child is borrowed.
+        if unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
 
     pub(super) fn take() -> io::Result<TcpListener> {

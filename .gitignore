@@ -1,3 +1,6 @@
 /target/
 .claude/
 .mbx-*
+
+/sidecar/node_modules
+/sidecar/dist

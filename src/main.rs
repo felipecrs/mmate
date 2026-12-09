@@ -94,6 +94,9 @@ fn runtime() -> tokio::runtime::Runtime {
 /// replaced on disk; a successor is started with `--fd` to receive that socket.
 fn serve(args: &[OsString]) -> ExitCode {
     let on_demand = args.iter().any(|a| a == "--on-demand");
+    if let Ok(text) = std::fs::read_to_string(default_config_path()) {
+        runtime().block_on(modmate::opencode::first_run(&text));
+    }
     let cfg = match Config::load(&default_config_path()) {
         Ok(c) => c,
         Err(e) => return fail(&format!("cannot load config: {e}")),
@@ -126,7 +129,11 @@ fn serve(args: &[OsString]) -> ExitCode {
             "listening on http://{}",
             listener.local_addr().expect("local address")
         );
+        let opencode = cfg.opencode.as_ref().map(|o| o.port);
         let (router, state) = router::app(cfg);
+        if let Some(port) = opencode {
+            tokio::spawn(modmate::opencode::keep(state.clone(), port));
+        }
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),

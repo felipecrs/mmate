@@ -74,6 +74,13 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 `modmate login` signs in to Anthropic Console (the pay-as-you-go account, not the subscription) with OAuth and PKCE, then stores the API key the Console mints. A provider with `"credential": "claude-console"` uses it, so no key goes in the config or the environment. Login is independent of a Claude subscription: the plan stays the default until `mode models`.
 
+
+### opencode models
+
+`"opencode": {}` in the config adds the models of your installed [opencode](https://opencode.ai) (v2) as `oc/<provider>/<model>`, with the credentials opencode already has: modmate never sees a key. The router starts a sidecar (`modmate-sidecar`, next to the `modmate` binary) that runs opencode's own provider code and speaks Anthropic Messages, so thinking blocks and cache breakpoints reach the provider as Claude Code sent them, and providers modmate has no format for (OpenAI Responses, Google) work too. The sidecar and the opencode server it starts end with the router. The model list is checked every 30 seconds. `"opencode": { "port": 8790 }` moves the sidecar's port.
+
+Build the sidecar with `bun build.ts` in `sidecar/` (needs bun and a checkout of opencode, `OPENCODE_SOURCE`, default `D:/Repos/opencode`).
+
 ## Commands
 
 `serve`, `status [--json] [--minutes N]` (is it working: requests per model from the audit log plus what needs repairing), `models`, `check [handle] [--json]` (1-token request per model, with latency), `logs [-n N]` (JSON-lines audit of every model request, at `~/.local/state/modmate/audit.jsonl`, or `%LOCALAPPDATA%\modmate\audit.jsonl` on Windows), `debug [on|off]` (when a provider rejects what Claude Code sends: `modmate debug on`, repeat the request, then `modmate logs` shows a `dump` path on that request's line, a file with the URL, the headers without credentials and the whole body sent to the provider; the conversation is in it, so `modmate debug off` deletes the dumps; the last 30 are kept; no restart needed), `install [harness]`, `uninstall [harness]`, `mode`, `login [--name NAME] [--manual] [--no-browser]` (Anthropic Console sign-in; keys are stored at `~/.local/state/modmate/credentials.json`, or `%LOCALAPPDATA%\modmate\credentials.json` on Windows; the key it mints belongs to a workspace of its own, so it is for plain API use and cannot spend the API credits a Claude plan grants — for those, create a key on platform.claude.com and use `credentials set`), `logout`, `credentials [set]` (list stored credentials, or store one from a key you already have: `modmate credentials set` then paste it), `doctor`, `health` (silent when the setup works, otherwise the repair for an agent hook), `probe`.

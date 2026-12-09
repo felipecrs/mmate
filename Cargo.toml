@@ -10,6 +10,7 @@ repository = "https://github.com/felipecrs/modmate"
 axum = "0.8.9"
 base64 = "0.23.1"
 bytes = "1.12.2"
+flate2 = "1.1.11"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 jsonc-parser = { version = "0.34.2", features = ["serde"] }
@@ -26,7 +27,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "t
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinSock"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [lib]
 name = "modmate"
@@ -42,3 +43,7 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[build-dependencies]
+flate2 = "1.1.11"
+sha2 = "0.11.3"
