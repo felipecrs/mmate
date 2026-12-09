@@ -1,5 +1,6 @@
 import * as vscode from "vscode"
 import { CompletionProvider, register as registerCompletions } from "./completions.ts"
+import { NextEditProvider, register as registerNextEdits } from "./edits.ts"
 import { Router } from "./mmate.ts"
 import { SettingsPanel, apply, plan } from "./panel.ts"
 import { resolveBinary } from "./state.ts"
@@ -12,16 +13,18 @@ export interface Api {
   router: Router
   models: ModelProvider
   completions: CompletionProvider
+  nextEdits: NextEditProvider
   refresh: () => Promise<void>
 }
 
 export function activate(context: vscode.ExtensionContext): Api {
   const router = new Router({
-    url: () => config().get<string>("url") || process.env.MMATE_URL || "http://127.0.0.1:8789",
+    url: () => config().get<string>("url") || undefined,
     binary: () => resolveBinary(config().get<string>("binary")),
   })
   const models = new ModelProvider(router)
   const completions = new CompletionProvider(router)
+  const nextEdits = new NextEditProvider(router)
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
   status.command = "mmate.settings"
   status.name = "mmate"
@@ -30,6 +33,7 @@ export function activate(context: vscode.ExtensionContext): Api {
     try {
       const p = await router.plan()
       completions.setModels(p.models, p.roles.completion)
+      nextEdits.setModels(p.models, p.roles.nes)
       status.text = `$(sparkle) mmate ${p.models.length}`
       status.tooltip = `${p.models.length} models. Click for settings.`
       status.backgroundColor = undefined
@@ -45,6 +49,7 @@ export function activate(context: vscode.ExtensionContext): Api {
   context.subscriptions.push(
     vscode.lm.registerLanguageModelChatProvider("mmate", models),
     registerCompletions(router, completions),
+    registerNextEdits(nextEdits),
     status,
     { dispose: () => router.dispose() },
     vscode.commands.registerCommand("mmate.refresh", refresh),
@@ -72,7 +77,7 @@ export function activate(context: vscode.ExtensionContext): Api {
   // The router may start after the editor, or change its models: look again now and then.
   const timer = setInterval(() => void refresh(), 60_000)
   context.subscriptions.push({ dispose: () => clearInterval(timer) })
-  return { router, models, completions, refresh }
+  return { router, models, completions, nextEdits, refresh }
 }
 
 export function deactivate() {}

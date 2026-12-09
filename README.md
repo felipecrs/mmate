@@ -70,9 +70,12 @@ You need none of this: when `codex login` has been run, its models are listed as
 
 - **Chat:** the router's models in the chat model picker, each answering as its known family so Copilot Chat gives it that family's prompts and tools.
 - **Inline completions:** ghost text from an mmate model, next to Copilot's or instead of it (`mmate.completions.mode`). The router does the work: `POST /__complete` takes the text around the cursor and the open files most like it, builds the prompt, trims the answer to what belongs at the cursor and caches it. `harnesses.vscode.completion` names the model; without one mmate picks a small, fast one.
+- **Next edit suggestions:** after you change something, the lines you are likely to change next (finish the same change further down, update a use of what you renamed), shown as VS Code's inline edits (`mmate.nextEdit.mode`). The extension tracks your recent edits; `POST /__edit` has a model rewrite the window and works out the lines that changed. `harnesses.vscode.roles.nes` names the model. Needs the proposed APIs.
 - **Settings in one place:** `mmate: Open Settings` points Copilot Chat's model settings (Ask agent, implementation, Explore, search and execution subagents) at the models `GET /__vscode/plan` recommends, by model size; `harnesses.vscode.roles` pins any of them.
 
 GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
+
+The extension holds one `mmate attach` command open while VS Code runs: mmate starts or finds the router, prints its address and stays registered with it until the command's input closes, which VS Code ending does by itself, so the router drains on its own. `mmate up` does the first half for scripts (start if needed, print the address). `mmate` is found on the PATH, or by the file `mmate install` recorded when the PATH only has a version manager's shim.
 
 ## What of opencode's plugins is reproduced
 

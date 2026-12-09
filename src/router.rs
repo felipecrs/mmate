@@ -46,6 +46,8 @@ pub struct App {
     pub retire: tokio::sync::watch::Sender<()>,
     /// Finished inline completions (`/__complete`).
     completions: crate::complete::Cache,
+    /// Models that answered "no temperature": newer ones refuse the setting, so it is left out for them from then on.
+    no_temperature: Mutex<std::collections::HashSet<String>>,
 }
 
 /// Decrements the registration count when the connection it guards goes away.
@@ -419,6 +421,7 @@ impl App {
             clients: Arc::new(AtomicUsize::new(0)),
             retire: tokio::sync::watch::channel(()).0,
             completions: crate::complete::Cache::new(),
+            no_temperature: Mutex::new(Default::default()),
         }
     }
 
@@ -583,6 +586,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             return json_response(StatusCode::OK, &plan);
         }
         "/__complete" if req.method() == Method::POST => return complete_call(app, req).await,
+        "/__edit" if req.method() == Method::POST => return edit_call(app, req).await,
         _ => {}
     }
 
@@ -780,6 +784,123 @@ fn openai_error(status: StatusCode, message: &str) -> Response<Body> {
     )
 }
 
+/// What a model answers to a request in the Anthropic API, as text, through the router's own path (so credentials,
+/// translation, fallbacks and the audit log apply). An error comes back as the response to give.
+async fn model_text(
+    app: &Arc<App>,
+    headers: &HeaderMap,
+    model: &str,
+    mut body: Value,
+) -> Result<String, Response<Body>> {
+    let remembered = app.no_temperature.lock().is_ok_and(|s| s.contains(model));
+    if remembered {
+        body.as_object_mut().map(|o| o.remove("temperature"));
+    }
+    for attempt in 0..2 {
+        let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
+        for (k, v) in headers {
+            if k != "content-length" && k != "content-type" {
+                inner = inner.header(k, v);
+            }
+        }
+        let inner = inner
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let res = Box::pin(handle(State(app.clone()), inner)).await;
+        let (head, out) = res.into_parts();
+        let bytes = axum::body::to_bytes(out, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if head.status.is_success() {
+            return Ok(reply["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect());
+        }
+        let message = reply["error"]["message"]
+            .as_str()
+            .unwrap_or("the model failed");
+        // A model that refuses `temperature` is asked again without it, once, and remembered.
+        if attempt == 0 && message.contains("temperature") && body.get("temperature").is_some() {
+            if let Ok(mut set) = app.no_temperature.lock() {
+                set.insert(model.to_string());
+            }
+            body.as_object_mut().map(|o| o.remove("temperature"));
+            continue;
+        }
+        return Err(error_response(head.status, message));
+    }
+    unreachable!("the second attempt returns")
+}
+
+/// A next edit suggestion for an editor (`crate::edit`): the lines the model predicts the user will change next.
+async fn edit_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("cannot read the request body: {e}"),
+            );
+        }
+    };
+    let ask: crate::edit::Request = match serde_json::from_slice(&bytes) {
+        Ok(a) => a,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("not an edit request: {e}"),
+            );
+        }
+    };
+    let cfg = app.cfg();
+    let mut roles = crate::harness::vscode::roles(&cfg);
+    let Some(model) = ask
+        .model
+        .clone()
+        .filter(|m| cfg.models.contains_key(m))
+        .or_else(|| roles.remove("nes"))
+        .or_else(|| roles.remove("completion"))
+    else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "no model to predict edits with: see `mmate models`",
+        );
+    };
+    // The same request, as the editor sent it, is the same answer.
+    let key = format!("edit|{model}|{}", String::from_utf8_lossy(&bytes));
+    if let Some(cached) = app.completions.get(&key) {
+        let edits: Value = serde_json::from_str(&cached).unwrap_or(Value::Null);
+        return json_response(
+            StatusCode::OK,
+            &json!({ "edits": edits, "model": model, "cached": true }),
+        );
+    }
+    let text = match model_text(
+        &app,
+        &parts.headers,
+        &model,
+        crate::edit::body(&ask, &model),
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(res) => return res,
+    };
+    let edits = serde_json::to_value(crate::edit::edits(&text, &ask)).unwrap_or(Value::Null);
+    app.completions.put(key, edits.to_string());
+    json_response(
+        StatusCode::OK,
+        &json!({ "edits": edits, "model": model, "cached": false }),
+    )
+}
+
 /// An inline completion for an editor (`crate::complete`): the model's answer to "what goes at the cursor".
 async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let (parts, body) = req.into_parts();
@@ -820,37 +941,17 @@ async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             &json!({ "text": text, "model": model, "cached": true }),
         );
     }
-    let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
-    for (k, v) in &parts.headers {
-        if k != "content-length" && k != "content-type" {
-            inner = inner.header(k, v);
-        }
-    }
-    let inner = inner
-        .header("content-type", "application/json")
-        .body(Body::from(crate::complete::body(&ask, &model).to_string()))
-        .expect("request");
-    let res = Box::pin(handle(State(app.clone()), inner)).await;
-    let (head, body) = res.into_parts();
-    let bytes = axum::body::to_bytes(body, MAX_BODY)
-        .await
-        .unwrap_or_default();
-    let reply: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if !head.status.is_success() {
-        return error_response(
-            head.status,
-            reply["error"]["message"]
-                .as_str()
-                .unwrap_or("the model failed"),
-        );
-    }
-    let text: String = reply["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|b| b["type"] == "text")
-        .filter_map(|b| b["text"].as_str())
-        .collect();
+    let text = match model_text(
+        &app,
+        &parts.headers,
+        &model,
+        crate::complete::body(&ask, &model),
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(res) => return res,
+    };
     let text = crate::complete::clean(&text, &ask);
     app.completions.put(key, text.clone());
     json_response(

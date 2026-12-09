@@ -91,7 +91,7 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 /// The shared router's URL, started on demand: the first session spawns `serve --on-demand` and
 /// later ones reuse it. It exits by itself once the last session's registration closes, and a new
 /// binary takes over its listening socket without touching any session.
-pub(crate) fn shared_router(cfg: &Config) -> Result<String, String> {
+pub fn shared_router(cfg: &Config) -> Result<String, String> {
     if cfg.listen.port == 0 {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
@@ -100,13 +100,16 @@ pub(crate) fn shared_router(cfg: &Config) -> Result<String, String> {
         return Ok(format!("http://{host_port}"));
     }
     spawn_router()?;
-    for _ in 0..20 {
+    // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
+    for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(250));
         if answers(&host_port, "/__healthz") {
             return Ok(format!("http://{host_port}"));
         }
     }
-    Err("the router did not answer after starting".into())
+    Err(format!(
+        "the router did not answer on {host_port} within 15 seconds of being started"
+    ))
 }
 
 /// Starts a shared router in the background, whether one is running or not: a second one finds
@@ -115,6 +118,7 @@ fn spawn_router() -> Result<(), String> {
     let bin = recorded_bin()
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "cannot find the mmate binary".to_string())?;
+    process::keep_std_handles_private();
     let spawned = process::detached(Command::new(&bin))
         .args(["serve", "--on-demand"])
         .stdin(Stdio::null())
@@ -150,7 +154,7 @@ fn answers(host_port: &str, path: &str) -> bool {
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits
 /// when the last one closes, which a crashed shim's kernel-closed socket does by itself.
-pub(crate) fn register(host_port: &str) {
+pub fn register(host_port: &str) {
     let host_port = host_port.to_string();
     std::thread::spawn(move || {
         let request = format!("GET /__register HTTP/1.1\r\nhost: {host_port}\r\n\r\n");

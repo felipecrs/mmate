@@ -10,6 +10,31 @@ use std::process::{Child, Command, Stdio};
 /// Starts a child that keeps running whatever happens to this process's terminal: in its own
 /// session on Unix, without a console on Windows (Claude Desktop starts the shim hidden, and a
 /// child with a console of its own would show one).
+/// Stops the standard handles from being inherited by programs started after this. On Windows a child inherits every
+/// inheritable handle, the pipes that carry this program's output included, so a router started by `mmate up` would hold
+/// the output of whoever captures it open for as long as it runs, and that caller would never see the end of it.
+pub fn keep_std_handles_private() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+        };
+        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: GetStdHandle only reads this process's handle table; SetHandleInformation changes a flag of a
+            // handle it owns.
+            unsafe {
+                let handle = GetStdHandle(id);
+                if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+    }
+}
+
 pub fn detached(mut command: Command) -> Command {
     #[cfg(unix)]
     {

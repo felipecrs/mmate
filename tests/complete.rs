@@ -18,14 +18,40 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    if body["model"] == "picky-id" && body.get("temperature").is_some() {
+        return Response::builder()
+            .status(400)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "error": { "message": "`temperature` is deprecated for this model." } })
+                    .to_string(),
+            ))
+            .unwrap();
+    }
     let prompt = body["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap_or("")
         .to_string();
-    let text = if prompt.contains("<cursor/>") {
-        "<completion>total + 1;\nreturn total;</completion>"
+    let text = if prompt.contains("<window path") {
+        // A next edit: the model rewrites the window, turning every `let` into `const`.
+        let window = prompt
+            .split("<window path")
+            .nth(1)
+            .unwrap()
+            .split_once(">\n")
+            .unwrap()
+            .1
+            .split("\n</window>")
+            .next()
+            .unwrap();
+        format!(
+            "<window>\n{}\n</window>",
+            window.replace("<cursor/>", "").replace("let ", "const ")
+        )
+    } else if prompt.contains("<cursor/>") {
+        "<completion>total + 1;\nreturn total;</completion>".to_string()
     } else {
-        "?"
+        "?".to_string()
     };
     let reply = json!({ "id": "c", "model": "m", "choices": [{ "index": 0, "message": { "role": "assistant", "content": text }, "finish_reason": "stop" }],
         "usage": { "prompt_tokens": 1, "completion_tokens": 1 } });
@@ -66,7 +92,8 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
             "providers": {{ "p": {{ "format": "openai", "baseUrl": "{base}/v1" }} }},
             "models": {{
               "big": {{ "provider": "p", "id": "vendor/claude-opus-4-8-20260101" }},
-              "quick": {{ "provider": "p", "id": "claude-haiku-4-5-20251001" }} }} }}"#
+              "quick": {{ "provider": "p", "id": "claude-haiku-4-5-20251001" }},
+              "picky": {{ "provider": "p", "id": "picky-id" }} }} }}"#
     ))
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();
@@ -91,6 +118,38 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
     assert_eq!(
         post(addr, "/__complete", block).await["text"],
         "total + 1;\nreturn total;"
+    );
+
+    // A next edit: the lines the model changed, anywhere in the window, with the file's own line numbers.
+    let edit = json!({ "path": "a.ts", "language": "typescript",
+        "window": { "startLine": 4, "text": "const a = 1\nlet b = 2\nlet c = 3" },
+        "cursor": { "line": 4, "character": 11 },
+        "history": [{ "path": "a.ts", "line": 4, "before": "let a = 1", "after": "const a = 1" }] });
+    let first = post(addr, "/__edit", edit.clone()).await;
+    assert_eq!(
+        first["edits"],
+        json!([{ "startLine": 5, "endLine": 7, "lines": ["const b = 2", "const c = 3"] }]),
+        "{first}"
+    );
+    assert_eq!(first["model"], "quick");
+    assert_eq!(first["cached"], false);
+    assert_eq!(post(addr, "/__edit", edit).await["cached"], true);
+    // Nothing to change: no edit.
+    let done = json!({ "path": "a.ts", "window": { "startLine": 0, "text": "const a = 1" }, "cursor": { "line": 0 } });
+    assert_eq!(post(addr, "/__edit", done).await["edits"], json!([]));
+
+    // A model that refuses `temperature` is asked again without it, and remembered.
+    let mut picky = ask.clone();
+    picky["model"] = json!("picky");
+    let first = post(addr, "/__complete", picky.clone()).await;
+    assert_eq!(first["text"], "total + 1;", "{first}");
+    let calls = CALLS.load(Ordering::SeqCst);
+    picky["prefix"] = json!("let other = ");
+    assert_eq!(post(addr, "/__complete", picky).await["text"], "total + 1;");
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        calls + 1,
+        "the second request went out without the setting at once"
     );
 
     // The plan puts the large model on the Ask agent and the small one on the quick jobs.

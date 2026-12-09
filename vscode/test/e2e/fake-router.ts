@@ -20,6 +20,7 @@ export async function fakeRouter() {
     if (path === "/__register") return void res.writeHead(200) // held open, as the real router does
     if (path === "/__models") return json(models)
     if (path === "/__vscode/plan") return json({ roles: { ask: "big", implement: "big", explore: "quick", search: "quick", execution: "quick", completion: "quick" }, models })
+    if (path === "/__edit") return json({ model: "quick", cached: false, edits: [{ startLine: body.window.startLine + 1, endLine: body.window.startLine + 2, lines: ["const b = 2"] }] })
     if (path === "/__complete") return json({ text: "completed()", model: body.model ?? "quick", cached: false })
     if (path === "/v1/messages") {
       res.writeHead(200, { "content-type": "text/event-stream" })

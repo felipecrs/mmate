@@ -87,6 +87,33 @@ suite("mmate", () => {
     assert.equal(sent.neighbors.length, 1)
   })
 
+  test("a next edit suggestion follows the user's change and shows the lines the router predicts, as an inline edit", async () => {
+    const doc = await vscode.workspace.openTextDocument({ language: "typescript", content: "let a = 1\nlet b = 2\nlet c = 3\n" })
+    await vscode.window.showTextDocument(doc)
+    const call = () =>
+      api.nextEdits.provideInlineCompletionItems(
+        doc,
+        new vscode.Position(0, 9),
+        { triggerKind: vscode.InlineCompletionTriggerKind.Automatic, selectedCompletionInfo: undefined } as vscode.InlineCompletionContext,
+        new vscode.CancellationTokenSource().token,
+      )
+    await vscode.workspace.getConfiguration("mmate").update("nextEdit.debounceMs", 0, vscode.ConfigurationTarget.Global)
+    // The user turns `let` into `const` on the first line.
+    const edit = new vscode.WorkspaceEdit()
+    edit.replace(doc.uri, new vscode.Range(0, 0, 0, 3), "const")
+    await vscode.workspace.applyEdit(edit)
+    const [item] = (await call()) as (vscode.InlineCompletionItem & { isInlineEdit?: boolean })[]
+    assert.ok(item, "no suggestion")
+    assert.equal(item.isInlineEdit, true)
+    assert.equal(item.insertText, "const b = 2\n")
+    assert.deepEqual([item.range?.start.line, item.range?.end.line], [1, 2])
+    const sent = router.seen.filter((s) => s.path === "/__edit").at(-1)!.body
+    assert.deepEqual(sent.history.at(-1), { path: sent.path, line: 0, before: "let a = 1", after: "const a = 1" })
+    assert.equal(sent.window.text.split("\n")[0], "const a = 1")
+    assert.deepEqual(sent.cursor, { line: 0, character: 9 })
+    await vscode.workspace.getConfiguration("mmate").update("nextEdit.debounceMs", undefined, vscode.ConfigurationTarget.Global)
+  })
+
   test("one command points VS Code's settings at the recommended models, and skips what this VS Code does not have", async () => {
     // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
     const skipped = (await vscode.commands.executeCommand("mmate.applyRecommended")) as string[]

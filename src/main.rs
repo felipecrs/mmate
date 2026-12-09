@@ -15,6 +15,8 @@ const USAGE: &str = "mmate <command> [--config path]
                      what a harness needs repaired
   opencode [on|off|status]
                      use the models and credentials of your installed opencode (on), or stop (off)
+  up                 make sure the router runs (start it if not) and print its address
+  attach             like `up`, then stay registered with the router until stdin closes (for editors)
   refresh            read opencode's models and credentials now (the router reloads them)
   setup              first-time setup in one go: a config, opencode's models, the shims of every tool found,
                      and a check of the result
@@ -74,6 +76,8 @@ fn main() -> ExitCode {
                     | "refresh"
                     | "opencode"
                     | "claude"
+                    | "up"
+                    | "attach"
                     | "codex"
                     | "setup"
                     | "copilot"
@@ -366,6 +370,23 @@ fn cli(args: &[OsString]) -> ExitCode {
         "codex" => harness::codex::run(args[1..].to_vec()),
         "copilot" => harness::copilot::run(args[1..].to_vec()),
         "shim" => shim_command(args),
+        // Makes sure the shared router answers, starting it when it does not, and prints its address. The
+        // editor extension asks for exactly this, so what starting means (the config's port, one router when
+        // many ask at once, waiting until it answers) stays in one place.
+        "up" => match load() {
+            Ok(cfg) => match claude::shim::shared_router(&cfg) {
+                Ok(url) => {
+                    println!("{url}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(&e),
+            },
+            Err(e) => fail(&format!("cannot load the config: {e}")),
+        },
+        // For an editor: starts or finds the router, prints its address, and stays registered with it until this
+        // command's input closes, which the editor ending does by itself. The router then drains by its own rule
+        // (no registrations left), and nothing in the editor has to remember to clean up.
+        "attach" => attach(load()),
         "refresh" => refresh(),
         "opencode" => opencode(args),
         "mode" => mode(args),
@@ -846,6 +867,25 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.to_string_lossy().into_owned())
         .collect()
+}
+
+fn attach(cfg: Result<Config, String>) -> ExitCode {
+    use std::io::{Read, Write};
+    let cfg = match cfg {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("cannot load the config: {e}")),
+    };
+    let url = match claude::shim::shared_router(&cfg) {
+        Ok(url) => url,
+        Err(e) => return fail(&e),
+    };
+    println!("{url}");
+    let _ = std::io::stdout().flush();
+    // Keeps this process registered, and starts the router again if it is lost, as a session's shim does.
+    claude::shim::register(url.trim_start_matches("http://"));
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().lock().read_to_end(&mut sink);
+    ExitCode::SUCCESS
 }
 
 /// `mmate setup`: everything a new user would do by hand, in the order they would do it, ending in `doctor`.

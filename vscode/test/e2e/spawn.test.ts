@@ -19,14 +19,12 @@ suite("mmate router start", () => {
     process.env.MMATE_CONFIG = config
     process.env.MMATE_STATE = dir
     const settings = vscode.workspace.getConfiguration("mmate")
-    await settings.update("url", `http://127.0.0.1:${port}`, vscode.ConfigurationTarget.Global)
     await settings.update("binary", bin, vscode.ConfigurationTarget.Global)
     try {
       const api = await vscode.extensions.getExtension<Api>("felipecrs.mmate")!.activate()
       const models = await api.router.models()
       assert.deepEqual(models.map((m) => m.handle), ["m"])
     } finally {
-      await settings.update("url", undefined, vscode.ConfigurationTarget.Global)
       await settings.update("binary", undefined, vscode.ConfigurationTarget.Global)
     }
   })

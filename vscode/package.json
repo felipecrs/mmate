@@ -15,10 +15,21 @@
     "vscode": "^1.149.0",
     "node": ">=22"
   },
-  "categories": ["AI", "Chat"],
-  "activationEvents": ["onStartupFinished"],
-  "enabledApiProposals": ["inlineCompletionsAdditions", "languageModelThinkingPart"],
-  "extensionKind": ["workspace", "ui"],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "enabledApiProposals": [
+    "inlineCompletionsAdditions",
+    "languageModelThinkingPart"
+  ],
+  "extensionKind": [
+    "workspace",
+    "ui"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
@@ -43,11 +54,13 @@
         "category": "mmate"
       }
     ],
-    "languageModelChatProviders": [{
-      "vendor": "mmate",
-      "displayName": "mmate",
-      "managementCommand": "mmate.settings"
-    }],
+    "languageModelChatProviders": [
+      {
+        "vendor": "mmate",
+        "displayName": "mmate",
+        "managementCommand": "mmate.settings"
+      }
+    ],
     "configuration": {
       "title": "mmate",
       "properties": {
@@ -63,8 +76,16 @@
         },
         "mmate.completions.mode": {
           "type": "string",
-          "enum": ["off", "alongside", "replace-copilot"],
-          "enumDescriptions": ["No inline completions from mmate.", "mmate's suggestions next to GitHub Copilot's.", "mmate's suggestions instead of GitHub Copilot's."],
+          "enum": [
+            "off",
+            "alongside",
+            "replace-copilot"
+          ],
+          "enumDescriptions": [
+            "No inline completions from mmate.",
+            "mmate's suggestions next to GitHub Copilot's.",
+            "mmate's suggestions instead of GitHub Copilot's."
+          ],
           "default": "alongside",
           "markdownDescription": "Inline completions (ghost text) from an mmate model."
         },
@@ -78,6 +99,32 @@
           "default": 120,
           "minimum": 0,
           "markdownDescription": "Wait this long after typing stops before asking for a completion."
+        },
+        "mmate.nextEdit.mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "alongside",
+            "replace-copilot"
+          ],
+          "enumDescriptions": [
+            "No next edit suggestions from mmate.",
+            "mmate's suggestions next to GitHub Copilot's.",
+            "mmate's suggestions instead of GitHub Copilot's."
+          ],
+          "default": "alongside",
+          "markdownDescription": "Next edit suggestions: after you change something, the lines you are likely to change next. Needs the proposed APIs (`mmate: Open Settings` enables them)."
+        },
+        "mmate.nextEdit.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Handle of the model that predicts edits. Empty: the one mmate picks (the `nes` role)."
+        },
+        "mmate.nextEdit.debounceMs": {
+          "type": "number",
+          "default": 250,
+          "minimum": 0,
+          "markdownDescription": "Wait this long after typing stops before asking for a next edit."
         }
       }
     }
@@ -103,5 +150,7 @@
     "@vscode/vsce": "^4.0.0",
     "typescript": "^7.0.2"
   },
-  "trustedDependencies": ["@vscode/vsce-sign"]
+  "trustedDependencies": [
+    "@vscode/vsce-sign"
+  ]
 }
