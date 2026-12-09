@@ -1,12 +1,9 @@
 //! What a provider is sent for one request: URL, headers and body, with the model's quirks applied.
 //! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
 
-use crate::config::{Format, Off, Provider, Reasoning, Resolved, expand_env};
+use crate::config::{Format, HeaderSetting, Off, Provider, Reasoning, Resolved, expand_env};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
-
-/// Client request headers a provider may receive. Everything else, credentials included, is dropped.
-const ALLOWED: [&str; 1] = ["content-type"];
 
 /// What modmate calls itself to providers and to Anthropic, whatever the client was.
 pub fn user_agent() -> String {
@@ -89,9 +86,12 @@ pub fn headers(
     credential: &dyn Fn(&str) -> Option<String>,
 ) -> HeaderMap {
     let mut out = HeaderMap::new();
-    for name in ALLOWED {
-        if let Some(v) = client.get(name) {
-            out.insert(HeaderName::from_static(name), v.clone());
+    for name in &p.forward_headers {
+        if let (Ok(n), Some(v)) = (
+            HeaderName::try_from(name.as_str()),
+            client.get(name.as_str()),
+        ) {
+            out.insert(n, v.clone());
         }
     }
     if let Ok(v) = HeaderValue::from_str(&user_agent()) {
@@ -102,10 +102,17 @@ pub fn headers(
             continue;
         };
         match value {
-            Some(value) => {
+            Some(HeaderSetting::Value(value)) => {
                 if let Ok(v) = HeaderValue::from_str(&expand_env(value, env)) {
                     out.insert(n, v);
                 }
+            }
+            Some(HeaderSetting::Edit(edit)) => {
+                let list = client.get(&n).and_then(|v| v.to_str().ok()).unwrap_or("");
+                match HeaderValue::from_str(&edit.apply(list)) {
+                    Ok(v) if !v.is_empty() => out.insert(n, v),
+                    _ => out.remove(n),
+                };
             }
             None => {
                 out.remove(n);
@@ -146,6 +153,51 @@ pub fn headers(
         }
     }
     out
+}
+
+/// Replaces `find` with `with` in the strings `path` reaches (`system.*.text`: `*` takes every
+/// array element or object key); with no path, in every string of the body.
+fn replace_text(v: &mut Value, path: Option<&str>, find: &str, with: &str) {
+    let (step, rest) = match path {
+        Some(p) => match p.split_once('.') {
+            Some((step, rest)) => (Some(step), Some(rest)),
+            None => (Some(p), None),
+        },
+        None => (None, None),
+    };
+    match (v, step) {
+        (Value::String(s), _) if s.contains(find) && (step.is_none()) => *s = s.replace(find, with),
+        (Value::Array(items), None) => items
+            .iter_mut()
+            .for_each(|i| replace_text(i, None, find, with)),
+        (Value::Object(map), None) => map
+            .values_mut()
+            .for_each(|i| replace_text(i, None, find, with)),
+        (Value::Array(items), Some(step)) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                if step == "*" || step.parse() == Ok(i) {
+                    replace_text_at(item, rest, find, with);
+                }
+            }
+        }
+        (Value::Object(map), Some(step)) => {
+            for (key, item) in map.iter_mut() {
+                if step == "*" || step == key {
+                    replace_text_at(item, rest, find, with);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What is left of a path after a step: a string at its end is replaced, anything else goes on.
+fn replace_text_at(v: &mut Value, rest: Option<&str>, find: &str, with: &str) {
+    match (v, rest) {
+        (Value::String(s), None) => *s = s.replace(find, with),
+        (v, Some(_)) => replace_text(v, rest, find, with),
+        _ => {}
+    }
 }
 
 fn apply_reasoning(body: &mut Value, r: &Reasoning, format: Format, claude_level: Option<&str>) {
@@ -231,6 +283,9 @@ pub fn prepare(
             map.remove(field);
         }
     }
+    for rule in &p.replace {
+        replace_text(&mut body, rule.path.as_deref(), &rule.find, &rule.with);
+    }
     let url = match (p.format, count) {
         (Format::Anthropic, false) => format!("{}/v1/messages", p.base_url),
         (Format::Anthropic, true) => format!("{}/v1/messages/count_tokens", p.base_url),
@@ -312,6 +367,93 @@ mod tests {
             sent(r#", "headers": { "user-agent": "mine/1" }"#).as_deref(),
             Some("mine/1")
         );
+    }
+
+    #[test]
+    fn only_the_configured_client_headers_are_forwarded() {
+        let mut client = HeaderMap::new();
+        client.insert("content-type", "application/json".parse().unwrap());
+        client.insert("anthropic-beta", "b".parse().unwrap());
+        client.insert("x-other", "o".parse().unwrap());
+        let sent = |extra: &str| {
+            let c = cfg(r#"{ "m": { "provider": "a", "id": "v/m" } }"#, extra);
+            prepare(
+                &c.handle("m").unwrap(),
+                &req("low"),
+                &client,
+                &env,
+                &no_credential,
+                false,
+            )
+            .headers
+        };
+        let default = sent("");
+        assert_eq!(default["content-type"], "application/json");
+        assert!(!default.contains_key("anthropic-beta") && !default.contains_key("x-other"));
+        let custom = sent(r#", "forwardHeaders": ["Anthropic-Beta"]"#);
+        assert_eq!(custom["anthropic-beta"], "b");
+        assert!(!custom.contains_key("content-type") && !custom.contains_key("x-other"));
+    }
+
+    #[test]
+    fn replace_rewrites_text_in_every_string_of_the_body() {
+        let c = cfg(
+            r#"{ "m": { "provider": "a", "id": "v/m" } }"#,
+            r#", "replace": [{ "find": "from-here", "with": "to-there" }]"#,
+        );
+        let mut r = req("low");
+        r["system"] = json!([{ "type": "text", "text": "x; entry=from-here; y" }]);
+        r["messages"] = json!([{ "role": "user", "content": "from-here" }]);
+        let sent = |c: &Config| {
+            prepare(
+                &c.handle("m").unwrap(),
+                &r,
+                &HeaderMap::new(),
+                &env,
+                &no_credential,
+                false,
+            )
+            .body
+        };
+        let p = sent(&c);
+        assert_eq!(p["system"][0]["text"], "x; entry=to-there; y");
+        assert_eq!(p["messages"][0]["content"], "to-there");
+
+        let targeted = cfg(
+            r#"{ "m": { "provider": "a", "id": "v/m" } }"#,
+            r#", "replace": [{ "path": "system.*.text", "find": "from-here", "with": "to-there" }]"#,
+        );
+        let p = sent(&targeted);
+        assert_eq!(p["system"][0]["text"], "x; entry=to-there; y");
+        assert_eq!(p["messages"][0]["content"], "from-here");
+    }
+
+    #[test]
+    fn a_header_object_edits_the_list_the_client_sent() {
+        let mut client = HeaderMap::new();
+        client.insert("anthropic-beta", "oauth-2025-04-20, a ,b".parse().unwrap());
+        // Not in `forwardHeaders`: naming a header with an edit is enough to take the client's.
+        let sent = |edit: &str| {
+            let extra = format!(r#", "headers": {{ "anthropic-beta": {edit} }}"#);
+            let c = cfg(r#"{ "m": { "provider": "a", "id": "v/m" } }"#, &extra);
+            prepare(
+                &c.handle("m").unwrap(),
+                &req("low"),
+                &client,
+                &env,
+                &no_credential,
+                false,
+            )
+            .headers
+            .get("anthropic-beta")
+            .map(|v| v.to_str().unwrap().to_string())
+        };
+        assert_eq!(sent(r#"{ "remove": ["oauth-*"] }"#).as_deref(), Some("a,b"));
+        assert_eq!(
+            sent(r#"{ "remove": ["a"], "add": ["c", "b"] }"#).as_deref(),
+            Some("oauth-2025-04-20,b,c")
+        );
+        assert_eq!(sent(r#"{ "remove": ["oauth-*", "a", "b"] }"#), None);
     }
 
     #[test]

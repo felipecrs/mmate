@@ -31,6 +31,52 @@ pub enum CountTokens {
     Forward,
 }
 
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum HeaderSetting {
+    Value(String),
+    Edit(HeaderEdit),
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HeaderEdit {
+    /// Entries to take out of the list. A trailing `*` matches any ending (`oauth-*`).
+    #[serde(default)]
+    pub remove: Vec<String>,
+    /// Entries to put in when the list does not have them yet.
+    #[serde(default)]
+    pub add: Vec<String>,
+}
+
+impl HeaderEdit {
+    pub fn apply(&self, list: &str) -> String {
+        let removed = |entry: &str| {
+            self.remove
+                .iter()
+                .any(|pattern| match pattern.strip_suffix('*') {
+                    Some(prefix) => entry.starts_with(prefix),
+                    None => entry == pattern,
+                })
+        };
+        let mut entries: Vec<&str> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && !removed(e))
+            .collect();
+        for a in &self.add {
+            if !entries.contains(&a.as_str()) {
+                entries.push(a);
+            }
+        }
+        entries.join(",")
+    }
+}
+
+fn default_forward_headers() -> Vec<String> {
+    vec!["content-type".into()]
+}
+
 fn default_drop() -> Vec<String> {
     // They carry the working directory, git state and account ids.
     vec!["safeguards".into(), "metadata".into()]
@@ -50,10 +96,16 @@ pub struct Provider {
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
     pub auth_header: Option<String>,
-    /// Extra request headers. `${VAR}` is replaced from the environment. A `null` value drops that
-    /// header from the request instead (for a gateway that rejects one the client sends).
+    /// Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment).
+    /// `null` drops the header from the request instead (for a gateway that rejects one the client
+    /// sends). An object edits the comma-separated list in the header the client sent, with no
+    /// need to list it in `forwardHeaders`, for example `{ "remove": ["oauth-*"] }` on `anthropic-beta`.
     #[serde(default)]
-    pub headers: HashMap<String, Option<String>>,
+    pub headers: HashMap<String, Option<HeaderSetting>>,
+    /// Headers of the client's request passed on to this provider. Nothing else of the client's
+    /// is, and never its credentials (`authorization`, `x-api-key`, `cookie`).
+    #[serde(default = "default_forward_headers")]
+    pub forward_headers: Vec<String>,
     #[serde(default)]
     pub count_tokens: CountTokens,
     /// Request fields never sent to this provider.
@@ -61,6 +113,19 @@ pub struct Provider {
     pub drop: Vec<String>,
     /// Merged over every request body for this provider (provider quirks).
     pub body: Option<Value>,
+    /// Text replaced in every string of the request body, after the rest is prepared.
+    #[serde(default)]
+    pub replace: Vec<Replace>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Replace {
+    /// Where in the body to replace, as a dotted path (`system.*.text`, where `*` takes every array
+    /// element or object key). The whole body when left out.
+    pub path: Option<String>,
+    pub find: String,
+    pub with: String,
 }
 
 /// What switches thinking off.
@@ -265,8 +330,21 @@ impl Config {
             .anthropic
             .trim_end_matches('/')
             .to_string();
-        for (_name, p) in config.providers.iter_mut() {
+        for (name, p) in config.providers.iter_mut() {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
+            for h in p.forward_headers.iter_mut() {
+                *h = h.to_ascii_lowercase();
+                if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {
+                    return Err(format!(
+                        "provider \"{name}\": forwardHeaders cannot include \"{h}\", the client's credentials never go to a provider"
+                    ));
+                }
+                if axum::http::HeaderName::try_from(h.as_str()).is_err() {
+                    return Err(format!(
+                        "provider \"{name}\": forwardHeaders has \"{h}\", which is not a header name"
+                    ));
+                }
+            }
         }
         for (handle, m) in &config.models {
             if !config.providers.contains_key(&m.provider) {
@@ -440,6 +518,10 @@ mod tests {
         assert!(
             bad(r#"{ "providers": { "p": { "format": "openai", "baseUrl": "x", "oops": 1 } } }"#)
                 .contains("oops")
+        );
+        assert!(
+            bad(r#"{ "providers": { "p": { "format": "openai", "baseUrl": "x", "forwardHeaders": ["Authorization"] } } }"#)
+                .contains("forwardHeaders")
         );
     }
 

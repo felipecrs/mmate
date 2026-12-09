@@ -17,6 +17,9 @@ const USAGE: &str = "modmate <command> [--config path]
   check [HANDLE] [--json]
                      send a 1-token request to every configured model (or just HANDLE)
   logs [-n N]        print the last N audit lines (default 20)
+  debug [on|off]     save every request sent to a provider (URL, headers without credentials, whole
+                     body) under the state folder's `dumps/`, and show where the audit line of a
+                     request says its dump is (`dump` in `logs`); no restart needed
   install [HARNESS] [--target PATH]
                      point a harness at the router (default: every harness; `claude` replaces
                      the Claude Code binary Claude Desktop launches with a shim)
@@ -60,6 +63,7 @@ fn main() -> ExitCode {
                     | "models"
                     | "check"
                     | "logs"
+                    | "debug"
                     | "install"
                     | "uninstall"
                     | "mode"
@@ -271,6 +275,7 @@ fn cli(args: &[OsString]) -> ExitCode {
         "doctor" => doctor(),
         "health" => health(),
         "probe" => probe(args),
+        "debug" => debug(args),
         "logs" => logs(flag(args, "-n").and_then(|n| n.parse().ok()).unwrap_or(20)),
         "install" | "uninstall" => {
             let name = args
@@ -439,6 +444,55 @@ fn check(mut cfg: Config, only: Option<&str>, json: bool) -> ExitCode {
         }
         if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
     })
+}
+
+/// `debug [on|off]`: turns request dumps on (a marker file the router checks on every request, so
+/// no restart) or off, and says where they are and what the last audit line for them shows.
+fn debug(args: &[OsString]) -> ExitCode {
+    let cfg = match Config::load(&default_config_path()) {
+        Ok(c) => c,
+        Err(e) => return fail(&e),
+    };
+    let dir = router::debug_dir(&cfg);
+    let marker = dir.join("debug");
+    let dumps = dir.join("dumps");
+    match args.get(1).and_then(|a| a.to_str()) {
+        Some("on") => {
+            if let Err(e) =
+                std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b"\n"))
+            {
+                return fail(&format!("{}: {e}", marker.display()));
+            }
+            println!(
+                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
+                dumps.display()
+            );
+        }
+        Some("off") => {
+            let _ = std::fs::remove_file(&marker);
+            let _ = std::fs::remove_dir_all(&dumps);
+            println!("debug off: dumps deleted");
+        }
+        Some(other) => return fail(&format!("unknown argument \"{other}\" (use `on` or `off`)")),
+        None => {
+            println!(
+                "debug {}",
+                if marker.exists() {
+                    "on"
+                } else {
+                    "off (`modmate debug on` to start)"
+                }
+            );
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dumps)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            files.sort();
+            for f in files.iter().rev().take(5) {
+                println!("{}", f.display());
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn logs(n: usize) -> ExitCode {

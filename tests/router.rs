@@ -477,6 +477,58 @@ async fn a_client_that_disconnects_cancels_the_upstream_request() {
 }
 
 #[tokio::test]
+async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line_at_it() {
+    let dir = std::env::temp_dir().join(format!("modmate-debug-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let audit = dir.join("audit.jsonl");
+    let r = rig(audit.to_str().unwrap(), false).await;
+    let ask = |model: &'static str| {
+        call(
+            &r,
+            "/v1/messages",
+            json!({ "model": model, "messages": [] }),
+        )
+    };
+
+    ask("vendor/glm").await.text().await.unwrap();
+    assert!(
+        !dir.join("dumps").exists(),
+        "nothing is saved while debug is off"
+    );
+
+    std::fs::write(dir.join("debug"), "\n").unwrap();
+    ask("vendor/glm").await.text().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let files: Vec<_> = std::fs::read_dir(dir.join("dumps"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(files[0].path()).unwrap();
+    assert!(!text.contains("SECRET"), "{text}");
+    let dump: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(dump["body"]["model"], "vendor/glm");
+    assert!(dump["url"].as_str().unwrap().ends_with("/v1/messages"));
+    assert!(
+        dump["headers"]["user-agent"]
+            .as_str()
+            .unwrap()
+            .starts_with("modmate/")
+    );
+
+    let lines: Vec<Value> = std::fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["dump"], Value::Null);
+    assert_eq!(lines[1]["dump"], files[0].path().display().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn every_model_request_lands_in_the_audit_log_without_secrets() {
     let path = std::env::temp_dir().join(format!("modmate-audit-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&path);

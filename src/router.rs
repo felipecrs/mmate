@@ -11,7 +11,7 @@ use futures_util::Stream;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,20 +61,79 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// While a file named `debug` sits next to the audit log, append the tail shape of every
+/// Where debugging output goes: beside the audit log, or in the state folder when that is off.
+pub fn debug_dir(cfg: &Config) -> PathBuf {
+    cfg.audit_path()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(crate::config::state_dir)
+}
+
+/// The directory to write debugging output to, only while `modmate debug on` has been run.
+fn debug_dir_when_on(app: &App) -> Option<PathBuf> {
+    let dir = debug_dir(&app.cfg());
+    dir.join("debug").exists().then_some(dir)
+}
+
+const KEPT_DUMPS: usize = 30;
+
+/// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
+/// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
+/// this is the request to look at.
+fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, body: &[u8]) {
+    let Some(dir) = debug_dir_when_on(app).map(|d| d.join("dumps")) else {
+        return;
+    };
+    let shown: serde_json::Map<String, Value> = headers
+        .iter()
+        .map(|(k, v)| {
+            let secret = matches!(
+                k.as_str(),
+                "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+            );
+            let value = if secret {
+                "<redacted>"
+            } else {
+                v.to_str().unwrap_or("<binary>")
+            };
+            (k.to_string(), json!(value))
+        })
+        .collect();
+    let body = serde_json::from_slice::<Value>(body)
+        .unwrap_or_else(|_| json!(String::from_utf8_lossy(body)));
+    let session = record.session.as_deref().unwrap_or("none");
+    let name = format!(
+        "{}-{:04}-{}.json",
+        iso(record.started_ms).replace([':', '.'], "-"),
+        record.id,
+        &session[..session.len().min(8)]
+    );
+    let dump = json!({
+        "at": iso(record.started_ms), "id": record.id, "session": record.session,
+        "handle": record.handle, "url": url, "headers": shown, "body": body,
+    });
+    let path = dir.join(name);
+    if std::fs::create_dir_all(&dir).is_err()
+        || std::fs::write(&path, serde_json::to_vec_pretty(&dump).unwrap_or_default()).is_err()
+    {
+        return;
+    }
+    record.dump = Some(path.display().to_string());
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.sort();
+    for old in files.iter().take(files.len().saturating_sub(KEPT_DUMPS)) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// While debugging is on (`modmate debug on`), append the tail shape of every
 /// request to `debug.log` beside it: the shape Claude Code sends is the router's contract,
 /// and this is how to see it live.
 fn debug_tail(app: &App, request: &Value) {
-    let Some(dir) = app
-        .cfg()
-        .audit_path()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-    else {
+    let Some(dir) = debug_dir_when_on(app) else {
         return;
     };
-    if !dir.join("debug").exists() {
-        return;
-    }
     fn any_image(v: &Value) -> bool {
         match v {
             Value::Array(items) => items.iter().any(any_image),
@@ -205,6 +264,8 @@ struct Record {
     session: Option<String>,
     effort: Option<String>,
     upstream_effort: Option<String>,
+    /// The file `modmate debug` wrote this request to, while debugging is on.
+    dump: Option<String>,
     usage: crate::usage::Tokens,
 }
 
@@ -228,6 +289,7 @@ impl Record {
             session: None,
             effort: None,
             upstream_effort: None,
+            dump: None,
             usage: Default::default(),
         }
     }
@@ -242,7 +304,8 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": self.started.elapsed().as_millis() as u64,
             "bytes": self.bytes, "error": self.error,
             "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read,
+            "dump": self.dump,
+            "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut f) = file.lock() {
             let _ = writeln!(f, "{line}");
@@ -519,6 +582,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
     }
     let out = Bytes::from(serde_json::to_vec(&p.body).expect("json value"));
+    dump_request(&app, &mut record, &p.url, &p.headers, &out);
 
     if counting {
         let estimate = json!({ "input_tokens": out.len().div_ceil(4) });
@@ -606,6 +670,13 @@ async fn chat_call(
     guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
+    dump_request(
+        app,
+        &mut record,
+        &p.url,
+        &p.headers,
+        p.body.to_string().as_bytes(),
+    );
     let res = match app
         .client
         .post(&p.url)

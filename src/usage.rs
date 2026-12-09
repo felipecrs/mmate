@@ -10,6 +10,8 @@ pub struct Tokens {
     pub output: u64,
     /// The part of `input` served from the prompt cache.
     pub cache_read: u64,
+    /// The part of `input` written to the prompt cache by this request.
+    pub cache_write: u64,
 }
 
 impl Tokens {
@@ -23,6 +25,9 @@ impl Tokens {
         let n = |k: &str| usage[k].as_u64();
         if let Some(c) = n("cache_read_input_tokens") {
             self.cache_read = c;
+        }
+        if let Some(c) = n("cache_creation_input_tokens") {
+            self.cache_write = c;
         }
         if let Some(i) = n("input_tokens") {
             self.input = i
@@ -107,6 +112,7 @@ struct Row {
     input: u64,
     output: u64,
     cache_read: u64,
+    cache_write: u64,
 }
 
 /// One entry per (target, model) seen in the last `window_ms`, most recently used first.
@@ -142,6 +148,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         row.input += r["inputTokens"].as_u64().unwrap_or(0);
         row.output += r["outputTokens"].as_u64().unwrap_or(0);
         row.cache_read += r["cacheReadTokens"].as_u64().unwrap_or(0);
+        row.cache_write += r["cacheWriteTokens"].as_u64().unwrap_or(0);
         if at >= row.last_ms {
             row.last_ms = at;
             row.last = r.clone();
@@ -175,6 +182,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
                 "inputTokens": r.input,
                 "outputTokens": r.output,
                 "cacheReadTokens": r.cache_read,
+                "cacheWriteTokens": r.cache_write,
             })
         })
         .collect()
@@ -264,17 +272,24 @@ pub fn ago(sec: u64) -> String {
 /// The table `status` prints.
 pub fn table(rows: &[Value]) -> String {
     let mut out = format!(
-        "{:<14} {:<34} {:>5} {:>5} {:>7}  {}\n",
-        "TARGET", "MODEL", "REQ", "FAIL", "P50", "LAST"
+        "{:<14} {:<34} {:>5} {:>5} {:>7} {:>5} {:>5}  {}\n",
+        "TARGET", "MODEL", "REQ", "FAIL", "P50", "READ", "WRITE", "LAST"
     );
+    // Share of the input tokens read from / written to the prompt cache.
+    let share = |r: &Value, key: &str| match r["inputTokens"].as_u64().unwrap_or(0) {
+        0 => "-".to_string(),
+        input => format!("{}%", r[key].as_u64().unwrap_or(0) * 100 / input),
+    };
     for r in rows {
         out += &format!(
-            "{:<14} {:<34} {:>5} {:>5} {:>6.1}s  {}{}\n",
+            "{:<14} {:<34} {:>5} {:>5} {:>6.1}s {:>5} {:>5}  {}{}\n",
             r["target"].as_str().unwrap_or(""),
             r["model"].as_str().unwrap_or(""),
             r["requests"].as_u64().unwrap_or(0),
             r["failed"].as_u64().unwrap_or(0),
             r["p50Ms"].as_f64().unwrap_or(0.0) / 1000.0,
+            share(r, "cacheReadTokens"),
+            share(r, "cacheWriteTokens"),
             ago(r["lastAgoSec"].as_u64().unwrap_or(0)),
             r["lastError"]
                 .as_str()
@@ -309,6 +324,23 @@ mod tests {
         assert_eq!(
             Tokens::of_json(br#"{"usage":{"input_tokens":3,"output_tokens":4}}"#).output,
             4
+        );
+    }
+
+    #[test]
+    fn it_reports_the_share_of_input_read_from_and_written_to_the_cache() {
+        let t = Tokens::of_json(
+            br#"{"usage":{"input_tokens":10,"cache_read_input_tokens":60,"cache_creation_input_tokens":30,"output_tokens":4}}"#,
+        );
+        assert_eq!((t.input, t.cache_read, t.cache_write), (100, 60, 30));
+        let log = format!(
+            r#"{{"at":"2026-12-08T19:59:00.000Z","target":"t","model":"m","status":200,"totalMs":1,"error":null,"inputTokens":{},"cacheReadTokens":{},"cacheWriteTokens":{}}}"#,
+            t.input, t.cache_read, t.cache_write
+        );
+        let shown = table(&rows(&log, parse_iso(NOW).unwrap(), 3_600_000, None));
+        assert!(
+            shown.contains("READ") && shown.contains("60%") && shown.contains("30%"),
+            "{shown}"
         );
     }
 

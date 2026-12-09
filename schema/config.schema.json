@@ -73,15 +73,28 @@
           ]
         },
         "headers": {
-          "description": "Extra request headers. `${VAR}` is replaced from the environment. A `null` value drops that\nheader from the request instead (for a gateway that rejects one the client sends).",
+          "description": "Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment).\n`null` drops the header from the request instead (for a gateway that rejects one the client\nsends). An object edits the comma-separated list in the header the client sent, with no\nneed to list it in `forwardHeaders`, for example `{ \"remove\": [\"oauth-*\"] }` on `anthropic-beta`.",
           "type": "object",
           "additionalProperties": {
-            "type": [
-              "string",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HeaderSetting"
+              },
+              {
+                "type": "null"
+              }
             ]
+          }
+        },
+        "forwardHeaders": {
+          "description": "Headers of the client's request passed on to this provider. Nothing else of the client's\nis, and never its credentials (`authorization`, `x-api-key`, `cookie`).",
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "default": {}
+          "default": [
+            "content-type"
+          ]
         },
         "countTokens": {
           "$ref": "#/$defs/CountTokens"
@@ -99,6 +112,13 @@
         },
         "body": {
           "description": "Merged over every request body for this provider (provider quirks)."
+        },
+        "replace": {
+          "description": "Text replaced in every string of the request body, after the rest is prepared.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Replace"
+          }
         }
       },
       "additionalProperties": false,
@@ -121,6 +141,38 @@
         }
       ]
     },
+    "HeaderSetting": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/HeaderEdit"
+        }
+      ]
+    },
+    "HeaderEdit": {
+      "type": "object",
+      "properties": {
+        "remove": {
+          "description": "Entries to take out of the list. A trailing `*` matches any ending (`oauth-*`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "add": {
+          "description": "Entries to put in when the list does not have them yet.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "additionalProperties": false
+    },
     "CountTokens": {
       "oneOf": [
         {
@@ -138,6 +190,29 @@
           "type": "string",
           "const": "forward"
         }
+      ]
+    },
+    "Replace": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Where in the body to replace, as a dotted path (`system.*.text`, where `*` takes every array\nelement or object key). The whole body when left out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "find": {
+          "type": "string"
+        },
+        "with": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "find",
+        "with"
       ]
     },
     "Model": {
