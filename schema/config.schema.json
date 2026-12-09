@@ -331,6 +331,14 @@
             "null"
           ]
         },
+        "fallback": {
+          "description": "Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or\ncannot be reached: the request goes on to the next one and the session carries on.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "reasoning": {
           "anyOf": [
             {

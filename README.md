@@ -10,6 +10,26 @@ Desktop -> shim (claude) -> claude.real --ANTHROPIC_BASE_URL--> router (shared, 
 
 The same binary is the CLI and the shim. The first session starts a shared router (`serve --on-demand`) and later ones reuse it; the router exits when the last session ends, and replacing the binary is picked up within seconds because the running router hands its listening socket to the new copy, so no session restarts. Edits to the config file are picked up within a couple of seconds too (a file that does not parse is ignored and the previous config keeps serving); `listen` and `auditLog` are read once at start. If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the fix instead of running Claude Code on your subscription behind your back; `mode off` (or `MMATE_MODE=off`) is the one deliberate bypass. `serve` runs a standalone router in the foreground on the configured `listen` port, for other clients.
 
+## First time
+
+```powershell
+mmate setup
+```
+
+writes a config if there is none (with opencode's models on when opencode is installed), reads opencode, installs the harnesses and shims it finds, and ends with `mmate doctor`. Run it again any time: it only adds what is missing.
+
+## When a model is rate limited
+
+```jsonc
+"models": { "big": { "provider": "p", "id": "x", "fallback": ["other", "free"] } }
+```
+
+When `big` answers 429 (rate limited), 402 (out of quota) or a 5xx, the same request goes to `other`, then `free`, and the session carries on without a pause. A 400 is the request's fault and is returned as it is. The reply's `x-mmate-model` header names the model that answered; the failed attempts show in `mmate logs`.
+
+## Speed
+
+`mmate status` has a TOK/S column (median tokens per second while the model writes, after the first token), and the band has a speed column with that number and the wait for the first token.
+
 ## Start Claude Code or Codex under mmate
 
 ```powershell

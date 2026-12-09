@@ -16,6 +16,8 @@ const USAGE: &str = "mmate <command> [--config path]
   opencode [on|off|status]
                      use the models and credentials of your installed opencode (on), or stop (off)
   refresh            read opencode's models and credentials now (the router reloads them)
+  setup              first-time setup in one go: a config, opencode's models, the shims of every tool found,
+                     and a check of the result
   claude [ARGS...]   run Claude Code under mmate (the one on the PATH; Desktop's if none)
   codex [ARGS...]    run Codex under mmate, on the model from harnesses.codex.model or the first one
   copilot [ARGS...]  run GitHub Copilot CLI under mmate, on the model from harnesses.copilot.model or the first one
@@ -73,6 +75,7 @@ fn main() -> ExitCode {
                     | "opencode"
                     | "claude"
                     | "codex"
+                    | "setup"
                     | "copilot"
                     | "shim"
                     | "check"
@@ -318,6 +321,7 @@ fn cli(args: &[OsString]) -> ExitCode {
         "login" => login(args),
         "logout" => logout(args),
         "credentials" => credentials(&args[1..]),
+        "setup" => setup(),
         "doctor" => doctor(),
         "health" => health(),
         "probe" => probe(args),
@@ -787,6 +791,57 @@ fn flags(args: &[OsString], name: &str) -> Vec<String> {
         .filter_map(|(i, _)| args.get(i + 1))
         .map(|v| v.to_string_lossy().into_owned())
         .collect()
+}
+
+/// `mmate setup`: everything a new user would do by hand, in the order they would do it, ending in `doctor`.
+/// Safe to run again: it only adds what is missing.
+fn setup() -> ExitCode {
+    let say = |text: &str| {
+        println!(
+            "
+== {text}"
+        )
+    };
+    let path = default_config_path();
+    say("config");
+    if path.exists() {
+        println!("{} exists, left as it is", path.display());
+    } else {
+        let with_opencode = mmate::opencode::version_of("opencode").is_some();
+        let text = format!(
+            "{{
+  \"$schema\": \"https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json\",
+  // Models and credentials of your installed opencode. `mmate opencode off` stops using them.
+  {}
+}}
+",
+            if with_opencode {
+                "\"opencode\": {}"
+            } else {
+                "// \"opencode\": {}"
+            }
+        );
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, text));
+        match written {
+            Ok(()) => println!("wrote {}", path.display()),
+            Err(e) => return fail(&format!("cannot write {}: {e}", path.display())),
+        }
+    }
+    let run = |args: &[&str]| {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        cli(&args)
+    };
+    say("opencode's models");
+    let _ = run(&["refresh"]);
+    say("harnesses");
+    let _ = run(&["install"]);
+    say("shims, so typing the tool's name runs it under mmate");
+    let _ = run(&["shim", "add"]);
+    say("check");
+    run(&["doctor"])
 }
 
 /// `mmate shim add|remove|list [claude|codex]`: launchers so typing the tool's name runs it under mmate.

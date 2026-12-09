@@ -105,6 +105,8 @@ struct Row {
     requests: u64,
     failed: u64,
     times: Vec<u64>,
+    ttfb: Vec<u64>,
+    speeds: Vec<f64>,
     last_ms: u64,
     last_ok: bool,
     last_error: Option<String>,
@@ -145,6 +147,12 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         row.requests += 1;
         row.failed += u64::from(!ok);
         row.times.push(r["totalMs"].as_u64().unwrap_or(0));
+        if let Some(t) = r["ttfbMs"].as_u64() {
+            row.ttfb.push(t);
+        }
+        if let Some(t) = r["tokensPerSec"].as_f64() {
+            row.speeds.push(t);
+        }
         row.input += r["inputTokens"].as_u64().unwrap_or(0);
         row.output += r["outputTokens"].as_u64().unwrap_or(0);
         row.cache_read += r["cacheReadTokens"].as_u64().unwrap_or(0);
@@ -166,7 +174,11 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
     out.into_iter()
         .map(|((target, model), mut r)| {
             r.times.sort_unstable();
+            r.ttfb.sort_unstable();
+            r.speeds.sort_by(f64::total_cmp);
             json!({
+                "ttfbMs": r.ttfb.get(r.ttfb.len() / 2),
+                "tokensPerSec": r.speeds.get(r.speeds.len() / 2),
                 "target": target,
                 "model": model,
                 "requests": r.requests,
@@ -272,8 +284,8 @@ pub fn ago(sec: u64) -> String {
 /// The table `status` prints.
 pub fn table(rows: &[Value]) -> String {
     let mut out = format!(
-        "{:<14} {:<34} {:>5} {:>5} {:>7} {:>5} {:>5}  {}\n",
-        "TARGET", "MODEL", "REQ", "FAIL", "P50", "READ", "WRITE", "LAST"
+        "{:<14} {:<34} {:>5} {:>5} {:>7} {:>5} {:>5} {:>5}  {}\n",
+        "TARGET", "MODEL", "REQ", "FAIL", "P50", "READ", "WRITE", "TOK/S", "LAST"
     );
     // Share of the input tokens read from / written to the prompt cache.
     let share = |r: &Value, key: &str| match r["inputTokens"].as_u64().unwrap_or(0) {
@@ -282,7 +294,7 @@ pub fn table(rows: &[Value]) -> String {
     };
     for r in rows {
         out += &format!(
-            "{:<14} {:<34} {:>5} {:>5} {:>6.1}s {:>5} {:>5}  {}{}\n",
+            "{:<14} {:<34} {:>5} {:>5} {:>6.1}s {:>5} {:>5} {:>5}  {}{}\n",
             r["target"].as_str().unwrap_or(""),
             r["model"].as_str().unwrap_or(""),
             r["requests"].as_u64().unwrap_or(0),
@@ -290,6 +302,9 @@ pub fn table(rows: &[Value]) -> String {
             r["p50Ms"].as_f64().unwrap_or(0.0) / 1000.0,
             share(r, "cacheReadTokens"),
             share(r, "cacheWriteTokens"),
+            r["tokensPerSec"]
+                .as_f64()
+                .map_or("-".to_string(), |t| format!("{t:.0}")),
             ago(r["lastAgoSec"].as_u64().unwrap_or(0)),
             r["lastError"]
                 .as_str()
@@ -413,5 +428,23 @@ mod tests {
         assert_eq!(rows[1]["lastOk"], false);
         assert_eq!(rows[1]["lastError"], "HTTP 429");
         assert_eq!(rows[1]["lastAgoSec"], 300);
+    }
+
+    #[test]
+    fn rows_carry_the_median_speed_and_first_token_wait() {
+        let line = |ttfb: u64, tps: f64| {
+            format!(
+                r#"{{"at":"2026-12-08T19:59:00.000Z","target":"t","model":"m","status":200,"ttfbMs":{ttfb},"totalMs":2000,"tokensPerSec":{tps},"error":null}}"#
+            )
+        };
+        let log = [line(300, 40.0), line(500, 60.0), line(700, 20.0)].join(
+            "
+",
+        );
+        let now = parse_iso("2026-12-08T20:00:00.000Z").unwrap();
+        let r = &rows(&log, now, 3_600_000, None)[0];
+        assert_eq!(r["tokensPerSec"], 40.0);
+        assert_eq!(r["ttfbMs"], 500);
+        assert!(table(std::slice::from_ref(r)).contains("TOK/S"));
     }
 }

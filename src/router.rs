@@ -295,13 +295,23 @@ impl Record {
     }
 }
 
+/// Generation speed of one reply: output tokens over the time after the first byte. `None` for a reply too
+/// short to measure (a few tokens in a few milliseconds says nothing) or with no usage.
+fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<f64> {
+    let generating = total_ms.saturating_sub(ttfb_ms.unwrap_or(0));
+    (output >= 20 && generating >= 200)
+        .then(|| (output as f64 / (generating as f64 / 1000.0) * 10.0).round() / 10.0)
+}
+
 impl Drop for Record {
     fn drop(&mut self) {
         let Some(file) = &self.app.audit else { return };
+        let total = self.started.elapsed().as_millis();
         let line = json!({
+            "tokensPerSec": tokens_per_sec(self.usage.output, self.ttfb_ms, total),
             "at": iso(self.started_ms), "id": self.id, "method": self.method, "path": self.path,
             "model": self.model, "target": self.target, "upstreamModel": self.upstream_model, "handle": self.handle,
-            "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": self.started.elapsed().as_millis() as u64,
+            "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64,
             "bytes": self.bytes, "error": self.error,
             "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "dump": self.dump,
@@ -438,7 +448,61 @@ impl App {
     }
 }
 
+/// Statuses that mean "this model cannot answer now": rate limited, out of quota, down.
+fn worth_a_fallback(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 402 | 429 | 500..=599)
+}
+
+/// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
+/// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+    if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
+        return serve(State(app), req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return error_response(StatusCode::BAD_REQUEST, "cannot read the request body");
+    };
+    let again = |bytes: Bytes| {
+        let mut r = Request::new(Body::from(bytes));
+        *r.method_mut() = parts.method.clone();
+        *r.uri_mut() = parts.uri.clone();
+        *r.headers_mut() = parts.headers.clone();
+        r.headers_mut().remove("content-length");
+        r
+    };
+    let cfg = app.cfg();
+    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
+        Some(Route::Tap { handle, .. }) => cfg
+            .models
+            .get(&handle)
+            .map(|m| m.fallback.clone())
+            .filter(|f| !f.is_empty())
+            .map(|f| std::iter::once(handle).chain(f).collect())
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    if chain.is_empty() {
+        return serve(State(app), again(bytes)).await;
+    }
+    let mut parsed = parsed.expect("a chain comes from a parsed body");
+    let last = chain.len() - 1;
+    for (i, handle) in chain.iter().enumerate() {
+        parsed["model"] = json!(handle);
+        let mut res = serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await;
+        if i < last && worth_a_fallback(res.status()) {
+            continue;
+        }
+        if let Ok(v) = HeaderValue::from_str(handle) {
+            res.headers_mut().insert("x-mmate-model", v);
+        }
+        return res;
+    }
+    unreachable!("the last model's answer is returned above")
+}
+
+async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     // A Responses client (Codex, the ChatGPT app) asks for a configured model.
     if req.method() == Method::POST && matches!(path.as_str(), "/v1/responses" | "/responses") {
@@ -1019,5 +1083,14 @@ mod tests {
     fn formats_iso_time() {
         assert_eq!(iso(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso(1_796_737_594_256), "2026-12-08T13:46:34.256Z");
+    }
+
+    #[test]
+    fn speed_counts_only_the_time_after_the_first_byte_of_a_reply_long_enough_to_measure() {
+        assert_eq!(tokens_per_sec(100, Some(500), 2500), Some(50.0));
+        assert_eq!(tokens_per_sec(100, None, 2000), Some(50.0));
+        // Too short to say anything.
+        assert_eq!(tokens_per_sec(5, Some(100), 3000), None);
+        assert_eq!(tokens_per_sec(100, Some(2900), 3000), None);
     }
 }

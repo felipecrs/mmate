@@ -228,6 +228,10 @@ pub struct Model {
     /// Handle of the model that takes over a request whose last message carries an image, when this
     /// one has `vision: false`. Without it the image is replaced by a text note.
     pub image_model: Option<String>,
+    /// Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or
+    /// cannot be reached: the request goes on to the next one and the session carries on.
+    #[serde(default)]
+    pub fallback: Vec<String>,
     pub reasoning: Option<Reasoning>,
     /// Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`).
     pub max_tokens_param: Option<String>,
@@ -393,6 +397,13 @@ impl Config {
                     "model \"{handle}\" uses provider \"{}\", which is not in `providers`",
                     m.provider
                 ));
+            }
+            for target in &m.fallback {
+                if target == handle || !config.models.contains_key(target) {
+                    return Err(format!(
+                        "model \"{handle}\": fallback \"{target}\" must be another configured model"
+                    ));
+                }
             }
             if let Some(target) = &m.image_model
                 && !config.models.get(target).is_some_and(|t| t.vision)

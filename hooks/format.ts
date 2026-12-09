@@ -50,6 +50,16 @@ export const effortRow = (rows: Row[]): Row | undefined => {
   return [...pool].sort((a, b) => n(a.lastAgoSec) - n(b.lastAgoSec))[0]
 }
 
+// How fast the main loop's model answers: tokens per second while it writes, and the wait for the first one.
+export function speedOf(r: Row | undefined): { value: string; sub: string } {
+  const tps = r?.tokensPerSec
+  const ttfb = r?.ttfbMs
+  return {
+    value: tps != null ? `${Math.round(tps)} tok/s` : '-',
+    sub: ttfb != null ? `first token ${(ttfb / 1000).toFixed(1)}s` : '',
+  }
+}
+
 // `max → high`: what the session asked and what the provider received.
 export const effortValue = (r: Row | undefined): string => {
   if (r?.effort == null) return '-'

@@ -22,6 +22,8 @@ export type Row = {
   requests: number
   failed: number
   p50Ms: number
+  ttfbMs?: number | null
+  tokensPerSec?: number | null
   lastAgoSec?: number | null
   lastOk?: boolean | null
   lastError?: string | null

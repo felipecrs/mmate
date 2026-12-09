@@ -34,31 +34,45 @@ impl Setup {
             ),
         )
         .unwrap();
-        Setup { dir, port }
+        let setup = Setup { dir, port };
+        setup.tool();
+        setup
     }
 
-    /// A tool that records its arguments, and the variables a launch sets, in `seen.txt`.
+    /// A tool that records its arguments, and the variables a launch sets, in the file `SEEN` names.
+    /// One script for every test, written once before any of them starts a process: another test's fork
+    /// holding the file open for writing makes macOS refuse to run it.
     fn tool(&self) -> PathBuf {
-        #[cfg(windows)]
-        let (path, text) = (
-            self.dir.join("tool.cmd"),
-            "@echo off\r\necho ARGS %* > \"%~dp0seen.txt\"\r\necho URL %ANTHROPIC_BASE_URL% >> \"%~dp0seen.txt\"\r\n".to_string(),
-        );
-        #[cfg(not(windows))]
-        let (path, text) = (
-            self.dir.join("tool.sh"),
-            "#!/bin/sh\necho ARGS \"$@\" > \"$(dirname \"$0\")/seen.txt\"\necho URL \"$ANTHROPIC_BASE_URL\" >> \"$(dirname \"$0\")/seen.txt\"\n".to_string(),
-        );
-        // Written once: macOS may refuse to run a script that was rewritten between two runs.
-        if !path.exists() {
+        static TOOL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        TOOL.get_or_init(|| {
+            let dir =
+                std::env::temp_dir().join(format!("mmate-launch-tool-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            #[cfg(windows)]
+            let (path, text) = (
+                dir.join("tool.cmd"),
+                "@echo off
+echo ARGS %* > \"%SEEN%\"
+echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
+",
+            );
+            #[cfg(not(windows))]
+            let (path, text) = (
+                dir.join("tool.sh"),
+                "#!/bin/sh
+echo ARGS \"$@\" > \"$SEEN\"
+echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
+",
+            );
             std::fs::write(&path, text).unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-        }
-        path
+            path
+        })
+        .clone()
     }
 
     fn run(&self, tool: &str, args: &[&str], bypass: bool) -> String {
@@ -71,6 +85,7 @@ impl Setup {
             .args(args)
             .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
             .env("MMATE_STATE", self.dir.join("state"))
+            .env("SEEN", &seen)
             .env(format!("MMATE_REAL_{}", tool.to_uppercase()), self.tool());
         if bypass {
             c.env("MMATE_BYPASS", "1");
