@@ -107,6 +107,21 @@
             "content-type"
           ]
         },
+        "sessionHeaders": {
+          "description": "Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the\nprovider, for gateways that keep one conversation on one backend so its prompt cache hits.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "sessionBody": {
+          "description": "Field of the request body set to the session's id (`prompt_cache_key`, for providers that\ncache by a key).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "countTokens": {
           "$ref": "#/$defs/CountTokens"
         },

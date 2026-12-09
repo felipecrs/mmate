@@ -56,6 +56,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 |---|---|
 | `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
 | `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `modmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
+| `sessionHeaders`, `sessionBody` | Header names that carry the session's id (Claude Code's), and the body field (`prompt_cache_key`) set to it: for gateways that keep one conversation on one backend, or cache by a key. |
 | `headers` | Extra headers; `${VAR}` comes from the environment. A `null` value drops that header from the request (for a gateway that rejects one the client sends). |
 | `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
 | `drop`, `body` | Request fields never sent (default `safeguards`, `metadata`: cwd, git state, account ids) and a JSON merged over every body. |
@@ -77,8 +78,9 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 
 ### opencode models
 
-`"opencode": {}` in the config adds the models of your installed [opencode](https://opencode.ai) as `oc/<provider>/<model>`, with the credentials opencode already has. Every ten minutes (and when you press Refresh in the band, or `POST /__refresh`) the router starts `opencode serve` for a few seconds, reads its models and credentials, and stops it. Requests then go straight from modmate to each model's own endpoint: Anthropic Messages as is, OpenAI-compatible chat completions translated. opencode's keys are copied into modmate's credential store (`opencode:<integration>`), and an OAuth token that is about to end is renewed by asking opencode for a one-token answer. Models on other APIs (OpenAI Responses, Google, Azure) are left out. `"opencode": { "command": "/path/to/opencode" }` names the executable when it is not on the PATH.
+`"opencode": {}` in the config adds the models of your installed [opencode](https://opencode.ai) (v1.x and v2) as `oc/<provider>/<model>`, with the credentials opencode already has, including models you define in opencode's own config. Every ten minutes (and when you press Refresh in the band, or `POST /__refresh`) the router starts `opencode serve` for a few seconds, reads its models and credentials, and stops it. Requests then go straight from modmate to each model's own endpoint: Anthropic Messages as is, OpenAI-compatible chat completions translated, with the session headers and cache key opencode itself sends. opencode's keys are copied into modmate's credential store (`opencode:<provider>`), and with v2 an OAuth token about to end is renewed by asking opencode for a one-token answer. `"opencode": { "command": "/path/to/opencode" }` names the executable when it is not on the PATH.
 
+Left out for now: models on other APIs (OpenAI Responses, which includes the ChatGPT sign-in, Google, Azure), v1 providers that sign in with OAuth, and the `chat.params` and `chat.headers` hooks of opencode plugins (they are JavaScript). The [`opencode-sync`](.claude/skills/opencode-sync/SKILL.md) skill says what this mirrors and how to port a newer opencode.
 
 ## Commands
 

@@ -182,8 +182,116 @@ fn expiring(credentials: &[Value], now: u64) -> Vec<String> {
         .collect()
 }
 
-/// The providers and models for the config, from opencode's lists.
-fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value {
+/// One model, as either version of opencode describes it, in what modmate needs.
+struct Entry {
+    provider_id: String,
+    model_id: String,
+    name: Value,
+    /// `anthropic` or `openai`.
+    format: &'static str,
+    base: String,
+    headers: Map<String, Value>,
+    /// Name in modmate's credential store, when the provider has a key.
+    credential: Option<String>,
+    /// The credential is an OAuth token, sent as a bearer token.
+    oauth: bool,
+    context: Option<u64>,
+    output: Option<u64>,
+    vision: bool,
+    levels: Vec<String>,
+    /// opencode has a variant that switches thinking off.
+    can_turn_off: bool,
+    /// The provider caches by a key opencode sets to the session's id.
+    cache_key: bool,
+}
+
+/// The providers and models for the config.
+fn assemble(entries: Vec<Entry>) -> Value {
+    let mut out_providers = Map::new();
+    let mut out_models = Map::new();
+    for e in entries {
+        let anthropic = e.format == "anthropic";
+        let mut provider = json!({
+            "format": e.format,
+            // Anthropic format takes the host root; the endpoint's own `/v1` is added by modmate.
+            "baseUrl": if anthropic { e.base.trim_end_matches('/').trim_end_matches("/v1") } else { e.base.trim_end_matches('/') },
+        });
+        if let Some(c) = &e.credential {
+            provider["credential"] = c.clone().into();
+        }
+        // What opencode's own session runtime sends on every request: a gateway keeps one
+        // conversation on one backend, which prompt caching needs.
+        provider["sessionHeaders"] = json!([
+            "x-opencode-session-id",
+            "x-session-affinity",
+            "x-session-id"
+        ]);
+        if e.cache_key && !anthropic {
+            provider["sessionBody"] = "prompt_cache_key".into();
+        }
+        let mut headers = Map::new();
+        if anthropic {
+            headers.insert("anthropic-version".into(), "2023-06-01".into());
+            // Claude Code's own betas (thinking, context management, ...) go on to the provider.
+            provider["forwardHeaders"] = json!(["content-type", "anthropic-beta"]);
+            // Anthropic bills a request that says it comes from Claude Desktop to the plan, and refuses
+            // it on an API key ("credit balance is too low"); as an SDK call it is plain API traffic.
+            provider["replace"] = json!([{ "path": "system.*.text", "find": "cc_entrypoint=claude-desktop", "with": "cc_entrypoint=sdk-cli" }]);
+            if e.oauth {
+                provider["authHeader"] = "authorization".into();
+            }
+        }
+        headers.extend(e.headers);
+        if !headers.is_empty() {
+            provider["headers"] = Value::Object(headers);
+        }
+        // One provider per distinct definition: models of one opencode provider may differ in endpoint.
+        let base_name = format!("oc:{}:{}", e.provider_id, e.format);
+        let mut name = base_name.clone();
+        let mut n = 1;
+        while out_providers.get(&name).is_some_and(|p| *p != provider) {
+            n += 1;
+            name = format!("{base_name}:{n}");
+        }
+        out_providers.insert(name.clone(), provider);
+
+        let mut model = json!({ "provider": name, "id": e.model_id, "name": e.name });
+        if let Some(v) = e.context {
+            model["context"] = v.into();
+        }
+        if let Some(v) = e.output {
+            model["maxOutput"] = v.into();
+        }
+        if !e.vision {
+            model["vision"] = false.into();
+        }
+        if !e.levels.is_empty() {
+            let mut reasoning = json!({ "levels": e.levels });
+            if e.can_turn_off {
+                reasoning["off"] = if anthropic {
+                    json!({ "param": "thinking", "value": { "type": "disabled" } })
+                } else {
+                    "none".into()
+                };
+            }
+            model["reasoning"] = reasoning;
+        }
+        out_models.insert(format!("oc/{}/{}", e.provider_id, e.model_id), model);
+    }
+    json!({ "providers": out_providers, "models": out_models })
+}
+
+fn strings(v: &Value) -> Map<String, Value> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, v)| v.is_string())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// opencode v2's lists as entries.
+fn entries_v2(models: &[Value], providers: &[Value], credentials: &[Value]) -> Vec<Entry> {
     let integration_of = |provider: &str| {
         providers
             .iter()
@@ -192,15 +300,12 @@ fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value 
             .unwrap_or(provider)
             .to_string()
     };
-    let oauth = |integration: &str| {
-        credentials.iter().any(|c| {
-            c["integrationID"] == integration
-                && c["active"].as_bool().unwrap_or(true)
-                && c["value"]["type"] == "oauth"
-        })
+    let active = |integration: &str| {
+        credentials
+            .iter()
+            .find(|c| c["integrationID"] == integration && c["active"].as_bool().unwrap_or(true))
     };
-    let mut out_providers = Map::new();
-    let mut out_models = Map::new();
+    let mut out = Vec::new();
     for m in models {
         let (Some(provider_id), Some(model_id)) = (m["providerID"].as_str(), m["modelID"].as_str())
         else {
@@ -216,77 +321,157 @@ fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value 
             continue;
         };
         let integration = integration_of(provider_id);
-        let mut provider = json!({
-            "format": format,
-            // Anthropic format takes the host root; the endpoint's own `/v1` is added by modmate.
-            "baseUrl": if format == "anthropic" { base.trim_end_matches('/').trim_end_matches("/v1") } else { base.trim_end_matches('/') },
-            "credential": credential_name(&integration),
-        });
-        if format == "anthropic" {
-            // Anthropic bills a request that says it comes from Claude Desktop to the plan, and refuses
-            // it on an API key ("credit balance is too low"); as an SDK call it is plain API traffic.
-            // Claude Code's own betas (thinking, context management, ...) go on to the provider.
-            provider["forwardHeaders"] = json!(["content-type", "anthropic-beta"]);
-            provider["replace"] = json!([{ "path": "system.*.text", "find": "cc_entrypoint=claude-desktop", "with": "cc_entrypoint=sdk-cli" }]);
-            if oauth(&integration) {
-                provider["authHeader"] = "authorization".into();
-            }
-        }
-        let mut headers = Map::new();
-        if format == "anthropic" {
-            headers.insert("anthropic-version".into(), "2023-06-01".into());
-        }
-        for (k, v) in m["headers"].as_object().into_iter().flatten() {
-            if v.is_string() {
-                headers.insert(k.clone(), v.clone());
-            }
-        }
-        if !headers.is_empty() {
-            provider["headers"] = Value::Object(headers);
-        }
-        // One provider per distinct definition: models of one opencode provider may differ in endpoint.
-        let base_name = format!("oc:{provider_id}:{format}");
-        let mut name = base_name.clone();
-        let mut n = 1;
-        while out_providers.get(&name).is_some_and(|p| *p != provider) {
-            n += 1;
-            name = format!("{base_name}:{n}");
-        }
-        out_providers.insert(name.clone(), provider);
-
-        let mut model = json!({ "provider": name, "id": model_id, "name": m["name"] });
-        if let Some(v) = m["limit"]["context"].as_u64() {
-            model["context"] = v.into();
-        }
-        if let Some(v) = m["limit"]["output"].as_u64() {
-            model["maxOutput"] = v.into();
-        }
-        if m["capabilities"]["input"]
-            .as_array()
-            .is_some_and(|i| !i.iter().any(|x| x == "image"))
-        {
-            model["vision"] = false.into();
-        }
+        let cred = active(&integration);
         let variants = m["variants"].as_array().map_or(&[][..], Vec::as_slice);
-        let levels: Vec<&str> = variants
-            .iter()
-            .filter_map(|v| v["id"].as_str())
-            .filter(|id| *id != "none")
-            .collect();
-        if !levels.is_empty() {
-            let mut reasoning = json!({ "levels": levels });
-            if variants.iter().any(|v| v["id"] == "none") {
-                reasoning["off"] = if format == "anthropic" {
-                    json!({ "param": "thinking", "value": { "type": "disabled" } })
-                } else {
-                    "none".into()
-                };
-            }
-            model["reasoning"] = reasoning;
-        }
-        out_models.insert(format!("oc/{provider_id}/{model_id}"), model);
+        out.push(Entry {
+            provider_id: provider_id.into(),
+            model_id: model_id.into(),
+            name: m["name"].clone(),
+            format,
+            base: base.into(),
+            headers: strings(&m["headers"]),
+            credential: cred.map(|_| credential_name(&integration)),
+            oauth: cred.is_some_and(|c| c["value"]["type"] == "oauth"),
+            context: m["limit"]["context"].as_u64(),
+            output: m["limit"]["output"].as_u64(),
+            vision: m["capabilities"]["input"]
+                .as_array()
+                .is_none_or(|i| i.iter().any(|x| x == "image")),
+            levels: variants
+                .iter()
+                .filter_map(|v| v["id"].as_str())
+                .filter(|id| *id != "none")
+                .map(String::from)
+                .collect(),
+            can_turn_off: variants.iter().any(|v| v["id"] == "none"),
+            cache_key: m["settings"]["setCacheKey"] == true,
+        });
     }
-    json!({ "providers": out_providers, "models": out_models })
+    out
+}
+
+/// The providers and models for the config, from opencode v2's lists.
+fn build(models: &[Value], providers: &[Value], credentials: &[Value]) -> Value {
+    assemble(entries_v2(models, providers, credentials))
+}
+
+/// opencode v1 puts the key opencode would use on the provider, or this stand-in when the provider
+/// signs in with OAuth (a token modmate cannot get from v1).
+const V1_OAUTH_STAND_IN: &str = "opencode-oauth-dummy-key";
+
+/// The API format of an AI SDK package (v1), when modmate speaks it.
+fn family_v1(npm: &str) -> Option<&'static str> {
+    match npm {
+        "@ai-sdk/anthropic" => Some("anthropic"),
+        // These speak OpenAI chat completions (`@ai-sdk/openai` uses the Responses API: left out).
+        "@ai-sdk/openai-compatible" | "@ai-sdk/xai" | "@openrouter/ai-sdk-provider" => {
+            Some("openai")
+        }
+        _ => None,
+    }
+}
+
+/// `${NAME}` in an opencode setting is the environment variable of that name.
+fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('}') {
+            Some(end) => {
+                let name = &rest[start + 2..start + end];
+                match std::env::var(name) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => out.push_str(&rest[start..=start + end]),
+                }
+                rest = &rest[start + end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out + rest
+}
+
+/// opencode v1's `/config/providers` as entries, and the keys to copy: models the user defined in
+/// opencode's config are in it like any other.
+fn entries_v1(providers: &[Value]) -> (Vec<Entry>, Vec<(String, String)>) {
+    let mut out = Vec::new();
+    let mut keys = Vec::new();
+    for p in providers {
+        let Some(provider_id) = p["id"].as_str() else {
+            continue;
+        };
+        let options = &p["options"];
+        let key = options["apiKey"]
+            .as_str()
+            .or_else(|| p["key"].as_str())
+            .filter(|k| !k.is_empty());
+        if key == Some(V1_OAUTH_STAND_IN) {
+            continue;
+        }
+        let credential = key.map(|k| {
+            let name = credential_name(provider_id);
+            keys.push((name.clone(), k.to_string()));
+            name
+        });
+        for (model_key, m) in p["models"].as_object().into_iter().flatten() {
+            let Some(format) = m["api"]["npm"].as_str().and_then(family_v1) else {
+                continue;
+            };
+            if m["status"] == "deprecated" {
+                continue;
+            }
+            let base = [&options["baseURL"], &m["api"]["url"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .find(|s| !s.is_empty())
+                .map(expand_env);
+            let Some(base) = base else { continue };
+            let model_id = m["api"]["id"]
+                .as_str()
+                .or(m["id"].as_str())
+                .unwrap_or(model_key);
+            let variants = m["variants"].as_object();
+            let mut headers = strings(&options["headers"]);
+            headers.extend(strings(&m["headers"]));
+            // Anthropic variants of older models set a thinking budget, not an effort: there are no
+            // levels to map then.
+            let effort_variants = variants.is_some_and(|v| {
+                v.values()
+                    .all(|o| format == "openai" || o.get("effort").is_some())
+            });
+            out.push(Entry {
+                provider_id: provider_id.into(),
+                model_id: model_id.into(),
+                name: m["name"].clone(),
+                format,
+                base,
+                headers,
+                credential: credential.clone(),
+                oauth: false,
+                context: m["limit"]["context"].as_u64().filter(|v| *v > 0),
+                output: m["limit"]["output"].as_u64().filter(|v| *v > 0),
+                vision: m["capabilities"]["attachment"] != false,
+                levels: variants
+                    .filter(|_| effort_variants)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .filter(|k| k != "none")
+                    .collect(),
+                can_turn_off: variants.is_some_and(|v| effort_variants && v.contains_key("none")),
+                // opencode caches xAI by session unless the model says no, and others only when it says yes.
+                cache_key: match m["options"]["setCacheKey"].as_bool() {
+                    Some(b) => b,
+                    None => m["api"]["npm"] == "@ai-sdk/xai",
+                },
+            });
+        }
+    }
+    (out, keys)
 }
 
 /// One read of opencode: the config fragment, after keeping modmate's copies of its keys current.
@@ -295,6 +480,22 @@ async fn snapshot(command: &str) -> Result<Value, String> {
     let at = tokio::task::spawn_blocking(move || spawn(&command))
         .await
         .map_err(|e| e.to_string())??;
+    // v1 answers its health check with JSON that names the version; v2 serves its web app there.
+    let v1 = get(&at, "/global/health")
+        .await
+        .ok()
+        .and_then(|h| {
+            h["version"]
+                .as_str()
+                .map(|v| v.starts_with("0.") || v.starts_with("1."))
+        })
+        .unwrap_or(false);
+    if v1 {
+        let providers = get(&at, "/config/providers").await?;
+        let (entries, keys) = entries_v1(data_key(&providers, "providers"));
+        sync_keys(keys)?;
+        return Ok(assemble(entries));
+    }
     // The model list fills in a few seconds after the server starts.
     let mut models = Value::Null;
     for _ in 0..30 {
@@ -316,12 +517,22 @@ async fn snapshot(command: &str) -> Result<Value, String> {
         }
         credentials = get(&at, "/api/credential").await?;
     }
-    for (name, secret) in secrets(data(&credentials)) {
+    sync_keys(secrets(data(&credentials)))?;
+    Ok(build(data(&models), data(&providers), data(&credentials)))
+}
+
+fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Keeps modmate's copy of each key current, writing only what changed.
+fn sync_keys(keys: Vec<(String, String)>) -> Result<(), String> {
+    for (name, secret) in keys {
         if auth::api_key(&name).as_deref() != Some(secret.as_str()) {
             auth::save(&name, auth::from_key(&secret))?;
         }
     }
-    Ok(build(data(&models), data(&providers), data(&credentials)))
+    Ok(())
 }
 
 /// Asks opencode for a one-token answer from a model of the integration: opencode renews an
@@ -552,6 +763,22 @@ mod tests {
     }
 
     #[test]
+    fn the_session_id_goes_to_providers_as_opencode_sends_it() {
+        let c = build(&models(), &providers(), &credentials());
+        for (_, p) in c["providers"].as_object().unwrap() {
+            assert_eq!(p["sessionHeaders"][0], "x-opencode-session-id");
+            assert!(p.get("sessionBody").is_none());
+        }
+        let mut m = models();
+        m[1]["settings"]["setCacheKey"] = true.into();
+        let c = build(&m, &providers(), &credentials());
+        assert_eq!(
+            c["providers"]["oc:opencode-go:openai"]["sessionBody"],
+            "prompt_cache_key"
+        );
+    }
+
+    #[test]
     fn anthropic_requests_are_not_billed_to_claude_desktop() {
         let c = build(&models(), &providers(), &credentials());
         let rule = &c["providers"]["oc:anthropic:anthropic"]["replace"][0];
@@ -623,5 +850,83 @@ mod tests {
         assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
         assert_eq!(c.models["oc/anthropic/claude-a"].id, "mine");
         assert!(c.models.contains_key("oc/opencode-go/glm"));
+    }
+
+    fn v1_providers() -> Vec<Value> {
+        vec![
+            json!({ "id": "anthropic", "key": "sk-a", "options": {}, "models": {
+                "claude-x": { "id": "claude-x", "name": "X", "api": { "id": "claude-x", "url": "https://api.anthropic.com/v1", "npm": "@ai-sdk/anthropic" },
+                  "limit": { "context": 200000, "output": 8000 }, "capabilities": { "attachment": true },
+                  "variants": { "high": { "thinking": { "type": "enabled", "budgetTokens": 16000 } } } },
+                "claude-y": { "id": "claude-y", "api": { "id": "claude-y", "url": "https://api.anthropic.com/v1", "npm": "@ai-sdk/anthropic" },
+                  "variants": { "low": { "effort": "low" }, "high": { "effort": "high" } } },
+                "old": { "id": "old", "status": "deprecated", "api": { "id": "old", "url": "https://api.anthropic.com/v1", "npm": "@ai-sdk/anthropic" } } } }),
+            json!({ "id": "local", "options": { "baseURL": "http://localhost:11434/v1", "apiKey": "sk-local", "headers": { "x-a": "1" } }, "models": {
+                "llama": { "id": "llama", "name": "Llama local", "api": { "id": "llama", "url": "", "npm": "@ai-sdk/openai-compatible" },
+                  "limit": { "context": 8192, "output": 2048 }, "capabilities": { "attachment": false },
+                  "variants": { "none": {}, "low": { "reasoningEffort": "low" } } } } }),
+            json!({ "id": "openai", "key": "opencode-oauth-dummy-key", "options": {}, "models": {
+                "gpt": { "id": "gpt", "api": { "id": "gpt", "url": "https://api.openai.com/v1", "npm": "@ai-sdk/openai-compatible" } } } }),
+            json!({ "id": "responses", "key": "k", "options": {}, "models": {
+                "gpt": { "id": "gpt", "api": { "id": "gpt", "url": "https://api.openai.com/v1", "npm": "@ai-sdk/openai" } } } }),
+        ]
+    }
+
+    #[test]
+    fn v1_models_come_from_config_providers_including_local_ones() {
+        let (entries, keys) = entries_v1(&v1_providers());
+        let c = assemble(entries);
+        let models = c["models"].as_object().unwrap();
+        assert_eq!(models.len(), 3, "{models:?}");
+        let local = &c["models"]["oc/local/llama"];
+        assert_eq!(local["vision"], false);
+        assert_eq!(local["maxOutput"], 2048);
+        assert_eq!(local["reasoning"]["levels"], json!(["low"]));
+        assert_eq!(local["reasoning"]["off"], "none");
+        let p = &c["providers"][local["provider"].as_str().unwrap()];
+        assert_eq!(p["baseUrl"], "http://localhost:11434/v1");
+        assert_eq!(p["headers"]["x-a"], "1");
+        assert_eq!(p["credential"], "opencode:local");
+        assert!(keys.contains(&("opencode:local".into(), "sk-local".into())));
+        assert!(keys.contains(&("opencode:anthropic".into(), "sk-a".into())));
+    }
+
+    #[test]
+    fn v1_anthropic_levels_only_when_variants_are_efforts() {
+        let c = assemble(entries_v1(&v1_providers()).0);
+        assert!(
+            c["models"]["oc/anthropic/claude-x"]
+                .get("reasoning")
+                .is_none()
+        );
+        assert_eq!(
+            c["models"]["oc/anthropic/claude-y"]["reasoning"]["levels"],
+            json!(["low", "high"])
+        );
+        assert_eq!(
+            c["providers"]["oc:anthropic:anthropic"]["baseUrl"],
+            "https://api.anthropic.com"
+        );
+    }
+
+    #[test]
+    fn v1_oauth_and_responses_models_are_left_out() {
+        let c = assemble(entries_v1(&v1_providers()).0);
+        assert!(c["models"].get("oc/openai/gpt").is_none());
+        assert!(c["models"].get("oc/responses/gpt").is_none());
+        assert!(c["models"].get("oc/anthropic/old").is_none());
+    }
+
+    #[test]
+    fn environment_placeholders_in_a_base_url_are_filled_in() {
+        assert_eq!(
+            expand_env("http://${MODMATE_NOT_SET_XYZ}/v1"),
+            "http://${MODMATE_NOT_SET_XYZ}/v1"
+        );
+        unsafe { std::env::set_var("MODMATE_TEST_HOST", "h") };
+        assert_eq!(
+            expand_env("http://${MODMATE_TEST_HOST}/v1/${MODMATE_TEST_HOST}"),
+            "http://h/v1/h"
+        );
     }
 }

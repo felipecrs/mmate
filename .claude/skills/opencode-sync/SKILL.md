@@ -12,7 +12,7 @@ description: Keep modmate's opencode integration (src/opencode.rs) in step with 
 | opencode | tag | commit | checked |
 |---|---|---|---|
 | v2 | `v2.4.6` | `9f37636147` | 2026-12-09 |
-| v1 | `v1.19.6` | see `git rev-parse v1.19.6` | 2026-12-09 |
+| v1 | `v1.19.6` | `git rev-parse v1.19.6` | 2026-12-09 |
 
 Update this table when you port. Repository: `https://github.com/anomalyco/opencode` (a checkout is at `D:\Repos\opencode` on the maintainer's machine; `git fetch --tags` there).
 
@@ -27,6 +27,17 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 | `cc_entrypoint` rewrite | Anthropic's behavior, not opencode's | if Anthropic stops answering "credit balance is too low" to `claude-desktop` entrypoints, drop the rule |
 | token renewal through `POST /api/experimental/generate/text` | `packages/core/src/integration.ts` (`connection.resolve` refreshes), `packages/protocol/src/groups/generate.ts` | opencode only renews a token when it makes a request; if it gains a refresh route, call that instead |
 | `opencode serve --port 0 --hostname 127.0.0.1`, banner `listening on <url>`, `OPENCODE_SERVER_PASSWORD` Basic auth (user `opencode`) | `packages/cli`/`packages/server` | flag or banner changes |
+
+## opencode v1
+
+`GET /global/health` answers JSON with a `version` on v1 (v2 serves its web app there); the code picks the path from it. v1 is read from one call, `GET /config/providers` (the same one the `vscode-opencode-models-provider` extension uses): keys are on `options.apiKey` or `key`, models on `models.<id>.api.{id,url,npm}`, `limit`, `variants` (a map of effort name to AI SDK options), `capabilities.attachment`, and the user's own config providers are in it. `family_v1()` maps `@ai-sdk/*` packages to a format. A provider whose key is `opencode-oauth-dummy-key` signs in with OAuth and is skipped. To test v1: `npm i opencode-ai@1` in a scratch folder and run `OPENCODE_V1_COMMAND=<that opencode executable> cargo test --test opencode -- --ignored opencode_v1`.
+
+## Known gaps (mirrored from the extension, not yet done)
+
+- OpenAI Responses (`@opencode/ai/providers/openai/responses`, `@ai-sdk/openai`, and the ChatGPT/Codex OAuth that rides on it) needs a Responses translator in modmate.
+- opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); modmate does not run them.
+- Provider settings beyond `baseURL`/headers (Azure `resourceName`/`apiVersion`, `queryParams`, per-model `options`) are not applied.
+- opencode sends `User-Agent: opencode/<version>`; modmate sends its own on purpose.
 
 ## Port a newer opencode
 

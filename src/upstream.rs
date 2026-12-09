@@ -94,6 +94,13 @@ pub fn headers(
             out.insert(n, v.clone());
         }
     }
+    if let Some(id) = client.get("x-claude-code-session-id") {
+        for name in &p.session_headers {
+            if let Ok(n) = HeaderName::try_from(name.as_str()) {
+                out.insert(n, id.clone());
+            }
+        }
+    }
     if let Ok(v) = HeaderValue::from_str(&user_agent()) {
         out.insert(HeaderName::from_static("user-agent"), v);
     }
@@ -269,6 +276,14 @@ pub fn prepare(
     }
     if let Some(over) = &m.body {
         merge(&mut body, over);
+    }
+    if let (Some(path), Some(id)) = (
+        &p.session_body,
+        client
+            .get("x-claude-code-session-id")
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        set_path(&mut body, path, json!(id));
     }
     if let Some(name) = &m.max_tokens_param
         && name != "max_tokens"
@@ -589,5 +604,34 @@ mod tests {
         // An environment variable still wins when it is set.
         let p = prepare(&r, &req("low"), &HeaderMap::new(), &env, &stored, false);
         assert_eq!(p.headers["x-api-key"], "secret");
+    }
+
+    #[test]
+    fn the_session_id_goes_where_the_provider_asks() {
+        let c = cfg(r#"{ "m": { "provider": "o", "id": "x" } }"#, "");
+        let mut c = c;
+        let p = c.providers.get_mut("o").unwrap();
+        p.session_headers = vec!["x-session-affinity".into()];
+        p.session_body = Some("prompt_cache_key".into());
+        let r = c.handle("m").unwrap();
+        let mut client = HeaderMap::new();
+        client.insert(
+            "x-claude-code-session-id",
+            HeaderValue::from_static("sess-1"),
+        );
+        let sent = prepare(&r, &req("low"), &client, &env, &no_credential, false);
+        assert_eq!(sent.headers["x-session-affinity"], "sess-1");
+        assert_eq!(sent.body["prompt_cache_key"], "sess-1");
+        // A request with no session (the classifier, a script) carries neither.
+        let sent = prepare(
+            &r,
+            &req("low"),
+            &HeaderMap::new(),
+            &env,
+            &no_credential,
+            false,
+        );
+        assert!(sent.headers.get("x-session-affinity").is_none());
+        assert!(sent.body.get("prompt_cache_key").is_none());
     }
 }

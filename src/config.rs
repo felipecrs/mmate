@@ -106,6 +106,13 @@ pub struct Provider {
     /// is, and never its credentials (`authorization`, `x-api-key`, `cookie`).
     #[serde(default = "default_forward_headers")]
     pub forward_headers: Vec<String>,
+    /// Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the
+    /// provider, for gateways that keep one conversation on one backend so its prompt cache hits.
+    #[serde(default)]
+    pub session_headers: Vec<String>,
+    /// Field of the request body set to the session's id (`prompt_cache_key`, for providers that
+    /// cache by a key).
+    pub session_body: Option<String>,
     #[serde(default)]
     pub count_tokens: CountTokens,
     /// Request fields never sent to this provider.

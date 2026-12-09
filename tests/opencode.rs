@@ -44,19 +44,50 @@ impl Live {
     }
 
     fn start() -> Live {
+        Live::start_with(None, false)
+    }
+
+    /// `command`: the opencode executable to use. `isolated`: opencode's own folders are empty ones
+    /// with one config that defines a local model, so what it lists does not depend on this machine.
+    fn start_with(command: Option<String>, isolated: bool) -> Live {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("opencode-e2e-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("state")).unwrap();
         let router_port = free_port();
+        let opencode = match &command {
+            Some(c) => json!({ "command": c }),
+            None => json!({}),
+        };
         std::fs::write(
             dir.join("config.jsonc"),
             format!(
-                r#"{{ "opencode": {{}}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#
+                r#"{{ "opencode": {opencode}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#
             ),
         )
         .unwrap();
-        let router = modmate(&dir, &["serve"])
+        let mut router = modmate(&dir, &["serve"]);
+        if isolated {
+            let home = dir.join("opencode-home");
+            let config = home.join("config/opencode");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(
+                config.join("opencode.json"),
+                r#"{ "provider": { "local": { "npm": "@ai-sdk/openai-compatible", "name": "Local",
+                    "options": { "baseURL": "http://localhost:11434/v1", "apiKey": "sk-local" },
+                    "models": { "llama": { "name": "Llama local", "limit": { "context": 8192, "output": 2048 } } } } } }"#,
+            )
+            .unwrap();
+            for (var, sub) in [
+                ("XDG_CONFIG_HOME", "config"),
+                ("XDG_DATA_HOME", "data"),
+                ("XDG_CACHE_HOME", "cache"),
+                ("XDG_STATE_HOME", "state"),
+            ] {
+                router.env(var, home.join(sub));
+            }
+        }
+        let router = router
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(dir.join("router.log")).unwrap())
@@ -246,6 +277,50 @@ async fn opencode_models_work_through_the_router() {
         "{}",
         refreshed.text().await.unwrap()
     );
+}
+
+async fn refresh_answers(live: &Live) {
+    let refreshed = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{}/__refresh", live.router_port))
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refreshed.status(),
+        200,
+        "{}",
+        refreshed.text().await.unwrap()
+    );
+}
+
+/// A model defined in opencode's own config (a local server, say) is listed like any other.
+#[tokio::test]
+#[ignore = "needs opencode installed"]
+async fn local_models_from_opencode_config_are_listed() {
+    let live = Live::start_with(None, true);
+    assert!(
+        live.models().contains(&"oc/local/llama".to_string()),
+        "{:?}",
+        live.models()
+    );
+    refresh_answers(&live).await;
+}
+
+/// The same with opencode 1.x: `OPENCODE_V1_COMMAND` names an executable of it (for example the
+/// `opencode-ai@1` package in a scratch folder: `npm i opencode-ai@1`).
+#[tokio::test]
+#[ignore = "needs OPENCODE_V1_COMMAND, an opencode 1.x executable"]
+async fn opencode_v1_lists_its_models_and_local_ones() {
+    let v1 = std::env::var("OPENCODE_V1_COMMAND").expect("OPENCODE_V1_COMMAND");
+    let live = Live::start_with(Some(v1), true);
+    let models = live.models();
+    assert!(models.contains(&"oc/local/llama".to_string()), "{models:?}");
+    assert!(
+        models.len() > 1,
+        "opencode's own models are listed too: {models:?}"
+    );
+    refresh_answers(&live).await;
 }
 
 /// A Claude Code session on an opencode model: the tools run, the answer comes back, the files exist.
