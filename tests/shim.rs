@@ -2,7 +2,9 @@
 //! original beside it, run the original from the shim, and put it back on `uninstall`. Driven
 //! through the real binary with a stand-in original, so no config or network is involved.
 
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// The binary this test was built with, which is what `cargo install` puts on disk.
