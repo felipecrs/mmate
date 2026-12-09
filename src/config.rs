@@ -129,6 +129,11 @@ pub struct Provider {
     /// Field of the request body set to the session's id (`prompt_cache_key`, for providers that
     /// cache by a key).
     pub session_body: Option<String>,
+    /// Header that says who started the request, for providers that bill by it (GitHub Copilot's
+    /// `x-initiator`): `agent` when the last message is not the user's own words (a tool result), else `user`.
+    pub initiator_header: Option<String>,
+    /// Header set to `true` on a request that carries an image (Copilot's `Copilot-Vision-Request`).
+    pub vision_header: Option<String>,
     /// Compress request bodies (`"zstd"`). The ChatGPT backend refuses large bodies uncompressed.
     pub compress: Option<Compress>,
     /// Anthropic format: text the first system block must start with. A subscription token (OAuth) is

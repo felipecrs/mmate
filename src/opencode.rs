@@ -253,6 +253,16 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
                 "session-id"
             ]);
         }
+        if e.provider_id == "github-copilot" {
+            // What opencode's GitHub Copilot plugin adds to every request, so Copilot bills and routes
+            // it as it does opencode's: who started it, whether it holds an image, and the session.
+            headers.insert("Openai-Intent".into(), "conversation-edits".into());
+            headers.insert("X-GitHub-Api-Version".into(), "2026-08-01".into());
+            headers.insert("X-Interaction-Type".into(), "conversation-agent".into());
+            provider["initiatorHeader"] = "x-initiator".into();
+            provider["visionHeader"] = "Copilot-Vision-Request".into();
+            provider["sessionHeaders"] = json!(["X-Interaction-Id", "x-session-affinity"]);
+        }
         if let Some(account) = &e.chatgpt {
             headers.insert("originator".into(), "opencode".into());
             if !account.is_empty() {
@@ -1045,7 +1055,7 @@ mod tests {
 
     #[test]
     fn nothing_is_added_unless_the_config_asks() {
-        let mut c = config("{}");
+        let mut c = config(r#"{ "harnesses": { "codex": { "login": false } } }"#);
         merge(&mut c);
         assert!(c.models.is_empty() && c.providers.is_empty());
     }
@@ -1197,5 +1207,18 @@ mod tests {
         assert_eq!(p["headers"]["anthropic-beta"]["add"][0], "oauth-2025-04-20");
         assert_eq!(p["systemPrefix"], CLAUDE_CODE_SYSTEM);
         assert!(c["models"]["oc/claude-agent/default"].is_null());
+    }
+
+    #[test]
+    fn copilot_gets_the_headers_opencodes_plugin_adds() {
+        let models = vec![
+            json!({ "providerID": "github-copilot", "modelID": "claude-x", "name": "X", "package": "@opencode/ai/providers/anthropic",
+            "settings": { "baseURL": "https://api.githubcopilot.com" } }),
+        ];
+        let c = build(&models, &[], &[], None);
+        let p = &c["providers"]["oc:github-copilot:anthropic"];
+        assert_eq!(p["headers"]["Openai-Intent"], "conversation-edits");
+        assert_eq!(p["initiatorHeader"], "x-initiator");
+        assert_eq!(p["sessionHeaders"][0], "X-Interaction-Id");
     }
 }

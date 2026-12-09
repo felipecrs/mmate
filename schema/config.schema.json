@@ -122,6 +122,20 @@
             "null"
           ]
         },
+        "initiatorHeader": {
+          "description": "Header that says who started the request, for providers that bill by it (GitHub Copilot's\n`x-initiator`): `agent` when the last message is not the user's own words (a tool result), else `user`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "visionHeader": {
+          "description": "Header set to `true` on a request that carries an image (Copilot's `Copilot-Vision-Request`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "compress": {
           "description": "Compress request bodies (`\"zstd\"`). The ChatGPT backend refuses large bodies uncompressed.",
           "anyOf": [

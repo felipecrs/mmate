@@ -28,7 +28,7 @@ impl Setup {
         std::fs::write(
             dir.join("config.jsonc"),
             format!(
-                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "",
+                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }},
                     "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://127.0.0.1:9" }} }},
                     "models": {{ "m1": {{ "provider": "p", "id": "x" }} }} }}"#
             ),

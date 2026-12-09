@@ -30,6 +30,8 @@ fn init() {
         unsafe {
             std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
             std::env::set_var("TEST_USER", "tester");
+            // No Codex login of the machine running the tests adds models to the lists compared here.
+            std::env::set_var("CODEX_HOME", std::env::temp_dir().join("mmate-no-codex"));
             std::env::set_var(
                 "MMATE_STATE",
                 std::env::temp_dir().join(format!("mmate-test-{}", std::process::id())),

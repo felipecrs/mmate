@@ -79,6 +79,35 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+fn set_header(headers: &mut HeaderMap, name: &str, value: &str) {
+    if let (Ok(n), Ok(v)) = (HeaderName::try_from(name), HeaderValue::from_str(value)) {
+        headers.insert(n, v);
+    }
+}
+
+/// Whether the request's last message is the agent's own loop (a tool result) and not the user's words.
+fn last_message_is_tool_result(request: &Value) -> bool {
+    let Some(last) = request["messages"].as_array().and_then(|m| m.last()) else {
+        return false;
+    };
+    last["role"] != "user"
+        || last["content"].as_array().is_some_and(|parts| {
+            !parts.is_empty() && parts.iter().all(|p| p["type"] == "tool_result")
+        })
+}
+
+/// Whether any message of the request carries an image, tool results included.
+fn has_image(request: &Value) -> bool {
+    fn any(v: &Value) -> bool {
+        match v {
+            Value::Array(items) => items.iter().any(any),
+            Value::Object(map) => map.get("type") == Some(&json!("image")) || map.values().any(any),
+            _ => false,
+        }
+    }
+    any(&request["messages"])
+}
+
 /// The body as the provider takes it: compressed when the provider asks for it, with the header that says so.
 pub fn encode(p: &Provider, headers: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
     match p.compress {
@@ -355,9 +384,19 @@ pub fn prepare(
         (Format::Openai, _) => format!("{}/chat/completions", p.base_url),
         (Format::Responses, _) => format!("{}/responses", p.base_url),
     };
+    let mut headers = headers(client, p, env, credential);
+    if let Some(name) = &p.initiator_header {
+        let agent = last_message_is_tool_result(anthropic);
+        set_header(&mut headers, name, if agent { "agent" } else { "user" });
+    }
+    if let Some(name) = &p.vision_header
+        && has_image(anthropic)
+    {
+        set_header(&mut headers, name, "true");
+    }
     Prepared {
         url,
-        headers: headers(client, p, env, credential),
+        headers,
         body,
         format: p.format,
     }
@@ -700,5 +739,29 @@ mod tests {
         let mut c = json!({});
         add_system_prefix(&mut c, line);
         assert_eq!(c["system"][0]["text"], line);
+    }
+
+    #[test]
+    fn the_initiator_and_vision_headers_follow_the_request() {
+        let mut c = cfg(r#"{ "m": { "provider": "o", "id": "x" } }"#, "");
+        let p = c.providers.get_mut("o").unwrap();
+        p.initiator_header = Some("x-initiator".into());
+        p.vision_header = Some("vision".into());
+        let r = c.handle("m").unwrap();
+        let sent = |messages: Value| {
+            let mut body = req("low");
+            body["messages"] = messages;
+            prepare(&r, &body, &HeaderMap::new(), &env, &no_credential, false).headers
+        };
+        let user = sent(json!([{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }]));
+        assert_eq!(user["x-initiator"], "user");
+        assert!(!user.contains_key("vision"));
+        let tool = sent(json!([
+            { "role": "user", "content": "hi" },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t", "name": "x", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t",
+                "content": [{ "type": "image", "source": {} }] }] }]));
+        assert_eq!(tool["x-initiator"], "agent");
+        assert_eq!(tool["vision"], "true");
     }
 }
