@@ -40,9 +40,7 @@ async fn a_provider_that_asks_for_zstd_gets_a_compressed_body() {
             .unwrap()
     });
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-            "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "{base}", "compress": "zstd" }} }},
-            "models": {{ "m": {{ "provider": "p", "id": "real-id" }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "{base}", "compress": "zstd" }} }}, "models": {{ "m": {{ "provider": "p", "id": "real-id" }} }} }} }}"#
     ))
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();

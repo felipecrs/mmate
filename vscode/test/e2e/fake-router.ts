@@ -5,8 +5,8 @@ import type { AddressInfo } from "node:net"
 export async function fakeRouter() {
   const seen: { path: string; body: any }[] = []
   const models = [
-    { handle: "big", id: "claude-opus-4-8", name: "Big", family: "claude-opus-4.8", provider: "p", context: 200_000, maxOutput: 32_000, vision: true },
-    { handle: "quick", id: "claude-haiku-4-5", name: "Quick", family: "claude-haiku-4.5", provider: "p", context: 100_000, maxOutput: 8_000, vision: false },
+    { handle: "custom/big", id: "claude-opus-4-8", name: "Big", label: "Big (gw)", family: "claude-opus-4.8", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
+    { handle: "custom/quick", id: "claude-haiku-4-5", name: "Quick", label: "Quick (gw)", family: "claude-haiku-4.5", provider: "gw", context: 100_000, maxOutput: 8_000, vision: false },
   ]
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -19,7 +19,21 @@ export async function fakeRouter() {
     if (path === "/__healthz") return json({ ok: true })
     if (path === "/__register") return void res.writeHead(200) // held open, as the real router does
     if (path === "/__models") return json(models)
-    if (path === "/__vscode/plan") return json({ roles: { ask: "big", implement: "big", explore: "quick", search: "quick", execution: "quick", completion: "quick" }, models })
+    if (path === "/__vscode/plan") {
+      const ask = "Big (gw) (mmate)"
+      const quick = "Quick (gw) (mmate)"
+      return json({
+        roles: { ask: "custom/big", implement: "custom/big", explore: "custom/quick", search: "custom/quick", execution: "custom/quick", completion: "custom/quick", nes: "custom/quick" },
+        models,
+        settings: [
+          { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: ask },
+          { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "custom/big", value: ask },
+          { key: "github.copilot.chat.exploreAgent.model", label: "Explore subagent", detail: "custom/quick", value: quick },
+          { key: "mmate.completions.model", label: "Inline completions", detail: "custom/quick", value: "custom/quick" },
+          { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "claude-opus-4.8" }, "custom/quick": { family: "claude-haiku-4.5" } } },
+        ],
+      })
+    }
     if (path === "/__edit") return json({ model: "quick", cached: false, edits: [{ startLine: body.window.startLine + 1, endLine: body.window.startLine + 2, lines: ["const b = 2"] }] })
     if (path === "/__complete") return json({ text: "completed()", model: body.model ?? "quick", cached: false })
     if (path === "/v1/messages") {

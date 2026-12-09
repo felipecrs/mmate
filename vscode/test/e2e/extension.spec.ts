@@ -42,13 +42,15 @@ suite("mmate", () => {
       const m = await vscode.lm.selectChatModels({ vendor: "mmate" })
       return m.length === 2 ? m : undefined
     })
-    const big = models.find((m) => m.id === "big")!
+    const big = models.find((m) => m.id === "custom/big")!
     assert.equal(big.family, "claude-opus-4.8")
+    // The provider is in the name, so two models of one name stay apart in the picker.
+    assert.equal(big.name, "Big (gw)")
     assert.equal(big.maxInputTokens, 200_000 - 32_000)
   })
 
   test("a chat request streams text and tool calls back", async () => {
-    const [model] = await vscode.lm.selectChatModels({ vendor: "mmate", id: "big" })
+    const [model] = await vscode.lm.selectChatModels({ vendor: "mmate", id: "custom/big" })
     assert.ok(model)
     const text: string[] = []
     const first = await model.sendRequest([vscode.LanguageModelChatMessage.User("hi")], {}, new vscode.CancellationTokenSource().token)
@@ -64,7 +66,7 @@ suite("mmate", () => {
     for await (const part of second.stream) if (part instanceof vscode.LanguageModelToolCallPart) calls.push(part)
     assert.deepEqual([calls[0]?.name, calls[0]?.input], ["lookup", { q: "x" }])
     const sent = router.seen.filter((s) => s.path === "/v1/messages").at(-1)!.body
-    assert.equal(sent.model, "big")
+    assert.equal(sent.model, "custom/big")
     assert.equal(sent.tools[0].name, "lookup")
   })
 
@@ -118,7 +120,7 @@ suite("mmate", () => {
     // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
     const skipped = (await vscode.commands.executeCommand("mmate.applyRecommended")) as string[]
     assert.ok(skipped.includes("github.copilot.chat.askAgent.model"), `${skipped}`)
-    assert.equal(vscode.workspace.getConfiguration("mmate").get("completions.model"), "quick")
+    assert.equal(vscode.workspace.getConfiguration("mmate").get("completions.model"), "custom/quick")
     await vscode.workspace.getConfiguration("mmate").update("completions.model", undefined, vscode.ConfigurationTarget.Global)
   })
 })

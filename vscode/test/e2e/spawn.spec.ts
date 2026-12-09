@@ -15,7 +15,7 @@ suite("mmate router start", () => {
     const port = 18700 + Math.floor(Math.random() * 200)
     const dir = mkdtempSync(join(tmpdir(), "mmate-e2e-"))
     const config = join(dir, "config.jsonc")
-    writeFileSync(config, JSON.stringify({ listen: { port }, auditLog: "", harnesses: { codex: { login: false } }, providers: { p: { format: "anthropic", baseUrl: "http://127.0.0.1:9" } }, models: { m: { provider: "p", id: "x" } } }))
+    writeFileSync(config, JSON.stringify({ listen: { port }, auditLog: "", harnesses: { codex: { login: false } }, custom: { providers: { p: { format: "anthropic", baseUrl: "http://127.0.0.1:9" } }, models: { m: { provider: "p", id: "x" } } } }))
     process.env.MMATE_CONFIG = config
     process.env.MMATE_STATE = dir
     const settings = vscode.workspace.getConfiguration("mmate")
@@ -23,7 +23,7 @@ suite("mmate router start", () => {
     try {
       const api = await vscode.extensions.getExtension<Api>("felipecrs.mmate")!.activate()
       const models = await api.router.models()
-      assert.deepEqual(models.map((m) => m.handle), ["m"])
+      assert.deepEqual(models.map((m) => m.handle), ["custom/m"])
     } finally {
       await settings.update("binary", undefined, vscode.ConfigurationTarget.Global)
     }

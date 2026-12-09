@@ -22,11 +22,13 @@ writes a config if there is none (with opencode's models on when opencode is ins
 
 ```jsonc
 {
-  "providers": { "p": { "format": "anthropic", "baseUrl": "https://api.anthropic.com", "credential": "claude-code" } },
-  "models": {
-    "big": { "provider": "p", "id": "claude-opus-4-8", "fallback": ["other", "free"] },
-    "other": { "provider": "p", "id": "claude-sonnet-4-6" },
-    "free": { "provider": "p", "id": "claude-haiku-4-5" }
+  "custom": {
+    "providers": { "p": { "format": "anthropic", "baseUrl": "https://api.anthropic.com", "credential": "claude-code" } },
+    "models": {
+      "big": { "provider": "p", "id": "claude-opus-4-8", "fallback": ["other", "free"] },
+      "other": { "provider": "p", "id": "claude-sonnet-4-6" },
+      "free": { "provider": "p", "id": "claude-haiku-4-5" }
+    }
   }
 }
 ```
@@ -53,9 +55,9 @@ A Claude subscription is available as the credential `claude-code`: mmate reads 
 The ChatGPT sign-in of the Codex CLI works the same way as the credential `codex` (token from `~/.codex/auth.json`, renewed by running `codex`), with `${CODEX_ACCOUNT_ID}` for the account header:
 
 ```jsonc
-{ "providers": { "chatgpt": { "format": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex", "credential": "codex",
+{ "custom": { "providers": { "chatgpt": { "format": "responses", "baseUrl": "https://chatgpt.com/backend-api/codex", "credential": "codex",
   "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
-  "drop": ["max_output_tokens"], "sessionBody": "prompt_cache_key", "sessionHeaders": ["session-id"] } } }
+  "drop": ["max_output_tokens"], "sessionBody": "prompt_cache_key", "sessionHeaders": ["session-id"] } } } }
 ```
 
 You need none of this: when `codex login` has been run, its models are listed as `codex/<model>` automatically (`harnesses.codex.login: false` turns that off), and request bodies go zstd-compressed, which the backend needs for large conversations (`"compress": "zstd"`). Claude Code on these models answers, runs tools and hits the prompt cache.
@@ -71,7 +73,9 @@ You need none of this: when `codex login` has been run, its models are listed as
 - **Chat:** the router's models in the chat model picker, each answering as its known family so Copilot Chat gives it that family's prompts and tools.
 - **Inline completions:** ghost text from an mmate model, next to Copilot's or instead of it (`mmate.completions.mode`). The router does the work: `POST /__complete` takes the text around the cursor and the open files most like it, builds the prompt, trims the answer to what belongs at the cursor and caches it. `harnesses.vscode.completion` names the model; without one mmate picks a small, fast one.
 - **Next edit suggestions:** after you change something, the lines you are likely to change next (finish the same change further down, update a use of what you renamed), shown as VS Code's inline edits (`mmate.nextEdit.mode`). The extension tracks your recent edits; `POST /__edit` has a model rewrite the window and works out the lines that changed. `harnesses.vscode.roles.nes` names the model. Needs the proposed APIs.
-- **Settings in one place:** `mmate: Open Settings` points Copilot Chat's model settings (Ask agent, implementation, Explore, search and execution subagents) at the models `GET /__vscode/plan` recommends, by model size; `harnesses.vscode.roles` pins any of them.
+- **Settings in one place:** `mmate: Open Settings` points Copilot Chat's model settings (Ask agent, implementation, Explore, search and execution subagents) at the models `GET /__vscode/plan` recommends, by model size; `harnesses.vscode.roles` pins any of them. Models show their provider in their name (`GLM-5.3 (gateway-chat)` next to `GLM-5.3 (oc:llmg-coding:openai)`), so two models of one name never collide in the picker or in a setting.
+
+- **Settings for a dotfiles repository:** `mmate vscode settings` prints exactly what the extension would write (`--json` for an object to merge into `settings.json`), computed from `harnesses.vscode.roles` and the models, so there is one place to set the roles. `mmate vscode settings --apply` writes them into your `settings.json` (or `--file PATH`), keeping its comments and the other entries of `modelCapabilityOverrides`.
 
 GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
 
@@ -102,20 +106,22 @@ Providers and models are shared by every harness; each harness has its own secti
 
 `~/.config/mmate/config.jsonc` (`%APPDATA%\mmate\config.jsonc` on Windows; override with `--config` or `MMATE_CONFIG`). [`schema/config.schema.json`](schema/config.schema.json) gives editors completion and checking: add `"$schema": "https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json"`.
 
-Three ideas: a **provider** is an endpoint speaking one wire format, a **model** is a handle for one model on a provider, and a **harness** (the coding tool) says under `harnesses.<name>` how it reaches the handles.
+Models come from three sources, and each has its own section and its own handle prefix: **`opencode`** (the models and keys of your installed opencode, handles `oc/<provider>/<model>`), the **Codex login** (handles `codex/<model>`) and **`custom`**, yours: a **provider** is an endpoint speaking one wire format, a **model** is a name for one model on a provider, and its handle is `custom/<name>`. The bare name keeps working as an alias wherever a handle is accepted (settings, `--model`, requests), so `big` and `custom/big` are the same model. A **harness** (the coding tool) says under `harnesses.<name>` how it reaches the handles.
 
 ```jsonc
 {
-  "providers": {
-    "openrouter": { "format": "openai", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY" },
-    "ollama": { "format": "openai", "baseUrl": "http://localhost:11434/v1" },
-    "native": { "format": "anthropic", "baseUrl": "https://llm.example.com", "apiKeyEnv": "LLM_KEY", "headers": { "anthropic-version": "2023-06-01", "x-user": "${USER}" } }
-  },
-  "models": {
-    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000, "maxOutput": 32768,
-      "reasoning": { "levels": ["low", "medium", "high"] } },   // Claude Code's five levels are spread over these
-    "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false },
-    "fast": { "provider": "native", "id": "vendor/flash", "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } }
+  "custom": {
+    "providers": {
+      "openrouter": { "format": "openai", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY" },
+      "ollama": { "format": "openai", "baseUrl": "http://localhost:11434/v1" },
+      "native": { "format": "anthropic", "baseUrl": "https://llm.example.com", "apiKeyEnv": "LLM_KEY", "headers": { "anthropic-version": "2023-06-01", "x-user": "${USER}" } }
+    },
+    "models": {
+      "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000, "maxOutput": 32768,
+        "reasoning": { "levels": ["low", "medium", "high"] } },   // Claude Code's five levels are spread over these
+      "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false },
+      "fast": { "provider": "native", "id": "vendor/flash", "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } }
+    }
   },
   "harnesses": {
     "claude": {
@@ -127,7 +133,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 }
 ```
 
-| Provider key | Meaning |
+| Provider key (`custom.providers`) | Meaning |
 |---|---|
 | `format` | `anthropic`: `<baseUrl>/v1/messages`. `openai`: `<baseUrl>/chat/completions`, with requests and replies translated. |
 | `apiKeyEnv`, `credential`, `authHeader` | Environment variable with the key, or the name of a key stored by `mmate login` (the variable wins when set), and the header carrying it (`x-api-key` for `anthropic`, `authorization` as a bearer token for `openai`). |
@@ -136,7 +142,7 @@ Three ideas: a **provider** is an endpoint speaking one wire format, a **model**
 | `countTokens` | `auto` asks the provider and estimates when it fails, `estimate` never asks, `forward` relays. `openai` providers always estimate. |
 | `drop`, `body` | Request fields never sent (default `safeguards`, `metadata`: cwd, git state, account ids) and a JSON merged over every body. |
 
-| Model key | Meaning |
+| Model key (`custom.models`) | Meaning |
 |---|---|
 | `provider`, `id` | Where it lives and the id the provider knows. |
 | `name`, `context` | Display name; context window. The shim keeps every session inside the smallest window among the models it can reach. |

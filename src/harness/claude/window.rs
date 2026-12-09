@@ -46,10 +46,9 @@ mod tests {
 
     fn cfg(extra: &str) -> Config {
         Config::parse(&format!(
-            r#"{{ "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://x" }} }},
-                "models": {{ "a": {{ "provider": "p", "id": "x/a", "context": 256000 }},
+            r#"{{ "custom": {{ "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "x/a", "context": 256000 }},
                             "b": {{ "provider": "p", "id": "x/b", "context": 500000 }},
-                            "c": {{ "provider": "p", "id": "x/c" }} }}{extra} }}"#
+                            "c": {{ "provider": "p", "id": "x/c" }} }} }}{extra} }}"#
         ))
         .unwrap()
     }

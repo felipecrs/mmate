@@ -10,18 +10,16 @@
         "null"
       ]
     },
-    "providers": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Provider"
-      }
-    },
-    "models": {
-      "description": "Handle -> model. The handle is what `delegate`, `picker`, `classifier`, `probe` and the shim use.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Model"
-      }
+    "custom": {
+      "description": "Your own providers and models, next to opencode's: a model named `LARGE-1` here has the handle\n`custom/LARGE-1`, which is what `delegate`, `picker`, `classifier`, `probe` and the shim use. The bare name\nkeeps working as an alias.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Custom"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "harnesses": {
       "description": "What each harness (the coding tool that talks to the router) adds on top of the shared models.",
@@ -52,6 +50,26 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "Custom": {
+      "description": "The source of your own providers and models (the other sources are `opencode` and the Codex login).",
+      "type": "object",
+      "properties": {
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Provider"
+          }
+        },
+        "models": {
+          "description": "Name -> model. The handle is `custom/<name>`.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Model"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "Provider": {
       "type": "object",
       "properties": {

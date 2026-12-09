@@ -39,18 +39,16 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         } else {
             text.and_then(|t| t.strip_prefix("--model="))
         };
-        if let Some(v) = value
-            .filter(|v| cfg.harnesses.claude.picker.contains_key(*v) || cfg.models.contains_key(*v))
-        {
-            return Some(
-                cfg.harnesses
-                    .claude
-                    .picker
-                    .get(v)
-                    .cloned()
-                    .unwrap_or_else(|| v.to_string()),
-            );
+        // A picker entry, or one of your models by its handle or its bare name.
+        if let Some(v) = value {
+            if let Some(handle) = cfg.harnesses.claude.picker.get(v) {
+                return Some(handle.clone());
+            }
+            if let Some(handle) = cfg.canonical(v) {
+                return Some(handle.to_string());
+            }
         }
+
         pending = !pending && text == Some("--model");
     }
     None
@@ -502,8 +500,8 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        Config::parse(r#"{"providers":{"g":{"format":"anthropic","baseUrl":"http://x"}},
-            "models":{"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}},
+        Config::parse(r#"{"custom": { "providers": {"g":{"format":"anthropic","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}} },
+            
             "harnesses":{"claude":{"picker":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
             .unwrap()
     }
@@ -521,15 +519,20 @@ mod tests {
                 &c
             )
             .as_deref(),
-            Some("glm")
+            Some("custom/glm")
         );
         assert_eq!(
             launch_model(&os(&["--model", "claude-fable-5-1", "x"]), &c).as_deref(),
-            Some("flash")
+            Some("custom/flash")
         );
         assert_eq!(
             launch_model(&os(&["--model=glm"]), &c).as_deref(),
-            Some("glm")
+            Some("custom/glm")
+        );
+        // The handle itself, too.
+        assert_eq!(
+            launch_model(&os(&["--model=custom/glm"]), &c).as_deref(),
+            Some("custom/glm")
         );
     }
 

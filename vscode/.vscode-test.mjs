@@ -8,7 +8,7 @@ const installation = process.env.VSCODE_TEST_EXECUTABLE
 export default defineConfig({
   label: "e2e",
   ...installation,
-  files: ["out/e2e/*.test.cjs"],
+  files: ["out/e2e/*.spec.cjs"],
   // The proposed APIs the extension uses are allowed for it; no other extension takes part.
   launchArgs: ["--enable-proposed-api", "felipecrs.mmate", "--disable-extensions", "--disable-gpu"],
   mocha: { ui: "tdd", timeout: 60_000 },

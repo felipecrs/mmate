@@ -104,18 +104,18 @@ mod tests {
     #[test]
     fn explain_says_whether_mmate_or_claude_answers() {
         let cfg = Config::parse(
-            r#"{ "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
-                 "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
-                                    "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
+            r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
+                                    "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } } },
+                 
                  "harnesses": { "claude": { "delegate": { "sonnet": "A" }, "picker": { "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
         let e = |m: &str| explain_in(&cfg, m, None, Mode::Models);
-        assert_eq!(e("mmate-sonnet")["handle"], "A");
+        assert_eq!(e("mmate-sonnet")["handle"], "custom/A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
         assert_eq!(e("mmate-opus")["via"], "claude");
-        assert_eq!(e("sonnet")["handle"], "A");
+        assert_eq!(e("sonnet")["handle"], "custom/A");
         let tap = e("sonnet");
         assert_eq!(tap["context"], 200000);
         assert_eq!(tap["maxOutput"], 64000);

@@ -480,12 +480,15 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     let cfg = app.cfg();
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
+        // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
-            .models
-            .get(&handle)
-            .map(|m| m.fallback.clone())
-            .filter(|f| !f.is_empty())
-            .map(|f| std::iter::once(handle).chain(f).collect())
+            .resolve(&handle)
+            .filter(|r| !r.model.fallback.is_empty())
+            .map(|r| {
+                std::iter::once(r.handle.to_string())
+                    .chain(r.model.fallback.iter().cloned())
+                    .collect()
+            })
             .unwrap_or_default(),
         _ => vec![],
     };
@@ -582,6 +585,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             let plan = json!({
                 "roles": crate::harness::vscode::roles(&cfg),
                 "models": cfg.models.iter().map(|(h, m)| crate::harness::vscode::describe(h, m)).collect::<Vec<_>>(),
+                "settings": crate::harness::vscode::settings(&cfg).iter().map(|s| json!({ "key": s.key, "label": s.label, "detail": s.detail, "value": s.value })).collect::<Vec<_>>(),
             });
             return json_response(StatusCode::OK, &plan);
         }
@@ -864,7 +868,7 @@ async fn edit_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(model) = ask
         .model
         .clone()
-        .filter(|m| cfg.models.contains_key(m))
+        .and_then(|m| cfg.canonical(&m).map(str::to_string))
         .or_else(|| roles.remove("nes"))
         .or_else(|| roles.remove("completion"))
     else {
@@ -926,7 +930,7 @@ async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(model) = ask
         .model
         .clone()
-        .filter(|m| cfg.models.contains_key(m))
+        .and_then(|m| cfg.canonical(&m).map(str::to_string))
         .or_else(|| crate::harness::vscode::roles(&cfg).remove("completion"))
     else {
         return error_response(

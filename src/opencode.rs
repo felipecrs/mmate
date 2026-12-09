@@ -1063,16 +1063,16 @@ mod tests {
     #[test]
     fn a_name_the_config_defines_is_not_replaced() {
         let mut c = config(
-            r#"{ "opencode": {}, "providers": { "oc:opencode-go:openai": { "format": "openai", "baseUrl": "http://mine" },
-                 "p": { "format": "openai", "baseUrl": "http://p" } },
-               "models": { "oc/anthropic/claude-a": { "provider": "p", "id": "mine" } } }"#,
+            r#"{ "opencode": {}, "custom": { "providers": { "oc:opencode-go:openai": { "format": "openai", "baseUrl": "http://mine" },
+                 "p": { "format": "openai", "baseUrl": "http://p" } }, "models": { "oc/anthropic/claude-a": { "provider": "p", "id": "mine" } } } }"#,
         );
         merge_list(
             &mut c,
             &build(&models(), &providers(), &credentials(), None),
         );
         assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
-        assert_eq!(c.models["oc/anthropic/claude-a"].id, "mine");
+        // Yours is under `custom/`, so opencode's model of the same name is not in its way.
+        assert_eq!(c.models["custom/oc/anthropic/claude-a"].id, "mine");
         assert!(c.models.contains_key("oc/opencode-go/glm"));
     }
 

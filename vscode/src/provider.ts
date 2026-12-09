@@ -10,7 +10,7 @@ export function describe(m: ModelInfo): vscode.LanguageModelChatInformation {
   const output = Math.min(m.maxOutput ?? 16_000, Math.floor(context / 2))
   return {
     id: m.handle,
-    name: m.name ?? m.handle,
+    name: m.label,
     // Copilot Chat tunes its prompts and tools to the family, so a model answers as the family it is.
     family: m.family,
     version: "1",

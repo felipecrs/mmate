@@ -88,12 +88,10 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
             .unwrap()
     });
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }},
-            "providers": {{ "p": {{ "format": "openai", "baseUrl": "{base}/v1" }} }},
-            "models": {{
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }} , "custom": {{ "providers": {{ "p": {{ "format": "openai", "baseUrl": "{base}/v1" }} }}, "models": {{
               "big": {{ "provider": "p", "id": "vendor/claude-opus-4-8-20260101" }},
               "quick": {{ "provider": "p", "id": "claude-haiku-4-5-20251001" }},
-              "picky": {{ "provider": "p", "id": "picky-id" }} }} }}"#
+              "picky": {{ "provider": "p", "id": "picky-id" }} }} }} }}"#
     ))
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();
@@ -102,7 +100,7 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
     // One line, no matter how much the model wrote; the small model is the one for completions.
     let first = post(addr, "/__complete", ask.clone()).await;
     assert_eq!(first["text"], "total + 1;", "{first}");
-    assert_eq!(first["model"], "quick", "{first}");
+    assert_eq!(first["model"], "custom/quick", "{first}");
     assert_eq!(first["cached"], false);
     let calls = CALLS.load(Ordering::SeqCst);
     // The same place again is answered without the model.
@@ -131,7 +129,7 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
         json!([{ "startLine": 5, "endLine": 7, "lines": ["const b = 2", "const c = 3"] }]),
         "{first}"
     );
-    assert_eq!(first["model"], "quick");
+    assert_eq!(first["model"], "custom/quick");
     assert_eq!(first["cached"], false);
     assert_eq!(post(addr, "/__edit", edit).await["cached"], true);
     // Nothing to change: no edit.
@@ -162,9 +160,28 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(plan["roles"]["ask"], "big", "{plan}");
-    assert_eq!(plan["roles"]["explore"], "quick");
-    assert_eq!(plan["roles"]["completion"], "quick");
+    assert_eq!(plan["roles"]["ask"], "custom/big", "{plan}");
+    assert_eq!(plan["roles"]["explore"], "custom/quick");
+    assert_eq!(plan["roles"]["completion"], "custom/quick");
+    // The names carry the provider, and the settings come computed.
+    let big = plan["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["handle"] == "custom/big")
+        .unwrap();
+    assert_eq!(big["label"], "vendor/claude-opus-4-8-20260101 (p)", "{big}");
+    let ask = plan["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "github.copilot.chat.askAgent.model")
+        .unwrap();
+    assert_eq!(
+        ask["value"], "vendor/claude-opus-4-8-20260101 (p) (mmate)",
+        "{ask}"
+    );
+    assert_eq!(ask["detail"], "custom/big");
     let fams: Vec<&str> = plan["models"]
         .as_array()
         .unwrap()

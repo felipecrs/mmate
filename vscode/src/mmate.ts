@@ -6,6 +6,8 @@ export interface ModelInfo {
   handle: string
   id: string
   name: string | null
+  /** What VS Code shows: the name and the provider, so models of one name stay apart. */
+  label: string
   family: string
   provider: string
   context: number | null
@@ -13,10 +15,19 @@ export interface ModelInfo {
   vision: boolean
 }
 
-/** `GET /__vscode/plan`: which model suits which job. */
+/** One VS Code setting the router recommends. */
+export interface PlannedSetting {
+  key: string
+  label: string
+  detail: string
+  value: unknown
+}
+
+/** `GET /__vscode/plan`: which model suits which job, and the settings that follow from it. */
 export interface Plan {
   roles: Record<string, string>
   models: ModelInfo[]
+  settings: PlannedSetting[]
 }
 
 export interface CompletionRequest {
@@ -68,6 +79,8 @@ export class Router {
   #attached?: Promise<void>
   #child?: ChildProcess
   #discovered?: string
+  /** The settings the attachment was made for: a change of either starts over. */
+  #for = ""
 
   constructor(readonly settings: Settings) {}
 
@@ -81,6 +94,12 @@ export class Router {
 
   /** Makes sure a router answers and this editor is attached to it. */
   ensure(): Promise<void> {
+    const now = `${this.settings.url() ?? ""}|${this.settings.binary()}`
+    if (now !== this.#for) {
+      this.#child?.kill()
+      this.#child = this.#attached = this.#discovered = undefined
+      this.#for = now
+    }
     this.#attached ??= this.#attach().catch((e) => {
       this.#attached = undefined
       throw e

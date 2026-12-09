@@ -26,9 +26,7 @@ impl Setup {
         std::fs::write(
             dir.join("config.jsonc"),
             format!(
-                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }},
-                    "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://127.0.0.1:9" }} }},
-                    "models": {{ "m1": {{ "provider": "p", "id": "x" }} }} }}"#
+                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }} , "custom": {{ "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://127.0.0.1:9" }} }}, "models": {{ "m1": {{ "provider": "p", "id": "x" }} }} }} }}"#
             ),
         )
         .unwrap();
@@ -123,7 +121,7 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
         "{seen}"
     );
     assert!(
-        seen.contains("model=m1"),
+        seen.contains("model=custom/m1"),
         "the first model is the default: {seen}"
     );
     assert!(seen.contains("exec hi"), "{seen}");

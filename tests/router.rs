@@ -146,18 +146,18 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
           // jsonc on purpose
           "listen": {{ "port": 0 }},
           "auditLog": {audit},
-          "providers": {{ "gateway": {{
+          "custom": {{ "providers": {{ "gateway": {{
             "format": "anthropic",
             "countTokens": "{count}",
             "baseUrl": "http://{gw}/prefix/path/",
             "headers": {{ "x-static": "fixed", "x-from-env": "${{TEST_USER}}" }}
-          }} }},
-          "models": {{
+          }} }}, "models": {{
             "glm": {{ "provider": "gateway", "id": "vendor/glm", "vision": false, "imageModel": "flash" }},
             "flash": {{ "provider": "gateway", "id": "vendor/flash", "reasoning": {{
               "levels": ["low", "medium", "high", "xhigh", "max"], "map": {{ "max": "xhigh" }},
               "off": {{ "param": "thinking", "value": {{ "type": "disabled" }} }} }} }}
-          }},
+          }} }},
+          
           "harnesses": {{ "claude": {{
             "anthropic": "http://{an}",
             "delegate": {{ "haiku": "flash", "sonnet": "glm" }},
@@ -806,9 +806,7 @@ async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     let seen = Log::default();
     let gw = chat_gateway(seen.clone()).await;
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-            "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://{gw}/v1" }} }},
-            "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat", "reasoning": {{ "map": {{ "medium": "high" }}, "off": "none" }} }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat", "reasoning": {{ "map": {{ "medium": "high" }}, "off": "none" }} }} }} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -904,10 +902,8 @@ async fn responses_models_are_translated_and_keep_their_session_cache() {
     let seen = Log::default();
     let gw = responses_gateway(seen.clone()).await;
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-            "providers": {{ "g": {{ "format": "responses", "baseUrl": "http://{gw}/codex", "headers": {{ "originator": "opencode" }},
-                "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key", "drop": ["max_output_tokens"] }} }},
-            "models": {{ "gpt": {{ "provider": "g", "id": "gpt-x", "reasoning": {{ "levels": ["low", "high"] }} }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "responses", "baseUrl": "http://{gw}/codex", "headers": {{ "originator": "opencode" }},
+                "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key", "drop": ["max_output_tokens"] }} }}, "models": {{ "gpt": {{ "provider": "g", "id": "gpt-x", "reasoning": {{ "levels": ["low", "high"] }} }} }} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -1157,9 +1153,7 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
         std::fs::write(
             &path,
             format!(
-                r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-                    "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://127.0.0.1:1/v1" }} }},
-                    "models": {{ {models} }} }}"#
+                r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://127.0.0.1:1/v1" }} }}, "models": {{ {models} }} }} }}"#
             ),
         )
         .unwrap();
@@ -1208,18 +1202,18 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
             }
         }
     };
-    assert_eq!(handles().await, ["one"]);
+    assert_eq!(handles().await, ["custom/one"]);
 
     write(
         r#""one": { "provider": "g", "id": "m/one" }, "two": { "provider": "g", "id": "m/two" }"#,
     );
-    wait_for(vec!["one", "two"]).await;
+    wait_for(vec!["custom/one", "custom/two"]).await;
 
     std::fs::write(&path, "{ not a config").unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(handles().await, ["one", "two"]);
+    assert_eq!(handles().await, ["custom/one", "custom/two"]);
 
     write(r#""three": { "provider": "g", "id": "m/three" }"#);
-    wait_for(vec!["three"]).await;
+    wait_for(vec!["custom/three"]).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2,8 +2,8 @@ import * as vscode from "vscode"
 import { homedir } from "node:os"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { type Change, recommended, withProposedApi } from "./settings.ts"
-import type { Router } from "./mmate.ts"
+import type { PlannedSetting, Router } from "./mmate.ts"
+import { mergeSetting, withProposedApi } from "./settings.ts"
 
 const proposedEnabled = () => "LanguageModelThinkingPart" in vscode
 
@@ -17,20 +17,20 @@ const config = (key: string) => {
   return vscode.workspace.getConfiguration(key.slice(0, dot)).inspect(key.slice(dot + 1))
 }
 
-async function plan(router: Router): Promise<Change[]> {
-  const p = await router.plan()
-  const overrides = config("github.copilot.chat.modelCapabilityOverrides")?.globalValue as Record<string, unknown> | undefined
-  return recommended(p, { overrides })
+/** The settings the router recommends. It computes them (see `mmate vscode settings`), so they are the same here and in a dotfiles repository. */
+async function plan(router: Router): Promise<PlannedSetting[]> {
+  return (await router.plan()).settings
 }
 
 /** Writes the settings. A setting VS Code does not know (Copilot Chat is not installed or is older) is skipped, not an error;
  *  the keys that were skipped come back. */
-export async function apply(changes: Change[]): Promise<string[]> {
+export async function apply(changes: PlannedSetting[]): Promise<string[]> {
   const skipped: string[] = []
   for (const c of changes) {
     const dot = c.key.lastIndexOf(".")
     try {
-      await vscode.workspace.getConfiguration(c.key.slice(0, dot)).update(c.key.slice(dot + 1), c.value, vscode.ConfigurationTarget.Global)
+      const value = mergeSetting(config(c.key)?.globalValue, c.value)
+      await vscode.workspace.getConfiguration(c.key.slice(0, dot)).update(c.key.slice(dot + 1), value, vscode.ConfigurationTarget.Global)
     } catch {
       skipped.push(c.key)
     }
@@ -62,7 +62,7 @@ export class SettingsPanel {
     this.#panel = vscode.window.createWebviewPanel("mmate.settings", "mmate", vscode.ViewColumn.Active, { enableScripts: true })
     this.#panel.onDidDispose(() => (SettingsPanel.#current = undefined))
     this.#panel.webview.onDidReceiveMessage(async (m: { type: string; key?: string }) => {
-      const changes = await plan(this.router).catch(() => [] as Change[])
+      const changes = await plan(this.router).catch(() => [] as PlannedSetting[])
       if (m.type === "apply-all") await apply(changes)
       else if (m.type === "apply") await apply(changes.filter((c) => c.key === m.key))
       else if (m.type === "proposed") await enableProposedApi(true)

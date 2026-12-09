@@ -84,7 +84,10 @@ fn requested<'a>(args: &[OsString], cfg: &'a Config) -> Option<(&'a str, &'a Mod
             .strip_prefix("--model=")
             .or_else(|| (a == "--model").then(|| it.next()).flatten());
         if let Some(v) = value {
-            return cfg.models.get_key_value(v).map(|(k, m)| (k.as_str(), m));
+            return cfg
+                .canonical(v)
+                .and_then(|k| cfg.models.get_key_value(k))
+                .map(|(k, m)| (k.as_str(), m));
         }
     }
     None
@@ -158,8 +161,7 @@ mod tests {
     #[test]
     fn copilot_is_pointed_at_the_router_with_the_models_limits() {
         let cfg = Config::parse(
-            r#"{ "providers": { "p": { "format": "anthropic", "baseUrl": "http://x" } },
-                 "models": { "m": { "provider": "p", "id": "x", "context": 1000, "maxOutput": 50, "vision": false } } }"#,
+            r#"{ "custom": { "providers": { "p": { "format": "anthropic", "baseUrl": "http://x" } }, "models": { "m": { "provider": "p", "id": "x", "context": 1000, "maxOutput": 50, "vision": false } } } }"#,
         )
         .unwrap();
         let (h, m) = requested(&["--model".into(), "m".into()], &cfg).unwrap();
@@ -168,7 +170,7 @@ mod tests {
                 .into_iter()
                 .collect();
         assert_eq!(env["COPILOT_PROVIDER_TYPE"], "anthropic");
-        assert_eq!(env["COPILOT_PROVIDER_WIRE_MODEL"], "m");
+        assert_eq!(env["COPILOT_PROVIDER_WIRE_MODEL"], "custom/m");
         assert_eq!(env["COPILOT_PROVIDER_MAX_PROMPT_TOKENS"], "1000");
         assert_eq!(env["COPILOT_PROVIDER_VISION"], "false");
         assert!(requested(&["--model=other".into()], &cfg).is_none());

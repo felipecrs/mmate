@@ -17,6 +17,9 @@ const USAGE: &str = "mmate <command> [--config path]
                      use the models and credentials of your installed opencode (on), or stop (off)
   up                 make sure the router runs (start it if not) and print its address
   attach             like `up`, then stay registered with the router until stdin closes (for editors)
+  vscode settings [--json] [--apply] [--file PATH]
+                     the VS Code settings that point it at your models (for dotfiles): print them, or write
+                     them into settings.json, keeping its comments
   refresh            read opencode's models and credentials now (the router reloads them)
   setup              first-time setup in one go: a config, opencode's models, the shims of every tool found,
                      and a check of the result
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
                     | "opencode"
                     | "claude"
                     | "up"
+                    | "vscode"
                     | "attach"
                     | "codex"
                     | "setup"
@@ -387,6 +391,7 @@ fn cli(args: &[OsString]) -> ExitCode {
         // command's input closes, which the editor ending does by itself. The router then drains by its own rule
         // (no registrations left), and nothing in the editor has to remember to clean up.
         "attach" => attach(load()),
+        "vscode" => vscode_command(args, load()),
         "refresh" => refresh(),
         "opencode" => opencode(args),
         "mode" => mode(args),
@@ -885,6 +890,50 @@ fn attach(cfg: Result<Config, String>) -> ExitCode {
     claude::shim::register(url.trim_start_matches("http://"));
     let mut sink = Vec::new();
     let _ = std::io::stdin().lock().read_to_end(&mut sink);
+    ExitCode::SUCCESS
+}
+
+/// `mmate vscode settings`: the settings the extension writes, for whoever keeps `settings.json` somewhere else.
+fn vscode_command(args: &[OsString], cfg: Result<Config, String>) -> ExitCode {
+    use harness::vscode::{apply_settings, settings, settings_files, settings_json};
+    if args.get(1).and_then(|a| a.to_str()) != Some("settings") {
+        return fail("usage: vscode settings [--json] [--apply] [--file PATH]");
+    }
+    let cfg = match cfg {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("cannot load the config: {e}")),
+    };
+    let wanted = settings(&cfg);
+    if wanted.is_empty() {
+        return fail("no models, so nothing to recommend: see `mmate models`");
+    }
+    if args.iter().any(|a| a == "--apply") {
+        let files = flag(args, "--file").map_or_else(settings_files, |f| vec![PathBuf::from(f)]);
+        if files.is_empty() {
+            return fail("no VS Code settings.json found; name one with --file");
+        }
+        let mut code = ExitCode::SUCCESS;
+        for file in files {
+            match apply_settings(&file, &wanted) {
+                Ok(n) => println!("{}: {n} settings changed", file.display()),
+                Err(e) => {
+                    eprintln!("{e}");
+                    code = ExitCode::FAILURE;
+                }
+            }
+        }
+        return code;
+    }
+    if args.iter().any(|a| a == "--json") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&settings_json(&wanted)).expect("json")
+        );
+    } else {
+        for s in &wanted {
+            println!("{} = {}", s.key, s.value);
+        }
+    }
     ExitCode::SUCCESS
 }
 

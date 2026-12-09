@@ -409,7 +409,7 @@ mod tests {
 
     fn cfg(models: &str, provider_extra: &str) -> Config {
         Config::parse(&format!(
-            r#"{{ "providers": {{ "a": {{ "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K" {provider_extra} }}, "o": {{ "format": "openai", "baseUrl": "http://o/v1", "apiKeyEnv": "K" }} }}, "models": {models} }}"#
+            r#"{{ "custom": {{ "providers": {{ "a": {{ "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K" {provider_extra} }}, "o": {{ "format": "openai", "baseUrl": "http://o/v1", "apiKeyEnv": "K" }} }}, "models": {models} }} }}"#
         ))
         .unwrap()
     }
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn a_stored_credential_fills_in_when_the_environment_does_not() {
         let c = Config::parse(
-            r#"{ "providers": { "a": { "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K", "credential": "console" } }, "models": { "m": { "provider": "a", "id": "x" } } }"#,
+            r#"{ "custom": { "providers": { "a": { "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K", "credential": "console" } }, "models": { "m": { "provider": "a", "id": "x" } } } }"#,
         )
         .unwrap();
         let r = c.handle("m").unwrap();

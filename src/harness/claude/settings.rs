@@ -171,7 +171,7 @@ impl ClaudeSettings {
                 Ok(())
             } else {
                 Err(format!(
-                    "harnesses.claude.{what} \"{handle}\" is not a key of `models`"
+                    "harnesses.claude.{what} \"{handle}\" is not a model (see `mmate models`)"
                 ))
             }
         };
@@ -203,12 +203,12 @@ impl ClaudeSettings {
 mod tests {
     use crate::config::Config;
 
-    const BASE: &str = r#"{ "providers": { "p": { "format": "openai", "baseUrl": "http://x/v1" } }, "models": { "m": { "provider": "p", "id": "x" } } }"#;
+    const BASE: &str = r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x/v1" } }, "models": { "m": { "provider": "p", "id": "x" } } } }"#;
 
     fn claude(settings: &str) -> Result<crate::harness::claude::ClaudeSettings, String> {
         Config::parse(&BASE.replace(
-            "\"models\"",
-            &format!("\"harnesses\": {{ \"claude\": {settings} }}, \"models\""),
+            "\"custom\"",
+            &format!("\"harnesses\": {{ \"claude\": {settings} }}, \"custom\""),
         ))
         .map(|c| c.harnesses.claude)
     }

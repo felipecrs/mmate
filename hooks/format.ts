@@ -84,7 +84,8 @@ export function routing(route: Route | null | undefined, sessionModel?: string):
   // An id that already is the handle shows once: `LARGE-1 → LARGE-1` says nothing.
   const one = route.model === route.handle || sessionModel === route.handle
   const value = one ? (route.handle ?? '?') : `${route.model} → ${route.handle ?? '?'}`
-  return { value, sub: route.upstreamModel ?? route.name ?? '' }
+  // The provider next to the model, so two models of one name stay apart.
+  return { value, sub: [route.upstreamModel ?? route.name, route.provider].filter(Boolean).join(' · ') }
 }
 
 export function saved(s: Status): { tokens: number; requests: number; share: number } {

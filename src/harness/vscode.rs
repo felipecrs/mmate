@@ -79,11 +79,15 @@ fn is_small(id: &str) -> bool {
 pub fn roles(cfg: &Config) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let pick = |small: bool| {
-        cfg.models
+        // Your own models come first: they are the ones you chose to have.
+        let own = cfg.models.iter().filter(|(h, _)| h.starts_with("custom/"));
+        let rest = cfg.models.iter().filter(|(h, _)| !h.starts_with("custom/"));
+        let ordered: Vec<_> = own.chain(rest).collect();
+        ordered
             .iter()
             .find(|(_, m)| is_small(&m.id) == small)
-            .or_else(|| cfg.models.iter().next())
-            .map(|(h, _)| h.clone())
+            .or_else(|| ordered.first())
+            .map(|(h, _)| (*h).clone())
     };
     for (role, small) in ROLES {
         let chosen = cfg
@@ -106,12 +110,203 @@ pub fn roles(cfg: &Config) -> BTreeMap<String, String> {
     out
 }
 
+/// What VS Code shows for a model: its name and where it comes from, so two models of one name stay apart.
+pub fn label(m: &Model) -> String {
+    format!("{} ({})", m.name.as_deref().unwrap_or(&m.id), m.provider)
+}
+
+/// The vendor id of the language model provider: VS Code writes a model into its settings as `<name> (<vendor>)`.
+pub const VENDOR: &str = "mmate";
+
 /// What the extension needs to describe a model to VS Code.
 pub fn describe(handle: &str, m: &Model) -> Value {
     json!({
-        "handle": handle, "id": m.id, "name": m.name, "family": family_of(&m.id), "provider": m.provider,
+        "handle": handle, "id": m.id, "name": m.name, "label": label(m), "family": family_of(&m.id), "provider": m.provider,
         "context": m.context, "maxOutput": m.max_output, "vision": m.vision,
     })
+}
+
+/// One VS Code setting mmate recommends, and what it is for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The handle behind the value (empty when the value spans several models).
+    pub detail: String,
+    pub value: Value,
+}
+
+/// The settings of VS Code and Copilot Chat that choose a model for a job, by the role it is for. They are spread over
+/// several places that nobody keeps up by hand, so mmate computes them all from the roles.
+const ROLE_SETTINGS: [(&str, &str, &str); 7] = [
+    ("ask", "chat.defaultModel", "Default chat model"),
+    ("ask", "github.copilot.chat.askAgent.model", "Ask agent"),
+    (
+        "implement",
+        "github.copilot.chat.implementAgent.model",
+        "Implementation after planning",
+    ),
+    (
+        "explore",
+        "chat.exploreAgent.defaultModel",
+        "Explore agent (VS Code)",
+    ),
+    (
+        "explore",
+        "github.copilot.chat.exploreAgent.model",
+        "Explore subagent",
+    ),
+    (
+        "search",
+        "github.copilot.chat.searchSubagent.model",
+        "Search subagent",
+    ),
+    (
+        "execution",
+        "github.copilot.chat.executionSubagent.model",
+        "Execution subagent",
+    ),
+];
+
+/// Every setting that points VS Code at the models of `roles`: the model settings, the extension's own (`mmate.completions.model`,
+/// `mmate.nextEdit.model`), and `modelCapabilityOverrides`, which makes each of those models answer as its known family so
+/// Copilot Chat gives it that family's prompts and tools. The overrides name only these models, not every model mmate has.
+pub fn settings(cfg: &Config) -> Vec<Setting> {
+    let roles = roles(cfg);
+    let mut out = Vec::new();
+    let mut used: Vec<&String> = Vec::new();
+    for (role, key, text) in ROLE_SETTINGS {
+        let Some(handle) = roles.get(role) else {
+            continue;
+        };
+        let Some(model) = cfg.models.get(handle) else {
+            continue;
+        };
+        used.push(handle);
+        out.push(Setting {
+            key,
+            label: text,
+            detail: handle.clone(),
+            value: json!(format!("{} ({VENDOR})", label(model))),
+        });
+    }
+    for (role, key, text) in [
+        (
+            "completion",
+            "mmate.completions.model",
+            "Inline completions",
+        ),
+        ("nes", "mmate.nextEdit.model", "Next edit suggestions"),
+    ] {
+        if let Some(handle) = roles.get(role) {
+            used.push(handle);
+            out.push(Setting {
+                key,
+                label: text,
+                detail: handle.clone(),
+                value: json!(handle),
+            });
+        }
+    }
+    used.sort();
+    used.dedup();
+    let overrides: serde_json::Map<String, Value> = used
+        .iter()
+        .filter_map(|h| {
+            cfg.models
+                .get(*h)
+                .map(|m| ((*h).clone(), json!({ "family": family_of(&m.id) })))
+        })
+        .collect();
+    if !overrides.is_empty() {
+        out.push(Setting {
+            key: "github.copilot.chat.modelCapabilityOverrides",
+            label: "Model families",
+            detail: String::new(),
+            value: Value::Object(overrides),
+        });
+    }
+    out
+}
+
+/// The settings as a JSON object: what a dotfiles repository merges into `settings.json`.
+pub fn settings_json(settings: &[Setting]) -> Value {
+    Value::Object(
+        settings
+            .iter()
+            .map(|s| (s.key.to_string(), s.value.clone()))
+            .collect(),
+    )
+}
+
+/// VS Code's user `settings.json` files that exist (stable, then Insiders).
+pub fn settings_files() -> Vec<PathBuf> {
+    let home = crate::config::home();
+    #[cfg(windows)]
+    let base =
+        std::env::var_os("APPDATA").map_or_else(|| home.join("AppData/Roaming"), PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = home.join("Library/Application Support");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = home.join(".config");
+    ["Code", "Code - Insiders"]
+        .iter()
+        .map(|d| base.join(d).join("User").join("settings.json"))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+fn input(v: &Value) -> jsonc_parser::cst::CstInputValue {
+    use jsonc_parser::cst::CstInputValue as I;
+    match v {
+        Value::Null => I::Null,
+        Value::Bool(b) => I::Bool(*b),
+        Value::Number(n) => I::Number(n.to_string()),
+        Value::String(s) => I::String(s.clone()),
+        Value::Array(a) => I::Array(a.iter().map(input).collect()),
+        Value::Object(o) => I::Object(o.iter().map(|(k, v)| (k.clone(), input(v))).collect()),
+    }
+}
+
+/// Writes `settings` into a `settings.json`, keeping its comments and everything else in it. Objects (the capability
+/// overrides) are merged with what the file has, so entries of other models stay.
+pub fn apply_settings(path: &Path, settings: &[Setting]) -> Result<usize, String> {
+    use jsonc_parser::cst::CstRootNode;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = CstRootNode::parse(&text, &Default::default()).map_err(|e| e.to_string())?;
+    let existing: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default())
+        .map_err(|e| e.to_string())?;
+    let obj = root.object_value_or_set();
+    let mut changed = 0;
+    for s in settings {
+        let mut value = s.value.clone();
+        if let (Value::Object(new), Some(Value::Object(old))) = (&mut value, existing.get(s.key)) {
+            let mut merged = old.clone();
+            for (k, v) in new.iter() {
+                match (merged.get_mut(k), v) {
+                    (Some(Value::Object(have)), Value::Object(add)) => have.extend(add.clone()),
+                    _ => {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            value = Value::Object(merged);
+        }
+        if existing.get(s.key) == Some(&value) {
+            continue;
+        }
+        match obj.get(s.key) {
+            Some(prop) => prop.set_value(input(&value)),
+            None => {
+                obj.append(s.key, input(&value));
+            }
+        }
+        changed += 1;
+    }
+    if changed > 0 {
+        std::fs::write(path, root.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(changed)
 }
 
 /// The `enable-proposed-api` entry the extension needs in VS Code's `argv.json`: the proposed APIs it uses (the
@@ -322,6 +517,89 @@ impl Harness for VsCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config() -> Config {
+        Config::parse(
+            r#"{ "harnesses": { "codex": { "login": false }, "vscode": { "roles": { "ask": "big" } } },
+                 "custom": { "providers": { "gw": { "format": "anthropic", "baseUrl": "http://x" }, "other": { "format": "anthropic", "baseUrl": "http://y" } },
+                   "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3" },
+                               "quick": { "provider": "gw", "id": "claude-haiku-4-5-20251001" },
+                               "twin": { "provider": "other", "id": "vendor/glm", "name": "GLM-5.3" } } } }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn two_models_of_one_name_differ_by_their_provider() {
+        let c = config();
+        assert_eq!(label(&c.models["custom/big"]), "GLM-5.3 (gw)");
+        assert_eq!(label(&c.models["custom/twin"]), "GLM-5.3 (other)");
+        // A model with no name shows the id the provider knows.
+        assert_eq!(
+            label(&c.models["custom/quick"]),
+            "claude-haiku-4-5-20251001 (gw)"
+        );
+        assert_eq!(
+            describe("custom/big", &c.models["custom/big"])["label"],
+            "GLM-5.3 (gw)"
+        );
+    }
+
+    #[test]
+    fn the_settings_name_models_the_way_vs_code_reads_them() {
+        let s = settings_json(&settings(&config()));
+        // Asked for by a bare name in the config, written as the handle's label.
+        assert_eq!(
+            s["github.copilot.chat.askAgent.model"],
+            "GLM-5.3 (gw) (mmate)"
+        );
+        assert_eq!(s["chat.defaultModel"], "GLM-5.3 (gw) (mmate)");
+        assert_eq!(
+            s["github.copilot.chat.exploreAgent.model"],
+            "claude-haiku-4-5-20251001 (gw) (mmate)"
+        );
+        assert_eq!(s["mmate.completions.model"], "custom/quick");
+        assert_eq!(s["mmate.nextEdit.model"], "custom/quick");
+        // Families of the models in use only, not of every model there is.
+        let overrides = s["github.copilot.chat.modelCapabilityOverrides"]
+            .as_object()
+            .unwrap();
+        assert_eq!(overrides["custom/big"]["family"], "claude-opus-4.8");
+        assert_eq!(overrides["custom/quick"]["family"], "claude-haiku-4.5");
+        assert!(!overrides.contains_key("custom/twin"));
+    }
+
+    #[test]
+    fn applying_keeps_the_comments_merges_the_overrides_and_is_done_once() {
+        let dir = std::env::temp_dir().join(format!("mmate-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(
+            &file,
+            "{\n  // mine\n  \"editor.fontSize\": 14,\n  \"chat.defaultModel\": \"Old (x)\",\n  \"github.copilot.chat.modelCapabilityOverrides\": { \"other-model\": { \"family\": \"keep\" }, \"custom/big\": { \"thinkingInHistory\": true } }\n}\n",
+        )
+        .unwrap();
+        let wanted = settings(&config());
+        let first = apply_settings(&file, &wanted).unwrap();
+        assert!(first > 0);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("// mine") && text.contains("\"editor.fontSize\": 14"),
+            "{text}"
+        );
+        let v: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
+        assert_eq!(v["chat.defaultModel"], "GLM-5.3 (gw) (mmate)");
+        let o = &v["github.copilot.chat.modelCapabilityOverrides"];
+        assert_eq!(o["other-model"]["family"], "keep");
+        assert_eq!(o["custom/big"]["thinkingInHistory"], true);
+        assert_eq!(o["custom/big"]["family"], "claude-opus-4.8");
+        assert_eq!(
+            apply_settings(&file, &wanted).unwrap(),
+            0,
+            "a second apply changes nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_release_installs_its_own_extension_and_a_development_build_the_latest() {

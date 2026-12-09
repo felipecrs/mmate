@@ -26,7 +26,7 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
 
   setModels(models: ModelInfo[], plan: string | undefined) {
     const chosen = config().get<string>("model") || plan || models[0]?.handle || ""
-    this.modelInfo = { models: models.map((m) => ({ id: m.handle, name: m.name ?? m.handle })), currentModelId: chosen }
+    this.modelInfo = { models: models.map((m) => ({ id: m.handle, name: m.label })), currentModelId: chosen }
     this.#modelChanged.fire()
   }
 
