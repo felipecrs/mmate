@@ -144,7 +144,7 @@ pub fn iso(ms: u64) -> String {
 struct Guard {
     classifier: Classifier,
     context: Value,
-    user: Vec<String>,
+    texts: Vec<String>,
 }
 
 /// The `safeguards` entries of a request, when the classifier is configured to answer them.
@@ -158,7 +158,7 @@ fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
     Some(Guard {
         classifier: app.cfg.harnesses.claude.classifier.clone()?,
         context: entry["classifier_context"].clone(),
-        user: classifier::user_texts(&parsed["messages"]),
+        texts: classifier::recent_texts(&parsed["messages"]),
     })
 }
 
@@ -624,7 +624,7 @@ async fn chat_call(
                 if let Some(g) = &guard {
                     let calls = crate::translate::chat::tool_uses_of(&message);
                     message["safeguard_results"] =
-                        classifier::review(&app.cfg, &g.classifier, &g.context, &g.user, &calls)
+                        classifier::review(&app.cfg, &g.classifier, &g.context, &g.texts, &calls)
                             .await;
                 }
                 json_response(StatusCode::OK, &message)
@@ -653,7 +653,7 @@ async fn chat_call(
             let fut: Tail = Box::pin(async move {
                 let calls = last.lock().unwrap().pending();
                 let results =
-                    classifier::review(&app.cfg, &g.classifier, &g.context, &g.user, &calls).await;
+                    classifier::review(&app.cfg, &g.classifier, &g.context, &g.texts, &calls).await;
                 Ok(Bytes::from(last.lock().unwrap().finish_with(&results)))
             });
             futures_util::stream::once(fut)
