@@ -289,6 +289,7 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
     }
     std::fs::rename(&staged, binary).map_err(|e| e.to_string())?;
     record_bin()?;
+    let _ = std::fs::remove_file(uninstalled_marker());
     Ok(if already { "updated" } else { "installed" })
 }
 
@@ -298,7 +299,14 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
     }
     let real = PathBuf::from(format!("{}.real", binary.display()));
     std::fs::rename(&real, binary).map_err(|e| e.to_string())?;
+    // So `health` stays silent instead of telling agents to reinstall what was removed on purpose.
+    let _ = std::fs::write(uninstalled_marker(), b"\n");
     Ok("restored")
+}
+
+/// Set by `uninstall`, cleared by `install`: the setup is deliberately not in place.
+pub fn uninstalled_marker() -> PathBuf {
+    state_dir().join("uninstalled")
 }
 
 #[cfg(test)]

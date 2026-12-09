@@ -476,6 +476,9 @@ fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
 
 /// For agent hooks (a Desktop update drops the shim): prints nothing when the setup works.
 fn health() -> ExitCode {
+    if claude::shim::uninstalled_marker().exists() {
+        return ExitCode::SUCCESS;
+    }
     let failed: Vec<String> = local_checks()
         .1
         .into_iter()
