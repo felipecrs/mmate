@@ -141,11 +141,12 @@ fn codex_login() -> Option<(String, String)> {
         return Some((token, account));
     }
     let real = crate::launch::find_real("codex")?;
-    let _ = std::process::Command::new(real)
+    let mut renew = std::process::Command::new(real);
+    renew
         .args(["exec", "--skip-git-repo-check", "."])
         .env("MMATE_BYPASS", "1")
-        .stdin(std::process::Stdio::null())
-        .output();
+        .stdin(std::process::Stdio::null());
+    let _ = crate::process::hidden(renew).output();
     read().map(|(t, a, _)| (t, a))
 }
 
@@ -171,12 +172,13 @@ fn claude_code_token() -> Option<String> {
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
     // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
     let real = crate::launch::find_real("claude")?;
-    let _ = std::process::Command::new(real)
+    let mut renew = std::process::Command::new(real);
+    renew
         .args(["-p", ".", "--model", "haiku", "--tools", ""])
         .env("MMATE_BYPASS", "1")
         .env("MMATE_MODE", "off")
-        .stdin(std::process::Stdio::null())
-        .output();
+        .stdin(std::process::Stdio::null());
+    let _ = crate::process::hidden(renew).output();
     read().map(|(t, _)| t)
 }
 

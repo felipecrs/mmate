@@ -15,9 +15,10 @@ const ID: &str = "mmate@mmate";
 
 fn claude(args: &[&str]) -> Result<String, String> {
     let real = launch::find_real("claude").ok_or("claude is not on the PATH")?;
-    let out = Command::new(real)
-        .args(args)
-        .env("MMATE_BYPASS", "1")
+    let mut command = Command::new(real);
+    command.args(args).env("MMATE_BYPASS", "1");
+    // Never a console window: this runs from places that have none.
+    let out = crate::process::hidden(command)
         .output()
         .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();

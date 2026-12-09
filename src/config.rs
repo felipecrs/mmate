@@ -299,6 +299,8 @@ pub struct Harnesses {
     pub codex: crate::harness::codex::CodexSettings,
     #[serde(default)]
     pub copilot: crate::harness::copilot::CopilotSettings,
+    #[serde(default)]
+    pub vscode: crate::harness::vscode::VscodeSettings,
 }
 
 pub struct Resolved<'a> {

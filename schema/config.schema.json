@@ -449,6 +449,9 @@
         },
         "copilot": {
           "$ref": "#/$defs/CopilotSettings"
+        },
+        "vscode": {
+          "$ref": "#/$defs/VscodeSettings"
         }
       },
       "additionalProperties": false
@@ -617,6 +620,27 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "VscodeSettings": {
+      "type": "object",
+      "properties": {
+        "completion": {
+          "description": "Model for inline code completions (ghost text): a handle from `models`. Without one, mmate picks the\nfastest model it knows (a haiku, mini or flash).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "description": "Which model fills each role the extension can set in VS Code (`ask`, `implement`, `explore`, `search`,\n`execution`, `nes`): a handle each. A role left out gets mmate's pick by model size.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       },
       "additionalProperties": false

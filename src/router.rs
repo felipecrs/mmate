@@ -44,6 +44,8 @@ pub struct App {
     /// Retiring the router closes every registration so sessions re-register with its successor
     /// instead of pinning a process that no longer accepts requests.
     pub retire: tokio::sync::watch::Sender<()>,
+    /// Finished inline completions (`/__complete`).
+    completions: crate::complete::Cache,
 }
 
 /// Decrements the registration count when the connection it guards goes away.
@@ -416,6 +418,7 @@ impl App {
             seq: AtomicU64::new(0),
             clients: Arc::new(AtomicUsize::new(0)),
             retire: tokio::sync::watch::channel(()).0,
+            completions: crate::complete::Cache::new(),
         }
     }
 
@@ -561,9 +564,25 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             };
         }
         "/__models" => {
-            let models: Vec<Value> = app.cfg().models.iter().map(|(handle, m)| json!({ "handle": handle, "id": m.id, "name": m.name, "context": m.context, "maxOutput": m.max_output, "vision": m.vision, "provider": m.provider })).collect();
+            let models: Vec<Value> = app
+                .cfg()
+                .models
+                .iter()
+                .map(|(handle, m)| crate::harness::vscode::describe(handle, m))
+                .collect();
             return json_response(StatusCode::OK, &Value::Array(models));
         }
+        // Which model suits which job in VS Code (completions, the Ask agent, subagents...): what the
+        // extension's settings helper applies.
+        "/__vscode/plan" => {
+            let cfg = app.cfg();
+            let plan = json!({
+                "roles": crate::harness::vscode::roles(&cfg),
+                "models": cfg.models.iter().map(|(h, m)| crate::harness::vscode::describe(h, m)).collect::<Vec<_>>(),
+            });
+            return json_response(StatusCode::OK, &plan);
+        }
+        "/__complete" if req.method() == Method::POST => return complete_call(app, req).await,
         _ => {}
     }
 
@@ -758,6 +777,85 @@ fn openai_error(status: StatusCode, message: &str) -> Response<Body> {
     json_response(
         status,
         &json!({ "error": { "message": message, "type": "invalid_request_error", "code": status.as_u16().to_string() } }),
+    )
+}
+
+/// An inline completion for an editor (`crate::complete`): the model's answer to "what goes at the cursor".
+async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("cannot read the request body: {e}"),
+            );
+        }
+    };
+    let ask: crate::complete::Request = match serde_json::from_slice(&bytes) {
+        Ok(a) => a,
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("not a completion request: {e}"),
+            );
+        }
+    };
+    let cfg = app.cfg();
+    let Some(model) = ask
+        .model
+        .clone()
+        .filter(|m| cfg.models.contains_key(m))
+        .or_else(|| crate::harness::vscode::roles(&cfg).remove("completion"))
+    else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "no model to complete with: see `mmate models`",
+        );
+    };
+    let key = crate::complete::Cache::key(&ask, &model);
+    if let Some(text) = app.completions.get(&key) {
+        return json_response(
+            StatusCode::OK,
+            &json!({ "text": text, "model": model, "cached": true }),
+        );
+    }
+    let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
+    for (k, v) in &parts.headers {
+        if k != "content-length" && k != "content-type" {
+            inner = inner.header(k, v);
+        }
+    }
+    let inner = inner
+        .header("content-type", "application/json")
+        .body(Body::from(crate::complete::body(&ask, &model).to_string()))
+        .expect("request");
+    let res = Box::pin(handle(State(app.clone()), inner)).await;
+    let (head, body) = res.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .unwrap_or_default();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if !head.status.is_success() {
+        return error_response(
+            head.status,
+            reply["error"]["message"]
+                .as_str()
+                .unwrap_or("the model failed"),
+        );
+    }
+    let text: String = reply["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    let text = crate::complete::clean(&text, &ask);
+    app.completions.put(key, text.clone());
+    json_response(
+        StatusCode::OK,
+        &json!({ "text": text, "model": model, "cached": false }),
     )
 }
 
