@@ -62,7 +62,7 @@ You need none of this: when `codex login` has been run, its models are listed as
 
 ## VS Code
 
-`vscode/` is an extension that lists the router's models in VS Code's chat model picker (Copilot Chat's "Manage Models" shows an "mmate" group). It starts the router on demand (`mmate.binary`) and talks to it in the Anthropic API, tool calls and images included. Install the `mmate-vscode.vsix` of a release with `code --install-extension mmate-vscode.vsix`. GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
+`vscode/` is an extension that lists the router's models in VS Code's chat model picker (Copilot Chat's "Manage Models" shows an "mmate" group). It starts the router on demand (`mmate.binary`) and talks to it in the Anthropic API, tool calls and images included. Install the `mmate.vsix` of a release with `code --install-extension mmate.vsix`. GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
 
 ## What of opencode's plugins is reproduced
 

@@ -91,4 +91,4 @@ function information(m) {
   };
 }
 
-module.exports = { request, stream, information };
+export { request, stream, information };

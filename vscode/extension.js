@@ -1,91 +1,79 @@
 // mmate in VS Code: the models of the router appear in the chat model picker, and answer through it.
-const vscode = require('vscode');
-const http = require('http');
-const { spawn } = require('child_process');
-const { request, stream, information } = require('./convert');
+import { spawn } from 'node:child_process';
+import * as vscode from 'vscode';
+import { information, request, stream } from './convert.js';
 
-let held; // the registration that keeps an on-demand router alive while VS Code is open
+const settings = () => vscode.workspace.getConfiguration('mmate');
+const base = () => (settings().get('url') || process.env.MMATE_URL || 'http://127.0.0.1:8789').replace(/\/$/, '');
+const get = async (path) => {
+  const res = await fetch(base() + path);
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  return res;
+};
 
-function base() {
-  const configured = vscode.workspace.getConfiguration('mmate').get('url');
-  return (configured || process.env.MMATE_URL || 'http://127.0.0.1:8789').replace(/\/$/, '');
-}
-
-function get(path) {
-  return new Promise((resolve, reject) => {
-    http.get(base() + path, (res) => {
-      let text = '';
-      res.on('data', (d) => (text += d));
-      res.on('end', () => (res.statusCode < 300 ? resolve(text) : reject(new Error(`${path}: ${res.statusCode}`))));
-    }).on('error', reject);
-  });
-}
+// An on-demand router stays while a registration is open, and goes when the last one closes.
+const registration = new AbortController();
 
 async function ensureRouter() {
-  try { await get('/__healthz'); } catch {
-    const binary = vscode.workspace.getConfiguration('mmate').get('binary') || 'mmate';
-    spawn(binary, ['serve', '--on-demand'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  try {
+    await get('/__healthz');
+  } catch {
+    spawn(settings().get('binary') || 'mmate', ['serve', '--on-demand'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 250));
-      try { await get('/__healthz'); break; } catch { /* not up yet */ }
+      if (await get('/__healthz').then(() => true, () => false)) break;
     }
   }
-  if (!held) {
-    held = http.get(base() + '/__register', () => {});
-    held.on('error', () => { held = undefined; });
-  }
+  fetch(base() + '/__register', { signal: registration.signal }).catch(() => {});
 }
 
+/** @implements {vscode.LanguageModelChatProvider} */
 class Provider {
-  constructor() {
-    this.changed = new vscode.EventEmitter();
-    this.onDidChangeLanguageModelChatInformation = this.changed.event;
-  }
+  #changed = new vscode.EventEmitter();
+  onDidChangeLanguageModelChatInformation = this.#changed.event;
+  refresh = () => this.#changed.fire();
 
-  async provideLanguageModelChatInformation(options) {
+  async provideLanguageModelChatInformation({ silent }) {
     try {
       await ensureRouter();
-      return JSON.parse(await get('/__models')).map(information);
+      return (await (await get('/__models')).json()).map(information);
     } catch (e) {
-      if (!options.silent) vscode.window.showErrorMessage(`mmate: ${e.message}. Is mmate installed (mmate.binary)?`);
+      if (!silent) vscode.window.showErrorMessage(`mmate: ${e.message}. Is mmate installed (mmate.binary)?`);
       return [];
     }
   }
 
   async provideLanguageModelChatResponse(model, messages, options, progress, token) {
     await ensureRouter();
-    const body = request(model.id, messages, options);
     const abort = new AbortController();
     token.onCancellationRequested(() => abort.abort());
     const res = await fetch(base() + '/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify(body),
+      body: JSON.stringify(request(model.id, messages, options)),
       signal: abort.signal,
     });
     if (!res.ok) throw new Error(`mmate: ${res.status} ${(await res.text()).slice(0, 300)}`);
     const feed = stream((e) => {
       if (e.text) progress.report(new vscode.LanguageModelTextPart(e.text));
-      else if (e.call) progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input));
+      else progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input));
     });
-    const decoder = new TextDecoder();
-    for await (const chunk of res.body) feed(decoder.decode(chunk, { stream: true }));
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) feed(chunk);
   }
 
-  async provideTokenCount(model, text) {
-    const s = typeof text === 'string' ? text : JSON.stringify(text.content ?? '');
-    return Math.ceil(s.length / 4);
+  provideTokenCount(_model, text) {
+    return Math.ceil((typeof text === 'string' ? text : JSON.stringify(text.content)).length / 4);
   }
 }
 
-function activate(context) {
+export function activate(context) {
   const provider = new Provider();
-  context.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('mmate', provider));
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((e) => {
-    if (e.affectsConfiguration('mmate')) provider.changed.fire();
-  }));
+  context.subscriptions.push(
+    vscode.lm.registerLanguageModelChatProvider('mmate', provider),
+    vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('mmate') && provider.refresh()),
+  );
 }
 
-function deactivate() { held?.destroy(); }
-
-module.exports = { activate, deactivate };
+export function deactivate() {
+  registration.abort();
+}

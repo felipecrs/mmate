@@ -41,10 +41,8 @@ impl Drop for Setup {
 
 /// A copy of the binary under a folder of its own, with a config that listens on a free port.
 fn setup() -> Setup {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("mmate-handover-{}-{stamp}", std::process::id()));
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
