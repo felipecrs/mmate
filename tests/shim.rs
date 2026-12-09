@@ -47,7 +47,11 @@ impl Setup {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&binary, "#!/bin/sh\nexit 42\n").unwrap();
+            std::fs::write(
+                &binary,
+                "#!/bin/sh\nif [ \"$1\" = hold ]; then sleep 20; fi\nexit 42\n",
+            )
+            .unwrap();
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         Setup { dir, binary, state }
@@ -137,6 +141,48 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
         !setup.real().exists(),
         "a restored binary is no longer a shim"
     );
+}
+
+/// A session that keeps the shim running (and its file locked on Windows) while `install` updates it.
+#[test]
+fn install_updates_a_shim_that_is_running() {
+    let setup = Setup::new();
+    let installed = setup.cli(&["install", "claude"]);
+    assert!(installed.status.success(), "{}", code(&installed));
+
+    let mut session = Command::new(&setup.binary)
+        .args(hold_args())
+        .env("MODMATE_STATE", &setup.state)
+        .env("MODMATE_CONFIG", setup.dir.join("missing.jsonc"))
+        .env("MODMATE_MODE", "off")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(session.try_wait().unwrap().is_none(), "the session ended early");
+
+    let updated = setup.cli(&["install", "claude"]);
+    let _ = session.kill();
+    let _ = session.wait();
+    assert!(updated.status.success(), "{}", String::from_utf8_lossy(&updated.stderr));
+    assert!(String::from_utf8_lossy(&updated.stdout).contains("updated"));
+
+    // The new shim runs the original, as the one it replaced did.
+    assert_eq!(code(&setup.launch(args(), true)), 42);
+}
+
+/// Arguments that keep the stand-in original running for a while.
+fn hold_args() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["/c", "ping -n 30 127.0.0.1 >nul"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["hold"]
+    }
 }
 
 /// Arguments that make the stand-in original exit 42.

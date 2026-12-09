@@ -372,7 +372,22 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
             return Err("codesign failed".into());
         }
     }
-    rename(&staged, binary).map_err(|e| cannot("replace", binary, &e))?;
+    // A running shim cannot be replaced on Windows, but it can be renamed: move it aside to
+    // `.old` (swept by the next install, once its sessions are gone) and put the new one in place.
+    let aside = PathBuf::from(format!("{}.old", binary.display()));
+    let _ = std::fs::remove_file(&aside);
+    if rename(&staged, binary).is_err() {
+        if already {
+            rename(binary, &aside).map_err(|e| cannot("move aside", binary, &e))?;
+        }
+        if let Err(e) = rename(&staged, binary) {
+            if already {
+                let _ = rename(&aside, binary);
+            }
+            let _ = std::fs::remove_file(&staged);
+            return Err(cannot("replace", binary, &e));
+        }
+    }
     record_bin()?;
     let _ = std::fs::remove_file(uninstalled_marker());
     Ok(if already { "updated" } else { "installed" })
