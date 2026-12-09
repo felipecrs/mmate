@@ -36,6 +36,8 @@ export type Totals = { requests: number; inputTokens: number; outputTokens: numb
 export type Status = {
   ok: boolean
   mode: 'models' | 'claude'
+  defaultMode?: 'models' | 'claude' | 'off'
+  opencode?: { enabled: boolean; installed: boolean }
   windowMinutes: number
   problems: string[]
   route?: Route | null
@@ -53,6 +55,7 @@ declare module 'claude-code' {
       status: Shaped<Status | null>
       check: Shaped<'running' | CheckRow[] | null>
       collapsed: boolean
+      settings: boolean
       busy: boolean
     }
   }

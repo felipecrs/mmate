@@ -140,7 +140,7 @@ test('the band draws the strip on every surface, with the buttons beside it', as
   for (const surface of ['desktop', 'vscode', 'terminal'] as const) {
     const ui = await mount($, surface)
     const buttons = (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
-    expect(buttons).toEqual(['▾ modmate', 'models', 'claude', 'Copy session ID', 'Test models', 'Copy status', 'Refresh'])
+    expect(buttons).toEqual(['▾ modmate', 'models', 'claude', '⚙ Settings', 'Copy session ID', 'Test models', 'Copy status', 'Refresh'])
     if (surface === 'desktop') {
       const svg = await ui.find({ type: 'Svg' })
       expect(String(svg?.props?.source)).toContain('sonnet → LAR…')
@@ -266,5 +266,18 @@ test('Refresh reads opencode again before the status', async ($: any, on: any) =
   await ui.press({ key: 'refresh' })
   expect(ran[0]).toEqual(['/bin/modmate', 'refresh'])
   expect(ran[1]?.slice(0, 3)).toEqual(['/bin/modmate', 'status', '--json'])
+  await ui.unmount()
+})
+
+test('Settings sets the default for new sessions and switches opencode on', async ($: any, on: any) => {
+  const { ran } = await start($, on, status({ defaultMode: 'models', opencode: { enabled: false, installed: true } }))
+  const ui = await mount($, 'vscode')
+  expect(await all(ui)).not.toContain('New sessions')
+  await ui.press({ key: 'settings' })
+  expect(await all(ui)).toContain('New sessions')
+  await ui.press({ key: 'default-off' })
+  expect(ran).toContainEqual(['/bin/modmate', 'mode', 'off'])
+  await ui.press({ key: 'opencode' })
+  expect(ran).toContainEqual(['/bin/modmate', 'opencode', 'on'])
   await ui.unmount()
 })

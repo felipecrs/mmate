@@ -28,6 +28,11 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   return {
     ok: s.ok === true,
     mode: s.mode === 'claude' ? 'claude' : 'models',
+    defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'models',
+    opencode:
+      s.opencode && typeof s.opencode === 'object'
+        ? { enabled: s.opencode.enabled === true, installed: s.opencode.installed === true }
+        : undefined,
     windowMinutes: n(s.windowMinutes),
     problems: Array.isArray(s.problems) ? s.problems.map(p => String(p)) : [],
     route: (s.route ?? null) as Route | null,

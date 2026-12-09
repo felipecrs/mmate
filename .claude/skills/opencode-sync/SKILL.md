@@ -35,7 +35,7 @@ Update this table when you port. Repository: `https://github.com/anomalyco/openc
 
 ## Known gaps (mirrored from the extension, not yet done)
 
-- OpenAI Responses (`@opencode/ai/providers/openai/responses`, `@ai-sdk/openai`, and the ChatGPT/Codex OAuth that rides on it) needs a Responses translator in modmate.
+- ChatGPT sign-in: `src/opencode.rs` mirrors `packages/core/src/plugin/provider/openai.ts` of v2 (Codex base URL, `originator`, `chatgpt-account-id`, `session-id`, no output limit). Untested against a real account. opencode also sends zstd-compressed bodies there (the backend refuses uncompressed ones over about 1 MiB); modmate does not.
 - opencode plugins' `chat.params` / `chat.headers` hooks run JavaScript at request time (see `vscode-opencode-models-provider/src/plugins.ts`); modmate does not run them.
 - Provider settings beyond `baseURL`/headers (Azure `resourceName`/`apiVersion`, `queryParams`, per-model `options`) are not applied.
 

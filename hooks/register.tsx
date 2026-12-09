@@ -24,6 +24,7 @@ const check = atom({ plugin: 'modmate', key: 'check' } as const, null, { shape: 
 
 // Whether the band is folded to one row, kept across sessions. busy: a refresh of opencode's models is running.
 const collapsed = atom({ plugin: 'modmate', key: 'collapsed' } as const, false)
+const settings = atom({ plugin: 'modmate', key: 'settings' } as const, false)
 const busy = atom({ plugin: 'modmate', key: 'busy' } as const, false)
 
 // The binary the shim exports, or plain `modmate` where PATH holds it.
@@ -95,6 +96,7 @@ export const register: Register = on => {
     const below = await next(e).catch(() => undefined)
     const folded = await read($, collapsed)
     const working = await read($, busy)
+    const settingsOpen = await read($, settings)
 
     const tested = await read($, check)
     const usage = await $.session.usage().catch(() => undefined)
@@ -107,6 +109,21 @@ export const register: Register = on => {
     const setMode = async (mode: 'models' | 'claude') => {
       await run($, ['mode', mode, '--session', await $.session.id()]).catch(() => {})
       await refresh($)
+    }
+    // The default for sessions that start later; `off` leaves Claude Code alone at launch.
+    const setDefault = async (mode: 'models' | 'claude' | 'off') => {
+      await run($, ['mode', mode]).catch(() => {})
+      await refresh($)
+    }
+    const setOpencode = async (enable: boolean) => {
+      await update($, busy, () => true)
+      try {
+        await run($, ['opencode', enable ? 'on' : 'off'], 120_000).catch(() => {})
+        $.ui.toast(enable ? "using opencode's models" : "opencode's models off")
+        await refresh($)
+      } finally {
+        await update($, busy, () => false)
+      }
     }
     const copyId = async () => {
       const done = await $.ui.copy({ text: await $.session.id(), surface: e.surface })
@@ -206,12 +223,40 @@ export const register: Register = on => {
             />
           ))}
           <Box flexGrow={1} />
+          <Button key="settings" plain label={settingsOpen ? '⚙ Settings ▴' : '⚙ Settings'} onPress={() => update($, settings, () => !settingsOpen)} />
           <Button key="id" plain label="Copy session ID" onPress={copyId} />
           <Button key="test" plain label={tested === 'running' ? 'Testing...' : 'Test models'} onPress={test} />
           <Button key="copy" plain label="Copy status" onPress={copyStatus} />
           {refreshButton}
         </Box>
         {strip}
+        {settingsOpen && (
+          <Box flexDirection="column">
+            <Box flexDirection="row" alignItems="center" gap={1}>
+              <Text dimColor>New sessions</Text>
+              {(['models', 'claude', 'off'] as const).map(m => (
+                <Button
+                  key={`default-${m}`}
+                  label={m}
+                  {...(m === (s.defaultMode ?? 'models') ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
+                  onPress={() => setDefault(m)}
+                />
+              ))}
+              <Text dimColor>(this session: the buttons above)</Text>
+            </Box>
+            {s.opencode?.installed && (
+              <Box flexDirection="row" alignItems="center" gap={1}>
+                <Text dimColor>opencode's models and credentials</Text>
+                <Button
+                  key="opencode"
+                  label={s.opencode.enabled ? 'On: turn off' : 'Off: turn on'}
+                  {...(s.opencode.enabled ? { plain: true as const } : { variant: 'primary' as const })}
+                  onPress={() => setOpencode(!s.opencode!.enabled)}
+                />
+              </Box>
+            )}
+          </Box>
+        )}
         {(delegates !== '' || Array.isArray(tested)) && (
           <Box flexDirection="column">
             {Array.isArray(tested) &&
