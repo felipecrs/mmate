@@ -81,3 +81,18 @@ scripts: start if needed, print the address.
 
 `mmate` is found on the `PATH`, or by the file `mmate install` recorded when the `PATH` only has a
 version manager's shim. The setting `mmate.binary` names it by hand.
+
+## Agent harnesses
+
+VS Code runs chat sessions in harnesses. The Copilot harness runs the Copilot SDK in VS Code's
+Agent Host, a process of its own, and the Local harness runs in the extension host. The Local
+harness is deprecated and VS Code will remove it by February 2027
+([VS Code docs](https://code.visualstudio.com/docs/agents/run/agent-harnesses)).
+
+- The Agent Host does not read Copilot CLI's `providers.json`: nothing in VS Code's bundled code
+  does. It has BYOK handling of its own (`chat.agentHost.byokModels.enabled`), not the file
+  [Copilot CLI](/tools/copilot-cli/) uses.
+- VS Code's BYOK covers chat and utility tasks. Inline suggestions still use GitHub's models, which
+  is why mmate's completions and next edit suggestions come from the extension.
+- The Copilot CLI you start in VS Code's terminal is the same program as anywhere else, so
+  `mmate shim add copilot` covers it.

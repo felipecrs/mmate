@@ -1,15 +1,18 @@
-//! GitHub Copilot CLI. Its own way to use another model is `COPILOT_PROVIDER_*` environment variables
-//! (`copilot help providers-env`), so it is pointed at the router that way, as the Anthropic API the router
-//! serves, and nothing in its own settings changes. Without mmate it runs as before.
+//! GitHub Copilot CLI. Its own way to use another model is a `providers.json` of BYOK providers and models
+//! (`copilot help providers`; the `COPILOT_PROVIDER_*` variables are marked legacy). mmate writes one for the
+//! router, with every model of the config, and names it in `COPILOT_PROVIDERS_CONFIG`, so `/model` lists them
+//! and the user's own `~/.copilot/providers.json` is never touched. Without mmate Copilot runs as before.
 
 use super::{Check, Harness, Outcome};
-use crate::config::{Config, Model};
+use crate::config::{Config, Model, state_dir};
 use crate::harness::claude::shim;
+use crate::harness::vscode::label;
 use crate::launch;
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct Copilot;
 
@@ -69,88 +72,121 @@ impl Harness for Copilot {
     }
 }
 
-fn names_a_model(args: &[OsString]) -> bool {
-    args.iter().any(|a| {
-        let t = a.to_string_lossy();
-        t == "--model" || t.starts_with("--model=")
+/// The provider name in the file mmate writes: Copilot names a model `mmate/<handle>`.
+const PROVIDER: &str = "mmate";
+
+/// The well-known model Copilot configures its agent for, when the config names none.
+const WELL_KNOWN: &str = "claude-sonnet-4.6";
+
+/// One model of the router as Copilot's `providers.json` describes it.
+fn model_entry(handle: &str, m: &Model, well_known: &str) -> Value {
+    let mut entry = json!({
+        "id": handle,
+        "provider": PROVIDER,
+        "wireModel": handle,
+        "modelId": well_known,
+        "name": label(m),
+        "capabilities": { "supports": { "vision": m.vision, "toolCalls": true, "streaming": true } },
+    });
+    if let Some(c) = m.context {
+        entry["maxPromptTokens"] = c.into();
+        entry["maxContextWindowTokens"] = c.into();
+    }
+    if let Some(o) = m.max_output {
+        entry["maxOutputTokens"] = o.into();
+    }
+    entry
+}
+
+/// Copilot's `providers.json` for the router: one provider speaking the Anthropic API, and a model for each handle.
+fn providers(url: &str, cfg: &Config, well_known: &str) -> Value {
+    json!({
+        "providers": [{
+            "name": PROVIDER,
+            "type": "anthropic",
+            "baseUrl": url,
+            // The router ignores it: a model's credentials are its provider's. Copilot wants one set.
+            "apiKey": "mmate",
+        }],
+        "models": cfg.models.iter().map(|(h, m)| model_entry(h, m, well_known)).collect::<Vec<_>>(),
     })
 }
 
-/// The model the arguments name (`--model X`), when it is a configured handle.
-fn requested<'a>(args: &[OsString], cfg: &'a Config) -> Option<(&'a str, &'a Model)> {
-    let mut it = args.iter().filter_map(|a| a.to_str());
-    while let Some(a) = it.next() {
-        let value = a
-            .strip_prefix("--model=")
-            .or_else(|| (a == "--model").then(|| it.next()).flatten());
-        if let Some(v) = value {
-            return cfg
-                .canonical(v)
-                .and_then(|k| cfg.models.get_key_value(k))
-                .map(|(k, m)| (k.as_str(), m));
-        }
+/// Writes the file (only when it changed, by rename, since sessions start at the same time) and returns its path.
+fn write_providers(url: &str, cfg: &Config, well_known: &str) -> Result<PathBuf, String> {
+    let path = state_dir().join("copilot-providers.json");
+    let text = serde_json::to_string_pretty(&providers(url, cfg, well_known))
+        .map_err(|e| e.to_string())?
+        + "\n";
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return Ok(path);
     }
-    None
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    std::fs::rename(&temporary, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
 }
 
-/// The `COPILOT_PROVIDER_*` variables that point Copilot at the router for one model.
-fn environment(
-    url: &str,
-    handle: &str,
-    model: Option<&Model>,
-    well_known: &str,
-) -> Vec<(String, String)> {
-    let mut env = vec![
-        ("COPILOT_PROVIDER_TYPE".to_string(), "anthropic".to_string()),
-        ("COPILOT_PROVIDER_BASE_URL".into(), url.into()),
-        // The router ignores it: a model's credentials are its provider's. Copilot wants one set.
-        ("COPILOT_PROVIDER_API_KEY".into(), "mmate".into()),
-        ("COPILOT_PROVIDER_WIRE_MODEL".into(), handle.into()),
-        ("COPILOT_PROVIDER_MODEL_ID".into(), well_known.into()),
-    ];
-    if let Some(m) = model {
-        if let Some(c) = m.context {
-            env.push(("COPILOT_PROVIDER_MAX_PROMPT_TOKENS".into(), c.to_string()));
+/// Names the model for Copilot as `mmate/<handle>`: a `--model` of the caller's that is one of ours (a handle or
+/// its alias) is rewritten, one that is not (a model GitHub hosts) is left alone, and with none the default is
+/// added.
+fn select_model(args: &mut Vec<OsString>, cfg: &Config) {
+    let ours = |value: &str| {
+        cfg.canonical(value)
+            .and_then(|k| cfg.models.get_key_value(k))
+            .map(|(handle, _)| format!("{PROVIDER}/{handle}"))
+    };
+    let mut named = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].to_string_lossy().into_owned();
+        if let Some(value) = arg.strip_prefix("--model=") {
+            named = true;
+            if let Some(model) = ours(value) {
+                args[i] = format!("--model={model}").into();
+            }
+        } else if arg == "--model" {
+            named = true;
+            i += 1;
+            if let Some(model) = args.get(i).and_then(|v| v.to_str()).and_then(ours) {
+                args[i] = model.into();
+            }
         }
-        if let Some(o) = m.max_output {
-            env.push(("COPILOT_PROVIDER_MAX_OUTPUT_TOKENS".into(), o.to_string()));
-        }
-        env.push(("COPILOT_PROVIDER_VISION".into(), m.vision.to_string()));
+        i += 1;
     }
-    env
+    if !named && let Some(handle) = launch::default_model(cfg, &cfg.harnesses.copilot.model) {
+        args.splice(
+            0..0,
+            ["--model".into(), format!("{PROVIDER}/{handle}").into()],
+        );
+    }
 }
 
 /// Never returns: runs the real Copilot CLI with its requests going to the router.
-pub fn run(rest: Vec<OsString>) -> ! {
+pub fn run(mut args: Vec<OsString>) -> ! {
     let (real, router) = launch::start("copilot");
     let mut command = launch::command(&real);
     if let Some((cfg, url)) = router {
-        let (handle, model) = match requested(&rest, &cfg) {
-            Some((h, m)) => (Some(h.to_string()), Some(m)),
-            None if names_a_model(&rest) => (None, None),
-            None => {
-                let h = launch::default_model(&cfg, &cfg.harnesses.copilot.model);
-                let m = h.as_deref().and_then(|h| cfg.models.get(h));
-                (h, m)
+        let well_known = cfg
+            .harnesses
+            .copilot
+            .model_id
+            .as_deref()
+            .unwrap_or(WELL_KNOWN);
+        match write_providers(&url, &cfg, well_known) {
+            Ok(path) => command.env("COPILOT_PROVIDERS_CONFIG", path),
+            Err(e) => {
+                eprintln!("mmate: cannot write Copilot's providers file: {e}");
+                std::process::exit(78)
             }
         };
-        if let Some(handle) = handle {
-            let well_known = cfg
-                .harnesses
-                .copilot
-                .model_id
-                .as_deref()
-                .unwrap_or("claude-sonnet-4.6");
-            command.envs(environment(&url, &handle, model, well_known));
-            if !names_a_model(&rest) {
-                command.args(["--model", &handle]);
-            }
-        }
+        select_model(&mut args, &cfg);
         if let Some(bin) = shim::recorded_bin() {
             command.env("MMATE_BIN", bin);
         }
     }
-    command.args(rest);
+    command.args(args);
     shim::supervise(command, &real)
 }
 
@@ -158,22 +194,60 @@ pub fn run(rest: Vec<OsString>) -> ! {
 mod tests {
     use super::*;
 
-    #[test]
-    fn copilot_is_pointed_at_the_router_with_the_models_limits() {
-        let cfg = Config::parse(
-            r#"{ "custom": { "providers": { "p": { "format": "anthropic", "baseUrl": "http://x" } }, "models": { "m": { "provider": "p", "id": "x", "context": 1000, "maxOutput": 50, "vision": false } } } }"#,
+    fn config() -> Config {
+        Config::parse(
+            // No Codex login, so a machine that has one does not add models.
+            r#"{ "harnesses": { "codex": { "login": false } },
+                "custom": { "providers": { "p": { "format": "anthropic", "baseUrl": "http://x" } }, "models": {
+                "m": { "provider": "p", "id": "x", "context": 1000, "maxOutput": 50, "vision": false },
+                "n": { "provider": "p", "id": "y" } } } }"#,
         )
-        .unwrap();
-        let (h, m) = requested(&["--model".into(), "m".into()], &cfg).unwrap();
-        let env: std::collections::HashMap<_, _> =
-            environment("http://r", h, Some(m), "claude-sonnet-4.6")
-                .into_iter()
-                .collect();
-        assert_eq!(env["COPILOT_PROVIDER_TYPE"], "anthropic");
-        assert_eq!(env["COPILOT_PROVIDER_WIRE_MODEL"], "custom/m");
-        assert_eq!(env["COPILOT_PROVIDER_MAX_PROMPT_TOKENS"], "1000");
-        assert_eq!(env["COPILOT_PROVIDER_VISION"], "false");
-        assert!(requested(&["--model=other".into()], &cfg).is_none());
-        assert!(names_a_model(&["--model=other".into()]));
+        .unwrap()
+    }
+
+    fn args(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn copilot_gets_a_model_for_every_handle_with_its_limits() {
+        let file = providers("http://r", &config(), "claude-sonnet-4.6");
+        assert_eq!(file["providers"][0]["name"], "mmate");
+        assert_eq!(file["providers"][0]["type"], "anthropic");
+        assert_eq!(file["providers"][0]["baseUrl"], "http://r");
+        let models = file["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        let m = &models[0];
+        assert_eq!(m["id"], "custom/m");
+        assert_eq!(m["provider"], "mmate");
+        assert_eq!(m["wireModel"], "custom/m");
+        assert_eq!(m["modelId"], "claude-sonnet-4.6");
+        assert_eq!(m["name"], "x (p)");
+        assert_eq!(m["maxPromptTokens"], 1000);
+        assert_eq!(m["maxOutputTokens"], 50);
+        assert_eq!(m["capabilities"]["supports"]["vision"], false);
+        assert!(models[1].get("maxPromptTokens").is_none());
+    }
+
+    #[test]
+    fn the_model_is_named_to_copilot_by_its_provider_and_handle() {
+        let cfg = config();
+        // An alias or a handle of ours, in either spelling of the flag.
+        let mut a = args(&["--model", "m", "-p", "hi"]);
+        select_model(&mut a, &cfg);
+        assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
+        let mut a = args(&["--model=custom/n"]);
+        select_model(&mut a, &cfg);
+        assert_eq!(a, args(&["--model=mmate/custom/n"]));
+        // One GitHub hosts, or already spelled for Copilot, is left alone.
+        for keep in [&["--model", "gpt-5.4"][..], &["--model=mmate/custom/m"][..]] {
+            let mut a = args(keep);
+            select_model(&mut a, &cfg);
+            assert_eq!(a, args(keep));
+        }
+        // None given: the first model.
+        let mut a = args(&["-p", "hi"]);
+        select_model(&mut a, &cfg);
+        assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
     }
 }

@@ -21,6 +21,7 @@ The state folder holds:
 | `opencode-models.json` | The models read from opencode. |
 | `bin` | The path `install` recorded for `mmate`, for tools that cannot find it on the `PATH`. |
 | `shims/` | The launchers made by `mmate shim add`. |
+| `copilot-providers.json` | The providers file `mmate copilot` hands to Copilot CLI. Rewritten on each start. |
 | `mode`, `modes/<session>` | The global and per-session mode. |
 | `dumps/` | Requests saved by `mmate debug on`. |
 | `uninstalled` | Set by `uninstall` and cleared by `install`: the setup is deliberately not in place. |
@@ -48,6 +49,6 @@ For the tool it starts:
 | `MMATE_URL` | The router's address. The Claude Code band shows only when it is set. |
 | `MMATE_BIN` | The path of `mmate`, so mods can run it without relying on the `PATH`. |
 | `ANTHROPIC_BASE_URL` | The router, for Claude Code. |
-| `COPILOT_PROVIDER_*` | The router, for Copilot CLI: the type (`anthropic`), base URL, model and its limits. |
+| `COPILOT_PROVIDERS_CONFIG` | The `copilot-providers.json` mmate wrote, for Copilot CLI. |
 | `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` | `mmate-haiku`, `mmate-sonnet`, `mmate-opus` for the aliases in `delegate`. |
 | `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | The smallest `context` among the models the session can reach. |
