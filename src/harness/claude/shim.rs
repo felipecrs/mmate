@@ -402,9 +402,34 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
             return Err("codesign failed".into());
         }
     }
+    // Desktop downloads Claude Code again when the binary is smaller than its `.payload` records
+    // (ADR 0011), which put the original back over the shim. So `.payload` records the shim, and
+    // is written before the swap: Desktop never sees the shim with the original's size.
+    let payload = payload_of(binary);
+    let saved = saved_payload(binary);
+    let has_payload = payload.is_file();
+    let undo_payload = || {
+        if has_payload && !already {
+            let _ = std::fs::copy(&saved, &payload);
+        }
+    };
+    if has_payload {
+        let written = if already {
+            Ok(0)
+        } else {
+            std::fs::copy(&payload, &saved)
+        }
+        .and_then(|_| write_payload(&payload, &staged));
+        if let Err(e) = written {
+            undo_payload();
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("cannot write {}: {e}", payload.display()));
+        }
+    }
     // Desktop puts a fresh original back where an earlier shim was, so a copy kept by an earlier
     // install may still be there, and running: `replace` moves it aside.
     if !already && let Err(e) = replace(binary, &real) {
+        undo_payload();
         let _ = std::fs::remove_file(&staged);
         return Err(cannot("move", binary, &e));
     }
@@ -412,12 +437,96 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
         if !already {
             let _ = rename(&real, binary);
         }
+        undo_payload();
         let _ = std::fs::remove_file(&staged);
         return Err(cannot("replace", binary, &e));
     }
+    sweep_asides(binary);
     record_bin()?;
     let _ = std::fs::remove_file(uninstalled_marker());
     Ok(if already { "updated" } else { "installed" })
+}
+
+/// Desktop's record of the binary it installed: `{"sha256", "size"}` of the decompressed file.
+fn payload_of(binary: &Path) -> PathBuf {
+    binary.with_file_name(".payload")
+}
+
+/// Desktop's own `.payload`, kept by `install` for `uninstall`, as the original is.
+fn saved_payload(binary: &Path) -> PathBuf {
+    binary.with_file_name(".payload.real")
+}
+
+fn write_payload(payload: &Path, binary: &Path) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(binary)?;
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text = serde_json::json!({ "sha256": sha256, "size": bytes.len() });
+    std::fs::write(payload, format!("{text:#}\n"))
+}
+
+/// Removes the copies earlier installs moved aside (`claude.exe.old`, `claude.exe.real.old.2`)
+/// that nothing runs any more; a running one stays until a later install.
+fn sweep_asides(binary: &Path) {
+    let (Some(dir), Some(name)) = (binary.parent(), binary.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let prefixes = [format!("{name}.old"), format!("{name}.real.old")];
+    let is_aside = |file: &str| {
+        prefixes.iter().any(|p| {
+            file.strip_prefix(p.as_str()).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix('.')
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+        })
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(is_aside) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `binary` is the shim with its original beside it, in two `stat`s, so the router can
+/// ask per request. The shim is a few MB and Claude Code hundreds: a binary the size of the
+/// original kept beside it is that original, put back by Desktop.
+pub fn routes(binary: &Path) -> bool {
+    match (
+        std::fs::metadata(binary),
+        std::fs::metadata(original_of(binary)),
+    ) {
+        (Ok(b), Ok(r)) => b.len() != r.len(),
+        _ => false,
+    }
+}
+
+/// Desktop's Claude Code binaries that run without mmate, so sessions started from them use the
+/// Claude subscription. Empty after a deliberate `mmate uninstall desktop`.
+pub fn unrouted() -> Vec<PathBuf> {
+    if uninstalled_marker().exists() {
+        return vec![];
+    }
+    find_binaries().into_iter().filter(|b| !routes(b)).collect()
+}
+
+/// The Claude Code version of a binary under Desktop's `claude-code/<version>/` folder, else its path.
+pub fn version_of(binary: &Path) -> String {
+    binary
+        .ancestors()
+        .find(|a| {
+            a.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "claude-code")
+        })
+        .and_then(Path::file_name)
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_else(|| binary.display().to_string())
 }
 
 pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
@@ -426,6 +535,10 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
     }
     let real = original_of(binary);
     replace(&real, binary).map_err(|e| cannot("restore", binary, &e))?;
+    let saved = saved_payload(binary);
+    if saved.is_file() {
+        let _ = rename(&saved, &payload_of(binary));
+    }
     // So `health` stays silent instead of telling agents to reinstall what was removed on purpose.
     let _ = std::fs::write(uninstalled_marker(), b"\n");
     Ok("restored")
@@ -489,7 +602,9 @@ fn cannot(action: &str, binary: &Path, e: &std::io::Error) -> String {
     #[cfg(windows)]
     if matches!(e.raw_os_error(), Some(5 | 32)) {
         // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: another program has the file open.
-        text.push_str(" (another program holds it: close Claude Desktop, or wait for the antivirus, and try again)");
+        text.push_str(
+            " (another program holds it: close Claude Desktop, or wait for the antivirus, and try again)",
+        );
     }
     text
 }

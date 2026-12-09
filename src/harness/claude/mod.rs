@@ -57,24 +57,20 @@ impl Harness for Claude {
         let mut out = vec![];
         let mut say = |ok: bool, text: String| out.push(Check { ok, text });
         let binaries = shim::find_binaries();
-        say(
-            !binaries.is_empty(),
-            format!(
-                "{} Claude Code binar{} under Claude Desktop",
-                binaries.len(),
-                if binaries.len() == 1 { "y" } else { "ies" }
-            ),
-        );
-        for b in &binaries {
-            let real = shim::original_of(b);
+        if binaries.is_empty() {
             say(
-                shim::is_shim(b) && real.is_file(),
-                format!(
-                    "shim installed at {} (run `install` after a Desktop update)",
-                    b.display()
-                ),
+                true,
+                "no Claude Code under Claude Desktop's folder (Desktop is not installed, or its Code tab was never opened)".into(),
             );
-            if let Ok(bytes) = std::fs::read(&real) {
+        }
+        let uninstalled = shim::uninstalled_marker().exists();
+        for b in &binaries {
+            let check = binary_check(b, uninstalled);
+            say(check.ok, check.text);
+            if !shim::routes(b) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(shim::original_of(b)) {
                 for name in shim::ENV_NAMES {
                     say(
                         bytes.windows(name.len()).any(|w| w == name.as_bytes()),
@@ -100,5 +96,66 @@ impl Harness for Claude {
             }
         }
         out
+    }
+}
+
+/// Whether Desktop's sessions from `binary` go through mmate, with the fix when they do not.
+fn binary_check(binary: &Path, uninstalled: bool) -> Check {
+    let version = shim::version_of(binary);
+    if shim::routes(binary) {
+        return Check {
+            ok: true,
+            text: format!("Desktop's Claude Code {version} runs through mmate"),
+        };
+    }
+    if uninstalled {
+        return Check {
+            ok: true,
+            text: format!(
+                "Desktop's Claude Code {version} runs without mmate, as 'mmate uninstall desktop' left it"
+            ),
+        };
+    }
+    Check {
+        ok: false,
+        text: format!(
+            "Desktop's Claude Code {version} is not routed: Claude Desktop updated or restored Claude Code and mmate is not in it. Fix: run 'mmate install desktop', then start a new session"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_check_says_ok_and_fail_differently() {
+        let dir = std::env::temp_dir().join(format!(
+            "mmate-check-{}/claude-code/2.1.337/898e4a1935ae",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("claude.exe");
+        std::fs::write(&binary, b"original").unwrap();
+
+        let fail = binary_check(&binary, false);
+        assert!(!fail.ok);
+        assert!(
+            fail.text
+                .starts_with("Desktop's Claude Code 2.1.337 is not routed")
+        );
+        assert!(
+            fail.text
+                .contains("'mmate install desktop', then start a new session")
+        );
+        assert!(binary_check(&binary, true).ok);
+
+        // The shim in place, the original beside it.
+        std::fs::write(shim::original_of(&binary), b"the original").unwrap();
+        std::fs::write(&binary, b"shim").unwrap();
+        let ok = binary_check(&binary, false);
+        assert!(ok.ok);
+        assert_eq!(ok.text, "Desktop's Claude Code 2.1.337 runs through mmate");
+        let _ = std::fs::remove_dir_all(dir.ancestors().nth(3).unwrap());
     }
 }
