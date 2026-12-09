@@ -1,6 +1,5 @@
 {
   "name": "mmate",
-  "version": "0.2.0",
   "description": "Status band for Claude Code sessions routed through mmate",
   "author": {
     "name": "Felipe Santos",

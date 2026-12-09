@@ -6,6 +6,8 @@
 pub mod claude;
 pub mod codex;
 pub mod copilot;
+pub mod plugin;
+pub mod vscode;
 
 use crate::config::Config;
 use std::path::Path;
