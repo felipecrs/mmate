@@ -286,16 +286,32 @@ impl Harness for VsCode {
                 text: "VS Code is not on the PATH, so there is no extension to check".into(),
             }];
         }
-        found
-            .into_iter()
-            .map(|name| {
-                let has = editor(name, &["--list-extensions"]).is_ok_and(|t| t.lines().any(|l| l.eq_ignore_ascii_case(EXTENSION)));
-                Check {
-                    ok: has,
-                    text: if has { format!("the mmate extension is installed in {name}") } else { format!("the mmate extension is not installed in {name} (`mmate install vscode`)") },
-                }
-            })
-            .collect()
+        let argv = argv_files().into_iter().filter(|f| f.is_file()).map(|f| {
+            let on = std::fs::read_to_string(&f).is_ok_and(|t| t.contains(EXTENSION));
+            Check {
+                ok: on,
+                text: if on {
+                    format!("{} lets the extension use proposed APIs", f.display())
+                } else {
+                    format!("{} does not list {EXTENSION} in enable-proposed-api (`mmate install vscode`, then restart VS Code)", f.display())
+                },
+            }
+        });
+        argv.chain(found.into_iter().map(|name| {
+            let has = editor(name, &["--list-extensions"])
+                .is_ok_and(|t| t.lines().any(|l| l.eq_ignore_ascii_case(EXTENSION)));
+            Check {
+                ok: has,
+                text: if has {
+                    format!("the mmate extension is installed in {name}")
+                } else {
+                    format!(
+                        "the mmate extension is not installed in {name} (`mmate install vscode`)"
+                    )
+                },
+            }
+        }))
+        .collect()
     }
 }
 

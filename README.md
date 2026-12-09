@@ -66,7 +66,13 @@ You need none of this: when `codex login` has been run, its models are listed as
 
 ## VS Code
 
-`vscode/` is an extension that lists the router's models in VS Code's chat model picker (Copilot Chat's "Manage Models" shows an "mmate" group). It starts the router on demand (`mmate.binary`) and talks to it in the Anthropic API, tool calls and images included. Install the `mmate.vsix` of a release with `code --install-extension mmate.vsix`. GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
+`vscode/` is the extension (TypeScript on bun; see its [README](vscode/README.md)). `mmate install vscode` installs it in `code` and `code-insiders` and lists it in `enable-proposed-api` of VS Code's `argv.json` (restart VS Code once), or take `mmate.vsix` from a release.
+
+- **Chat:** the router's models in the chat model picker, each answering as its known family so Copilot Chat gives it that family's prompts and tools.
+- **Inline completions:** ghost text from an mmate model, next to Copilot's or instead of it (`mmate.completions.mode`). The router does the work: `POST /__complete` takes the text around the cursor and the open files most like it, builds the prompt, trims the answer to what belongs at the cursor and caches it. `harnesses.vscode.completion` names the model; without one mmate picks a small, fast one.
+- **Settings in one place:** `mmate: Open Settings` points Copilot Chat's model settings (Ask agent, implementation, Explore, search and execution subagents) at the models `GET /__vscode/plan` recommends, by model size; `harnesses.vscode.roles` pins any of them.
+
+GitHub Copilot CLI sessions that VS Code starts are covered by `mmate shim add copilot`.
 
 ## What of opencode's plugins is reproduced
 
