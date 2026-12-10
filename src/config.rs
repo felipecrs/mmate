@@ -735,7 +735,7 @@ impl Config {
                         let mut model = self
                             .models
                             .values()
-                            .find(|m| &m.provider == provider && &m.id == id)
+                            .find(|m| &m.provider == provider && is_same_model(&m.id, id))
                             .cloned()
                             .unwrap_or_else(|| {
                                 Model::from_input(provider, id, &ModelInput::default())
@@ -951,6 +951,16 @@ impl Config {
             _ => None,
         }
     }
+}
+
+/// Whether `listed` is the model `asked` names: the same id, or the dated snapshot of an alias (`claude-haiku-4-5` is
+/// `claude-haiku-4-5-20251001`).
+fn is_same_model(listed: &str, asked: &str) -> bool {
+    listed == asked
+        || listed.strip_prefix(asked).is_some_and(|rest| {
+            rest.strip_prefix('-')
+                .is_some_and(|d| d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
 /// Replaces `${VAR}` with the value of the environment variable, or nothing when unset.
