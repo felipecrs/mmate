@@ -224,7 +224,7 @@ test("with no problem listed, a failing model's last error shows in the status c
 test('every column of the strip sits inside the drawing and shows its usual text whole', () => {
   // The longest text each column usually holds; Chrome draws the widest of them in 150px and 193px (format.ts).
   const cols = [
-    { key: 'routing', label: 'routing', value: 'sonnet → custom/big', sub: 'z-ai/glm-5.3 · openrouter' },
+    { key: 'route', label: 'route', value: 'sonnet → custom/big', sub: 'z-ai/glm-5.3 · openrouter' },
     { key: 'effort', label: 'effort', value: 'max → high', sub: 'medium→high high→medium xhigh→max' },
     { key: 'speed', label: 'speed', value: '123 tok/s', sub: 'first token 1.2s' },
     { key: 'price', label: 'Claude list price', value: '$12.34 avoided', sub: '41% not on Claude' },
