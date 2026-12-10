@@ -43,8 +43,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      # TODO: mise.toml now installs the wasm32 target and wasm-bindgen-cli; drop the rustup target and taiki-e wasm-bindgen steps here and in the extension job.
-      - run: mise exec -- rustup target add wasm32-unknown-unknown
       - run: mise exec -- rustup component add clippy
       - run: mise exec -- cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown
       - run: mise exec -- cargo clippy --locked -p mmate-wasm --target wasm32-unknown-unknown -- -D warnings
@@ -129,12 +127,7 @@ jobs:
         working-directory: vscode
     steps:
       - uses: actions/checkout@v7
-      # The Rust toolchain, for the WebAssembly core, and the tool that binds it to JavaScript at the version Cargo.lock has.
       - uses: jdx/mise-action@v5
-      - run: mise exec -- rustup target add wasm32-unknown-unknown
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen@0.2.130
       - uses: actions/setup-node@v7
         with:
           node-version: 24
