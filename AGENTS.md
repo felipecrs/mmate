@@ -15,8 +15,11 @@ build, test and release details for everyone.
 
 - Run the router on a private port, with `MMATE_STATE` and `MMATE_CONFIG` pointing at a temporary
   folder, as the tests do. Never kill or replace the router the user's tools are using.
-- Don't run `mmate install`, `uninstall` or `shim add` against the user's real folders unless asked.
-  `--target PATH` points them at a stand-in.
+- Don't run `mmate setup`, `install`, `uninstall` or `auth` against the user's real folders unless
+  asked. `install desktop --binary PATH`, `install plugin --from DIR` and `install vscode --vsix FILE`
+  point them at a stand-in.
+- `mmate check` also checks the Codex login's models: set `"sources": { "codex": false }` in a test
+  config so no real request is sent.
 - Files you create under `%APPDATA%` or `%LOCALAPPDATA%` by a tool of your own can be invisible to
   Claude Desktop (a Microsoft Store app sees its own copy). Stage a file in the repository for the
   user to copy.
@@ -29,20 +32,26 @@ build, test and release details for everyone.
   (`mmate.vsix`). No other product name.
 - Use the newest version of every tool and API (VS Code, Rust, bun, the models). The exception is
   opencode v1, which stays supported next to v2.
-- Providers and models are shared by every tool; each tool has its own section under `harnesses`.
+- Providers and models are shared by every tool; each tool has its own section under `tools`.
+- One word per concept ([ADR 0009](docs/adr/0009-names-tool-source-model.md)): tool (never
+  harness, client or agent, in anything a user reads), source, provider, api, model, upstream id,
+  name, family, credential, route. In UI text: Choose, Check, Reload models.
 - The router does what it can for the extension: completions, next edit suggestions and the
   settings plan live in the router, so the extension stays small.
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the
   user's subscription quietly.
 - Config: a source's models carry its prefix (`oc/`, `codex/`, `custom/`); the bare name of a
-  custom model is an alias. An unknown key is refused. No migrations are owed before 1.0.
+  custom model is its short name. An unknown key is refused, and every setting that names a model
+  must name one that exists. No migrations are owed before 1.0.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
 
 ## Docs
 
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths. The
   README stays short: the problem, how it works, when to use it, security, install.
-- Examples use handles with their prefix (`custom/big`, `oc/anthropic/claude-sonnet-4-6`).
+- Examples name models with their prefix (`custom/big`, `oc/anthropic/claude-sonnet-5-5`). Every
+  full config in the README and the site must load (`tests/docs.rs`); tag a fragment
+  ` ```jsonc partial `.
 - Write for a reader who skims. Say what a thing does before how it is built.
 
 ## Dependencies

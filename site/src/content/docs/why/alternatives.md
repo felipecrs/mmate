@@ -12,14 +12,14 @@ you rely on a row: they change.
 |-|-|-|-|-|
 | Tools it serves | One tool per setting | Claude Code, Codex, OpenCode and other listed clients | Any client that speaks its Anthropic or OpenAI endpoints | Claude Code, Codex, Copilot CLI and VS Code |
 | Runs as | Nothing | A local gateway on `127.0.0.1:3456`, as an app or an npm CLI (Node.js 22+) | A self-hosted gateway. Its setup steps use Docker, Helm or Terraform, and a Postgres database for keys, spend and logs | One Rust binary, started when a session needs it |
-| Translates wire formats | No: the endpoint must speak the tool's format | Yes, across OpenAI, Anthropic and Gemini formats | Yes, behind `/v1/messages` and `/v1/responses` | Yes: Anthropic Messages, chat completions and Responses |
+| Translates between APIs | No: the endpoint must speak the tool's API | Yes, across OpenAI, Anthropic and Gemini formats | Yes, behind `/v1/messages` and `/v1/responses` | Yes: Anthropic Messages, OpenAI chat completions and Responses |
 | Fallback models | No | Yes, ordered | Yes | Yes |
 | VS Code inline completions and next edits on your model | No | Not listed | Not a feature of the gateway | Yes, through the extension |
 
 ## Setting the base URL by hand
 
 Every tool has a way to point at another endpoint, and it is the right answer when one tool and one
-endpoint that already speaks its format is all you need.
+endpoint that already speaks its API is all you need.
 
 - **Claude Code** takes `ANTHROPIC_BASE_URL`, and a credential in `ANTHROPIC_AUTH_TOKEN` or
   `ANTHROPIC_API_KEY`. The endpoint must speak Anthropic Messages. Anthropic's
@@ -34,7 +34,7 @@ endpoint that already speaks its format is all you need.
   Messages. GitHub's documentation says custom models apply to the chat experience and utility
   tasks only: inline suggestions still use GitHub's own models.
 
-What mmate adds is one place for the models and keys, translation between formats, a sign-in
+What mmate adds is one place for the models and keys, translation between APIs, a sign-in
 as a credential, fallbacks, and completions in VS Code.
 
 ## claude-code-router
@@ -59,7 +59,7 @@ opencode's models and keys, so what you set up there works in every other tool
 
 ## Where mmate is not the answer
 
-- You use one tool, one endpoint and one format: set the base URL.
+- You use one tool and one endpoint that speaks its API: set the base URL.
 - A team needs shared keys, budgets and audit: use a gateway built for that, such as LiteLLM.
 - You need a setup Anthropic supports for Claude Code: use Claude apps gateway or a gateway that
   forwards to Claude models.

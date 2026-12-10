@@ -11,7 +11,7 @@ a service manager on each OS, and something to stop it.
 
 ## Decision
 
-The first shim, `mmate attach` or `mmate up` that finds no router starts one (`serve --on-demand`),
+The first shim, `mmate attach` or `mmate start` that finds no router starts one (`serve --on-demand`),
 detached, on the fixed port 8789. Later ones reuse it. Each session holds one registration
 connection (`/__register`), and the router exits ten seconds after the last one closes. A session
 that crashes unregisters itself, because the kernel closes its socket.

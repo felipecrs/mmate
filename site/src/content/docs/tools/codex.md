@@ -5,32 +5,31 @@ sidebar:
   order: 2
 ---
 
-Codex speaks OpenAI Responses to the router, at `/v1/responses`. A model whose provider speaks
-Responses gets the request as it is. Any other model is reached through the Anthropic path and
-answered in Responses events, thinking included.
-
 ```sh
-mmate codex            # Codex, on harnesses.codex.model or the first model
-mmate shim add         # so that typing `codex` does the same
+mmate codex                    # Codex on tools.codex.model, else defaultModel
+mmate codex -m custom/big      # on a model you name
 ```
 
-`MMATE_BYPASS=1 codex ...` runs the real tool without mmate.
+Everything after `mmate codex` goes to Codex untouched. After `mmate install shims`, typing
+`codex` does the same ([The `claude` CLI](/tools/claude-code/#the-claude-cli) has the details), and
+`MMATE_BYPASS=1 codex` runs the real tool without mmate.
 
-## Pick the model
+Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets the
+request as it is; any other model's request is translated, and the reply comes back as Responses
+events, thinking included. Codex only reaches the router for mmate's models: a model the router
+does not have gets a 404, never a pass-through to OpenAI.
 
-```jsonc
-{ "harnesses": { "codex": { "model": "custom/big" } } }
+## Choose a model
+
+```jsonc partial
+{ "tools": { "codex": { "model": "custom/big" } } }
 ```
 
-`model` is the handle Codex starts on when you pass no `-m`. Without it, the first model of
-`mmate models` is used.
+`model` is the model Codex starts on when you pass no `-m`. Without it, `defaultModel` is used
+([The default model](/models/#the-default-model)).
 
 ## Your ChatGPT plan
 
-When `codex login` has been run, its models are listed as `codex/<model>` with no further config
-([Subscriptions and keys](/models/subscriptions/#chatgpt-through-codex)). `harnesses.codex.login:
-false` turns that off.
-
-## Install
-
-`mmate install codex` installs the shim; `mmate uninstall codex` removes it.
+When `codex login` has been run, its models are listed as `codex/<model>`, for Codex and every
+other tool ([Credentials and logins](/models/subscriptions/#chatgpt-through-codex)).
+`"sources": { "codex": false }` turns that off.

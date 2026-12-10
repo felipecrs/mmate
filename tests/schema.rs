@@ -24,8 +24,6 @@ fn the_json_schema_matches_the_config_types() {
 }
 
 #[test]
-// TODO: remove the ignore once the README shows the v2 config (docs rewrite, wave 2 of the redesign).
-#[ignore = "the README still shows the old config shape"]
 fn the_readme_example_is_a_valid_config() {
     let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"))
         .unwrap()

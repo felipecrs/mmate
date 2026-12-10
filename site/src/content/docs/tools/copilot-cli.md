@@ -6,33 +6,42 @@ sidebar:
 ---
 
 ```sh
-mmate copilot          # Copilot CLI, on harnesses.copilot.model or the first model
-mmate shim add         # so that typing `copilot` does the same
+mmate copilot                       # Copilot on tools.copilot.model, else defaultModel
+mmate copilot --model custom/big    # on a model you name
 ```
+
+After `mmate install shims`, typing `copilot` does the same, and `MMATE_BYPASS=1 copilot` runs
+the real tool without mmate.
 
 mmate uses Copilot's own way to bring models, a `providers.json`. It writes
 `copilot-providers.json` in [the state folder](/reference/environment/#files), with one provider
-that speaks the Anthropic API to the router and a model for every model of your config, and starts
-`copilot` with `COPILOT_PROVIDERS_CONFIG` pointing at it. The file is rewritten whenever your config
-changes, and you never edit it.
+that speaks the Anthropic Messages API to the router and an entry for each of your models, and
+starts `copilot` with `COPILOT_PROVIDERS_CONFIG` pointing at it. The file is rewritten on each start,
+and you never edit it.
 
-- `/model` lists every mmate model, named like `GLM-5 (openrouter)`, next to GitHub's own.
-- `--model` takes a handle or its alias: `mmate copilot --model big` runs `custom/big`. A model
-  that is not yours, one that GitHub hosts, is left alone.
-- With no `--model`, Copilot starts on `harnesses.copilot.model` or the first model.
+- `/model` lists every mmate model next to GitHub's own, named like `GLM-5 · custom/big`: the
+  model's `name`, then the model.
+- `--model` takes a model or its short name: `mmate copilot --model big` runs `custom/big`. A model
+  GitHub hosts is left alone and goes to GitHub as usual. The router has no pass-through: a model
+  it does not have gets a 404.
 - A model's `context`, `maxOutput` and `vision` become Copilot's token limits and image support.
 
-```jsonc
-{ "harnesses": { "copilot": { "model": "custom/big" } } }
+## Choose a model
+
+```jsonc partial
+{ "tools": { "copilot": { "model": "custom/big" } } }
 ```
 
-`modelId` (rarely needed) is the well-known model Copilot configures its agent for (tools, prompts,
-limits), whatever model answers. It is a Claude model id by default, since Copilot talks to mmate in
-the Anthropic API.
+Without `model`, Copilot starts on `defaultModel` ([The default model](/models/#the-default-model)).
 
-While you run Copilot under mmate, the models of your own `~/.copilot/providers.json` are not
-loaded, because Copilot reads one file. Run `MMATE_BYPASS=1 copilot` for them. `mmate install
-copilot` installs the shim, and `mmate uninstall copilot` removes it.
+Copilot configures its agent (tools, prompts, limits) for a well-known model, the family. mmate
+derives each model's family from its upstream id, so `z-ai/glm-5` is `glm-5`. A model's `family`
+overrides that guess, and `tools.copilot.family` sets one family for every model that sets none.
 
-Copilot CLI sessions that VS Code starts in its terminal go through the same shim. VS Code's own
-chat sessions do not use it: see [VS Code](/tools/vscode/#agent-harnesses).
+## Your own providers.json
+
+While Copilot runs under mmate, the models of your own `~/.copilot/providers.json` are not loaded,
+because Copilot reads one file. `MMATE_BYPASS=1 copilot` runs it with them.
+
+Copilot CLI sessions that VS Code starts in its terminal go through the same launcher. VS Code's own
+chat does not: see [VS Code](/tools/vscode/#agent-harnesses).

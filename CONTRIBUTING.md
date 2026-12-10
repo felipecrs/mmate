@@ -13,9 +13,19 @@ name.
   option or code path with a better replacement, or used by almost no one, goes.
 - Delegate to the router whatever can leave the VS Code extension. The extension tracks the editor and
   shows results; the router builds prompts, picks models and caches.
-- Providers and models are shared by every tool. A new tool is a harness: a module in
-  `src/harness/`, its settings in `config::Harnesses`, and a front in the router for the API it speaks
-  ([How it works](https://mmate.felipecrs.com/concepts/how-it-works/#harnesses)).
+- Providers and models are shared by every tool. A new tool is a module in `src/harness/` that
+  implements `harness::Harness` (install, doctor), its settings in `config::Tools`, and a front in
+  the router for the API it speaks. The code still says "harness"; everything a user reads says
+  "tool".
+- Use the words of [ADR 0009](docs/adr/0009-names-tool-source-model.md) in code, config, help text,
+  errors and docs: tool, source, provider, api, model, upstream id, name, family, credential, route.
+
+```
+src/harness/<tool>/   how a tool is pointed at the router (install, doctor), its settings and routing
+src/translate/        between the APIs: Anthropic Messages <-> OpenAI chat completions and Responses
+src/upstream.rs       what a provider is sent for a request
+src/router.rs         the HTTP server: a front per API, audit log, streaming
+```
 - A decision a later contributor would question gets an [ADR](docs/adr) with its evidence.
 
 ## Build and test
@@ -38,7 +48,8 @@ The extension's tests: `bun run test` for the unit tests, and `bun run test:e2e`
 host against a fake router (`VSCODE_TEST_EXECUTABLE` names an installed VS Code to use).
 
 `mise run schema` regenerates `schema/config.schema.json` from the config types. A test fails when
-it is stale.
+it is stale, and `tests/docs.rs` loads every full config shown in the README and on the docs site:
+tag a fragment ` ```jsonc partial ` to leave it out.
 
 ## Dependencies
 
