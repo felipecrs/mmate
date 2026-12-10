@@ -62,7 +62,9 @@ fn every_full_config_in_the_docs_loads() {
     let mut checked = 0;
     let mut failures = vec![];
     for file in files {
-        let text = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        let text = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("\r\n", "\n");
         for block in configs(&text) {
             checked += 1;
             if let Err(e) = Config::parse(&block) {
@@ -76,6 +78,7 @@ fn every_full_config_in_the_docs_loads() {
 
 #[test]
 fn partial_blocks_are_skipped() {
-    let page = "```jsonc partial\n{ \"tools\": {} }\n```\n  ```jsonc\n  { \"models\": {} }\n  ```\n";
+    let page =
+        "```jsonc partial\n{ \"tools\": {} }\n```\n  ```jsonc\n  { \"models\": {} }\n  ```\n";
     assert_eq!(configs(page), ["  { \"models\": {} }\n"]);
 }
