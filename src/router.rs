@@ -36,7 +36,7 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 pub struct App {
     cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
-    audit: Option<Mutex<std::fs::File>>,
+    audit: Option<Mutex<Audit>>,
     seq: AtomicU64,
     /// Live session registrations: the shim of every running session holds one open, and the
     /// shared router exits when this drops to zero.
@@ -48,6 +48,39 @@ pub struct App {
     completions: crate::complete::Cache,
     /// Models that answered "no temperature": newer ones refuse the setting, so it is left out for them from then on.
     no_temperature: Mutex<std::collections::HashSet<String>>,
+}
+
+/// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
+/// one before, so the log never holds much more than twice this.
+pub const AUDIT_MAX: u64 = 10 * 1024 * 1024;
+
+/// The audit log the router appends to.
+struct Audit {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+fn append_to(path: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+impl Audit {
+    fn write(&mut self, line: &str) {
+        if self.file.metadata().is_ok_and(|m| m.len() >= AUDIT_MAX) {
+            let old = PathBuf::from(format!("{}.1", self.path.display()));
+            // Windows renames a file this process holds open, since Rust opens it sharing delete.
+            if std::fs::rename(&self.path, old).is_ok()
+                && let Some(file) = append_to(&self.path)
+            {
+                self.file = file;
+            }
+        }
+        let _ = writeln!(self.file, "{line}");
+    }
 }
 
 /// Decrements the registration count when the connection it guards goes away.
@@ -83,9 +116,24 @@ const KEPT_DUMPS: usize = 30;
 /// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
 /// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
 /// this is the request to look at.
-fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, body: &[u8]) {
+fn dump_request(
+    app: &App,
+    record: &mut Record,
+    provider: &crate::config::Provider,
+    url: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) {
     let Some(dir) = debug_dir_when_on(app).map(|d| d.join("dumps")) else {
         return;
+    };
+    // The provider's own key header, and any header filled in from the environment, can hold a
+    // secret as well as the usual ones.
+    let from_env = |name: &str| {
+        provider.headers.iter().any(|(n, v)| {
+            n.eq_ignore_ascii_case(name)
+                && matches!(v, Some(crate::config::HeaderSetting::Value(v)) if v.contains("${"))
+        })
     };
     let shown: serde_json::Map<String, Value> = headers
         .iter()
@@ -93,7 +141,12 @@ fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, 
             let secret = matches!(
                 k.as_str(),
                 "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
-            );
+            ) || provider
+                .auth
+                .header
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
+                || from_env(k.as_str());
             let value = if secret {
                 "<redacted>"
             } else {
@@ -104,12 +157,19 @@ fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, 
         .collect();
     let body = serde_json::from_slice::<Value>(body)
         .unwrap_or_else(|_| json!(String::from_utf8_lossy(body)));
-    let session = record.session.as_deref().unwrap_or("none");
+    // The client chooses the session id: only its first letters, digits and dashes name the file.
+    let session: String = record
+        .session
+        .as_deref()
+        .unwrap_or("none")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(8)
+        .collect();
     let name = format!(
-        "{}-{:04}-{}.json",
+        "{}-{:04}-{session}.json",
         iso(record.started_ms).replace([':', '.'], "-"),
         record.id,
-        &session[..session.len().min(8)]
     );
     let dump = json!({
         "at": iso(record.started_ms), "id": record.id, "session": record.session,
@@ -321,8 +381,8 @@ impl Drop for Record {
             "dump": self.dump,
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
-        if let Ok(mut f) = file.lock() {
-            let _ = writeln!(f, "{line}");
+        if let Ok(mut audit) = file.lock() {
+            audit.write(&line.to_string());
         }
     }
 }
@@ -401,12 +461,8 @@ impl App {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .ok()
-                .map(Mutex::new)
+            let file = append_to(&path)?;
+            Some(Mutex::new(Audit { path, file }))
         });
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -688,8 +744,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.handle = Some(handle.clone());
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
+    // Asked without renewing a login: the key is read (and renewed if need be) once, below.
     if let Some(message) =
-        crate::upstream::missing_key(r.provider_name, r.provider, &env, &credential)
+        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
     {
         record.status = 401;
         record.error = Some(message.clone());
@@ -717,7 +774,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut p = p;
     let plain = serde_json::to_vec(&p.body).expect("json value");
-    dump_request(&app, &mut record, &p.url, &p.headers, &plain);
+    dump_request(&app, &mut record, r.provider, &p.url, &p.headers, &plain);
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -1016,9 +1073,12 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
-        if let Some(message) =
-            crate::upstream::missing_key(r.provider_name, r.provider, &env, &credential)
-        {
+        if let Some(message) = crate::upstream::missing_key(
+            r.provider_name,
+            r.provider,
+            &env,
+            &crate::auth::stored_key,
+        ) {
             record.status = 401;
             record.error = Some(message.clone());
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
@@ -1150,6 +1210,7 @@ async fn chat_call(
     dump_request(
         app,
         &mut record,
+        r.provider,
         &p.url,
         &p.headers,
         p.body.to_string().as_bytes(),

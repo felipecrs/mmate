@@ -60,7 +60,11 @@ impl Env {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(MMATE);
+        self.command_of(Path::new(MMATE), args)
+    }
+
+    fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(program);
         let home = self.dir.join("home");
         c.args(args)
             .env("MMATE_STATE", self.dir.join("state"))
@@ -74,6 +78,10 @@ impl Env {
             "MMATE_REAL_CLAUDE",
             "MMATE_REAL_CODEX",
             "MMATE_REAL_COPILOT",
+            "MMATE_REAL_OPENCODE",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "APPDATA",
             "MMATE_VSIX",
             "MMATE_MODE",
             "MMATE_BYPASS",
@@ -139,7 +147,13 @@ fn with_model() -> String {
     )
 }
 
-const EMPTY: &str = r#"{ "sources": { "codex": false }, "auditLog": "" }"#;
+/// A config with no models, on a private port.
+fn empty() -> String {
+    format!(
+        r#"{{ "listen": {{ "port": {} }}, "sources": {{ "codex": false }}, "auditLog": "" }}"#,
+        free_port()
+    )
+}
 
 #[test]
 fn every_argument_after_the_tool_reaches_it_untouched() {
@@ -158,7 +172,7 @@ fn every_argument_after_the_tool_reaches_it_untouched() {
 
 #[test]
 fn an_unknown_command_is_a_usage_error() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let run = env.run(&["xyzzy"]);
     assert_eq!(run.code(), Some(2));
     assert_eq!(
@@ -177,7 +191,7 @@ fn an_unknown_command_is_a_usage_error() {
 
 #[test]
 fn help_is_grouped_and_every_command_has_its_own() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let help = env.run(&["--help"]);
     assert_eq!(help.code(), Some(0));
     for group in ["Set up:", "Run:", "Router:", "Inspect:", "Exit codes:"] {
@@ -195,7 +209,7 @@ fn help_is_grouped_and_every_command_has_its_own() {
 
 #[test]
 fn the_config_flag_comes_before_the_command() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let other = env.dir.join("other.jsonc");
     std::fs::write(&other, with_model()).unwrap();
     let run = env.run(&["--config", other.to_str().unwrap(), "models"]);
@@ -217,6 +231,12 @@ fn positionals_after_flags_and_bad_numbers() {
         "claude"
     );
     assert_eq!(env.run(&["mode"]).out().trim(), "mmate");
+    let bad = env.run(&["mode", "--session", "../x", "claude"]);
+    assert_eq!(bad.code(), Some(1), "{bad}");
+    assert!(
+        bad.err().contains("up to 64 letters, digits and dashes"),
+        "{bad}"
+    );
     let cleared = env.run(&["mode", "--clear", "--session", "abc"]);
     assert!(
         cleared.out().contains("follows the global route (mmate)"),
@@ -265,7 +285,7 @@ fn a_short_name_is_checked_and_a_failure_says_why() {
 
 #[test]
 fn empty_states_say_what_to_do() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     for args in [&["models"][..], &["check"]] {
         let run = env.run(args);
         assert_eq!(run.code(), Some(0), "{run}");
@@ -327,7 +347,7 @@ fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(status.out().contains("checked"), "{status}");
 
-    std::fs::write(env.config(), EMPTY).unwrap();
+    std::fs::write(env.config(), empty()).unwrap();
     let doctor = env.run(&["doctor"]);
     assert_eq!(doctor.code(), Some(1));
     assert!(
@@ -366,7 +386,7 @@ fn desktop_binary(home: &Path) -> PathBuf {
 
 #[test]
 fn path_flags_install_only_into_the_stand_ins() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     env.tool("claude");
     env.tool("code");
     let home = env.dir.join("home");
@@ -453,4 +473,191 @@ fn setup_shows_its_plan_and_asks_first() {
     // A second run finds nothing to do.
     let again = env.run(&["setup", "--yes"]);
     assert!(again.out().starts_with("Nothing to set up"), "{again}");
+}
+
+#[test]
+fn a_renamed_copy_is_still_mmate() {
+    let env = Env::new(&empty());
+    let copy = env.dir.join(if cfg!(windows) {
+        "mmate (1).exe"
+    } else {
+        "mmate (1)"
+    });
+    std::fs::copy(MMATE, &copy).unwrap();
+    let run = Run(env
+        .command_of(&copy, &["status", "--json"])
+        .output()
+        .unwrap());
+    assert!(run.out().starts_with('{'), "{run}");
+    assert!(!run.err().contains("cannot start"), "{run}");
+}
+
+#[test]
+fn a_key_with_a_space_or_a_non_ascii_character_is_refused() {
+    let env = Env::new(&empty());
+    for key in ["sk-é-0123456789", "sk-abc 0123456789"] {
+        let run = env.run(&["auth", "add", "x", "--key", key]);
+        assert_eq!(run.code(), Some(1), "{run}");
+        assert!(run.err().contains("paste the key alone"), "{run}");
+    }
+    assert!(
+        env.run(&["auth", "list"])
+            .out()
+            .starts_with("no credentials")
+    );
+}
+
+#[test]
+fn opencode_on_never_writes_over_a_config_it_cannot_read() {
+    let env = Env::new("");
+    // A folder where the file should be: it exists, and cannot be read as text.
+    std::fs::create_dir(env.config()).unwrap();
+    let run = env.run(&["opencode", "on"]);
+    assert_eq!(run.code(), Some(1), "{run}");
+    assert!(
+        run.err()
+            .starts_with(&format!("mmate: cannot read {}: ", env.config().display())),
+        "{run}"
+    );
+    assert!(env.config().is_dir());
+}
+
+#[test]
+fn status_says_the_route_a_session_started_here_gets() {
+    let env = Env::new(&with_model());
+    let status = |vars: &[(&str, &str)]| -> serde_json::Value {
+        let out = env
+            .command(&["status", "--json"])
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let plain = status(&[]);
+    assert_eq!(
+        (plain["launchMode"].as_str(), plain["bypass"].as_bool()),
+        (Some("mmate"), Some(false))
+    );
+    assert_eq!(plain["savedUsd"].to_string(), "0.0");
+    let off = status(&[("MMATE_MODE", "off")]);
+    assert_eq!(
+        (off["launchMode"].as_str(), off["bypass"].as_bool()),
+        (Some("off"), Some(true))
+    );
+    assert_eq!(off["defaultMode"], "mmate");
+    assert_eq!(status(&[("MMATE_BYPASS", "1")])["bypass"], true);
+    env.run(&["mode", "claude"]);
+    let saved = status(&[]);
+    assert_eq!(
+        (saved["launchMode"].as_str(), saved["bypass"].as_bool()),
+        (Some("claude"), Some(false))
+    );
+    assert!(env.run(&["status"]).out().contains("route claude"));
+}
+
+#[test]
+fn status_and_logs_read_only_the_end_of_a_long_audit_log() {
+    let env = Env::new("");
+    let audit = env.dir.join("audit.jsonl");
+    std::fs::write(
+        env.config(),
+        format!(
+            r#"{{ "listen": {{ "port": {} }}, "sources": {{ "codex": false }}, "auditLog": {} }}"#,
+            free_port(),
+            serde_json::to_string(audit.to_str().unwrap()).unwrap()
+        ),
+    )
+    .unwrap();
+    // 100,000 requests from a week ago (60 MB, as long errors make them), then one now.
+    let line = |at: &str, model: &str| {
+        format!(
+            r#"{{"at":"{at}","target":"p","model":"{model}","status":500,"totalMs":1000,"error":"{}","inputTokens":10,"outputTokens":5}}"#,
+            "e".repeat(450)
+        )
+    };
+    let now = mmate::router::now_ms();
+    let old = line(&mmate::router::iso(now - 7 * 86_400_000), "old") + "\n";
+    let log = old.repeat(100_000) + &line(&mmate::router::iso(now), "new") + "\n";
+    std::fs::write(&audit, log).unwrap();
+
+    let started = std::time::Instant::now();
+    let status = env.run(&["status", "--json"]);
+    let took = started.elapsed();
+    let v: serde_json::Value = serde_json::from_str(&status.out()).unwrap();
+    let models: Vec<&str> = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["new"], "{status}");
+    // Reading every line takes about 6 s in a debug build; the end of the file, milliseconds (a
+    // bound with room for a loaded machine).
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+
+    let logs = env.run(&["logs", "-n", "2", "--json"]);
+    let out = logs.out();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{logs}");
+    assert!(lines[1].contains("\"new\""), "{logs}");
+}
+
+#[test]
+fn installing_the_shims_says_how_to_put_them_first_on_the_path() {
+    let env = Env::new(&empty());
+    env.tool("claude");
+    let run = env.run(&["install", "shims"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let last = run.out().lines().last().unwrap_or_default().to_string();
+    assert!(
+        last.starts_with("put the shims first on your PATH"),
+        "{run}"
+    );
+    assert!(last.contains("shims"), "{run}");
+}
+
+/// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
+fn stale_codex_login(env: &Env) -> PathBuf {
+    use base64::Engine;
+    let codex = env.dir.join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"exp":1000}"#);
+    std::fs::write(
+        codex.join("auth.json"),
+        format!(r#"{{ "tokens": {{ "access_token": "h.{claims}.s", "account_id": "acct" }} }}"#),
+    )
+    .unwrap();
+    codex
+}
+
+#[test]
+fn listing_models_never_renews_a_login_and_a_request_renews_it_once() {
+    // Two models on a provider that sends the Codex login, to a port nothing listens on.
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "p": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }},
+                                  "headers": {{ "chatgpt-account-id": "${{CODEX_ACCOUNT_ID}}" }} }} }},
+             "models": {{ "a": {{ "provider": "p", "id": "a" }}, "b": {{ "provider": "p", "id": "b" }} }} }}"#,
+        free_port()
+    ));
+    let codex = stale_codex_login(&env);
+    env.tool("codex");
+    let renewals = || env.seen("codex").lines().count();
+    let run = |args: &[&str]| {
+        Run(env
+            .command(args)
+            .env("CODEX_HOME", &codex)
+            .output()
+            .unwrap())
+    };
+
+    let models = run(&["models"]);
+    assert_eq!(models.code(), Some(0), "{models}");
+    assert!(!models.out().contains("missing"), "{models}");
+    let doctor = run(&["doctor"]);
+    assert!(!doctor.out().contains("provider p"), "{doctor}");
+    assert_eq!(renewals(), 0, "models and doctor only look at the token");
+
+    run(&["check", "custom/a"]);
+    assert_eq!(renewals(), 1, "one request renews the login once");
 }

@@ -256,7 +256,7 @@ pub fn supervise(mut command: Command, real: &Path) -> ! {
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(error) => {
-            eprintln!("{MARKER}: cannot start {}: {error}", real.display());
+            eprintln!("mmate: cannot start {}: {error}", real.display());
             std::process::exit(127)
         }
     };
@@ -387,7 +387,10 @@ pub fn is_shim(path: &Path) -> bool {
     }
 }
 
-pub fn install(binary: &Path) -> Result<&'static str, String> {
+/// Puts the shim in place of `binary`, keeping the original beside it. A `stand_in` (`--binary`)
+/// leaves the state folder alone: the recorded binary and the `uninstall` marker are about
+/// Desktop's own binaries.
+pub fn install(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let real = original_of(binary);
     let already = is_shim(binary);
@@ -415,16 +418,19 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
     // Desktop downloads Claude Code again when the binary is smaller than its `.payload` records
     // (ADR 0011), which put the original back over the shim. So `.payload` records the shim, and
     // is written before the swap: Desktop never sees the shim with the original's size.
+    // Desktop's own record is kept for `uninstall`: on a first install, and on the update of a shim
+    // from before mmate kept it (which left Desktop's record as it was).
     let payload = payload_of(binary);
     let saved = saved_payload(binary);
-    let has_payload = payload.is_file();
+    // What `.payload` says now, put back if the shim does not end up in place.
+    let before = std::fs::read(&payload).ok();
     let undo_payload = || {
-        if has_payload && !already {
-            let _ = std::fs::copy(&saved, &payload);
+        if let Some(bytes) = &before {
+            let _ = std::fs::write(&payload, bytes);
         }
     };
-    if has_payload {
-        let written = if already {
+    if before.is_some() {
+        let written = if already && saved.is_file() {
             Ok(0)
         } else {
             std::fs::copy(&payload, &saved)
@@ -452,8 +458,10 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
         return Err(cannot("replace", binary, &e));
     }
     sweep_asides(binary);
-    record_bin()?;
-    let _ = std::fs::remove_file(uninstalled_marker());
+    if !stand_in {
+        record_bin()?;
+        let _ = std::fs::remove_file(uninstalled_marker());
+    }
     Ok(if already { "updated" } else { "installed" })
 }
 
@@ -539,7 +547,9 @@ pub fn version_of(binary: &Path) -> String {
         .unwrap_or_else(|| binary.display().to_string())
 }
 
-pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
+/// Puts the original back. A `stand_in` (`--binary`) leaves the state folder alone: what it says
+/// about Desktop's own binaries stays true.
+pub fn uninstall(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
     if !is_shim(binary) {
         return Ok("not installed");
     }
@@ -550,7 +560,9 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
         let _ = rename(&saved, &payload_of(binary));
     }
     // So `doctor` and the band do not ask to reinstall what was removed on purpose.
-    let _ = std::fs::write(uninstalled_marker(), b"\n");
+    if !stand_in {
+        let _ = std::fs::write(uninstalled_marker(), b"\n");
+    }
     Ok("restored")
 }
 
@@ -700,6 +712,123 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Desktop's record of the original it installed.
+    const DESKTOP: &str = r#"{"sha256":"22c6","size":381035680}"#;
+
+    /// A folder as Desktop leaves it: a stand-in original and its `.payload`.
+    fn desktop(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mmate-payload-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("claude");
+        std::fs::write(&binary, b"the original").unwrap();
+        std::fs::write(payload_of(&binary), DESKTOP).unwrap();
+        (dir, binary)
+    }
+
+    fn text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// Nothing moved: the original in place, Desktop's record as it was, no staged copy left.
+    fn untouched(binary: &Path) {
+        assert_eq!(text(binary), "the original");
+        assert_eq!(text(&payload_of(binary)), DESKTOP);
+        assert!(!original_of(binary).exists());
+        assert!(!PathBuf::from(format!("{}.new", binary.display())).exists());
+    }
+
+    #[test]
+    fn an_update_of_a_shim_from_before_payload_keeps_desktops_record() {
+        let (dir, binary) = desktop("older");
+        // An older shim replaced the binary and left `.payload` as Desktop wrote it.
+        std::fs::write(original_of(&binary), b"the original").unwrap();
+        std::fs::write(&binary, MARKER).unwrap();
+        assert_eq!(install(&binary, true), Ok("updated"));
+        assert_eq!(text(&saved_payload(&binary)), DESKTOP);
+        assert_ne!(text(&payload_of(&binary)), DESKTOP);
+        uninstall(&binary, true).unwrap();
+        assert_eq!(text(&payload_of(&binary)), DESKTOP);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_saved_stops_the_install() {
+        let (dir, binary) = desktop("save");
+        std::fs::create_dir(saved_payload(&binary)).unwrap();
+        let e = install(&binary, true).unwrap_err();
+        assert!(e.starts_with("cannot write"), "{e}");
+        untouched(&binary);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_stops_the_install() {
+        let (dir, binary) = desktop("write");
+        let payload = payload_of(&binary);
+        let mut readonly = std::fs::metadata(&payload).unwrap().permissions();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&payload, readonly).unwrap();
+        // Root writes anyway: nothing to test there.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&payload)
+            .is_err()
+        {
+            let e = install(&binary, true).unwrap_err();
+            assert!(e.starts_with("cannot write"), "{e}");
+            untouched(&binary);
+        }
+        for file in [payload, saved_payload(&binary)] {
+            if let Ok(m) = std::fs::metadata(&file) {
+                let mut writable = m.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                writable.set_readonly(false);
+                let _ = std::fs::set_permissions(&file, writable);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_swap_that_fails_puts_desktops_record_back() {
+        let (dir, binary) = desktop("swap");
+        // Gone between the look and the move, as Desktop's cleanup can do.
+        std::fs::remove_file(&binary).unwrap();
+        let e = install(&binary, true).unwrap_err();
+        assert!(e.starts_with("cannot move"), "{e}");
+        assert_eq!(text(&payload_of(&binary)), DESKTOP);
+        assert!(!binary.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Windows refuses to move a file another program holds without sharing delete: the update of a
+    /// shim fails at the swap, and the old shim's record must still describe the old shim.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_that_cannot_replace_the_shim_leaves_its_record() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, binary) = desktop("busy");
+        std::fs::write(original_of(&binary), b"the original").unwrap();
+        std::fs::write(&binary, MARKER).unwrap();
+        std::fs::write(saved_payload(&binary), DESKTOP).unwrap();
+        let old = r#"{"sha256":"the old shim","size":17}"#;
+        std::fs::write(payload_of(&binary), old).unwrap();
+        // FILE_SHARE_READ only.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&binary)
+            .unwrap();
+        let e = install(&binary, true).unwrap_err();
+        drop(held);
+        assert!(e.starts_with("cannot replace"), "{e}");
+        assert_eq!(text(&payload_of(&binary)), old);
+        assert_eq!(text(&saved_payload(&binary)), DESKTOP);
+        assert_eq!(text(&binary), MARKER);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

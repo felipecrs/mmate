@@ -24,7 +24,11 @@ fn targets(target: Option<&Path>) -> Vec<std::path::PathBuf> {
         .unwrap_or_else(shim::find_binaries)
 }
 
-fn each(target: Option<&Path>, act: fn(&Path) -> Result<&'static str, String>) -> Vec<Outcome> {
+/// Runs `act` on each binary: the stand-in `--binary` names (`true`), else Desktop's own.
+fn each(
+    target: Option<&Path>,
+    act: fn(&Path, bool) -> Result<&'static str, String>,
+) -> Vec<Outcome> {
     let binaries = targets(target);
     if binaries.is_empty() {
         return vec![Outcome {
@@ -36,7 +40,7 @@ fn each(target: Option<&Path>, act: fn(&Path) -> Result<&'static str, String>) -
         .iter()
         .map(|b| Outcome {
             target: b.display().to_string(),
-            result: act(b).map(String::from),
+            result: act(b, target.is_some()).map(String::from),
         })
         .collect()
 }

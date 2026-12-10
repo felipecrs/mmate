@@ -139,6 +139,7 @@ enum Command {
     Attach,
     /// Is it working: requests per model, the route, and the problems the last 'mmate doctor' found
     Status {
+        /// Print it as JSON (what the band reads)
         #[arg(long)]
         json: bool,
         /// The window of requests to count
@@ -159,11 +160,13 @@ enum Command {
         /// Print nothing when everything is fine; exit 1 otherwise
         #[arg(long, conflicts_with = "json")]
         quiet: bool,
+        /// Print the checks as JSON
         #[arg(long)]
         json: bool,
     },
     /// List your models, whether their key is there, and what Claude Code maps to them
     Models {
+        /// Print them as JSON
         #[arg(long)]
         json: bool,
     },
@@ -171,6 +174,7 @@ enum Command {
     Check {
         #[arg(value_name = "MODEL")]
         models: Vec<String>,
+        /// Print the results as JSON
         #[arg(long)]
         json: bool,
         /// Every model, from every source
@@ -310,8 +314,10 @@ enum OpencodeAction {
 enum VscodeCommand {
     /// The settings that point VS Code at your models: printed, or written into settings.json keeping its comments
     Settings {
+        /// Print them as one JSON object, to merge into a settings.json
         #[arg(long, conflicts_with = "apply")]
         json: bool,
+        /// Write them into VS Code's settings.json, keeping its comments
         #[arg(long)]
         apply: bool,
         /// The settings.json to write (default: VS Code's and VS Code Insiders')
@@ -341,19 +347,25 @@ enum DebugCommand {
 
 #[derive(Args)]
 struct EffortArgs {
+    /// A model to measure (default: all of yours)
     #[arg(long = "model", value_name = "MODEL")]
     models: Vec<String>,
     /// Claude Code's levels, `off`, or `-` for none (default: all of them)
     #[arg(long = "level", value_name = "LEVEL")]
     levels: Vec<String>,
+    /// Requests per model and level
     #[arg(long, default_value_t = 3)]
     samples: usize,
+    /// Requests at once
     #[arg(long, default_value_t = 4)]
     parallel: usize,
+    /// The max_tokens of each request
     #[arg(long, default_value_t = 8000)]
     max_tokens: u64,
+    /// The question to ask (default: a small counting puzzle)
     #[arg(long, value_name = "TEXT")]
     prompt: Option<String>,
+    /// Read the question from a file
     #[arg(long, value_name = "FILE", conflicts_with = "prompt")]
     prompt_file: Option<PathBuf>,
 }
@@ -381,15 +393,15 @@ fn cli_command() -> clap::Command {
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // A copy of mmate named `claude` is Desktop's shim: every argument is Claude Code's, except the
-    // router the shim starts from its own file when the recorded binary is gone.
-    let installed_as_shim = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.file_name()
-                .map(|n| !matches!(n.to_str(), Some("mmate" | "mmate.exe")))
-        })
-        .unwrap_or(false);
+    // A copy of mmate named `claude`, or with the original it replaced beside it, is Desktop's shim:
+    // every argument is Claude Code's, except the router the shim starts from its own file when the
+    // recorded binary is gone. Any other name (`mmate (1).exe`) is mmate.
+    let installed_as_shim = std::env::current_exe().is_ok_and(|p| {
+        matches!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some("claude" | "claude.exe")
+        ) || claude::shim::original_of(&p).is_file()
+    });
     let serving = args.get(1).is_some_and(|a| a == "serve")
         && args.get(2).is_some_and(|a| a == "--on-demand");
     if installed_as_shim && !serving {
@@ -484,7 +496,15 @@ fn runtime() -> tokio::runtime::Runtime {
 fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Setup { yes, dry_run } => setup(yes, dry_run),
-        Command::Install(a) => install(&a.targets, a.binary, a.from, a.vsix, true),
+        Command::Install(a) => {
+            let code = install(&a.targets, a.binary, a.from, a.vsix, true)?;
+            if (a.targets.is_empty() || a.targets.contains(&Target::Shims))
+                && let Some(step) = path_step()
+            {
+                println!("{step}");
+            }
+            Ok(code)
+        }
         Command::Uninstall(a) => install(&a.targets, a.binary, None, None, false),
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::List)),
         Command::Opencode { action, json } => {
@@ -813,8 +833,9 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
         .as_ref()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
-    let log = std::fs::read_to_string(path).unwrap_or_default();
-    let mut rows = mmate::usage::rows(&log, router::now_ms(), minutes * 60_000, session.as_deref());
+    let (now, window) = (router::now_ms(), minutes.saturating_mul(60_000));
+    let log = mmate::usage::recent(&path, now, window);
+    let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
     let mode = claude::mode::effective(session.as_deref()).name();
     let route = cfg
         .as_ref()
@@ -845,11 +866,13 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
             .iter()
             .map(|p| p.display().to_string())
             .collect();
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        // What a session started from this environment gets: MMATE_MODE wins over the saved route,
+        // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "launchMode": claude::mode::at_launch().name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
-            "mmate: {}   mode {mode}   last {minutes} min",
+            "mmate: {}   route {mode}   last {minutes} min",
             if working {
                 "working"
             } else {
@@ -908,7 +931,10 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         out.push(Check::fail(no_models()));
         return out;
     }
-    out.push(Check::ok(format!("{} models", cfg.models.len())));
+    out.push(Check::ok(match cfg.models.len() {
+        1 => "1 model".to_string(),
+        n => format!("{n} models"),
+    }));
     let used: std::collections::BTreeSet<&String> =
         cfg.models.values().map(|m| &m.provider).collect();
     for name in used {
@@ -919,10 +945,10 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
     out
 }
 
-/// Why a provider has no key, as the router would say it.
+/// Why a provider has no key, as the router would say it. Never renews a login, so it starts no program.
 fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
     let p = cfg.providers.get(provider)?;
-    mmate::upstream::missing_key(provider, p, &auth::env, &auth::api_key)
+    mmate::upstream::missing_key(provider, p, &auth::env, &auth::stored_key)
 }
 
 /// Everything that can silently stop the setup from working, in one pass. The tools are asked in
@@ -1150,10 +1176,11 @@ fn columns(rows: &[Vec<String>]) -> String {
 
 fn models(json: bool) -> Result<ExitCode, String> {
     let cfg = load()?;
-    let keys: std::collections::BTreeMap<&String, bool> = cfg
-        .models
-        .values()
-        .map(|m| (&m.provider, missing_key(&cfg, &m.provider).is_none()))
+    let providers: std::collections::BTreeSet<&String> =
+        cfg.models.values().map(|m| &m.provider).collect();
+    let keys: std::collections::BTreeMap<&String, bool> = providers
+        .into_iter()
+        .map(|p| (p, missing_key(&cfg, p).is_none()))
         .collect();
     let key = |m: &mmate::config::Model| if keys[&m.provider] { "ok" } else { "missing" };
     if json {
@@ -1226,14 +1253,20 @@ fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
         .ok()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    // Taken first: a line written meanwhile is shown twice rather than missed.
+    let mut read = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut seen = 0;
+    let lines = match mmate::usage::tail(&path, |_| {
+        seen += 1;
+        seen >= n
+    }) {
+        Ok(lines) => lines,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !follow {
                 println!("no requests logged yet ({})", path.display());
                 return Ok(ExitCode::SUCCESS);
             }
-            String::new()
+            vec![]
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -1250,14 +1283,13 @@ fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
             "TIME", "STATUS", "TOOK", "MODEL", "PROVIDER"
         );
     }
-    let lines: Vec<&str> = text.lines().collect();
+    // `-n 0` shows none: `tail` always gives the line it stopped at.
     for line in &lines[lines.len().saturating_sub(n)..] {
         show(line);
     }
     if !follow {
         return Ok(ExitCode::SUCCESS);
     }
-    let mut read = text.len() as u64;
     let mut partial = String::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1350,6 +1382,12 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
             if key.is_empty() {
                 return Err("the key is empty".into());
             }
+            // A header value carries no such character: it is a paste of more than the key.
+            if !key.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(
+                    "the key has a space or a non-ASCII character in it, which no API key has; paste the key alone".into(),
+                );
+            }
             auth::save(&name, auth::from_key(key))?;
             // What the last `doctor` found about keys is out of date now.
             let _ = std::fs::remove_file(cache_file());
@@ -1393,11 +1431,13 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The last four characters of a key, when it is long enough to keep the rest hidden.
 fn masked(key: &str) -> String {
-    if key.len() <= 8 {
+    let n = key.chars().count();
+    if n <= 8 {
         return "…".into();
     }
-    format!("…{}", &key[key.len() - 4..])
+    format!("…{}", key.chars().skip(n - 4).collect::<String>())
 }
 
 /// `mmate vscode settings`: the settings the extension writes, for whoever keeps `settings.json` somewhere else.
@@ -1463,7 +1503,8 @@ fn install(
         targets.to_vec()
     };
     // The editor extension and the shims start this very file, not whatever name the PATH gives it.
-    if installing {
+    // A stand-in Desktop binary is a test of this file: what the real setup runs stays recorded.
+    if installing && binary.is_none() {
         let _ = claude::shim::record_bin();
     }
     // What it found is out of date now.
@@ -1510,6 +1551,18 @@ fn starter_config(with_opencode: bool) -> String {
   // "defaultModel": "custom/big"
 }}
 "#
+    )
+}
+
+/// The command for the shell this runs in that puts the shims first on the PATH, while none is.
+fn path_step() -> Option<String> {
+    (launch::shim_dir().is_dir() && !launch::SHIM_TOOLS.into_iter().any(launch::shim_wins)).then(
+        || {
+            format!(
+                "put the shims first on your PATH, so plain `claude` runs under mmate: {}",
+                launch::path_command(&launch::shim_dir())
+            )
+        },
     )
 }
 
@@ -1631,12 +1684,7 @@ fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
     }
     next.push("check your models: mmate check".into());
     next.push("start a tool on them: mmate claude, mmate codex or mmate copilot".into());
-    if launch::shim_dir().is_dir() && !launch::SHIM_TOOLS.into_iter().any(launch::shim_wins) {
-        next.push(format!(
-            "put the shims first on your PATH, so plain `claude` runs under mmate: {}",
-            launch::path_command(&launch::shim_dir())
-        ));
-    }
+    next.extend(path_step());
     println!("\nNext:");
     for (i, step) in next.iter().enumerate() {
         println!("  {}. {step}", i + 1);
@@ -1681,7 +1729,12 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    // Only a missing file starts empty: one that cannot be read must not be written over.
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
     let new = mmate::opencode::set_enabled(&text, on)?;
     let _ = std::fs::remove_file(cache_file());
     if new != text {
@@ -1698,11 +1751,7 @@ fn refresh() -> Result<ExitCode, String> {
     let Some(command) = mmate::opencode::command(&cfg) else {
         return Err("opencode is off; 'mmate opencode on' uses its models".into());
     };
-    let host = match cfg.listen.host.as_str() {
-        "0.0.0.0" | "::" => "127.0.0.1",
-        h => h,
-    };
-    let url = format!("http://{host}:{}/__refresh", cfg.listen.port);
+    let url = format!("http://{}:{}/__refresh", cfg.listen.host, cfg.listen.port);
     runtime().block_on(async {
         let sent = reqwest::Client::new()
             .post(&url)
@@ -1882,5 +1931,12 @@ mod tests {
         );
         assert_eq!(reason(r#"{"error":"bad key"}"#), "bad key");
         assert_eq!(reason("Bad Gateway\n"), "Bad Gateway");
+    }
+
+    #[test]
+    fn a_masked_key_shows_its_last_four_characters_whatever_they_are() {
+        assert_eq!(masked("sk-or-v1-abcdef"), "…cdef");
+        assert_eq!(masked("short"), "…");
+        assert_eq!(masked("ключ-ключ-ключ"), "…ключ");
     }
 }

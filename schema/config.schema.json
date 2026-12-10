@@ -44,7 +44,7 @@
       "$ref": "#/$defs/Listen"
     },
     "auditLog": {
-      "description": "JSON lines, one per model request. Empty string turns it off.",
+      "description": "JSON lines, one per model request. Empty string turns it off. At 10 MiB the file starts\nover, and the full one is kept as `<file>.1` (replacing the one before).",
       "type": [
         "string",
         "null"
@@ -551,7 +551,7 @@
           ]
         },
         "native": {
-          "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
+          "description": "The Claude models the aliases mean on the `claude` route, and when `fallbackToClaude` applies.",
           "$ref": "#/$defs/ClaudeIds"
         },
         "fallbackToClaude": {
@@ -560,7 +560,7 @@
           "default": false
         },
         "anthropic": {
-          "description": "Where requests for Claude models go, with the client's own login.",
+          "description": "Where requests for Claude models go, with your Claude login.",
           "type": "string",
           "default": "https://api.anthropic.com"
         }
@@ -723,7 +723,7 @@
       "type": "object",
       "properties": {
         "host": {
-          "description": "A loopback address: the router serves this machine only.",
+          "description": "An IPv4 loopback address or `localhost`: the router serves this machine only.",
           "type": "string",
           "default": "127.0.0.1"
         },

@@ -55,8 +55,9 @@ pub struct Outcome {
 
 pub trait Harness {
     fn name(&self) -> &'static str;
-    /// Points the tool at the router. `path` is the stand-in its path flag names (`--binary`, `--from`,
-    /// `--vsix`), used instead of what is looked up.
+    /// Points the tool at the router. `path` is what its path flag names: `--binary` a stand-in Claude
+    /// Code binary replaced instead of Desktop's; `--from` and `--vsix` only where the band and the
+    /// extension come from, still installed into the `claude` and `code` on the PATH.
     fn install(&self, path: Option<&Path>) -> Vec<Outcome>;
     fn uninstall(&self, path: Option<&Path>) -> Vec<Outcome>;
     /// Everything that can silently stop the tool from reaching the router.

@@ -77,13 +77,24 @@ pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
     }
 }
 
-/// The key stored under `name`, or `None` when there is none (or the file cannot be read).
+/// The key stored under `name`, or `None` when there is none (or the file cannot be read). A Claude
+/// or Codex login about to expire is renewed first, which runs that tool: call it only to send a
+/// request, and `stored_key` to ask whether there is a key.
 pub fn api_key(name: &str) -> Option<String> {
+    key_of(name, true)
+}
+
+/// The key stored under `name`, as it is: an expiring login is not renewed, so no program starts.
+pub fn stored_key(name: &str) -> Option<String> {
+    key_of(name, false)
+}
+
+fn key_of(name: &str, renew: bool) -> Option<String> {
     if name == CLAUDE_CODE {
-        return claude_code_token();
+        return claude_code_token(renew);
     }
     if name == CODEX {
-        return codex_login().map(|l| l.0);
+        return codex_login(renew).map(|l| l.0);
     }
     load()
         .ok()?
@@ -99,19 +110,21 @@ pub const CLAUDE_CODE: &str = "claude-code";
 pub const CODEX: &str = "codex";
 
 /// Environment lookup for provider settings: the variable, or the account id of the Codex login for
-/// `CODEX_ACCOUNT_ID` (the ChatGPT backend wants it in a header next to the token).
+/// `CODEX_ACCOUNT_ID` (the ChatGPT backend wants it in a header next to the token). The account id
+/// does not change when the token is renewed, so reading it never renews.
 pub fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().or_else(|| {
         (name == "CODEX_ACCOUNT_ID")
-            .then(codex_login)
+            .then(|| codex_login(false))
             .flatten()
             .map(|l| l.1)
     })
 }
 
 /// The ChatGPT access token and account id of the Codex CLI, from its own file. The token lasts days;
-/// when it is about to end, `codex` is run once so it renews it (its refresh token rotates).
-fn codex_login() -> Option<(String, String)> {
+/// when it is about to end and `renew` is set, `codex` is run once so it renews it (its refresh token
+/// rotates).
+fn codex_login(renew: bool) -> Option<(String, String)> {
     let file = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::config::home().join(".codex"))
@@ -137,7 +150,7 @@ fn codex_login() -> Option<(String, String)> {
         ))
     };
     let (token, account, expires) = read()?;
-    if expires > now_ms() + 120_000 {
+    if !renew || expires > now_ms() + 120_000 {
         return Some((token, account));
     }
     let real = crate::launch::find_real("codex")?;
@@ -152,7 +165,7 @@ fn codex_login() -> Option<(String, String)> {
 
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
 /// (its refresh token rotates, so mmate never does) and a copy would go stale.
-fn claude_code_token() -> Option<String> {
+fn claude_code_token(renew: bool) -> Option<String> {
     let file = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::config::home().join(".claude"))
@@ -166,7 +179,7 @@ fn claude_code_token() -> Option<String> {
         ))
     };
     let (token, expires) = read()?;
-    if expires > now_ms() + 120_000 {
+    if !renew || expires > now_ms() + 120_000 {
         return Some(token);
     }
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to

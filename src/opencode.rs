@@ -649,7 +649,7 @@ fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 /// Keeps mmate's copy of each key current, writing only what changed.
 fn sync_keys(keys: Vec<(String, String)>) -> Result<(), String> {
     for (name, secret) in keys {
-        if auth::api_key(&name).as_deref() != Some(secret.as_str()) {
+        if auth::stored_key(&name).as_deref() != Some(secret.as_str()) {
             auth::save(&name, auth::from_key(&secret))?;
         }
     }

@@ -84,8 +84,18 @@ pub fn resolve(name: &str) -> String {
 
 /// Whether the tool should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
 pub fn bypassed() -> bool {
-    std::env::var_os("MMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
+    bypass_env()
         || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
+}
+
+/// Whether this environment leaves mmate out on purpose: `MMATE_BYPASS`, or `MMATE_MODE=off`.
+pub fn bypass_env() -> bool {
+    use crate::harness::claude::mode::Mode;
+    std::env::var_os("MMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
+        || std::env::var("MMATE_MODE")
+            .ok()
+            .and_then(|v| Mode::parse(&v))
+            == Some(Mode::Off)
 }
 
 /// The tools a PATH shim can stand in for.
