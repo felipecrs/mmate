@@ -100,6 +100,60 @@ pub fn parse_iso(s: &str) -> Option<u64> {
     u64::try_from(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms).ok()
 }
 
+/// The last lines of a file, read backwards from its end until `enough` says of a line (newest
+/// first) that it is the oldest one needed. They come back in file order, that line included.
+pub fn tail(
+    path: &std::path::Path,
+    mut enough: impl FnMut(&str) -> bool,
+) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let mut end = file.metadata()?.len();
+    // The start of a line whose beginning is in the chunk before.
+    let mut partial: Vec<u8> = vec![];
+    let mut lines = vec![];
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        let mut chunk = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut chunk)?;
+        chunk.extend_from_slice(&partial);
+        end = start;
+        let mut pieces: Vec<&[u8]> = chunk.split(|b| *b == b'\n').collect();
+        let first = if start > 0 { pieces.remove(0) } else { &[] };
+        for piece in pieces.into_iter().rev() {
+            let line = String::from_utf8_lossy(piece).trim_end().to_string();
+            if line.is_empty() {
+                continue;
+            }
+            let done = enough(&line);
+            lines.push(line);
+            if done {
+                lines.reverse();
+                return Ok(lines);
+            }
+        }
+        partial = first.to_vec();
+    }
+    lines.reverse();
+    Ok(lines)
+}
+
+/// The audit lines `rows` needs for a window: read from the end until a request older than the
+/// window by an hour, since a line is written when its request ends, which can be well after it
+/// started.
+pub fn recent(path: &std::path::Path, now_ms: u64, window_ms: u64) -> String {
+    tail(path, |line| {
+        serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|r| r["at"].as_str().and_then(parse_iso))
+            .is_some_and(|at| at + window_ms + 3_600_000 < now_ms)
+    })
+    .map(|l| l.join("\n"))
+    .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Row {
     requests: u64,
@@ -422,6 +476,22 @@ mod tests {
         let a = rows.iter().find(|r| r["model"] == "a").unwrap();
         assert_eq!(a["requests"], 1);
         assert_eq!(a["p50Ms"], 2000);
+    }
+
+    #[test]
+    fn tail_reads_whole_lines_back_across_chunks() {
+        let path = std::env::temp_dir().join(format!("mmate-tail-{}.jsonl", std::process::id()));
+        let all: Vec<String> = (0..5000).map(|i| format!("line {i} {}.", "x".repeat(i % 97))).collect();
+        std::fs::write(&path, all.join("\n") + "\n").unwrap();
+        let mut n = 0;
+        let last = tail(&path, |_| {
+            n += 1;
+            n == 3000
+        })
+        .unwrap();
+        assert_eq!(last, all[2000..]);
+        assert_eq!(tail(&path, |_| false).unwrap(), all);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

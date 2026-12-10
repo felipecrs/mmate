@@ -610,6 +610,37 @@ async fn every_model_request_lands_in_the_audit_log_without_secrets() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[tokio::test]
+async fn a_full_audit_log_starts_over_and_keeps_the_last_one() {
+    let dir = std::env::temp_dir().join(format!("mmate-rotate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("audit.jsonl");
+    std::fs::File::create(&path)
+        .unwrap()
+        .set_len(router::AUDIT_MAX)
+        .unwrap();
+    std::fs::write(dir.join("audit.jsonl.1"), "the one before\n").unwrap();
+    let r = rig(path.to_str().unwrap(), false).await;
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "vendor/glm", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        std::fs::metadata(dir.join("audit.jsonl.1")).unwrap().len(),
+        router::AUDIT_MAX
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn session_body(model: &str, session: &str, extra: Value) -> Value {
     let mut body = json!({ "model": model, "messages": [], "metadata": { "user_id": json!({ "session_id": session }).to_string() }, "safeguards": [{}], "thinking": { "type": "adaptive" } });
     for (k, v) in extra.as_object().into_iter().flatten() {

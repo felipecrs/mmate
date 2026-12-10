@@ -36,7 +36,7 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 pub struct App {
     cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
-    audit: Option<Mutex<std::fs::File>>,
+    audit: Option<Mutex<Audit>>,
     seq: AtomicU64,
     /// Live session registrations: the shim of every running session holds one open, and the
     /// shared router exits when this drops to zero.
@@ -48,6 +48,39 @@ pub struct App {
     completions: crate::complete::Cache,
     /// Models that answered "no temperature": newer ones refuse the setting, so it is left out for them from then on.
     no_temperature: Mutex<std::collections::HashSet<String>>,
+}
+
+/// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
+/// one before, so the log never holds much more than twice this.
+pub const AUDIT_MAX: u64 = 10 * 1024 * 1024;
+
+/// The audit log the router appends to.
+struct Audit {
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+fn append_to(path: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
+}
+
+impl Audit {
+    fn write(&mut self, line: &str) {
+        if self.file.metadata().is_ok_and(|m| m.len() >= AUDIT_MAX) {
+            let old = PathBuf::from(format!("{}.1", self.path.display()));
+            // Windows renames a file this process holds open, since Rust opens it sharing delete.
+            if std::fs::rename(&self.path, old).is_ok()
+                && let Some(file) = append_to(&self.path)
+            {
+                self.file = file;
+            }
+        }
+        let _ = writeln!(self.file, "{line}");
+    }
 }
 
 /// Decrements the registration count when the connection it guards goes away.
@@ -321,8 +354,8 @@ impl Drop for Record {
             "dump": self.dump,
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
-        if let Ok(mut f) = file.lock() {
-            let _ = writeln!(f, "{line}");
+        if let Ok(mut audit) = file.lock() {
+            audit.write(&line.to_string());
         }
     }
 }
@@ -401,12 +434,8 @@ impl App {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .ok()
-                .map(Mutex::new)
+            let file = append_to(&path)?;
+            Some(Mutex::new(Audit { path, file }))
         });
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())

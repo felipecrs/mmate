@@ -390,7 +390,8 @@ pub struct Config {
     /// running one, so a fixed port, not 0.
     #[serde(default)]
     pub listen: Listen,
-    /// JSON lines, one per model request. Empty string turns it off.
+    /// JSON lines, one per model request. Empty string turns it off. At 10 MiB the file starts
+    /// over, and the full one is kept as `<file>.1` (replacing the one before).
     pub audit_log: Option<String>,
     /// The short names of your own models, which stand for their `custom/` models.
     #[serde(skip)]

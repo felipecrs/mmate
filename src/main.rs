@@ -813,8 +813,9 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
         .as_ref()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
-    let log = std::fs::read_to_string(path).unwrap_or_default();
-    let mut rows = mmate::usage::rows(&log, router::now_ms(), minutes * 60_000, session.as_deref());
+    let (now, window) = (router::now_ms(), minutes.saturating_mul(60_000));
+    let log = mmate::usage::recent(&path, now, window);
+    let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
     let mode = claude::mode::effective(session.as_deref()).name();
     let route = cfg
         .as_ref()
@@ -1232,14 +1233,20 @@ fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
         .ok()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    // Taken first: a line written meanwhile is shown twice rather than missed.
+    let mut read = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut seen = 0;
+    let lines = match mmate::usage::tail(&path, |_| {
+        seen += 1;
+        seen >= n
+    }) {
+        Ok(lines) => lines,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !follow {
                 println!("no requests logged yet ({})", path.display());
                 return Ok(ExitCode::SUCCESS);
             }
-            String::new()
+            vec![]
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -1256,14 +1263,13 @@ fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
             "TIME", "STATUS", "TOOK", "MODEL", "PROVIDER"
         );
     }
-    let lines: Vec<&str> = text.lines().collect();
+    // `-n 0` shows none: `tail` always gives the line it stopped at.
     for line in &lines[lines.len().saturating_sub(n)..] {
         show(line);
     }
     if !follow {
         return Ok(ExitCode::SUCCESS);
     }
-    let mut read = text.len() as u64;
     let mut partial = String::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));

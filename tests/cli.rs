@@ -529,6 +529,51 @@ fn status_says_the_route_a_session_started_here_gets() {
     assert!(env.run(&["status"]).out().contains("route claude"));
 }
 
+#[test]
+fn status_and_logs_read_only_the_end_of_a_long_audit_log() {
+    let env = Env::new("");
+    let audit = env.dir.join("audit.jsonl");
+    std::fs::write(
+        env.config(),
+        format!(
+            r#"{{ "listen": {{ "port": {} }}, "sources": {{ "codex": false }}, "auditLog": {} }}"#,
+            free_port(),
+            serde_json::to_string(audit.to_str().unwrap()).unwrap()
+        ),
+    )
+    .unwrap();
+    // 100,000 requests from a week ago, then one now.
+    let line = |at: &str, model: &str| {
+        format!(
+            r#"{{"at":"{at}","target":"p","model":"{model}","status":200,"totalMs":1000,"error":null,"inputTokens":10,"outputTokens":5}}"#
+        )
+    };
+    let now = mmate::router::now_ms();
+    let old = line(&mmate::router::iso(now - 7 * 86_400_000), "old") + "\n";
+    let log = old.repeat(100_000) + &line(&mmate::router::iso(now), "new") + "\n";
+    std::fs::write(&audit, log).unwrap();
+
+    let started = std::time::Instant::now();
+    let status = env.run(&["status", "--json"]);
+    let took = started.elapsed();
+    let v: serde_json::Value = serde_json::from_str(&status.out()).unwrap();
+    let models: Vec<&str> = v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["model"].as_str().unwrap())
+        .collect();
+    assert_eq!(models, ["new"], "{status}");
+    // Reading every line took seconds in a debug build; the end of the file takes milliseconds.
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+
+    let logs = env.run(&["logs", "-n", "2", "--json"]);
+    let out = logs.out();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{logs}");
+    assert!(lines[1].contains("\"new\""), "{logs}");
+}
+
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
 fn stale_codex_login(env: &Env) -> PathBuf {
     use base64::Engine;
