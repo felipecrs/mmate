@@ -27,5 +27,14 @@ The config, the stored keys, the audit log (model, status, timings and token cou
 conversation) and, only after `mmate debug on`, request dumps. The
 [security model](https://mmate.felipecrs.com/concepts/security/) lists where each is.
 
-`mmate install vscode` downloads `mmate.vsix` from this repository's GitHub releases. That is the
-only request mmate makes of its own.
+## Requests mmate makes of its own
+
+None of them goes to the author, and none carries your conversations:
+
+- `mmate install vscode` (and `setup`) downloads `mmate.vsix` from this repository's GitHub
+  releases.
+- `mmate install plugin` (and `setup`) has Claude Code fetch the band's marketplace from this
+  repository on GitHub.
+- When the Claude or ChatGPT login is about to expire, mmate renews it the way those tools do: it
+  runs `claude -p` or `codex exec` once with a one-word prompt, which sends that prompt to Anthropic
+  or OpenAI on your login.

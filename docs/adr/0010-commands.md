@@ -34,10 +34,14 @@ A review of the v0.5.1 command line found:
   everything.
 - The router has `start`, `stop` and `restart`; `up` became `start`.
 - Help is grouped: Set up, Run, Router, Inspect.
+- JSON output keeps its field names (`handle`, `delegates`, `target`, ...) even where the text a
+  person reads now says model, route or provider. They are the contract the band and the extension
+  read; renaming them would break both for no user-visible gain.
 
 ## Consequences
 
 Scripts written for v0.5 break: `up`, `shim`, `credentials`, `login`, `logout`, `health`,
-`refresh` and `probe` are gone or moved. The band and the extension call only these commands
-(`status --json`, `mode`, `opencode on|off|refresh`, `check --json`,
-`attach`, `vscode settings --json`).
+`refresh` and `probe` are gone or moved. The band calls only `status` (`--json`, and the text for
+Copy status), `mode`, `opencode on|off|refresh`, `check --json` and `install desktop` (Repair). The
+extension runs only `attach`, and reads the settings plan from the router's `/__vscode/plan`, which
+computes what `vscode settings` prints.
