@@ -1718,11 +1718,7 @@ fn refresh() -> Result<ExitCode, String> {
     let Some(command) = mmate::opencode::command(&cfg) else {
         return Err("opencode is off; 'mmate opencode on' uses its models".into());
     };
-    let host = match cfg.listen.host.as_str() {
-        "0.0.0.0" | "::" => "127.0.0.1",
-        h => h,
-    };
-    let url = format!("http://{host}:{}/__refresh", cfg.listen.port);
+    let url = format!("http://{}:{}/__refresh", cfg.listen.host, cfg.listen.port);
     runtime().block_on(async {
         let sent = reqwest::Client::new()
             .post(&url)

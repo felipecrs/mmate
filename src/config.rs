@@ -276,7 +276,7 @@ impl Model {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Listen {
-    /// A loopback address: the router serves this machine only.
+    /// An IPv4 loopback address or `localhost`: the router serves this machine only.
     #[serde(default = "default_host")]
     pub host: String,
     #[serde(default = "default_port")]
@@ -494,9 +494,15 @@ impl Config {
             }
         })?;
         let host = &config.listen.host;
+        if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            // `host:port` is how the router's address is written everywhere, which IPv6 breaks.
+            return Err(format!(
+                "listen.host: \"{host}\" is an IPv6 address, which mmate does not listen on; use \"127.0.0.1\""
+            ));
+        }
         if host != "localhost"
             && !host
-                .parse::<std::net::IpAddr>()
+                .parse::<std::net::Ipv4Addr>()
                 .is_ok_and(|a| a.is_loopback())
         {
             return Err(format!(
@@ -951,13 +957,13 @@ mod tests {
 
     #[test]
     fn the_router_listens_on_loopback_only() {
-        for host in ["127.0.0.1", "::1", "localhost", "127.0.0.2"] {
+        for host in ["127.0.0.1", "localhost", "127.0.0.2"] {
             assert!(
                 with(&format!(r#""listen": {{ "host": "{host}" }}"#)).is_ok(),
                 "{host}"
             );
         }
-        for host in ["0.0.0.0", "::", "192.168.1.2", "example.com"] {
+        for host in ["::1", "0.0.0.0", "::", "192.168.1.2", "example.com"] {
             let e = with(&format!(r#""listen": {{ "host": "{host}" }}"#)).unwrap_err();
             assert!(e.starts_with("listen.host:"), "{host}: {e}");
         }
