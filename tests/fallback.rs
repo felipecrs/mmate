@@ -15,6 +15,9 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if path.starts_with("/slow") {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
     let status = if path.starts_with("/limited") {
         429
     } else if path.starts_with("/quota") {
@@ -105,4 +108,43 @@ fn a_fallback_must_be_another_configured_model() {
     assert!(parse(r#""a""#).is_err());
     assert!(parse(r#""nope""#).is_err());
     assert!(parse("").is_ok());
+}
+
+/// A provider that does not start to answer in time fails like one that is down, and an unreachable
+/// one does too: both hand the request to the next model.
+#[tokio::test]
+async fn a_provider_that_never_answers_or_cannot_be_reached_hands_over() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(upstream))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "slow": {{ "api": "messages", "baseUrl": "{base}/slow", "timeoutSeconds": 1 }},
+              "gone": {{ "api": "messages", "baseUrl": "http://127.0.0.1:1" }},
+              "ok": {{ "api": "messages", "baseUrl": "{base}/ok" }} }}, "models": {{
+              "hung": {{ "provider": "slow", "id": "h", "fallback": ["good"] }},
+              "down": {{ "provider": "gone", "id": "d", "fallback": ["good"] }},
+              "alone": {{ "provider": "slow", "id": "a" }},
+              "good": {{ "provider": "ok", "id": "g" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    for model in ["hung", "down"] {
+        let (status, used, text) = ask(addr, model).await;
+        assert_eq!(
+            (status, used.as_deref()),
+            (200, Some("good")),
+            "{model}: {text}"
+        );
+    }
+    let (status, _, text) = ask(addr, "alone").await;
+    assert_eq!(status, 504, "{text}");
+    assert!(
+        text.contains("did not start to answer within 1 s"),
+        "{text}"
+    );
 }

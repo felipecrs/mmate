@@ -459,6 +459,16 @@ impl App {
         *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
+    /// How long a provider may take to start answering.
+    fn first_byte_limit(&self, provider: &str) -> Duration {
+        Duration::from_secs(
+            self.cfg()
+                .providers
+                .get(provider)
+                .map_or(300, |p| p.timeout_seconds),
+        )
+    }
+
     pub fn new(cfg: Config) -> App {
         let audit = cfg.audit_path().and_then(|path| {
             if let Some(dir) = path.parent() {
@@ -492,16 +502,16 @@ impl App {
         headers: HeaderMap,
         body: reqwest::Body,
     ) -> Response<Body> {
-        match self
+        let limit = self.first_byte_limit(&record.target);
+        let sent = self
             .client
             .request(method, url)
             .headers(headers)
             .body(body)
-            .send()
-            .await
-        {
-            Ok(res) => relay(res, record),
-            Err(e) => {
+            .send();
+        match tokio::time::timeout(limit, sent).await {
+            Ok(Ok(res)) => relay(res, record),
+            Ok(Err(e)) => {
                 record.status = 502;
                 record.error = Some(e.to_string());
                 error_response(
@@ -509,8 +519,21 @@ impl App {
                     &format!("{} unreachable: {e}", record.target),
                 )
             }
+            Err(_) => timed_out(record, limit),
         }
     }
+}
+
+/// The reply of a provider that did not start answering in time.
+fn timed_out(mut record: Record, limit: Duration) -> Response<Body> {
+    let message = format!(
+        "{} did not start to answer within {} s (providers.<name>.timeoutSeconds)",
+        record.target,
+        limit.as_secs()
+    );
+    record.status = 504;
+    record.error = Some(message.clone());
+    error_response(StatusCode::GATEWAY_TIMEOUT, &message)
 }
 
 /// Statuses that mean "this model cannot answer now": rate limited, out of quota, down.
@@ -1288,16 +1311,11 @@ async fn chat_call(
     );
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
-    let res = match app
-        .client
-        .post(&p.url)
-        .headers(headers)
-        .body(body)
-        .send()
-        .await
-    {
-        Ok(res) => res,
-        Err(e) => {
+    let limit = app.first_byte_limit(r.provider_name);
+    let sent = app.client.post(&p.url).headers(headers).body(body).send();
+    let res = match tokio::time::timeout(limit, sent).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(e)) => {
             record.status = 502;
             record.error = Some(e.to_string());
             return error_response(
@@ -1305,6 +1323,7 @@ async fn chat_call(
                 &format!("{} unreachable: {e}", r.provider_name),
             );
         }
+        Err(_) => return timed_out(record, limit),
     };
     let status = res.status();
     if !status.is_success() {

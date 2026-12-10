@@ -103,6 +103,10 @@ impl HeaderEdit {
     }
 }
 
+fn default_timeout() -> u64 {
+    300
+}
+
 fn default_forward_headers() -> Vec<String> {
     vec!["content-type".into()]
 }
@@ -162,6 +166,10 @@ pub struct Provider {
     /// Text replaced in every string of the request body, after the rest is prepared.
     #[serde(default)]
     pub replace: Vec<Replace>,
+    /// Seconds to wait for the provider's reply to start. After that the request ends as a 504, which
+    /// a model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
     /// Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API
     /// (OpenRouter takes them for Anthropic and Gemini models). Without it they are left out.
     #[serde(default)]

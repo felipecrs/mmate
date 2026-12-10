@@ -94,7 +94,7 @@ pub fn request(body: &Value, model: &str) -> Value {
                         .filter_map(image)
                         .collect();
                     if !images.is_empty() {
-                        if let Some(last) = input.iter_mut().rev().next()
+                        if let Some(last) = input.iter_mut().next_back()
                             && last["output"] == ""
                         {
                             last["output"] = json!("(the result is an image, in the next message)");

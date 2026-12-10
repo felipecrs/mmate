@@ -66,7 +66,28 @@ pub fn load() -> Result<BTreeMap<String, Credential>, String> {
     load_at(&path())
 }
 
+/// A credentials file that other users can read is refused: the keys in it are the user's alone.
+#[cfg(unix)]
+fn check_private(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Ok(m) if m.permissions().mode() & 0o077 != 0 => Err(format!(
+            "{}: other users can read it (mode {:o}); run 'chmod 600 {}'",
+            path.display(),
+            m.permissions().mode() & 0o777,
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn check_private(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
+    check_private(path)?;
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str::<File>(&text)
             .map(|f| f.credentials)
@@ -250,12 +271,22 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
     }
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    // Created private, so the keys are never in a file others can read, not even for a moment.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temporary)
+            .and_then(|mut f| f.write_all(text.as_bytes()))
+            .map_err(|e| format!("{}: {e}", temporary.display()))?;
     }
+    #[cfg(not(unix))]
+    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
     std::fs::rename(&temporary, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 

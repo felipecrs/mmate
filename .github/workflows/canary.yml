@@ -1,0 +1,33 @@
+name: canary
+# Claude Code is not meant to be routed to other models, so an update can break mmate. This runs the
+# newest Claude Code through the router against a stand-in model every day, and opens an issue when it fails.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  canary:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: npm install --global @anthropic-ai/claude-code@latest
+      - run: claude --version
+      - id: canary
+        run: mise run canary
+      - name: Open an issue when the newest Claude Code no longer works through mmate
+        if: failure() && steps.canary.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(claude --version | head -n 1)"
+          title="The canary fails on Claude Code ${version}"
+          if [ -z "$(gh issue list --state open --search "\"${title}\" in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --title "${title}" --body "The daily canary (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) could not get an answer from a stand-in model through the router with Claude Code ${version}."
+          fi
