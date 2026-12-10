@@ -484,7 +484,15 @@ fn runtime() -> tokio::runtime::Runtime {
 fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Setup { yes, dry_run } => setup(yes, dry_run),
-        Command::Install(a) => install(&a.targets, a.binary, a.from, a.vsix, true),
+        Command::Install(a) => {
+            let code = install(&a.targets, a.binary, a.from, a.vsix, true)?;
+            if (a.targets.is_empty() || a.targets.contains(&Target::Shims))
+                && let Some(step) = path_step()
+            {
+                println!("{step}");
+            }
+            Ok(code)
+        }
         Command::Uninstall(a) => install(&a.targets, a.binary, None, None, false),
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::List)),
         Command::Opencode { action, json } => {
@@ -1534,6 +1542,18 @@ fn starter_config(with_opencode: bool) -> String {
     )
 }
 
+/// The command for the shell this runs in that puts the shims first on the PATH, while none is.
+fn path_step() -> Option<String> {
+    (launch::shim_dir().is_dir() && !launch::SHIM_TOOLS.into_iter().any(launch::shim_wins)).then(
+        || {
+            format!(
+                "put the shims first on your PATH, so plain `claude` runs under mmate: {}",
+                launch::path_command(&launch::shim_dir())
+            )
+        },
+    )
+}
+
 /// `mmate setup`: what a new user would do by hand, shown first, then done once asked to. Safe to
 /// run again: it only does what is missing.
 fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
@@ -1652,12 +1672,7 @@ fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
     }
     next.push("check your models: mmate check".into());
     next.push("start a tool on them: mmate claude, mmate codex or mmate copilot".into());
-    if launch::shim_dir().is_dir() && !launch::SHIM_TOOLS.into_iter().any(launch::shim_wins) {
-        next.push(format!(
-            "put the shims first on your PATH, so plain `claude` runs under mmate: {}",
-            launch::path_command(&launch::shim_dir())
-        ));
-    }
+    next.extend(path_step());
     println!("\nNext:");
     for (i, step) in next.iter().enumerate() {
         println!("  {}. {step}", i + 1);

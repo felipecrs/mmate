@@ -231,6 +231,9 @@ fn positionals_after_flags_and_bad_numbers() {
         "claude"
     );
     assert_eq!(env.run(&["mode"]).out().trim(), "mmate");
+    let bad = env.run(&["mode", "--session", "../x", "claude"]);
+    assert_eq!(bad.code(), Some(1), "{bad}");
+    assert!(bad.err().contains("up to 64 letters, digits and dashes"), "{bad}");
     let cleared = env.run(&["mode", "--clear", "--session", "abc"]);
     assert!(
         cleared.out().contains("follows the global route (mmate)"),
@@ -542,10 +545,11 @@ fn status_and_logs_read_only_the_end_of_a_long_audit_log() {
         ),
     )
     .unwrap();
-    // 100,000 requests from a week ago, then one now.
+    // 100,000 requests from a week ago (60 MB, as long errors make them), then one now.
     let line = |at: &str, model: &str| {
         format!(
-            r#"{{"at":"{at}","target":"p","model":"{model}","status":200,"totalMs":1000,"error":null,"inputTokens":10,"outputTokens":5}}"#
+            r#"{{"at":"{at}","target":"p","model":"{model}","status":500,"totalMs":1000,"error":"{}","inputTokens":10,"outputTokens":5}}"#,
+            "e".repeat(450)
         )
     };
     let now = mmate::router::now_ms();
@@ -564,14 +568,26 @@ fn status_and_logs_read_only_the_end_of_a_long_audit_log() {
         .map(|r| r["model"].as_str().unwrap())
         .collect();
     assert_eq!(models, ["new"], "{status}");
-    // Reading every line took seconds in a debug build; the end of the file takes milliseconds.
-    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    // Reading every line takes about 6 s in a debug build; the end of the file, milliseconds (a
+    // bound with room for a loaded machine).
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
 
     let logs = env.run(&["logs", "-n", "2", "--json"]);
     let out = logs.out();
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 2, "{logs}");
     assert!(lines[1].contains("\"new\""), "{logs}");
+}
+
+#[test]
+fn installing_the_shims_says_how_to_put_them_first_on_the_path() {
+    let env = Env::new(&empty());
+    env.tool("claude");
+    let run = env.run(&["install", "shims"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let last = run.out().lines().last().unwrap_or_default().to_string();
+    assert!(last.starts_with("put the shims first on your PATH"), "{run}");
+    assert!(last.contains("shims"), "{run}");
 }
 
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.

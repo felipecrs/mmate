@@ -69,7 +69,11 @@ pub fn at_launch() -> Mode {
 
 pub fn set(mode: Option<Mode>, session: Option<&str>) -> Result<(), String> {
     let path = match session {
-        Some(id) => session_file(id).ok_or("invalid session id")?,
+        Some(id) => session_file(id).ok_or_else(|| {
+            format!(
+                "\"{id}\" is not a session id: one is up to 64 letters, digits and dashes, like Claude Code's 3f2b9c1e-8d4a-4b6f-9e2d-7a1c5b8e0f34"
+            )
+        })?,
         None => global_file(),
     };
     match mode {
