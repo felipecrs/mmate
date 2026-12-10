@@ -45,6 +45,7 @@ jobs:
       - uses: jdx/mise-action@v5
       - run: mise exec -- rustup target add wasm32-unknown-unknown
       - run: mise exec -- cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown
+      - run: mise exec -- cargo clippy --locked -p mmate-wasm --target wasm32-unknown-unknown -- -D warnings
 
   # One archive per target, named `mmate-<target>.<ext>`, holding the one binary.
   build:

@@ -1,0 +1,17 @@
+[package]
+name = "mmate-wasm"
+version = "0.0.0-development"
+edition = "2024"
+description = "mmate's pure core as WebAssembly, for the VS Code extension (docs/adr/0020)"
+license = "MIT"
+repository = "https://github.com/felipecrs/mmate"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+http = "1"
+mmate = { path = "..", default-features = false }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+wasm-bindgen = "=0.2.130"
