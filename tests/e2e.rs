@@ -121,11 +121,8 @@ async fn streaming_works_with_a_tool() {
 #[ignore = "talks to the configured upstreams"]
 async fn delegation_ids_work() {
     let (cfg, url) = serve().await;
-    let Some(delegate) = &cfg.harnesses.claude.delegate else {
-        return;
-    };
     for (alias, id) in DELEGATE_IDS {
-        if delegate.get(alias).is_none() {
+        if cfg.tools.claude.delegate(alias).is_none() {
             continue;
         }
         let (status, v) = ask(&url, json!({ "model": id, "max_tokens": 400, "messages": [{ "role": "user", "content": "say ok" }] })).await;

@@ -62,7 +62,7 @@ impl Live {
         std::fs::write(
             dir.join("config.jsonc"),
             format!(
-                r#"{{ "opencode": {opencode}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#
+                r#"{{ "sources": {{ "opencode": {opencode} }}, "listen": {{ "port": {router_port} }}, "auditLog": "" }}"#
             ),
         )
         .unwrap();

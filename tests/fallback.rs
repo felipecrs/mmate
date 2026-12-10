@@ -66,16 +66,15 @@ async fn a_model_that_cannot_answer_hands_over_to_the_next() {
             .await
             .unwrap()
     });
-    let provider = |name: &str| {
-        format!(r#""{name}": {{ "format": "anthropic", "baseUrl": "{base}/{name}" }}"#)
-    };
+    let provider =
+        |name: &str| format!(r#""{name}": {{ "api": "messages", "baseUrl": "{base}/{name}" }}"#);
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ {}, {}, {}, {} }}, "models": {{
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ {}, {}, {}, {} }}, "models": {{
               "primary": {{ "provider": "limited", "id": "p", "fallback": ["second", "good"] }},
               "second": {{ "provider": "quota", "id": "s" }},
               "good": {{ "provider": "ok", "id": "g" }},
               "strict": {{ "provider": "bad", "id": "b", "fallback": ["good"] }},
-              "alone": {{ "provider": "limited", "id": "a" }} }} }} }}"#,
+              "alone": {{ "provider": "limited", "id": "a" }} }} }}"#,
         provider("limited"),
         provider("quota"),
         provider("ok"),
@@ -104,7 +103,7 @@ async fn a_model_that_cannot_answer_hands_over_to_the_next() {
 fn a_fallback_must_be_another_configured_model() {
     let parse = |fallback: &str| {
         Config::parse(&format!(
-            r#"{{ "custom": {{ "providers": {{ "p": {{ "format": "anthropic", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "a", "fallback": [{fallback}] }} }} }} }}"#
+            r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "a", "fallback": [{fallback}] }} }} }}"#
         ))
     };
     assert!(parse(r#""a""#).is_err());

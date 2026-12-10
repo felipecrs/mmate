@@ -13,9 +13,9 @@ fn codex_home() -> PathBuf {
 }
 
 /// Adds the provider and models of the Codex login to the config, unless it opts out
-/// (`harnesses.codex.login: false`) or the user defined the same names.
+/// (`sources.codex: false`) or the user defined the same names.
 pub fn merge(config: &mut Config) {
-    if config.harnesses.codex.login == Some(false) {
+    if !config.sources.codex {
         return;
     }
     let dir = codex_home();
@@ -77,9 +77,9 @@ fn build(list: &Value) -> Value {
     }
     json!({
         "provider": {
-            "format": "responses",
+            "api": "responses",
             "baseUrl": "https://chatgpt.com/backend-api/codex",
-            "credential": crate::auth::CODEX,
+            "auth": { "credential": crate::auth::CODEX },
             "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
             "drop": ["max_output_tokens"],
             "sessionBody": "prompt_cache_key",
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(m["reasoning"]["levels"][1], "high");
         assert_eq!(m["vision"], false);
         assert!(b["models"]["codex/old"].is_null());
-        assert_eq!(b["provider"]["credential"], "codex");
+        assert_eq!(b["provider"]["auth"]["credential"], "codex");
         assert!(serde_json::from_value::<Provider>(b["provider"].clone()).is_ok());
     }
 }

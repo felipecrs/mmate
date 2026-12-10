@@ -1,10 +1,8 @@
-//! What the Claude harness (Claude Desktop's Code tab and Claude Code) adds to the shared providers and models.
+//! What Claude Code (in a terminal and in Claude Desktop's Code tab) adds to the shared providers and models.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
-
-use crate::config::Model;
+use std::collections::BTreeMap;
 
 fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
@@ -17,26 +15,6 @@ pub const DELEGATE_IDS: [(&str, &str); 3] = [
     ("sonnet", "mmate-sonnet"),
     ("opus", "mmate-opus"),
 ];
-
-/// Claude Code aliases and the model each runs. Any subset.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Delegate {
-    pub haiku: Option<String>,
-    pub sonnet: Option<String>,
-    pub opus: Option<String>,
-}
-
-impl Delegate {
-    pub fn get(&self, alias: &str) -> Option<&String> {
-        match alias {
-            "haiku" => self.haiku.as_ref(),
-            "sonnet" => self.sonnet.as_ref(),
-            "opus" => self.opus.as_ref(),
-            _ => None,
-        }
-    }
-}
 
 /// The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -85,7 +63,7 @@ fn default_classifier_timeout() -> u64 {
     30
 }
 
-/// A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does
+/// A model, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does
 /// not exist for other endpoints: this model judges each tool call of a `safeguards` reply in its
 /// place, and the router hands the verdicts back as `safeguard_results`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -107,7 +85,7 @@ struct ClassifierFull {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(from = "ClassifierSpec")]
 pub struct Classifier {
-    /// Handle of the model that judges tool calls.
+    /// The model that judges tool calls.
     pub model: String,
     /// Extra policy text appended to the built-in one.
     pub rules: Option<String>,
@@ -134,19 +112,23 @@ impl From<ClassifierSpec> for Classifier {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaudeSettings {
-    /// Claude Code's `haiku`, `sonnet` and `opus` run these.
-    pub delegate: Option<Delegate>,
+    /// The model `mmate claude` starts on when you pass no `--model`. Default: `defaultModel`.
+    pub model: Option<String>,
+    /// A Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id -> the model that answers
+    /// for it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids
+    /// are entries Claude Desktop's model picker already lists, which shows Claude models only.
+    #[serde(default)]
+    pub models: BTreeMap<String, String>,
+    /// The model that stands in for Claude Code's Auto mode check.
+    pub auto_mode: Option<Classifier>,
     /// The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.
     #[serde(default)]
     pub native: ClaudeIds,
-    /// A delegate request fails when its provider does. `true`: answer from Claude instead (spends the Claude subscription unasked).
+    /// A request for an alias fails when its provider does. `true`: answer from Claude instead
+    /// (spends the Claude subscription unasked).
     #[serde(default)]
     pub fallback_to_claude: bool,
-    /// Entries Claude Desktop's picker already lists -> the model they run. Desktop lists Claude models only.
-    #[serde(default)]
-    pub picker: HashMap<String, String>,
-    pub classifier: Option<Classifier>,
-    /// Where requests for models that are not configured go, with the client's own login.
+    /// Where requests for Claude models go, with the client's own login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
 }
@@ -154,48 +136,24 @@ pub struct ClaudeSettings {
 impl Default for ClaudeSettings {
     fn default() -> Self {
         ClaudeSettings {
-            delegate: None,
+            model: None,
+            models: BTreeMap::new(),
+            auto_mode: None,
             native: ClaudeIds::default(),
             fallback_to_claude: false,
-            picker: HashMap::new(),
-            classifier: None,
             anthropic: default_anthropic(),
         }
     }
 }
 
 impl ClaudeSettings {
-    pub fn validate(&self, models: &BTreeMap<String, Model>) -> Result<(), String> {
-        let known = |what: String, handle: &str| -> Result<(), String> {
-            if models.contains_key(handle) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "harnesses.claude.{what} \"{handle}\" is not a model (see `mmate models`)"
-                ))
-            }
-        };
-        for (alias, handle) in self
-            .delegate
+    /// The model behind one of Claude Code's aliases (`haiku`, `sonnet`, `opus`), when it is mapped.
+    pub fn delegate(&self, alias: &str) -> Option<&String> {
+        DELEGATE_IDS
             .iter()
-            .flat_map(|d| {
-                [
-                    ("haiku", &d.haiku),
-                    ("sonnet", &d.sonnet),
-                    ("opus", &d.opus),
-                ]
-            })
-            .filter_map(|(a, h)| h.as_ref().map(|h| (a, h)))
-        {
-            known(format!("delegate.{alias}"), handle)?;
-        }
-        for (claude_id, handle) in &self.picker {
-            known(format!("picker \"{claude_id}\""), handle)?;
-        }
-        if let Some(c) = &self.classifier {
-            known("classifier".into(), &c.model)?;
-        }
-        Ok(())
+            .any(|(a, _)| *a == alias)
+            .then(|| self.models.get(alias))
+            .flatten()
     }
 }
 
@@ -203,22 +161,22 @@ impl ClaudeSettings {
 mod tests {
     use crate::config::Config;
 
-    const BASE: &str = r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x/v1" } }, "models": { "m": { "provider": "p", "id": "x" } } } }"#;
+    const BASE: &str = r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x/v1" } }, "models": { "m": { "provider": "p", "id": "x" } } }"#;
 
     fn claude(settings: &str) -> Result<crate::harness::claude::ClaudeSettings, String> {
         Config::parse(&BASE.replace(
-            "\"custom\"",
-            &format!("\"harnesses\": {{ \"claude\": {settings} }}, \"custom\""),
+            "\"sources\"",
+            &format!("\"tools\": {{ \"claude\": {settings} }}, \"sources\""),
         ))
-        .map(|c| c.harnesses.claude)
+        .map(|c| c.tools.claude)
     }
 
     #[test]
-    fn classifier_takes_a_handle_or_an_object() {
+    fn auto_mode_takes_a_model_or_an_object() {
         let with = |c: &str| {
-            claude(&format!("{{ \"classifier\": {c} }}"))
+            claude(&format!("{{ \"autoMode\": {c} }}"))
                 .unwrap()
-                .classifier
+                .auto_mode
                 .unwrap()
         };
         assert_eq!(with("\"m\"").timeout_seconds, 30);
@@ -229,14 +187,14 @@ mod tests {
     }
 
     #[test]
-    fn picker_and_delegate_must_name_models() {
+    fn models_must_name_models_and_only_aliases_delegate() {
+        let s = claude(r#"{ "models": { "claude-x": "m", "haiku": "m" } }"#).unwrap();
+        assert_eq!(s.delegate("haiku").map(String::as_str), Some("custom/m"));
+        assert_eq!(s.delegate("claude-x"), None);
         assert!(
-            claude(r#"{ "picker": { "claude-x": "m" }, "delegate": { "haiku": "m" } }"#).is_ok()
-        );
-        assert!(
-            claude(r#"{ "picker": { "claude-x": "zz" } }"#)
+            claude(r#"{ "models": { "claude-x": "zz" } }"#)
                 .unwrap_err()
-                .contains("picker")
+                .starts_with("tools.claude.models.claude-x:")
         );
     }
 }

@@ -3,12 +3,12 @@
 //! The Console is the pay-as-you-go side of Anthropic: it holds API credits, separate from a
 //! Claude subscription. Claude Code's own Console login is an OAuth flow (PKCE, public client)
 //! whose only scope is `org:create_api_key`: the token is not used to call the API, it mints an
-//! API key. `mmate login` does the same, so a provider can be pointed at the Console without
+//! API key. `mmate auth login console` does the same, so a provider can be pointed at the Console without
 //! anyone pasting a key into the config or the environment.
 //!
 //! The key that endpoint mints belongs to a workspace of its own, so it cannot spend the API
 //! credits a Claude plan grants (that workspace is what the Console shows as a legacy key). Those
-//! credits need a key made on the Console's API keys page instead, which `mmate credentials set`
+//! credits need a key made on the Console's API keys page instead, which `mmate auth add`
 //! stores.
 
 use base64::Engine;
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The credential `mmate login` stores unless `--name` says otherwise.
+/// The credential `mmate auth login console` stores unless `--name` says otherwise.
 pub const DEFAULT_NAME: &str = "claude-console";
 
 /// Claude Code's public Console OAuth client (PKCE, no secret).
@@ -40,7 +40,7 @@ pub struct Credential {
     pub api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
-    /// Unix milliseconds, for `mmate credentials`.
+    /// Unix milliseconds, for `mmate auth list`.
     #[serde(default)]
     pub created_at: u64,
 }
@@ -269,7 +269,7 @@ pub async fn login(name: &str, manual: bool, open_browser: bool) -> Result<Signe
         let (code, pasted_state) = pasted_code(&pasted)?;
         if pasted_state != state {
             return Err(
-                "the pasted code belongs to a different sign-in; run `mmate login` again".into(),
+                "the pasted code belongs to a different sign-in; run 'mmate auth login console' again".into(),
             );
         }
         (redirect, code)
@@ -365,7 +365,7 @@ async fn exchange(
         .ok_or_else(|| "the Console sign-in returned no access token".to_string())
 }
 
-/// The organization the sign-in landed on, so `mmate credentials` can show it. Optional: a
+/// The organization the sign-in landed on, so `mmate auth list` can show it. Optional: a
 /// failure here does not stop the login.
 async fn roles(access_token: &str) -> Option<String> {
     let res = client()
@@ -484,7 +484,7 @@ async fn wait_for_code(
             if code.is_empty() || state != expected {
                 respond(&mut stream, 400, "unexpected state").await;
                 return Err(
-                    "the Console returned an unexpected state; run `mmate login` again".into(),
+                    "the Console returned an unexpected state; run 'mmate auth login console' again".into(),
                 );
             }
             respond(
@@ -497,7 +497,7 @@ async fn wait_for_code(
         }
     };
     tokio::time::timeout(WAIT, waiting).await.map_err(|_| {
-        "timed out waiting for the browser; run `mmate login --manual` to paste the code instead"
+        "timed out waiting for the browser; run 'mmate auth login console --manual' to paste the code instead"
             .to_string()
     })?
 }

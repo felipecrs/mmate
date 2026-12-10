@@ -18,24 +18,68 @@ pub struct VsCode;
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VscodeSettings {
-    /// Model for inline code completions (ghost text): a handle from `models`. Without one, mmate picks the
-    /// fastest model it knows (a haiku, mini or flash).
-    pub completion: Option<String>,
-    /// Which model fills each role the extension can set in VS Code (`ask`, `implement`, `explore`, `search`,
-    /// `execution`, `nes`): a handle each. A role left out gets mmate's pick by model size.
+    /// Which model fills each job in VS Code. A role left out gets mmate's choice: the default model
+    /// for `chat` and `implement`, a small fast model (a haiku, mini or flash) for the others.
     #[serde(default)]
-    pub roles: BTreeMap<String, String>,
+    pub roles: Roles,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Roles {
+    /// The chat's default model, and the Ask agent's.
+    pub chat: Option<String>,
+    /// Implementation after planning.
+    pub implement: Option<String>,
+    /// The Explore agent and subagent.
+    pub explore: Option<String>,
+    /// The search subagent.
+    pub search: Option<String>,
+    /// The execution subagent.
+    pub execution: Option<String>,
+    /// Inline code completions (ghost text).
+    pub completions: Option<String>,
+    /// Next edit suggestions.
+    pub next_edit: Option<String>,
+}
+
+impl Roles {
+    /// Each role by its name in the config, and the model set for it.
+    pub fn each_mut(&mut self) -> [(&'static str, &mut Option<String>); 7] {
+        [
+            ("chat", &mut self.chat),
+            ("implement", &mut self.implement),
+            ("explore", &mut self.explore),
+            ("search", &mut self.search),
+            ("execution", &mut self.execution),
+            ("completions", &mut self.completions),
+            ("nextEdit", &mut self.next_edit),
+        ]
+    }
+
+    fn get(&self, role: &str) -> Option<&String> {
+        match role {
+            "chat" => self.chat.as_ref(),
+            "implement" => self.implement.as_ref(),
+            "explore" => self.explore.as_ref(),
+            "search" => self.search.as_ref(),
+            "execution" => self.execution.as_ref(),
+            "completions" => self.completions.as_ref(),
+            "nextEdit" => self.next_edit.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// The roles the extension can assign, and whether a small fast model or a large one suits them.
 const ROLES: [(&str, bool); 7] = [
-    ("ask", false),
+    ("chat", false),
     ("implement", false),
     ("explore", true),
     ("search", true),
     ("execution", true),
-    ("completion", true),
-    ("nes", true),
+    ("completions", true),
+    ("nextEdit", true),
 ];
 
 /// The known model family a model answers as, which Copilot Chat keys its tuned prompts and tools on:
@@ -65,54 +109,50 @@ pub fn family_of(id: &str) -> String {
     out.join("-")
 }
 
-/// Whether a model is one of the small, fast kind, from its id.
-fn is_small(id: &str) -> bool {
-    let id = id.to_lowercase();
-    [
-        "haiku", "mini", "flash", "luna", "nano", "lite", "small", "fast", "instant",
-    ]
-    .iter()
-    .any(|w| id.contains(w))
+/// Whether a model is one of the small, fast kind, from a whole word of its id (`gemini` is not `mini`).
+pub fn is_small(id: &str) -> bool {
+    id.to_lowercase().split(['-', '/', '.', '_', ':']).any(|w| {
+        [
+            "haiku", "mini", "flash", "luna", "nano", "lite", "small", "fast", "instant",
+        ]
+        .contains(&w)
+    })
 }
 
-/// Which handle fills each role: the config's pick, else the first model of the right size.
+/// Which model fills each role: the config's choice, else the default model for a large role and the
+/// first small model (yours first) for a small one.
 pub fn roles(cfg: &Config) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let pick = |small: bool| {
+    let small = || {
         // Your own models come first: they are the ones you chose to have.
         let own = cfg.models.iter().filter(|(h, _)| h.starts_with("custom/"));
         let rest = cfg.models.iter().filter(|(h, _)| !h.starts_with("custom/"));
-        let ordered: Vec<_> = own.chain(rest).collect();
-        ordered
-            .iter()
-            .find(|(_, m)| is_small(&m.id) == small)
-            .or_else(|| ordered.first())
-            .map(|(h, _)| (*h).clone())
+        own.chain(rest)
+            .find(|(_, m)| is_small(&m.id))
+            .map(|(h, _)| h.as_str())
+            .or_else(|| cfg.default_for(None))
     };
-    for (role, small) in ROLES {
-        let chosen = cfg
-            .harnesses
-            .vscode
-            .roles
-            .get(role)
-            .filter(|h| cfg.models.contains_key(*h))
-            .cloned()
-            .or_else(|| {
-                (role == "completion")
-                    .then(|| cfg.harnesses.vscode.completion.clone())
-                    .flatten()
-                    .filter(|h| cfg.models.contains_key(h))
-            });
-        if let Some(h) = chosen.or_else(|| pick(small)) {
-            out.insert(role.to_string(), h);
+    for (role, wants_small) in ROLES {
+        let chosen = cfg.tools.vscode.roles.get(role).map(String::as_str);
+        let fallback = if wants_small {
+            small()
+        } else {
+            cfg.default_for(None)
+        };
+        if let Some(h) = chosen.or(fallback) {
+            out.insert(role.to_string(), h.to_string());
         }
     }
     out
 }
 
-/// What VS Code shows for a model: its name and where it comes from, so two models of one name stay apart.
-pub fn label(m: &Model) -> String {
-    format!("{} ({})", m.name.as_deref().unwrap_or(&m.id), m.provider)
+/// What VS Code and Copilot show for a model: its name, then the model itself, which keeps two
+/// models of one name apart.
+pub fn label(handle: &str, m: &Model) -> String {
+    match m.display_name() {
+        name if name == handle => name.to_string(),
+        name => format!("{name} · {handle}"),
+    }
 }
 
 /// The vendor id of the language model provider: VS Code writes a model into its settings as `<name> (<vendor>)`.
@@ -121,7 +161,7 @@ pub const VENDOR: &str = "mmate";
 /// What the extension needs to describe a model to VS Code.
 pub fn describe(handle: &str, m: &Model) -> Value {
     json!({
-        "handle": handle, "id": m.id, "name": m.name, "label": label(m), "family": family_of(&m.id), "provider": m.provider,
+        "handle": handle, "id": m.id, "name": m.name, "label": label(handle, m), "family": m.family(), "provider": m.provider,
         "context": m.context, "maxOutput": m.max_output, "vision": m.vision,
     })
 }
@@ -139,8 +179,8 @@ pub struct Setting {
 /// The settings of VS Code and Copilot Chat that choose a model for a job, by the role it is for. They are spread over
 /// several places that nobody keeps up by hand, so mmate computes them all from the roles.
 const ROLE_SETTINGS: [(&str, &str, &str); 7] = [
-    ("ask", "chat.defaultModel", "Default chat model"),
-    ("ask", "github.copilot.chat.askAgent.model", "Ask agent"),
+    ("chat", "chat.defaultModel", "Default chat model"),
+    ("chat", "github.copilot.chat.askAgent.model", "Ask agent"),
     (
         "implement",
         "github.copilot.chat.implementAgent.model",
@@ -187,16 +227,16 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
             key,
             label: text,
             detail: handle.clone(),
-            value: json!(format!("{} ({VENDOR})", label(model))),
+            value: json!(format!("{} ({VENDOR})", label(handle, model))),
         });
     }
     for (role, key, text) in [
         (
-            "completion",
+            "completions",
             "mmate.completions.model",
             "Inline completions",
         ),
-        ("nes", "mmate.nextEdit.model", "Next edit suggestions"),
+        ("nextEdit", "mmate.nextEdit.model", "Next edit suggestions"),
     ] {
         if let Some(handle) = roles.get(role) {
             used.push(handle);
@@ -215,7 +255,7 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
         .filter_map(|h| {
             cfg.models
                 .get(*h)
-                .map(|m| ((*h).clone(), json!({ "family": family_of(&m.id) })))
+                .map(|m| ((*h).clone(), json!({ "family": m.family() })))
         })
         .collect();
     if !overrides.is_empty() {
@@ -411,8 +451,8 @@ impl Harness for VsCode {
         "vscode"
     }
 
-    /// `target` is a `.vsix` file to install, instead of the release's.
-    fn install(&self, target: Option<&Path>) -> Vec<Outcome> {
+    /// `vsix` is the file to install, instead of the release's.
+    fn install(&self, vsix: Option<&Path>) -> Vec<Outcome> {
         let present: Vec<&str> = EDITORS
             .into_iter()
             .filter(|e| launch::find_real(e).is_some())
@@ -423,8 +463,8 @@ impl Harness for VsCode {
                 result: Err("`code` is not on the PATH".into()),
             }];
         }
-        // A file named with `--target`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
-        let local = target
+        // A file named with `--vsix`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
+        let local = vsix
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
         let file = match local {
@@ -475,43 +515,50 @@ impl Harness for VsCode {
     }
 
     fn doctor(&self, _cfg: Option<&Config>) -> Vec<Check> {
-        let found: Vec<&str> = EDITORS
-            .into_iter()
-            .filter(|e| launch::find_real(e).is_some())
-            .collect();
+        let found = extension_in();
         if found.is_empty() {
-            return vec![Check {
-                ok: true,
-                text: "VS Code is not on the PATH, so there is no extension to check".into(),
-            }];
+            return vec![Check::info(
+                "VS Code is not on the PATH, so there is no extension to check",
+            )];
         }
-        let argv = argv_files().into_iter().filter(|f| f.is_file()).map(|f| {
-            let on = std::fs::read_to_string(&f).is_ok_and(|t| t.contains(EXTENSION));
-            Check {
-                ok: on,
-                text: if on {
-                    format!("{} lets the extension use proposed APIs", f.display())
+        let mut out: Vec<Check> = found
+            .iter()
+            .map(|(name, has)| {
+                if *has {
+                    Check::ok(format!("the mmate extension is installed in {name}"))
                 } else {
-                    format!("{} does not list {EXTENSION} in enable-proposed-api (`mmate install vscode`, then restart VS Code)", f.display())
-                },
-            }
-        });
-        argv.chain(found.into_iter().map(|name| {
+                    Check::info(format!(
+                        "the mmate extension is not installed in {name}; 'mmate install vscode' adds it"
+                    ))
+                }
+            })
+            .collect();
+        // The proposed APIs matter only where the extension runs.
+        if found.iter().any(|(_, has)| *has) {
+            out.extend(argv_files().into_iter().filter(|f| f.is_file()).map(|f| {
+                if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(EXTENSION)) {
+                    Check::ok(format!("{} lets the extension use proposed APIs", f.display()))
+                } else {
+                    Check::fail(format!("{} does not list {EXTENSION} in enable-proposed-api. Fix: run 'mmate install vscode', then restart VS Code", f.display()))
+                }
+            }));
+        }
+        out
+    }
+}
+
+/// Each VS Code command line on the PATH, and whether the extension is installed in it. Asks each
+/// editor (`--list-extensions`), so only `doctor` and `setup` call it.
+pub fn extension_in() -> Vec<(&'static str, bool)> {
+    EDITORS
+        .into_iter()
+        .filter(|e| launch::find_real(e).is_some())
+        .map(|name| {
             let has = editor(name, &["--list-extensions"])
                 .is_ok_and(|t| t.lines().any(|l| l.eq_ignore_ascii_case(EXTENSION)));
-            Check {
-                ok: has,
-                text: if has {
-                    format!("the mmate extension is installed in {name}")
-                } else {
-                    format!(
-                        "the mmate extension is not installed in {name} (`mmate install vscode`)"
-                    )
-                },
-            }
-        }))
+            (name, has)
+        })
         .collect()
-    }
 }
 
 #[cfg(test)]
@@ -520,43 +567,55 @@ mod tests {
 
     fn config() -> Config {
         Config::parse(
-            r#"{ "harnesses": { "codex": { "login": false }, "vscode": { "roles": { "ask": "big" } } },
-                 "custom": { "providers": { "gw": { "format": "anthropic", "baseUrl": "http://x" }, "other": { "format": "anthropic", "baseUrl": "http://y" } },
-                   "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3" },
-                               "quick": { "provider": "gw", "id": "claude-haiku-4-5-20251001" },
-                               "twin": { "provider": "other", "id": "vendor/glm", "name": "GLM-5.3" } } } }"#,
+            r#"{ "sources": { "codex": false }, "tools": { "vscode": { "roles": { "chat": "big" } } },
+                 "providers": { "gw": { "api": "messages", "baseUrl": "http://x" }, "other": { "api": "messages", "baseUrl": "http://y" } },
+                 "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3" },
+                             "quick": { "provider": "gw", "id": "claude-haiku-4-5-20251001" },
+                             "twin": { "provider": "other", "id": "vendor/glm", "name": "GLM-5.3" } } }"#,
         )
         .unwrap()
     }
 
     #[test]
-    fn two_models_of_one_name_differ_by_their_provider() {
+    fn labels_are_the_name_then_the_model_and_unique() {
         let c = config();
-        assert_eq!(label(&c.models["custom/big"]), "GLM-5.3 (gw)");
-        assert_eq!(label(&c.models["custom/twin"]), "GLM-5.3 (other)");
-        // A model with no name shows the id the provider knows.
         assert_eq!(
-            label(&c.models["custom/quick"]),
-            "claude-haiku-4-5-20251001 (gw)"
+            label("custom/big", &c.models["custom/big"]),
+            "GLM-5.3 · custom/big"
         );
         assert_eq!(
+            label("custom/twin", &c.models["custom/twin"]),
+            "GLM-5.3 · custom/twin"
+        );
+        // A model with no name shows the last part of the upstream id; never the provider.
+        assert_eq!(
+            label("custom/quick", &c.models["custom/quick"]),
+            "claude-haiku-4-5-20251001 · custom/quick"
+        );
+        let mut m = c.models["custom/quick"].clone();
+        m.id = "z-ai/glm-5".into();
+        assert_eq!(label("oc/zen/glm-5", &m), "glm-5 · oc/zen/glm-5");
+        // A name that is the model itself is not said twice.
+        m.name = Some("oc/zen/glm-5".into());
+        assert_eq!(label("oc/zen/glm-5", &m), "oc/zen/glm-5");
+        assert_eq!(
             describe("custom/big", &c.models["custom/big"])["label"],
-            "GLM-5.3 (gw)"
+            "GLM-5.3 · custom/big"
         );
     }
 
     #[test]
     fn the_settings_name_models_the_way_vs_code_reads_them() {
         let s = settings_json(&settings(&config()));
-        // Asked for by a bare name in the config, written as the handle's label.
+        // Asked for by a short name in the config, written as the model's label with VS Code's vendor once.
         assert_eq!(
             s["github.copilot.chat.askAgent.model"],
-            "GLM-5.3 (gw) (mmate)"
+            "GLM-5.3 · custom/big (mmate)"
         );
-        assert_eq!(s["chat.defaultModel"], "GLM-5.3 (gw) (mmate)");
+        assert_eq!(s["chat.defaultModel"], "GLM-5.3 · custom/big (mmate)");
         assert_eq!(
             s["github.copilot.chat.exploreAgent.model"],
-            "claude-haiku-4-5-20251001 (gw) (mmate)"
+            "claude-haiku-4-5-20251001 · custom/quick (mmate)"
         );
         assert_eq!(s["mmate.completions.model"], "custom/quick");
         assert_eq!(s["mmate.nextEdit.model"], "custom/quick");
@@ -588,7 +647,7 @@ mod tests {
             "{text}"
         );
         let v: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
-        assert_eq!(v["chat.defaultModel"], "GLM-5.3 (gw) (mmate)");
+        assert_eq!(v["chat.defaultModel"], "GLM-5.3 · custom/big (mmate)");
         let o = &v["github.copilot.chat.modelCapabilityOverrides"];
         assert_eq!(o["other-model"]["family"], "keep");
         assert_eq!(o["custom/big"]["thinkingInHistory"], true);
@@ -616,8 +675,43 @@ mod tests {
         assert_eq!(family_of("vendor/claude-opus-4-8"), "claude-opus-4.8");
         assert_eq!(family_of("gpt-5.4"), "gpt-5.4");
         assert_eq!(family_of("gemini-3-flash"), "gemini-3-flash");
+    }
+
+    #[test]
+    fn small_models_are_told_by_whole_words() {
+        for small in [
+            "claude-haiku-4-5",
+            "gpt-5-mini",
+            "gemini-3-flash",
+            "vendor/gpt-5.4-nano",
+            "o4-mini",
+        ] {
+            assert!(is_small(small), "{small}");
+        }
+        for large in [
+            "claude-opus-4-8",
+            "gemini-3-pro",
+            "gemini-2.5-pro",
+            "minimax-m2",
+            "breakfast-1",
+        ] {
+            assert!(!is_small(large), "{large}");
+        }
+    }
+
+    #[test]
+    fn every_role_gets_a_model_and_unknown_roles_are_refused() {
+        let r = roles(&config());
+        assert_eq!(r["chat"], "custom/big");
+        assert_eq!(r["implement"], "custom/big");
+        assert_eq!(r["completions"], "custom/quick");
+        assert_eq!(r["nextEdit"], "custom/quick");
+        assert_eq!(r.len(), 7);
+        let e =
+            Config::parse(r#"{ "tools": { "vscode": { "roles": { "nes": "x" } } } }"#).unwrap_err();
         assert!(
-            is_small("claude-haiku-4-5") && is_small("gpt-5-mini") && !is_small("claude-opus-4-8")
+            e.starts_with("tools.vscode.roles") && e.contains("unknown field `nes`"),
+            "{e}"
         );
     }
 }

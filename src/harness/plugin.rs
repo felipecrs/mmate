@@ -1,4 +1,4 @@
-//! The Claude Code plugin of this repository (the status band and its Settings row), installed through
+//! The band (the Claude Code plugin of this repository: the status band and its Settings row), installed through
 //! Claude Code's own `claude plugin` commands from the repository's marketplace, so Claude Code keeps it
 //! up to date and Claude Desktop's Code tab loads it like any other.
 
@@ -33,36 +33,57 @@ fn claude(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Whether the band is installed (and turned on): `None` when Claude Code is not on the PATH. Runs
+/// `claude plugin list`, so only `doctor` and `setup` ask.
+pub fn installed() -> Option<Result<bool, String>> {
+    launch::find_real("claude")?;
+    Some(claude(&["plugin", "list"]).map(|listed| {
+        listed
+            .split(ID)
+            .nth(1)
+            .map(|rest| rest.lines().take(8).collect::<Vec<_>>().join(" "))
+            .is_some_and(|s| s.contains("enabled") && !s.contains("disabled"))
+    }))
+}
+
 impl Harness for ClaudePlugin {
     fn name(&self) -> &'static str {
         "plugin"
     }
 
-    /// `target` is a checkout of this repository to install from, instead of GitHub.
-    fn install(&self, target: Option<&Path>) -> Vec<Outcome> {
-        let source = target.map_or_else(|| MARKETPLACE.to_string(), |p| p.display().to_string());
-        // A marketplace the user's settings already declare under this name wins; the repository's is added
-        // only when there is none (Claude Code refuses a second source for the same name).
-        let _ = claude(&["plugin", "marketplace", "update", "mmate"]);
-        let first = claude(&["plugin", "install", ID, "--scope", "user", "-y"]).or_else(|_| {
+    /// `from` is a checkout of this repository to install from, and then only from there.
+    fn install(&self, from: Option<&Path>) -> Vec<Outcome> {
+        let from_marketplace = |source: &str| {
             claude(&[
                 "plugin",
                 "install",
                 "mmate",
                 "--marketplace",
-                &source,
+                source,
                 "--scope",
                 "user",
                 "-y",
             ])
-        });
+        };
+        let first = match from {
+            Some(dir) => from_marketplace(&dir.display().to_string()),
+            // A marketplace the user's settings already declare under this name wins; the repository's is
+            // added only when there is none (Claude Code refuses a second source for the same name).
+            None => {
+                let _ = claude(&["plugin", "marketplace", "update", "mmate"]);
+                claude(&["plugin", "install", ID, "--scope", "user", "-y"])
+                    .or_else(|_| from_marketplace(MARKETPLACE))
+                    .inspect(|_| {
+                        let _ = claude(&["plugin", "update", ID]);
+                    })
+            }
+        };
         let result = first.map(|text| {
-            let _ = claude(&["plugin", "update", ID]);
             let _ = claude(&["plugin", "enable", ID]);
             text.lines().next().unwrap_or("installed").to_string()
         });
         vec![Outcome {
-            target: "Claude Code plugin".into(),
+            target: "the band (Claude Code plugin)".into(),
             result,
         }]
     }
@@ -71,30 +92,19 @@ impl Harness for ClaudePlugin {
         let result = claude(&["plugin", "uninstall", ID])
             .map(|t| t.lines().next().unwrap_or("removed").to_string());
         vec![Outcome {
-            target: "Claude Code plugin".into(),
+            target: "the band (Claude Code plugin)".into(),
             result,
         }]
     }
 
     fn doctor(&self, _cfg: Option<&Config>) -> Vec<Check> {
-        let listed = claude(&["plugin", "list"]);
-        let state = listed
-            .as_ref()
-            .ok()
-            .and_then(|t| t.split("mmate@mmate").nth(1))
-            .map(|rest| rest.lines().take(8).collect::<Vec<_>>().join(" "));
-        vec![Check {
-            ok: state
-                .as_deref()
-                .is_some_and(|s| s.contains("enabled") && !s.contains("disabled")),
-            text: match state {
-                Some(s) if s.contains("disabled") => {
-                    "the Claude Code plugin is installed but disabled (`mmate install plugin`)"
-                        .into()
-                }
-                Some(_) => "the Claude Code plugin (status band) is installed".into(),
-                None => "the Claude Code plugin is not installed (`mmate install plugin`)".into(),
-            },
+        vec![match installed() {
+            None => Check::info("Claude Code is not on the PATH, so there is no band to check"),
+            Some(Ok(true)) => Check::ok("the band (Claude Code plugin) is installed"),
+            Some(Ok(false)) => Check::info(
+                "the band (Claude Code plugin) is not installed or is turned off; 'mmate install plugin' adds it",
+            ),
+            Some(Err(e)) => Check::info(format!("cannot list Claude Code's plugins: {e}")),
         }]
     }
 }

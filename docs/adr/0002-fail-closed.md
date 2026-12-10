@@ -13,7 +13,7 @@ which the user set mmate up to avoid for some models, and the user would not not
 
 The shim exits 78 (the `EX_CONFIG` code) with the reason and the fix. `mmate mode off` (or
 `MMATE_MODE=off`) is the one deliberate bypass, and `MMATE_BYPASS=1` for `codex` and `copilot`.
-Likewise a failing provider is an error, and `harnesses.claude.fallbackToClaude` is off by default:
+Likewise a failing provider is an error, and `tools.claude.fallbackToClaude` is off by default:
 answering from Claude spends the subscription unasked.
 
 ## Consequences

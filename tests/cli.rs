@@ -1,0 +1,456 @@
+//! The command line itself: what it accepts, what it refuses and with which exit code, what reaches a tool
+//! untouched, and what each command says when there is nothing yet. Every run is hermetic: its own state and
+//! config, a private port, no Claude Desktop, and a PATH holding only stand-in tools.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
+
+struct Env {
+    dir: PathBuf,
+}
+
+impl Env {
+    fn new(config: &str) -> Env {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("mmate-cli-{}-{stamp}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["bin", "home", "state"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        let env = Env { dir };
+        if !config.is_empty() {
+            std::fs::write(env.config(), config).unwrap();
+        }
+        env
+    }
+
+    fn config(&self) -> PathBuf {
+        self.dir.join("config.jsonc")
+    }
+
+    /// A stand-in tool on this PATH that appends its arguments to `<name>.seen` beside it.
+    fn tool(&self, name: &str) {
+        #[cfg(windows)]
+        std::fs::write(
+            self.dir.join("bin").join(format!("{name}.cmd")),
+            "@echo off\r\necho %* >> \"%~dp0%~n0.seen\"\r\n",
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.dir.join("bin").join(name);
+            std::fs::write(
+                &path,
+                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/$(basename \"$0\").seen\"\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// What the stand-in `name` was run with, quotes left out (cmd.exe shows them as typed).
+    fn seen(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join("bin").join(format!("{name}.seen")))
+            .unwrap_or_default()
+            .replace('"', "")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(MMATE);
+        let home = self.dir.join("home");
+        c.args(args)
+            .env("MMATE_STATE", self.dir.join("state"))
+            .env("MMATE_CONFIG", self.config())
+            .env("PATH", self.dir.join("bin"))
+            .env("LOCALAPPDATA", &home)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .stdin(Stdio::null());
+        for name in [
+            "MMATE_REAL_CLAUDE",
+            "MMATE_REAL_CODEX",
+            "MMATE_REAL_COPILOT",
+            "MMATE_VSIX",
+            "MMATE_MODE",
+            "MMATE_BYPASS",
+            "SHELL",
+        ] {
+            c.env_remove(name);
+        }
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Run {
+        Run(self.command(args).output().unwrap())
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Run(Output);
+
+impl Run {
+    fn code(&self) -> Option<i32> {
+        self.0.status.code()
+    }
+    fn out(&self) -> String {
+        String::from_utf8_lossy(&self.0.stdout).into_owned()
+    }
+    fn err(&self) -> String {
+        String::from_utf8_lossy(&self.0.stderr).into_owned()
+    }
+}
+
+impl std::fmt::Display for Run {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "exit {:?}\nstdout:\n{}\nstderr:\n{}",
+            self.code(),
+            self.out(),
+            self.err()
+        )
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A config with one model whose provider needs no key, on a private port.
+fn with_model() -> String {
+    format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
+             "models": {{ "big": {{ "provider": "p", "id": "glm-5" }} }} }}"#,
+        free_port()
+    )
+}
+
+const EMPTY: &str = r#"{ "sources": { "codex": false }, "auditLog": "" }"#;
+
+#[test]
+fn every_argument_after_the_tool_reaches_it_untouched() {
+    let env = Env::new(&with_model());
+    env.tool("codex");
+    let run = env.run(&["codex", "--config", "x=\"y\"", "--version"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let seen = env.seen("codex");
+    assert!(
+        seen.trim_end().ends_with("--config x=y --version"),
+        "{seen}"
+    );
+    // mmate's own options before the tool point it at the router; the tool's come last.
+    assert!(seen.contains("model_providers.mmate.base_url="), "{seen}");
+}
+
+#[test]
+fn an_unknown_command_is_a_usage_error() {
+    let env = Env::new(EMPTY);
+    let run = env.run(&["xyzzy"]);
+    assert_eq!(run.code(), Some(2));
+    assert_eq!(
+        run.err().trim(),
+        "mmate: unknown command \"xyzzy\". Run 'mmate --help'."
+    );
+    assert!(run.out().is_empty());
+    let typo = env.run(&["stauts"]);
+    assert!(typo.err().contains("Did you mean \"status\"?"), "{typo}");
+    let nested = env.run(&["auth", "bogus"]);
+    assert!(
+        nested.err().contains("Run 'mmate auth --help'."),
+        "{nested}"
+    );
+}
+
+#[test]
+fn help_is_grouped_and_every_command_has_its_own() {
+    let env = Env::new(EMPTY);
+    let help = env.run(&["--help"]);
+    assert_eq!(help.code(), Some(0));
+    for group in ["Set up:", "Run:", "Router:", "Inspect:", "Exit codes:"] {
+        assert!(help.out().contains(group), "{help}");
+    }
+    assert!(!help.out().contains("attach") && !help.out().contains("--on-demand"));
+    // `--help` shows the command's help instead of running it.
+    let status = env.run(&["status", "--help"]);
+    assert_eq!(status.code(), Some(0));
+    assert!(status.out().contains("--minutes"), "{status}");
+    assert!(!status.out().contains("NEEDS ATTENTION"));
+    let install = env.run(&["help", "install"]);
+    assert!(install.out().contains("--binary"), "{install}");
+}
+
+#[test]
+fn the_config_flag_comes_before_the_command() {
+    let env = Env::new(EMPTY);
+    let other = env.dir.join("other.jsonc");
+    std::fs::write(&other, with_model()).unwrap();
+    let run = env.run(&["--config", other.to_str().unwrap(), "models"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    assert!(run.out().contains("custom/big"), "{run}");
+    let after = env.run(&["models", "--config", other.to_str().unwrap()]);
+    assert_eq!(after.code(), Some(2));
+    assert!(after.err().starts_with("mmate: "), "{after}");
+}
+
+#[test]
+fn positionals_after_flags_and_bad_numbers() {
+    let env = Env::new(&with_model());
+    let set = env.run(&["mode", "--session", "abc", "claude"]);
+    assert_eq!(set.code(), Some(0), "{set}");
+    assert_eq!(set.out().trim(), "route claude for session abc");
+    assert_eq!(
+        env.run(&["mode", "--session", "abc"]).out().trim(),
+        "claude"
+    );
+    assert_eq!(env.run(&["mode"]).out().trim(), "mmate");
+    let cleared = env.run(&["mode", "--clear", "--session", "abc"]);
+    assert!(
+        cleared.out().contains("follows the global route (mmate)"),
+        "{cleared}"
+    );
+
+    // Only the model named is checked, and the reason is given.
+    let check = env.run(&["check", "--json", "custom/nope"]);
+    assert_eq!(check.code(), Some(1), "{check}");
+    let results: serde_json::Value = serde_json::from_str(&check.out()).unwrap();
+    assert_eq!(results.as_array().unwrap().len(), 1);
+    assert_eq!(results[0]["ok"], false);
+    assert!(results[0]["error"].as_str().unwrap().contains("no model"));
+
+    for bad in [
+        &["status", "--minutes", "abc"][..],
+        &["logs", "-n", "x"],
+        &["debug", "effort", "--samples", "x"],
+    ] {
+        let run = env.run(bad);
+        assert_eq!(run.code(), Some(2), "{bad:?}: {run}");
+        assert!(run.err().starts_with("mmate: invalid value"), "{run}");
+    }
+}
+
+#[test]
+fn a_short_name_is_checked_and_a_failure_says_why() {
+    let port = free_port();
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9", "auth": {{ "env": "MMATE_TEST_NO_SUCH_KEY" }} }} }},
+             "models": {{ "big": {{ "provider": "p", "id": "glm-5" }} }} }}"#
+    ));
+    let run = env.run(&["check", "big"]);
+    assert_eq!(run.code(), Some(1), "{run}");
+    assert!(
+        run.out().starts_with(
+            "FAIL custom/big  401 Unauthorized: MMATE_TEST_NO_SUCH_KEY is not set in the router's environment"
+        ),
+        "{run}"
+    );
+    let models = env.run(&["models"]);
+    assert!(models.out().starts_with("MODEL"), "{models}");
+    assert!(models.out().contains("missing"), "{models}");
+}
+
+#[test]
+fn empty_states_say_what_to_do() {
+    let env = Env::new(EMPTY);
+    for args in [&["models"][..], &["check"]] {
+        let run = env.run(args);
+        assert_eq!(run.code(), Some(0), "{run}");
+        assert!(run.out().starts_with("no models yet: add one"), "{run}");
+    }
+    let logs = env.run(&["logs"]);
+    assert!(logs.out().starts_with("no requests logged yet"), "{logs}");
+    let auth = env.run(&["auth", "list"]);
+    assert!(auth.out().starts_with("no credentials stored"), "{auth}");
+    let missing = Env::new("");
+    let run = missing.run(&["models"]);
+    assert_eq!(run.code(), Some(1));
+    assert!(
+        run.err().starts_with("mmate: no config at ") && run.err().contains("run 'mmate setup'"),
+        "{run}"
+    );
+}
+
+#[test]
+fn a_closed_output_pipe_ends_quietly() {
+    let models: Vec<String> = (0..3000)
+        .map(|i| {
+            format!(
+                r#""model{i}": {{ "provider": "p", "id": "vendor/a-long-enough-model-id-{i}" }}"#
+            )
+        })
+        .collect();
+    let env = Env::new(&format!(
+        r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://x" }} }}, "models": {{ {} }} }}"#,
+        models.join(", ")
+    ));
+    let mut child = env
+        .command(&["models"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("panicked"), "{err}");
+    assert_eq!(out.status.code(), Some(0), "{err}");
+}
+
+#[test]
+fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
+    let env = Env::new(&with_model());
+    // No tool is installed and the model needs no key: nothing to fix, so nothing to say.
+    let quiet = env.run(&["doctor", "--quiet"]);
+    assert_eq!(quiet.code(), Some(0), "{quiet}");
+    assert!(quiet.out().is_empty(), "{quiet}");
+    let doctor = env.run(&["doctor"]);
+    assert!(
+        doctor.out().contains("--   Codex is not installed"),
+        "{doctor}"
+    );
+    assert!(!doctor.out().contains("FAIL"), "{doctor}");
+    let status = env.run(&["status"]);
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(status.out().contains("checked"), "{status}");
+
+    std::fs::write(env.config(), EMPTY).unwrap();
+    let doctor = env.run(&["doctor"]);
+    assert_eq!(doctor.code(), Some(1));
+    assert!(
+        doctor.out().contains("FAIL no models yet: add one"),
+        "{doctor}"
+    );
+    let status = env.run(&["status", "--json"]);
+    assert_eq!(status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_str(&status.out()).unwrap();
+    assert_eq!(v["ok"], false);
+    assert!(
+        v["problems"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("no models yet")
+    );
+    assert_eq!(v["unrouted"], serde_json::json!([]));
+    let text = env.run(&["status"]);
+    assert!(
+        text.out()
+            .trim_end()
+            .ends_with("Run 'mmate doctor' for the fix."),
+        "{text}"
+    );
+}
+
+/// The Claude Code binary under Desktop's folder in this environment's stand-in home.
+fn desktop_binary(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    return home.join("Claude-3p/claude-code/1.0.0/abc/claude.exe");
+    #[cfg(not(windows))]
+    return home.join(
+        "Library/Application Support/Claude/claude-code/1.0.0/abc/claude.app/Contents/MacOS/claude",
+    );
+}
+
+#[test]
+fn path_flags_install_only_into_the_stand_ins() {
+    let env = Env::new(EMPTY);
+    env.tool("claude");
+    env.tool("code");
+    let home = env.dir.join("home");
+    let desktop = desktop_binary(&home);
+    std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    std::fs::write(&desktop, b"Desktop's own Claude Code").unwrap();
+    std::fs::create_dir_all(home.join(".vscode")).unwrap();
+    let binary = env.dir.join(if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    });
+    std::fs::write(&binary, b"a stand-in Claude Code").unwrap();
+    let from = env.dir.join("checkout");
+    let vsix = env.dir.join("mmate.vsix");
+
+    // A path flag needs its target named.
+    let refused = env.run(&["install", "plugin", "--binary", binary.to_str().unwrap()]);
+    assert_eq!(refused.code(), Some(2), "{refused}");
+    assert!(
+        refused
+            .err()
+            .starts_with("mmate: --binary is for 'mmate install desktop' only"),
+        "{refused}"
+    );
+
+    let run = env.run(&[
+        "install",
+        "--binary",
+        binary.to_str().unwrap(),
+        "desktop",
+        "plugin",
+        "vscode",
+        "--from",
+        from.to_str().unwrap(),
+        "--vsix",
+        vsix.to_str().unwrap(),
+    ]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    assert_eq!(
+        std::fs::read(&desktop).unwrap(),
+        b"Desktop's own Claude Code",
+        "Desktop's binary is left alone"
+    );
+    assert!(PathBuf::from(format!("{}.real", binary.display())).is_file());
+    let claude = env.seen("claude");
+    assert!(
+        claude.contains(&format!(
+            "plugin install mmate --marketplace {} --scope user -y",
+            from.display()
+        )),
+        "{claude}"
+    );
+    assert!(!claude.contains("marketplace update"), "{claude}");
+    let code = env.seen("code");
+    assert!(
+        code.contains(&format!("--install-extension {} --force", vsix.display())),
+        "{code}"
+    );
+    let argv = std::fs::read_to_string(home.join(".vscode/argv.json")).unwrap();
+    assert!(argv.contains("felipecrs.mmate"), "{argv}");
+}
+
+#[test]
+fn setup_shows_its_plan_and_asks_first() {
+    let env = Env::new("");
+    let dry = env.run(&["setup", "--dry-run"]);
+    assert_eq!(dry.code(), Some(0), "{dry}");
+    assert!(dry.out().contains("write the config"), "{dry}");
+    assert!(!env.config().exists());
+    let asked = env.run(&["setup"]);
+    assert_eq!(asked.code(), Some(2), "{asked}");
+    assert!(asked.err().contains("'mmate setup --yes'"), "{asked}");
+    assert!(!env.config().exists());
+
+    let done = env.run(&["setup", "--yes"]);
+    assert_eq!(done.code(), Some(0), "{done}");
+    let out = done.out();
+    assert!(out.contains("Next:"), "{out}");
+    assert!(out.contains("mmate auth add openrouter"), "{out}");
+    assert!(out.contains("mmate check"), "{out}");
+    let text = std::fs::read_to_string(env.config()).unwrap();
+    assert!(text.contains("\"credential\": \"openrouter\""), "{text}");
+    // A second run finds nothing to do.
+    let again = env.run(&["setup", "--yes"]);
+    assert!(again.out().starts_with("Nothing to set up"), "{again}");
+}

@@ -10,49 +10,57 @@ This page says what it does with them.
 
 ## What it listens on
 
-The router binds to `127.0.0.1` and no other address. Other machines cannot reach it. Another
-program on your machine, running as any user, can: the router has no login of its own, because it
-holds only keys you gave it for models you chose. Do not set `listen.host` to an address other
-machines can reach.
+The router listens on `127.0.0.1`, port 8789 by default. `listen.host` must be a loopback address:
+mmate refuses any other. Other machines cannot reach the router.
+
+Any program on your machine can: the router has no login of its own, because it holds only keys you
+gave it for models you chose. A program that can talk to the port can spend those keys, the same
+way a program that can read `credentials.json` can. Both need to run as you, or as an administrator.
 
 ## What it keeps
 
-- **Keys you store** with `mmate login` or `mmate credentials set`, and keys copied from opencode,
-  are in `credentials.json` in your user's state folder. They are in plain text, in a file only you can
-  read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its
-  own.
-- **Subscription tokens** (`claude-code`, `codex`) are read from the tool's own file each time. mmate
-  does not copy them.
-- **Environment variables** named by `apiKeyEnv` are read when a request needs them.
-- **The audit log** (`audit.jsonl`) holds one line per request: the model, status, timings, token
-  counts and the session. It does not hold the conversation.
-- **Debug dumps** hold the whole request, conversation included, and exist only after `mmate debug
-  on`. `mmate debug off` deletes them.
+| What | Where | Notes |
+|------|-------|-------|
+| Keys you store with `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files) | Plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
+| opencode's keys, while `sources.opencode` is on | The same `credentials.json`, as `opencode:<provider>` | Copied each time the router reads opencode. Turning opencode off stops the copying; `mmate auth remove` deletes what was copied. |
+| Claude and Codex login tokens (`claude-code`, `codex`) | The tool's own file | Read each time, never copied. |
+| A key from `auth.env` | The router's environment | Read when a request needs it. |
+| The audit log | `audit.jsonl` | The model, status, timings, token counts and session id. Never the conversation. `"auditLog": ""` turns it off. |
+| Debug dumps | `dumps/` | The whole request, conversation included. Only after `mmate debug on`; `mmate debug clear` deletes them. |
 
 ## What a provider receives
 
-- Its own key, and none of the client's: a client's `authorization`, `x-api-key` and `cookie` are
-  never passed on, and `forwardHeaders` refuses them.
-- `user-agent: mmate/<version>`, never the client's, unless you set it.
-- The request body, without `safeguards` and `metadata`, which carry the working directory, git
+- Its own key, and none of the tool's: a tool's `authorization`, `x-api-key` and `cookie` headers
+  are never passed on, and `forwardHeaders` refuses them.
+- `user-agent: mmate/<version>`, unless you set one (opencode's providers get opencode's).
+- The request body without `safeguards` and `metadata`, which carry the working directory, git
   state and account ids.
 
-A request for a model that is not in your config goes to Anthropic with the client's own login,
-unchanged.
+Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Nothing
+else is passed through ([How it works](/concepts/how-it-works/#the-router)).
 
 ## Failing closed
 
-If the config cannot be loaded or the router cannot start, a shim exits 78 instead of starting Claude
-Code on your subscription behind your back. `fallbackToClaude` is off by default for the same reason:
-answering from Claude spends the subscription.
+If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason instead
+of starting Claude Code on your subscription behind your back. `tools.claude.fallbackToClaude` is
+off by default for the same reason: answering from Claude spends the subscription. `mmate mode off`
+is the one deliberate bypass.
+
+## The shim in Claude Desktop
+
+`mmate install desktop` replaces the Claude Code binary that Claude Desktop launches with a copy of
+mmate, keeps the original beside it, and records the copy's size in Desktop's `.payload` file so
+Desktop does not download Claude Code over it ([ADR 0011](https://github.com/felipecrs/mmate/blob/master/docs/adr/0011-desktop-payload-records-the-shim.md)).
+This is the same change you could make by hand. `mmate uninstall desktop` puts both back.
 
 ## The VS Code extension
 
 The extension sends the router the text around your cursor, the open files most like it and your
-recent edits, to build a completion or a next edit. The router sends them to the model you
-configured for it. Nothing goes to an mmate server, because there is none.
+recent edits, to build a completion or a next edit. The router sends them to the model you chose for
+that. There is no mmate server: nothing goes to the author. The extension starts its processes
+hidden and holds one `mmate attach` command, nothing else.
 
 ## Reporting a problem
 
-Report a vulnerability through [GitHub's private reporting](https://github.com/felipecrs/mmate/security/advisories/new)
-and not in a public issue.
+Report a vulnerability through [GitHub's private reporting](https://github.com/felipecrs/mmate/security/advisories/new),
+not in a public issue. Include the version (`mmate --version`), what you did and what happened.

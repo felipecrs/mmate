@@ -10,6 +10,7 @@ repository = "https://github.com/felipecrs/mmate"
 axum = "0.8.9"
 base64 = "0.23.1"
 bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
@@ -17,6 +18,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["stream", 
 schemars = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_path_to_error = "0.1.20"
 sha2 = "0.11.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util"] }
 zstd = "0.14.5"

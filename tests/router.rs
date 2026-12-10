@@ -146,8 +146,9 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
           // jsonc on purpose
           "listen": {{ "port": 0 }},
           "auditLog": {audit},
-          "custom": {{ "providers": {{ "gateway": {{
-            "format": "anthropic",
+          "sources": {{ "codex": false }},
+          "providers": {{ "gateway": {{
+            "api": "messages",
             "countTokens": "{count}",
             "baseUrl": "http://{gw}/prefix/path/",
             "headers": {{ "x-static": "fixed", "x-from-env": "${{TEST_USER}}" }}
@@ -156,14 +157,12 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
             "flash": {{ "provider": "gateway", "id": "vendor/flash", "reasoning": {{
               "levels": ["low", "medium", "high", "xhigh", "max"], "map": {{ "max": "xhigh" }},
               "off": {{ "param": "thinking", "value": {{ "type": "disabled" }} }} }} }}
-          }} }},
-          
-          "harnesses": {{ "claude": {{
+          }},
+          "tools": {{ "claude": {{
             "anthropic": "http://{an}",
-            "delegate": {{ "haiku": "flash", "sonnet": "glm" }},
+            "models": {{ "haiku": "flash", "sonnet": "glm", "claude-haiku-5-5": "flash" }},
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
-            "fallbackToClaude": {fallback},
-            "picker": {{ "claude-haiku-5-5": "flash" }}
+            "fallbackToClaude": {fallback}
           }} }},
         }}"#
     ))
@@ -309,7 +308,7 @@ async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_
         "nothing may reach the gateway unasked"
     );
 
-    set(Some(Mode::Models), Some("s-flip")).unwrap();
+    set(Some(Mode::Mmate), Some("s-flip")).unwrap();
     call(
         &r,
         "/v1/messages",
@@ -391,14 +390,14 @@ async fn auto_count_tokens_estimates_when_the_provider_has_no_endpoint() {
 
 #[tokio::test]
 async fn estimate_count_tokens_never_asks_the_provider() {
-    let r = rig_with("", false, "estimate").await;
+    let r = rig_with("", false, "local").await;
     assert_eq!(count(&r).await.status(), 200);
     assert!(r.gateway.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn forward_count_tokens_relays_the_provider_answer() {
-    let r = rig_with("", false, "forward").await;
+    let r = rig_with("", false, "provider").await;
     assert_eq!(count(&r).await.status(), 404);
 }
 
@@ -443,7 +442,7 @@ async fn non_model_paths_pass_through_to_anthropic() {
 async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
     init();
     let cfg = Config::parse(
-        r#"{ "listen": {"port": 0}, "harnesses": { "claude": { "anthropic": "http://127.0.0.1:1" } }, "auditLog": "" }"#,
+        r#"{ "listen": {"port": 0}, "sources": { "codex": false }, "tools": { "claude": { "anthropic": "http://127.0.0.1:1" } }, "auditLog": "" }"#,
     )
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();
@@ -455,6 +454,41 @@ async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
         .unwrap();
     assert_eq!(res.status(), 502);
     assert_eq!(json(res).await["type"], "error");
+}
+
+#[tokio::test]
+async fn a_misspelled_model_or_a_missing_key_is_named_not_sent_anywhere() {
+    init();
+    let (gw, gateway, _) = fake("gateway", false).await;
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+              "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://{gw}", "auth": {{ "env": "MMATE_TEST_NEVER_SET_KEY" }} }} }},
+              "models": {{ "big": {{ "provider": "g", "id": "vendor/big" }} }},
+              "tools": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let ask = |model: &str| {
+        client()
+            .post(format!("http://{addr}/v1/messages"))
+            .body(json!({ "model": model, "max_tokens": 5, "messages": [] }).to_string())
+            .send()
+    };
+    let res = ask("bgi").await.unwrap();
+    assert_eq!(res.status(), 404);
+    assert_eq!(
+        json(res).await["error"]["message"],
+        "mmate: no model \"bgi\"; did you mean custom/big? (mmate models)"
+    );
+    let res = ask("big").await.unwrap();
+    assert_eq!(res.status(), 401);
+    assert_eq!(
+        json(res).await["error"]["message"],
+        "mmate: MMATE_TEST_NEVER_SET_KEY is not set in the router's environment; store the key with 'mmate auth add g' and set \"auth\": { \"credential\": \"g\" } on provider \"g\""
+    );
+    assert!(gateway.lock().unwrap().is_empty());
+    assert!(anthropic.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -806,7 +840,7 @@ async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     let seen = Log::default();
     let gw = chat_gateway(seen.clone()).await;
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat", "reasoning": {{ "map": {{ "medium": "high" }}, "off": "none" }} }} }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat", "reasoning": {{ "map": {{ "medium": "high" }}, "off": "none" }} }} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -902,8 +936,8 @@ async fn responses_models_are_translated_and_keep_their_session_cache() {
     let seen = Log::default();
     let gw = responses_gateway(seen.clone()).await;
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "responses", "baseUrl": "http://{gw}/codex", "headers": {{ "originator": "opencode" }},
-                "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key", "drop": ["max_output_tokens"] }} }}, "models": {{ "gpt": {{ "provider": "g", "id": "gpt-x", "reasoning": {{ "levels": ["low", "high"] }} }} }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "responses", "baseUrl": "http://{gw}/codex", "headers": {{ "originator": "opencode" }},
+                "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key", "drop": ["max_output_tokens"] }} }}, "models": {{ "gpt": {{ "provider": "g", "id": "gpt-x", "reasoning": {{ "levels": ["low", "high"] }} }} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -1153,7 +1187,7 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
         std::fs::write(
             &path,
             format!(
-                r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{ "g": {{ "format": "openai", "baseUrl": "http://127.0.0.1:1/v1" }} }}, "models": {{ {models} }} }} }}"#
+                r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://127.0.0.1:1/v1" }} }}, "models": {{ {models} }} }}"#
             ),
         )
         .unwrap();

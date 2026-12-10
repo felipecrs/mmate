@@ -3,7 +3,7 @@
 //! router, with every model of the config, and names it in `COPILOT_PROVIDERS_CONFIG`, so `/model` lists them
 //! and the user's own `~/.copilot/providers.json` is never touched. Without mmate Copilot runs as before.
 
-use super::{Check, Harness, Outcome};
+use super::Check;
 use crate::config::{Config, Model, state_dir};
 use crate::harness::claude::shim;
 use crate::harness::vscode::label;
@@ -12,80 +12,44 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
-pub struct Copilot;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CopilotSettings {
-    /// Model Copilot starts on when you pass none (`--model`): a handle from `models`. Defaults to the first model.
+    /// The model Copilot starts on when you pass none (`--model`). Default: `defaultModel`.
     pub model: Option<String>,
-    /// The well-known model Copilot configures its agent for (tools, prompts, limits), whatever model answers.
-    /// A Claude model id by default, since Copilot talks to mmate in the Anthropic API.
-    pub model_id: Option<String>,
+    /// The well-known model Copilot configures its agent for (tools, prompts, limits) for every model
+    /// that sets no `family` of its own. Default: each model's family, from its upstream id.
+    pub family: Option<String>,
 }
 
-impl Harness for Copilot {
-    fn name(&self) -> &'static str {
-        "copilot"
-    }
-
-    fn install(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "copilot shim".into(),
-            result: launch::add_shim("copilot").map(|p| format!("shim written ({})", p.display())),
-        }]
-    }
-
-    fn uninstall(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "copilot shim".into(),
-            result: launch::remove_shim("copilot"),
-        }]
-    }
-
-    fn doctor(&self, cfg: Option<&Config>) -> Vec<Check> {
-        let real = launch::find_real("copilot");
-        let mut out = vec![Check {
-            ok: real.is_some(),
-            text: match &real {
-                Some(p) => format!("copilot found at {}", p.display()),
-                None => "copilot is not on the PATH (install GitHub Copilot CLI)".into(),
-            },
-        }];
-        out.push(Check {
-            ok: true,
-            text: if launch::shim_wins("copilot") {
-                "typing `copilot` runs it under mmate".into()
-            } else {
-                "`mmate copilot` runs it under mmate (`mmate install copilot` adds a shim for plain `copilot`)".into()
-            },
-        });
-        if let Some(cfg) = cfg {
-            out.push(Check {
-                ok: !cfg.models.is_empty(),
-                text: format!("{} models for Copilot", cfg.models.len()),
-            });
-        }
-        out
+/// Whether Copilot CLI is installed: it needs nothing else, since `mmate copilot` points it at the router.
+pub fn doctor() -> Check {
+    match launch::find_real("copilot") {
+        Some(p) => Check::ok(format!("copilot: {}", p.display())),
+        None => Check::info("GitHub Copilot CLI is not installed (no copilot on the PATH)"),
     }
 }
 
 /// The provider name in the file mmate writes: Copilot names a model `mmate/<handle>`.
 const PROVIDER: &str = "mmate";
 
-/// The well-known model Copilot configures its agent for, when the config names none.
-const WELL_KNOWN: &str = "claude-sonnet-4.6";
-
-/// One model of the router as Copilot's `providers.json` describes it.
-fn model_entry(handle: &str, m: &Model, well_known: &str) -> Value {
+/// One model of the router as Copilot's `providers.json` describes it. `family` is the tool-wide
+/// override, for models that set none of their own.
+fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
+    let family = m
+        .family
+        .as_ref()
+        .or(family)
+        .cloned()
+        .unwrap_or_else(|| m.family());
     let mut entry = json!({
         "id": handle,
         "provider": PROVIDER,
         "wireModel": handle,
-        "modelId": well_known,
-        "name": label(m),
+        "modelId": family,
+        "name": label(handle, m),
         "capabilities": { "supports": { "vision": m.vision, "toolCalls": true, "streaming": true } },
     });
     if let Some(c) = m.context {
@@ -99,7 +63,8 @@ fn model_entry(handle: &str, m: &Model, well_known: &str) -> Value {
 }
 
 /// Copilot's `providers.json` for the router: one provider speaking the Anthropic API, and a model for each handle.
-fn providers(url: &str, cfg: &Config, well_known: &str) -> Value {
+fn providers(url: &str, cfg: &Config) -> Value {
+    let family = cfg.tools.copilot.family.as_ref();
     json!({
         "providers": [{
             "name": PROVIDER,
@@ -108,16 +73,15 @@ fn providers(url: &str, cfg: &Config, well_known: &str) -> Value {
             // The router ignores it: a model's credentials are its provider's. Copilot wants one set.
             "apiKey": "mmate",
         }],
-        "models": cfg.models.iter().map(|(h, m)| model_entry(h, m, well_known)).collect::<Vec<_>>(),
+        "models": cfg.models.iter().map(|(h, m)| model_entry(h, m, family)).collect::<Vec<_>>(),
     })
 }
 
 /// Writes the file (only when it changed, by rename, since sessions start at the same time) and returns its path.
-fn write_providers(url: &str, cfg: &Config, well_known: &str) -> Result<PathBuf, String> {
+fn write_providers(url: &str, cfg: &Config) -> Result<PathBuf, String> {
     let path = state_dir().join("copilot-providers.json");
-    let text = serde_json::to_string_pretty(&providers(url, cfg, well_known))
-        .map_err(|e| e.to_string())?
-        + "\n";
+    let text =
+        serde_json::to_string_pretty(&providers(url, cfg)).map_err(|e| e.to_string())? + "\n";
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(path);
     }
@@ -155,7 +119,7 @@ fn select_model(args: &mut Vec<OsString>, cfg: &Config) {
         }
         i += 1;
     }
-    if !named && let Some(handle) = launch::default_model(cfg, &cfg.harnesses.copilot.model) {
+    if !named && let Some(handle) = cfg.default_for(cfg.tools.copilot.model.as_ref()) {
         args.splice(
             0..0,
             ["--model".into(), format!("{PROVIDER}/{handle}").into()],
@@ -168,13 +132,7 @@ pub fn run(mut args: Vec<OsString>) -> ! {
     let (real, router) = launch::start("copilot");
     let mut command = launch::command(&real);
     if let Some((cfg, url)) = router {
-        let well_known = cfg
-            .harnesses
-            .copilot
-            .model_id
-            .as_deref()
-            .unwrap_or(WELL_KNOWN);
-        match write_providers(&url, &cfg, well_known) {
+        match write_providers(&url, &cfg) {
             Ok(path) => command.env("COPILOT_PROVIDERS_CONFIG", path),
             Err(e) => {
                 eprintln!("mmate: cannot write Copilot's providers file: {e}");
@@ -194,14 +152,15 @@ pub fn run(mut args: Vec<OsString>) -> ! {
 mod tests {
     use super::*;
 
-    fn config() -> Config {
-        Config::parse(
+    fn config(copilot: &str) -> Config {
+        Config::parse(&format!(
             // No Codex login, so a machine that has one does not add models.
-            r#"{ "harnesses": { "codex": { "login": false } },
-                "custom": { "providers": { "p": { "format": "anthropic", "baseUrl": "http://x" } }, "models": {
-                "m": { "provider": "p", "id": "x", "context": 1000, "maxOutput": 50, "vision": false },
-                "n": { "provider": "p", "id": "y" } } } }"#,
-        )
+            r#"{{ "sources": {{ "codex": false }}, "tools": {{ "copilot": {copilot} }},
+                "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://x" }} }}, "models": {{
+                "m": {{ "provider": "p", "id": "vendor/claude-opus-4-8", "context": 1000, "maxOutput": 50, "vision": false }},
+                "n": {{ "provider": "p", "id": "gpt-5.4", "name": "GPT" }},
+                "o": {{ "provider": "p", "id": "glm-5", "family": "claude-sonnet-4.6" }} }} }}"#
+        ))
         .unwrap()
     }
 
@@ -211,28 +170,49 @@ mod tests {
 
     #[test]
     fn copilot_gets_a_model_for_every_handle_with_its_limits() {
-        let file = providers("http://r", &config(), "claude-sonnet-4.6");
+        let file = providers("http://r", &config("{}"));
         assert_eq!(file["providers"][0]["name"], "mmate");
         assert_eq!(file["providers"][0]["type"], "anthropic");
         assert_eq!(file["providers"][0]["baseUrl"], "http://r");
         let models = file["models"].as_array().unwrap();
-        assert_eq!(models.len(), 2);
+        assert_eq!(models.len(), 3);
         let m = &models[0];
         assert_eq!(m["id"], "custom/m");
         assert_eq!(m["provider"], "mmate");
         assert_eq!(m["wireModel"], "custom/m");
-        assert_eq!(m["modelId"], "claude-sonnet-4.6");
-        assert_eq!(m["name"], "x (p)");
+        assert_eq!(m["name"], "claude-opus-4-8 · custom/m");
         assert_eq!(m["maxPromptTokens"], 1000);
         assert_eq!(m["maxOutputTokens"], 50);
         assert_eq!(m["capabilities"]["supports"]["vision"], false);
         assert!(models[1].get("maxPromptTokens").is_none());
+        assert_eq!(models[1]["name"], "GPT · custom/n");
+    }
+
+    #[test]
+    fn each_model_answers_as_its_own_family() {
+        let family = |copilot: &str| -> Vec<String> {
+            providers("http://r", &config(copilot))["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["modelId"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            family("{}"),
+            ["claude-opus-4.8", "gpt-5.4", "claude-sonnet-4.6"]
+        );
+        // The tool-wide family is for models that set none of their own.
+        assert_eq!(
+            family(r#"{ "family": "gpt-5.5" }"#),
+            ["gpt-5.5", "gpt-5.5", "claude-sonnet-4.6"]
+        );
     }
 
     #[test]
     fn the_model_is_named_to_copilot_by_its_provider_and_handle() {
-        let cfg = config();
-        // An alias or a handle of ours, in either spelling of the flag.
+        let cfg = config("{}");
+        // A short name or a model of ours, in either spelling of the flag.
         let mut a = args(&["--model", "m", "-p", "hi"]);
         select_model(&mut a, &cfg);
         assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
@@ -245,9 +225,12 @@ mod tests {
             select_model(&mut a, &cfg);
             assert_eq!(a, args(keep));
         }
-        // None given: the first model.
+        // None given: the default model, or Copilot's own.
         let mut a = args(&["-p", "hi"]);
         select_model(&mut a, &cfg);
         assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
+        let mut a = args(&["-p", "hi"]);
+        select_model(&mut a, &config(r#"{ "model": "o" }"#));
+        assert_eq!(a, args(&["--model", "mmate/custom/o", "-p", "hi"]));
     }
 }

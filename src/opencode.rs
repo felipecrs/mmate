@@ -1,6 +1,6 @@
 //! Models and credentials of the installed opencode, used through mmate's own providers.
 //!
-//! With `"opencode": {}` in the config the router starts `opencode serve` now and then (hidden, for
+//! With `"sources": { "opencode": true }` in the config the router starts `opencode serve` now and then (hidden, for
 //! a few seconds, and it ends with the router), reads its model list and credentials from the API,
 //! and adds one provider per
 //! opencode provider and API family plus an `oc/<provider>/<model>` handle per model. Requests go
@@ -226,12 +226,13 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
     for e in entries {
         let anthropic = e.format == "anthropic";
         let mut provider = json!({
-            "format": e.format,
-            // Anthropic format takes the host root; the endpoint's own `/v1` is added by mmate.
+            "api": match e.format { "anthropic" => "messages", "openai" => "chat", other => other },
+            // The Messages API takes the host root; the endpoint's own `/v1` is added by mmate.
             "baseUrl": if anthropic { e.base.trim_end_matches('/').trim_end_matches("/v1") } else { e.base.trim_end_matches('/') },
+            "auth": {},
         });
         if let Some(c) = &e.credential {
-            provider["credential"] = c.clone().into();
+            provider["auth"]["credential"] = c.clone().into();
         }
         // What opencode's own session runtime sends on every request: a gateway keeps one
         // conversation on one backend, which prompt caching needs.
@@ -281,7 +282,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
             if e.oauth {
                 // What Anthropic asks of a subscription token: a bearer token, the OAuth beta, and a
                 // request that says it comes from Claude Code.
-                provider["authHeader"] = "authorization".into();
+                provider["auth"]["header"] = "authorization".into();
                 headers.insert(
                     "anthropic-beta".into(),
                     json!({ "add": ["oauth-2025-04-20"] }),
@@ -707,23 +708,35 @@ pub async fn refresh(command: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-fn command_of(root: &Value) -> String {
-    root["opencode"]["command"]
-        .as_str()
-        .map_or_else(|| crate::launch::resolve("opencode"), str::to_string)
+/// Whether the model list of the last read is there and in the shape this version reads.
+fn cache_usable() -> bool {
+    std::fs::read_to_string(cache_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| {
+            v["providers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .all(|(_, p)| serde_json::from_value::<Provider>(p.clone()).is_ok())
+        })
 }
 
-/// For a first start: when the config asks for opencode and there is no model list yet, get one
-/// before the config is loaded, so models the config names (`delegate`, `classifier`) exist.
+/// For a first start: when the config asks for opencode and there is no usable model list yet, get
+/// one before the config is loaded, so models the config names (`tools.claude.models`, ...) exist.
 pub async fn first_run(config_text: &str) {
     let Ok(root) = jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default())
     else {
         return;
     };
-    if root.get("opencode").is_none() || cache_path().exists() {
+    let setting = &root["sources"]["opencode"];
+    if !(setting == true || setting.is_object()) || cache_usable() {
         return;
     }
-    if let Err(e) = refresh(&command_of(&root)).await {
+    let command = setting["command"]
+        .as_str()
+        .map_or_else(|| crate::launch::resolve("opencode"), str::to_string);
+    if let Err(e) = refresh(&command).await {
         eprintln!("mmate: opencode models: {e}");
     }
 }
@@ -760,57 +773,31 @@ pub async fn keep(app: Arc<router::App>) {
     }
 }
 
-/// The config text with opencode's models switched on or off, comments and layout kept. Off removes
-/// a plain `"opencode": { ... }` line or block; anything fancier is left for the user to edit.
+/// The config text with `sources.opencode` switched on or off, comments and layout kept. Options
+/// already there are kept when turning it on.
 pub fn set_enabled(text: &str, on: bool) -> Result<String, String> {
-    let root = jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default())
+    use jsonc_parser::cst::{CstInputValue, CstRootNode};
+    let now = jsonc_parser::parse_to_serde_value::<Value>(text, &Default::default())
         .map_err(|e| e.to_string())?;
-    if root.get("opencode").is_some() == on {
+    let setting = &now["sources"]["opencode"];
+    if (setting == true || setting.is_object()) == on {
         return Ok(text.to_string());
     }
-    let edited = if on {
-        let open = text.find('{').ok_or("the config has no object")?;
-        let rest = &text[open + 1..];
-        let comma = if root.as_object().is_some_and(|o| o.is_empty()) {
-            ""
-        } else {
-            ","
-        };
-        format!(
-            "{}
-  \"opencode\": {{}}{comma}{rest}",
-            &text[..=open]
-        )
-    } else {
-        let key = text
-            .find("\"opencode\"")
-            .ok_or("cannot find \"opencode\" in the config")?;
-        let open = key
-            + text[key..]
-                .find('{')
-                .ok_or("\"opencode\" is not an object")?;
-        let close = open + text[open..].find('}').ok_or("unbalanced \"opencode\"")?;
-        if text[open + 1..close].contains('{') {
-            return Err(
-                "\"opencode\" is too involved to remove here: delete it from the config".into(),
-            );
+    let root = CstRootNode::parse(text, &Default::default()).map_err(|e| e.to_string())?;
+    let sources = root.object_value_or_set().object_value_or_set("sources");
+    match sources.get("opencode") {
+        Some(prop) => prop.set_value(CstInputValue::Bool(on)),
+        None => {
+            sources.append("opencode", CstInputValue::Bool(on));
         }
-        let start = text[..key].rfind('\n').unwrap_or(key);
-        let end = close + 1 + usize::from(text[close + 1..].starts_with(','));
-        format!("{}{}", &text[..start], &text[end..])
-    };
-    let check = jsonc_parser::parse_to_serde_value::<Value>(&edited, &Default::default())
-        .map_err(|e| e.to_string())?;
-    if check.get("opencode").is_some() != on {
-        return Err("could not edit the config: change \"opencode\" by hand".into());
     }
-    Ok(edited)
+    Ok(root.to_string())
 }
 
 /// Adds the providers and the models of the last read to a config that asks for opencode.
 /// Anything the config defines under the same name wins.
 pub fn merge(config: &mut Config) {
-    if config.opencode.is_none() {
+    if config.sources.opencode.options().is_none() {
         return;
     }
     let Ok(text) = std::fs::read_to_string(cache_path()) else {
@@ -837,9 +824,8 @@ fn merge_list(config: &mut Config, built: &Value) {
 
 /// The opencode executable the config names, for the router's loop.
 pub fn command(config: &Config) -> Option<String> {
-    config.opencode.as_ref().map(|o| {
+    config.sources.opencode.options().map(|o| {
         o.command
-            .clone()
             .unwrap_or_else(|| crate::launch::resolve("opencode"))
     })
 }
@@ -887,18 +873,18 @@ mod tests {
     fn models_become_handles_on_providers_of_their_own_api() {
         let c = build(&models(), &providers(), &credentials(), None);
         let a = &c["providers"]["oc:anthropic:anthropic"];
-        assert_eq!(a["format"], "anthropic");
+        assert_eq!(a["api"], "messages");
         assert_eq!(a["baseUrl"], "https://api.anthropic.com");
-        assert_eq!(a["credential"], "opencode:anthropic");
+        assert_eq!(a["auth"]["credential"], "opencode:anthropic");
         assert_eq!(a["headers"]["anthropic-version"], "2023-06-01");
         assert_eq!(
             a["forwardHeaders"],
             json!(["content-type", "anthropic-beta"])
         );
         let g = &c["providers"]["oc:opencode-go:openai"];
-        assert_eq!(g["format"], "openai");
+        assert_eq!(g["api"], "chat");
         assert_eq!(g["baseUrl"], "https://x.example/go/openai/v1");
-        assert_eq!(g["credential"], "opencode:opencode");
+        assert_eq!(g["auth"]["credential"], "opencode:opencode");
         assert_eq!(g["headers"]["x-org"], "o1");
         assert_eq!(
             c["models"]["oc/anthropic/claude-a"]["provider"],
@@ -920,7 +906,7 @@ mod tests {
         assert_eq!(c["models"].as_object().unwrap().len(), 3);
         assert!(c["models"].get("oc/opencode/off").is_none());
         let r = &c["providers"]["oc:opencode:responses"];
-        assert_eq!(r["format"], "responses");
+        assert_eq!(r["api"], "responses");
         assert_eq!(r["sessionBody"], "prompt_cache_key");
         assert_eq!(r["sessionHeaders"][3], "session-id");
     }
@@ -937,7 +923,7 @@ mod tests {
         let c = build(&models, &providers, &creds, Some("2.4.6"));
         let p = &c["providers"]["oc:openai:responses"];
         assert_eq!(p["baseUrl"], "https://chatgpt.com/backend-api/codex");
-        assert_eq!(p["credential"], "opencode:openai");
+        assert_eq!(p["auth"]["credential"], "opencode:openai");
         assert_eq!(p["headers"]["chatgpt-account-id"], "acc-1");
         assert_eq!(p["headers"]["originator"], "opencode");
         assert_eq!(p["drop"], json!(["max_output_tokens"]));
@@ -986,7 +972,7 @@ mod tests {
         let c = build(&models(), &providers(), &credentials(), None);
         for (_, p) in c["providers"].as_object().unwrap() {
             assert_eq!(p["sessionHeaders"][0], "x-opencode-session-id");
-            if p["format"] != "responses" {
+            if p["api"] != "responses" {
                 assert!(p.get("sessionBody").is_none());
             }
         }
@@ -1014,7 +1000,7 @@ mod tests {
         m[0]["providerID"] = "opencode-go".into();
         let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
-            c["providers"]["oc:opencode-go:anthropic"]["authHeader"],
+            c["providers"]["oc:opencode-go:anthropic"]["auth"]["header"],
             "authorization"
         );
     }
@@ -1055,7 +1041,7 @@ mod tests {
 
     #[test]
     fn nothing_is_added_unless_the_config_asks() {
-        let mut c = config(r#"{ "harnesses": { "codex": { "login": false } } }"#);
+        let mut c = config(r#"{ "sources": { "codex": false } }"#);
         merge(&mut c);
         assert!(c.models.is_empty() && c.providers.is_empty());
     }
@@ -1063,8 +1049,8 @@ mod tests {
     #[test]
     fn a_name_the_config_defines_is_not_replaced() {
         let mut c = config(
-            r#"{ "opencode": {}, "custom": { "providers": { "oc:opencode-go:openai": { "format": "openai", "baseUrl": "http://mine" },
-                 "p": { "format": "openai", "baseUrl": "http://p" } }, "models": { "oc/anthropic/claude-a": { "provider": "p", "id": "mine" } } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "oc:opencode-go:openai": { "api": "chat", "baseUrl": "http://mine" },
+                 "p": { "api": "chat", "baseUrl": "http://p" } }, "models": { "claude-a": { "provider": "p", "id": "mine" } } }"#,
         );
         merge_list(
             &mut c,
@@ -1072,7 +1058,8 @@ mod tests {
         );
         assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
         // Yours is under `custom/`, so opencode's model of the same name is not in its way.
-        assert_eq!(c.models["custom/oc/anthropic/claude-a"].id, "mine");
+        assert_eq!(c.models["custom/claude-a"].id, "mine");
+        assert_eq!(c.models["oc/anthropic/claude-a"].id, "claude-a");
         assert!(c.models.contains_key("oc/opencode-go/glm"));
     }
 
@@ -1110,7 +1097,7 @@ mod tests {
         let p = &c["providers"][local["provider"].as_str().unwrap()];
         assert_eq!(p["baseUrl"], "http://localhost:11434/v1");
         assert_eq!(p["headers"]["x-a"], "1");
-        assert_eq!(p["credential"], "opencode:local");
+        assert_eq!(p["auth"]["credential"], "opencode:local");
         assert!(keys.contains(&("opencode:local".into(), "sk-local".into())));
         assert!(keys.contains(&("opencode:anthropic".into(), "sk-a".into())));
     }
@@ -1165,32 +1152,25 @@ mod tests {
   \"providers\": {}
 }
 ";
+        let read =
+            |t: &str| jsonc_parser::parse_to_serde_value::<Value>(t, &Default::default()).unwrap();
         let on = set_enabled(text, true).unwrap();
-        assert!(
-            on.starts_with(
-                "// mine
-{
-  \"opencode\": {},"
-            ),
-            "{on}"
-        );
+        assert!(on.starts_with("// mine\n"), "{on}");
+        assert_eq!(read(&on)["sources"]["opencode"], true);
+        assert_eq!(read(&on)["listen"]["port"], 1);
         assert_eq!(set_enabled(&on, true).unwrap(), on);
         let off = set_enabled(&on, false).unwrap();
-        assert_eq!(off, text);
-        let with_command = "{
-  \"opencode\": { \"command\": \"/x/opencode\" },
-  \"providers\": {}
-}";
+        assert_eq!(read(&off)["sources"]["opencode"], false);
+        // Options mean on, and stay when it is turned on again.
+        let with_command = "{ \"sources\": { \"opencode\": { \"command\": \"/x/opencode\" } } }";
+        assert_eq!(set_enabled(with_command, true).unwrap(), with_command);
         assert_eq!(
-            set_enabled(with_command, false).unwrap(),
-            "{
-  \"providers\": {}
-}"
+            read(&set_enabled(with_command, false).unwrap())["sources"]["opencode"],
+            false
         );
         assert_eq!(
-            set_enabled("{}", true).unwrap(),
-            "{
-  \"opencode\": {}}"
+            read(&set_enabled("{}", true).unwrap())["sources"]["opencode"],
+            true
         );
     }
 
@@ -1202,8 +1182,8 @@ mod tests {
         ];
         let c = build(&models, &[], &[], None);
         let p = &c["providers"]["oc:claude-agent:anthropic"];
-        assert_eq!(p["credential"], "claude-code");
-        assert_eq!(p["authHeader"], "authorization");
+        assert_eq!(p["auth"]["credential"], "claude-code");
+        assert_eq!(p["auth"]["header"], "authorization");
         assert_eq!(p["headers"]["anthropic-beta"]["add"][0], "oauth-2025-04-20");
         assert_eq!(p["systemPrefix"], CLAUDE_CODE_SYSTEM);
         assert!(c["models"]["oc/claude-agent/default"].is_null());

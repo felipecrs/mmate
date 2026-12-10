@@ -4,6 +4,7 @@
 //! looked up, so a shim never starts itself.
 
 use crate::config::state_dir;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Where the launchers live.
@@ -28,6 +29,11 @@ fn candidates(name: &str) -> Vec<String> {
 /// The real `name` on the PATH: the first one outside the shim folder that is not this program.
 /// `MMATE_REAL_<NAME>` names it outright.
 pub fn find_real(name: &str) -> Option<PathBuf> {
+    on_path(name).map(|path| unshim(name, path))
+}
+
+/// Like `find_real`, but never asks a version manager what is behind its shim, so it starts no process.
+pub fn on_path(name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(format!("MMATE_REAL_{}", name.to_uppercase())) {
         return Some(PathBuf::from(p));
     }
@@ -42,7 +48,7 @@ pub fn find_real(name: &str) -> Option<PathBuf> {
         for file in candidates(name) {
             let path = dir.join(file);
             if path.is_file() && path.canonicalize().ok() != me {
-                return Some(unshim(name, path));
+                return Some(path);
             }
         }
     }
@@ -82,32 +88,31 @@ pub fn bypassed() -> bool {
         || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
 }
 
-/// The launcher for `tool`, which runs `<this program> <tool> <arguments>`.
-fn launcher(tool: &str, me: &Path) -> (String, String) {
+/// The tools a PATH shim can stand in for.
+pub const SHIM_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
+
+/// Where the launcher for `tool` is.
+pub fn shim_path(tool: &str) -> PathBuf {
     #[cfg(windows)]
-    {
-        (
-            format!("{tool}.cmd"),
-            format!("@echo off\r\n\"{}\" {tool} %*\r\n", me.display()),
-        )
-    }
+    return shim_dir().join(format!("{tool}.cmd"));
     #[cfg(not(windows))]
-    {
-        (
-            tool.to_string(),
-            format!("#!/bin/sh\nexec \"{}\" {tool} \"$@\"\n", me.display()),
-        )
-    }
+    return shim_dir().join(tool);
+}
+
+/// The launcher for `tool`, which runs `<this program> <tool> <arguments>`.
+fn launcher(tool: &str, me: &Path) -> String {
+    #[cfg(windows)]
+    return format!("@echo off\r\n\"{}\" {tool} %*\r\n", me.display());
+    #[cfg(not(windows))]
+    return format!("#!/bin/sh\nexec \"{}\" {tool} \"$@\"\n", me.display());
 }
 
 /// Writes the launcher for `tool` and returns where it is.
-pub fn add_shim(tool: &str) -> Result<PathBuf, String> {
+fn add_shim(tool: &str) -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (file, text) = launcher(tool, &me);
-    let dir = shim_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(file);
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(shim_dir()).map_err(|e| e.to_string())?;
+    let path = shim_path(tool);
+    std::fs::write(&path, launcher(tool, &me)).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -117,20 +122,130 @@ pub fn add_shim(tool: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn remove_shim(tool: &str) -> Result<String, String> {
-    let mut removed = false;
-    for file in candidates(tool).into_iter().chain([format!("{tool}.cmd")]) {
-        let path = shim_dir().join(file);
-        if path.is_file() {
-            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-            removed = true;
-        }
+/// The shims `install shims` writes: one for each tool on the PATH that has none yet.
+pub fn missing_shims() -> Vec<&'static str> {
+    SHIM_TOOLS
+        .into_iter()
+        .filter(|t| on_path(t).is_some() && !shim_path(t).is_file())
+        .collect()
+}
+
+/// PATH shims, so typing `claude`, `codex` or `copilot` runs it under mmate.
+pub struct Shims;
+
+impl crate::harness::Harness for Shims {
+    fn name(&self) -> &'static str {
+        "shims"
     }
-    Ok(if removed {
-        "shim removed".into()
-    } else {
-        "no shim".into()
-    })
+
+    fn install(&self, _path: Option<&Path>) -> Vec<crate::harness::Outcome> {
+        let found: Vec<&str> = SHIM_TOOLS
+            .into_iter()
+            .filter(|t| on_path(t).is_some())
+            .collect();
+        if found.is_empty() {
+            return vec![crate::harness::Outcome {
+                target: "shims".into(),
+                result: Err("none of claude, codex and copilot is on the PATH".into()),
+            }];
+        }
+        found
+            .into_iter()
+            .map(|t| crate::harness::Outcome {
+                target: shim_path(t).display().to_string(),
+                result: add_shim(t).map(|_| "written".into()),
+            })
+            .collect()
+    }
+
+    fn uninstall(&self, _path: Option<&Path>) -> Vec<crate::harness::Outcome> {
+        SHIM_TOOLS
+            .into_iter()
+            .map(shim_path)
+            .filter(|p| p.is_file())
+            .map(|p| crate::harness::Outcome {
+                target: p.display().to_string(),
+                result: std::fs::remove_file(&p)
+                    .map(|()| "removed".into())
+                    .map_err(|e| e.to_string()),
+            })
+            .collect()
+    }
+
+    fn doctor(&self, _cfg: Option<&crate::config::Config>) -> Vec<crate::harness::Check> {
+        use crate::harness::Check;
+        SHIM_TOOLS
+            .into_iter()
+            .filter(|t| on_path(t).is_some())
+            .map(|t| {
+                if !shim_path(t).is_file() {
+                    Check::info(format!(
+                        "'mmate {t}' runs {t} under mmate; 'mmate install shims' makes plain `{t}` do the same"
+                    ))
+                } else if shim_wins(t) {
+                    Check::ok(format!("typing `{t}` runs it under mmate"))
+                } else {
+                    Check::fail(format!(
+                        "the {t} shim is not ahead of the real {t} on the PATH. Fix: {}",
+                        path_command(&shim_dir())
+                    ))
+                }
+            })
+            .collect()
+    }
+}
+
+/// The command that puts `dir` first on the PATH for good, for the shell this runs in: PowerShell,
+/// cmd (through PowerShell, since `setx` truncates a long PATH), fish, zsh, bash or another POSIX shell.
+pub fn path_command(dir: &Path) -> String {
+    path_command_for(
+        std::env::var("SHELL").ok().as_deref(),
+        std::env::var_os("PROMPT").is_some(),
+        dir,
+    )
+}
+
+fn path_command_for(shell: Option<&str>, cmd_prompt: bool, dir: &Path) -> String {
+    let name = shell
+        .map(|s| {
+            s.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(s)
+                .trim_end_matches(".exe")
+        })
+        .unwrap_or("");
+    let text = dir.display().to_string();
+    // Git Bash on Windows reads `C:\x` as `/c/x`.
+    let dir = match text.as_bytes() {
+        [drive, b':', b'\\', ..] if !name.is_empty() => {
+            format!(
+                "/{}/{}",
+                (*drive as char).to_ascii_lowercase(),
+                text[3..].replace('\\', "/")
+            )
+        }
+        _ => text,
+    };
+    match name {
+        "fish" => format!("fish_add_path '{dir}'"),
+        "zsh" => {
+            format!("echo 'export PATH=\"{dir}:$PATH\"' >> ~/.zshrc, then open a new terminal")
+        }
+        "bash" => {
+            format!("echo 'export PATH=\"{dir}:$PATH\"' >> ~/.bashrc, then open a new terminal")
+        }
+        "" if cfg!(windows) => {
+            let set = format!(
+                "[Environment]::SetEnvironmentVariable('Path', '{dir};' + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')"
+            );
+            if cmd_prompt {
+                format!("powershell -NoProfile -Command \"{set}\", then open a new terminal")
+            } else {
+                format!("{set}, then open a new terminal")
+            }
+        }
+        _ => format!("echo 'export PATH=\"{dir}:$PATH\"' >> ~/.profile, then log in again"),
+    }
 }
 
 /// Whether the shim folder comes before the real tool on the PATH, so typing the name runs the shim.
@@ -177,11 +292,42 @@ pub fn start(tool: &str) -> (PathBuf, Option<(crate::config::Config, String)>) {
     (real, Some((cfg, url)))
 }
 
-/// The model a tool starts on: the one it was told (`--model`), else the harness's own setting, else the first.
-pub fn default_model(cfg: &crate::config::Config, setting: &Option<String>) -> Option<String> {
-    setting
-        .clone()
-        .or_else(|| cfg.models.keys().next().cloned())
+/// Claude Code's subcommands, which take no `--model`.
+const CLAUDE_SUBCOMMANDS: [&str; 9] = [
+    "mcp",
+    "plugin",
+    "config",
+    "doctor",
+    "update",
+    "install",
+    "migrate-installer",
+    "setup-token",
+    "auth",
+];
+
+/// The arguments for `mmate claude`. Claude Code starts on Claude unless told otherwise, so a session
+/// given no `--model` starts on `tools.claude.model` (else the default model), unless the route is
+/// `claude`, which asks for Claude.
+pub fn claude_args(
+    cfg: &crate::config::Config,
+    mode: crate::harness::claude::mode::Mode,
+    mut args: Vec<OsString>,
+) -> Vec<OsString> {
+    let named = args
+        .iter()
+        .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="));
+    let subcommand = args
+        .first()
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
+    if !named
+        && !subcommand
+        && mode == crate::harness::claude::mode::Mode::Mmate
+        && let Some(m) = cfg.default_for(cfg.tools.claude.model.as_ref())
+    {
+        args.splice(0..0, ["--model".into(), m.into()]);
+    }
+    args
 }
 
 /// The command for the real tool. On Unix Rust forks and execs it (setting `arg0` to what it already is
@@ -195,4 +341,58 @@ pub fn command(real: &Path) -> std::process::Command {
         command.arg0(real.as_os_str());
     }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::claude::mode::Mode;
+
+    fn args(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_path_command_fits_the_shell() {
+        let unix = Path::new("/home/me/.local/state/mmate/shims");
+        assert_eq!(
+            path_command_for(Some("/bin/zsh"), false, unix),
+            "echo 'export PATH=\"/home/me/.local/state/mmate/shims:$PATH\"' >> ~/.zshrc, then open a new terminal"
+        );
+        assert!(path_command_for(Some("/usr/bin/fish"), false, unix).starts_with("fish_add_path"));
+        assert!(path_command_for(Some("/bin/dash"), false, unix).contains("~/.profile"));
+        let windows = Path::new(r"C:\Users\me\AppData\Local\mmate\shims");
+        assert!(
+            path_command_for(Some("/usr/bin/bash"), false, windows).starts_with(
+                "echo 'export PATH=\"/c/Users/me/AppData/Local/mmate/shims:$PATH\"' >> ~/.bashrc"
+            )
+        );
+        if cfg!(windows) {
+            assert!(path_command_for(None, false, windows).starts_with("[Environment]::SetEnvironmentVariable('Path', 'C:\\Users\\me\\AppData\\Local\\mmate\\shims;'"));
+            assert!(
+                path_command_for(None, true, windows)
+                    .starts_with("powershell -NoProfile -Command \"[Environment]")
+            );
+        }
+    }
+
+    #[test]
+    fn claude_starts_on_your_model_unless_told_otherwise() {
+        let cfg = crate::config::Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "big": { "provider": "p", "id": "glm-5" }, "fast": { "provider": "p", "id": "glm-flash" } },
+                 "tools": { "claude": { "model": "fast" } } }"#,
+        )
+        .unwrap();
+        let run = |mode, a: &[&str]| claude_args(&cfg, mode, args(a));
+        assert_eq!(
+            run(Mode::Mmate, &["-p", "hi"]),
+            args(&["--model", "custom/fast", "-p", "hi"])
+        );
+        for kept in [&["--model", "opus"][..], &["--model=big"], &["mcp", "list"]] {
+            assert_eq!(run(Mode::Mmate, kept), args(kept));
+        }
+        // The route `claude` asks for Claude.
+        assert_eq!(run(Mode::Claude, &["-p", "hi"]), args(&["-p", "hi"]));
+    }
 }

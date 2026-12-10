@@ -2,63 +2,25 @@
 //! `/v1/responses`, so Codex is pointed at the router with `-c` overrides on its command line: nothing in
 //! its own config file changes, and without mmate it runs as before.
 
-use super::{Check, Harness, Outcome};
-use crate::config::Config;
+use super::Check;
 use crate::harness::claude::shim;
 use crate::launch;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::ffi::OsString;
-use std::path::Path;
-
-pub struct Codex;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexSettings {
-    /// Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.
+    /// The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.
     pub model: Option<String>,
-    /// Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.
-    pub login: Option<bool>,
 }
 
-impl Harness for Codex {
-    fn name(&self) -> &'static str {
-        "codex"
-    }
-
-    fn install(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "codex shim".into(),
-            result: launch::add_shim("codex").map(|p| format!("shim written ({})", p.display())),
-        }]
-    }
-
-    fn uninstall(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "codex shim".into(),
-            result: launch::remove_shim("codex"),
-        }]
-    }
-
-    fn doctor(&self, cfg: Option<&Config>) -> Vec<Check> {
-        let mut out = vec![];
-        let real = launch::find_real("codex");
-        out.push(Check {
-            ok: real.is_some(),
-            text: match &real {
-                Some(p) => format!("codex found at {}", p.display()),
-                None => "codex is not on the PATH (install the Codex CLI)".into(),
-            },
-        });
-        out.push(Check { ok: true, text: if launch::shim_wins("codex") { "typing `codex` runs it under mmate".into() } else { "`mmate codex` runs it under mmate (`mmate install codex` adds a shim for plain `codex`)".into() } });
-        if let Some(cfg) = cfg {
-            out.push(Check {
-                ok: !cfg.models.is_empty(),
-                text: format!("{} models for Codex", cfg.models.len()),
-            });
-        }
-        out
+/// Whether Codex is installed: it needs nothing else, since `mmate codex` points it at the router.
+pub fn doctor() -> Check {
+    match launch::find_real("codex") {
+        Some(p) => Check::ok(format!("codex: {}", p.display())),
+        None => Check::info("Codex is not installed (no codex on the PATH)"),
     }
 }
 
@@ -97,7 +59,8 @@ pub fn run(rest: Vec<OsString>) -> ! {
         let model = if names_a_model(&rest) {
             None
         } else {
-            launch::default_model(&cfg, &cfg.harnesses.codex.model)
+            cfg.default_for(cfg.tools.codex.model.as_ref())
+                .map(String::from)
         };
         command.args(overrides(&url, model.as_deref()));
         if let Some(bin) = shim::recorded_bin() {

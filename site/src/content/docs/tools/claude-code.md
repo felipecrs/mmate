@@ -1,134 +1,141 @@
 ---
 title: Claude Code
-description: Run Claude Desktop's Code tab and the claude CLI on your own models, with everything else still on your Claude login.
+description: Run the claude CLI and Claude Desktop's Code tab on your own models, with everything else still on your Claude login.
 sidebar:
   order: 1
 ---
 
-mmate points Claude Code at the router. Anthropic [does not support](https://code.claude.com/docs/en/llm-gateway)
-routing Claude Code to non-Claude models through a gateway, and mmate does it anyway: a Claude Code
-update can break it, and `mmate doctor` tells you when that has happened. A request for one of your models goes to that model, and any
-other request goes to Anthropic with your login, unchanged.
+mmate starts Claude Code pointed at the router. A request for one of your models goes to that
+model's provider; a request for a Claude model goes to Anthropic with your own login, unchanged.
+Anthropic [does not support](https://code.claude.com/docs/en/llm-gateway) this for non-Claude
+models, so a Claude Code update can break it, and `mmate doctor` tells you when it has.
 
 ```mermaid
 flowchart LR
-    D["Claude Desktop"] --> S["claude (the mmate shim)"]
-    S -->|"starts, with ANTHROPIC_BASE_URL"| C["claude.real<br/>Claude Code"]
+    D["claude, or Claude Desktop"] --> S["the mmate shim"]
+    S -->|"starts, with ANTHROPIC_BASE_URL"| C["the real Claude Code"]
     C --> R["router<br/>127.0.0.1:8789"]
-    R -->|"a model in your config"| P["Its provider"]
-    R -->|"anything else"| A["api.anthropic.com<br/>your login"]
+    R -->|"one of your models"| P["Its provider"]
+    R -->|"a Claude model"| A["api.anthropic.com<br/>your login"]
 ```
+
+## Choose a model
+
+In a terminal, name it:
+
+```sh
+mmate claude --model custom/big
+```
+
+Without `--model`, `mmate claude` starts on `tools.claude.model`, else on `defaultModel`. In a
+running session, `/model custom/big` switches to another of your models, and `/model sonnet` to
+whatever `sonnet` is mapped to (below).
+
+```jsonc partial
+{ "tools": { "claude": { "model": "custom/big" } } }
+```
+
+Claude Desktop's model picker lists Claude models only. `tools.claude.models` maps a Claude model to
+one of yours, so choosing it in the picker runs your model:
+
+```jsonc partial
+{ "tools": { "claude": { "models": { "claude-opus-5-5": "custom/big", "haiku": "custom/fast" } } } }
+```
+
+The keys are of two kinds:
+
+- **A Claude model id**, such as `claude-opus-5-5`: an entry Desktop's picker already lists.
+  Choosing Opus 5.5 in Desktop then runs `custom/big`. The session still names the Claude id, and
+  the router maps it on each request, so `mmate mode claude` moves it back to Claude without a
+  restart.
+- **An alias**, `haiku`, `sonnet` or `opus`: what Claude Code asks for on its own, for subagents,
+  background tasks and `/model sonnet`. Aliases you leave out stay on Claude.
+
+`mmate models` lists these mappings in a section of their own.
 
 ## Claude Desktop's Code tab
 
 ```sh
-mmate install claude
+mmate install desktop
 ```
 
-Claude Desktop launches a Claude Code binary it downloaded. `install` moves that binary to
-`claude.real` (`claude.exe.real` on Windows) in the same folder, and puts a copy of mmate there in
-its place: the shim. The shim finds or starts the router, registers the session with it, and
-starts the original with `ANTHROPIC_BASE_URL` pointed at the router.
+Claude Desktop launches a Claude Code binary it downloaded. `install` moves that binary aside to
+`claude.real` (`claude.exe.real` on Windows) and puts a copy of mmate in its place: the shim. The
+shim finds or starts the router, registers the session, and starts the original with
+`ANTHROPIC_BASE_URL` pointed at the router. `mmate uninstall desktop` puts the original back.
 
-- Your models appear in Desktop's picker through [`picker`](#the-picker): Desktop lists Claude
-  models only, so a picker entry runs your model under a Claude id.
-- When Desktop downloads a new Claude Code, it unpacks it in a new folder. Run `mmate install`
-  again. `install` is safe to repeat. When Desktop has put a fresh original back where the shim
-  was, the copy an earlier install kept is moved aside to `.old` and removed once no session runs
-  it. On Windows a running program can be renamed but not replaced, which is why it is moved.
-- `mmate uninstall claude` puts the original back.
+### When Desktop updates Claude Code
 
-If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and the
-fix. It never runs Claude Code on your subscription behind your back. `mmate mode off` (or
-`MMATE_MODE=off`) is the one deliberate bypass.
+- Restarting Desktop keeps the shim: `install` records it in Desktop's own download check, so
+  Desktop no longer downloads Claude Code over it
+  ([ADR 0011](https://github.com/felipecrs/mmate/blob/master/docs/adr/0011-desktop-payload-records-the-shim.md)).
+- A new Claude Code version arrives in a new folder, without the shim. Sessions then run on Claude
+  without mmate. `mmate doctor` names the binary and says to run `mmate install desktop`, and the
+  band in a session that is not routed says so.
+- `install` is safe to repeat. When a running session still uses an old copy, it is moved aside to
+  `.old` and removed once no session runs it: Windows can rename a running program but not replace
+  it.
 
 ## The `claude` CLI
 
+`mmate claude` runs the Claude Code on your `PATH` (or Desktop's, if there is none) through the
+router. To have plain `claude` do the same:
+
 ```sh
-mmate claude          # Claude Code on the PATH, its requests going through the router
-mmate shim add        # so that typing `claude` does the same
+mmate install shims
 ```
 
-`mmate shim add` prints a folder: put it first on your `PATH`, once. `MMATE_BYPASS=1 claude` runs
-the real tool without mmate.
+It writes launchers named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
+line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real tool without
+mmate.
 
-## The picker
+## Route: mmate, Claude or off
 
-Desktop's model picker lists Claude models only. A `picker` entry maps one of those ids to a
-handle:
+`mmate mode` sets where a session's requests go:
 
-```jsonc
-{ "harnesses": { "claude": { "picker": { "claude-haiku-4-5-20251001": "custom/big" } } } }
-```
+| Route | What happens |
+|-------|--------------|
+| `mmate` | The default. Mapped aliases and Claude ids run on your models. |
+| `claude` | They run on the Claude models they name, on your subscription. Your own models still answer when asked for by name. |
+| `off` | The shim leaves Claude Code alone at launch: no router at all. Also skips mmate for `codex` and `copilot`. |
 
-Picking Haiku in Desktop then runs `big`. The id stays a Claude id in the session, and the router
-maps it per request, so `mmate mode claude --session ID` moves a running session to Claude from its
-next request, without touching the picker.
-
-## Subagents and background tasks
-
-Claude Code's Agent tool and background tasks ask for `haiku`, `sonnet` or `opus`. `delegate`
-says which of your models answers each:
-
-```jsonc
-{ "harnesses": { "claude": { "delegate": { "haiku": "fast", "sonnet": "big" } } } }
-```
-
-The shim gives Claude Code `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL=mmate-{haiku,sonnet,opus}`
-for the aliases you configure (unless you set them), and the router resolves those ids per request.
-A session that spawns a subagent with `model: "haiku"` runs it on your model. Aliases you did not
-configure stay on Claude.
-
-## Modes
-
-`mmate mode [models|claude|off] [--session ID | --clear]` says where the delegate models run:
-
-| Mode | What happens |
-|------|--------------|
-| `models` | The default. `delegate` and `picker` send requests to your models. |
-| `claude` | The delegate ids go to the `native` Claude ids, and picker entries to Anthropic unchanged. |
-| `off` | The shim leaves Claude Code alone at launch. Also `MMATE_MODE=off`. |
-
-A session file overrides the global one and takes effect on the next request, so a session can
-choose for itself: `mmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`. The band's Settings row
-sets it for sessions that start later.
+`mmate mode claude --session ID` sets it for one session, from its next request, and
+`--clear` returns that session to the global route. A session can choose for itself:
+`mmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`. The band has the same switch.
 
 Switching mid-session between Claude and another model can fail on thinking-block signatures.
 
 ## Context window
 
 The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models the session can
-reach: its picked model, every `picker` entry and every configured `delegate` alias. Claude Code
-ignores the first variable for ids it recognizes, so the auto-compact window is what bounds the
-session. A session on a model with a bigger window therefore compacts early, including while it
-runs on Claude after a switch.
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models a session's whole
+conversation can land on: the one it started on, and the models mapped to `sonnet` and `opus`. Not
+`haiku`'s: Claude Code gives it only short requests of its own. Claude Code ignores the first
+variable for Claude ids, so the auto-compact window is what bounds the session.
 
-## The status band
+## The band
 
-This repository is also a Claude Code plugin: a band above the prompt in Claude Desktop's Code tab,
-shown only in sessions routed through mmate (the shim sets `MMATE_URL`).
+The band is a Claude Code plugin from this repository: a line above the prompt in sessions that run
+through mmate. `mmate setup` installs it; on its own:
 
+```sh
+mmate install plugin
 ```
-/plugin install mmate --marketplace felipecrs/mmate
-```
 
-From a shell: `claude plugin install mmate --marketplace felipecrs/mmate`, or `mmate install
-plugin`. In the desktop app, where `/plugin` does not run: click + next to the prompt box, then
-Plugins, Add marketplace with `felipecrs/mmate`, then Add plugin.
+In a Claude Code session, `/plugin install mmate --marketplace felipecrs/mmate` does the same. In
+Claude Desktop, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add
+marketplace with `felipecrs/mmate`, then Add plugin.
 
-The band shows the session's route (the model and its provider), the effort level the provider
-receives, the tokens kept off Claude, the speed (tokens per second, and the wait for the first
-token), the context window and the setup's health. It has the session's mode switch, a copyable
-plain-text status and a per-model test.
+It shows the session's route (the model and its provider), the effort level the provider receives,
+the tokens kept off Claude, the speed, the context window and the setup's health. It has the
+session's route switch and a Check button for the models.
 
 ## Safeguards
 
-- A failing provider is an error. `harnesses.claude.fallbackToClaude: true` opts into answering
-  from Claude instead, which spends your Claude subscription unasked.
-- `mmate doctor` checks the shim in every Desktop binary, that Claude Code still reads the
-  variables mmate sets, and every model. `mmate health` is the quick check to script: silent when
-  the setup works, and the repair when not.
-- A Desktop update replaces the shim: run `mmate install` afterwards.
+- A failing provider is an error. `tools.claude.fallbackToClaude: true` answers a failed alias
+  request from Claude instead, which spends your Claude subscription unasked.
+- If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
+  the fix. It never runs Claude Code on your subscription behind your back.
+- `mmate doctor --quiet` is the check to script: silent when the setup works, exit 1 when not.
 
 For Auto mode, see [Auto mode](/guides/auto-mode/).

@@ -1,6 +1,6 @@
 # ADR 0003: Every model handle carries its source
 
-Status: accepted (2026-12-09). From [#1](https://github.com/felipecrs/mmate/issues/1).
+Status: accepted (2026-12-09), naming superseded by [0009](0009-names-tool-source-model.md). From [#1](https://github.com/felipecrs/mmate/issues/1).
 
 ## Context
 

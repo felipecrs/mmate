@@ -15,8 +15,9 @@ The router listens on `127.0.0.1:8789` by default (`listen`). The `/__` routes a
 | `POST /v1/messages/count_tokens` | Token counting, following each provider's `countTokens`. |
 | `POST /v1/responses` | OpenAI Responses: Codex. |
 
-A request for a model in your config goes to its provider. Anything else goes to Anthropic with the
-client's own login.
+A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
+model (`claude-…`) goes to Anthropic with the tool's own login; any other unknown model gets a 404
+that names the closest model. `/v1/responses` has no pass-through.
 
 ## mmate's routes
 
@@ -24,10 +25,10 @@ client's own login.
 |-------|--------------|
 | `GET /__healthz` | `{ "ok": true, "pid": N }`. Used to find a running router. |
 | `POST /__register` | A session registers and stays connected. The router leaves ten seconds after the last one closes. |
-| `GET /__models` | The models, with handle, id, name, label, family, provider, context window, output limit and vision. |
+| `GET /__models` | The models as JSON: `handle` (the model), `id` (the upstream id), `name`, `label`, `family`, `provider`, the context window, output limit and vision. |
 | `GET /__vscode/plan` | The roles, the models and the VS Code settings that point at them. |
 | `POST /__complete` | An inline completion for the text around a cursor. |
 | `POST /__edit` | A next edit prediction for a window of text and the recent edits. |
-| `POST /__refresh` | Reread opencode's models and credentials. |
+| `POST /__refresh` | Read opencode's models and credentials again (`mmate opencode refresh`). |
 
 The router binds to localhost only, and the `/__` routes are for tools on the same machine.

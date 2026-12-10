@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 /// session on Unix, without a console on Windows (Claude Desktop starts the shim hidden, and a
 /// child with a console of its own would show one).
 /// Stops the standard handles from being inherited by programs started after this. On Windows a child inherits every
-/// inheritable handle, the pipes that carry this program's output included, so a router started by `mmate up` would hold
+/// inheritable handle, the pipes that carry this program's output included, so a router started by `mmate start` would hold
 /// the output of whoever captures it open for as long as it runs, and that caller would never see the end of it.
 pub fn keep_std_handles_private() {
     #[cfg(windows)]
@@ -90,6 +90,32 @@ pub fn kill_tree(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Ends the process `pid` (not its children: a router's helpers die with it, see `die_with_me`).
+pub fn kill(pid: u32) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut command = Command::new("taskkill");
+        command.args(["/F", "/PID", &pid.to_string()]);
+        let status = hidden(command)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("taskkill exited with {status}")))
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: sends a signal; no memory is touched.
+        match unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
 }
 
 /// Makes a child die with this process, whatever ends this one, so a helper never outlives the

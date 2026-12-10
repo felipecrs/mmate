@@ -41,7 +41,7 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         };
         // A picker entry, or one of your models by its handle or its bare name.
         if let Some(v) = value {
-            if let Some(handle) = cfg.harnesses.claude.picker.get(v) {
+            if let Some(handle) = cfg.tools.claude.models.get(v) {
                 return Some(handle.clone());
             }
             if let Some(handle) = cfg.canonical(v) {
@@ -94,14 +94,18 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
-    if answers(&host_port, "/__healthz") {
+    if router_pid(&host_port).is_some() {
         return Ok(format!("http://{host_port}"));
+    }
+    // Something else holds the port: the router started now could never bind it.
+    if TcpStream::connect(&host_port).is_ok() {
+        return Err(port_taken(cfg.listen.port));
     }
     spawn_router()?;
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(250));
-        if answers(&host_port, "/__healthz") {
+        if router_pid(&host_port).is_some() {
             return Ok(format!("http://{host_port}"));
         }
     }
@@ -128,26 +132,34 @@ fn spawn_router() -> Result<(), String> {
         .map_err(|e| format!("cannot start {} serve: {e}", bin.display()))
 }
 
-/// One tiny blocking HTTP GET: a reply starting with `HTTP/1.1 2` means a router answers here.
-fn answers(host_port: &str, path: &str) -> bool {
-    let Ok(mut stream) = TcpStream::connect(host_port) else {
-        return false;
-    };
+/// What to do when another program holds the router's port.
+pub fn port_taken(port: u16) -> String {
+    format!(
+        "port {port} is in use by another program; set \"listen\": {{\"port\": N}} in {}",
+        default_config_path().display()
+    )
+}
+
+/// The process id of the mmate router answering at `host_port`, from one tiny blocking GET of its
+/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
+pub fn router_pid(host_port: &str) -> Option<u32> {
+    let mut stream = TcpStream::connect(host_port).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
+    let request =
+        format!("GET /__healthz HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    // The reply is small and the connection closes after it; a timeout ends a silent one.
+    let mut reply = Vec::new();
+    let _ = stream.take(4096).read_to_end(&mut reply);
+    let reply = String::from_utf8_lossy(&reply);
+    if !reply.starts_with("HTTP/1.1 2") {
+        return None;
     }
-    // More than one read: a reply can arrive in pieces, and a closed connection reads 0.
-    let mut head = [0u8; 12];
-    let mut filled = 0;
-    while filled < head.len() {
-        match stream.read(&mut head[filled..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => filled += n,
-        }
-    }
-    head.starts_with(b"HTTP/1.1 2")
+    let body: serde_json::Value = serde_json::from_str(reply.split("\r\n\r\n").nth(1)?).ok()?;
+    (body["ok"] == true)
+        .then(|| body["pid"].as_u64())??
+        .try_into()
+        .ok()
 }
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits
@@ -166,7 +178,7 @@ pub fn register(host_port: &str) {
             }
             // Covers a handover and a router lost mid-session: the next one is started on demand,
             // so requests keep working instead of retrying into a dead port until a restart.
-            if !answers(&host_port, "/__healthz") {
+            if router_pid(&host_port).is_none() {
                 let _ = spawn_router();
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -217,13 +229,11 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
             .env("ANTHROPIC_BASE_URL", &url)
             .env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
-        if let Some(delegate) = &cfg.harnesses.claude.delegate {
-            // The user's own setting wins.
-            for (alias, id) in super::settings::DELEGATE_IDS {
-                let name = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase());
-                if delegate.get(alias).is_some() && std::env::var_os(&name).is_none() {
-                    command.env(name, id);
-                }
+        // The user's own setting wins.
+        for (alias, id) in super::settings::DELEGATE_IDS {
+            let name = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase());
+            if cfg.tools.claude.delegate(alias).is_some() && std::env::var_os(&name).is_none() {
+                command.env(name, id);
             }
         }
         let picked = launch_model(&rest, &cfg);
@@ -402,9 +412,34 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
             return Err("codesign failed".into());
         }
     }
+    // Desktop downloads Claude Code again when the binary is smaller than its `.payload` records
+    // (ADR 0011), which put the original back over the shim. So `.payload` records the shim, and
+    // is written before the swap: Desktop never sees the shim with the original's size.
+    let payload = payload_of(binary);
+    let saved = saved_payload(binary);
+    let has_payload = payload.is_file();
+    let undo_payload = || {
+        if has_payload && !already {
+            let _ = std::fs::copy(&saved, &payload);
+        }
+    };
+    if has_payload {
+        let written = if already {
+            Ok(0)
+        } else {
+            std::fs::copy(&payload, &saved)
+        }
+        .and_then(|_| write_payload(&payload, &staged));
+        if let Err(e) = written {
+            undo_payload();
+            let _ = std::fs::remove_file(&staged);
+            return Err(format!("cannot write {}: {e}", payload.display()));
+        }
+    }
     // Desktop puts a fresh original back where an earlier shim was, so a copy kept by an earlier
     // install may still be there, and running: `replace` moves it aside.
     if !already && let Err(e) = replace(binary, &real) {
+        undo_payload();
         let _ = std::fs::remove_file(&staged);
         return Err(cannot("move", binary, &e));
     }
@@ -412,12 +447,96 @@ pub fn install(binary: &Path) -> Result<&'static str, String> {
         if !already {
             let _ = rename(&real, binary);
         }
+        undo_payload();
         let _ = std::fs::remove_file(&staged);
         return Err(cannot("replace", binary, &e));
     }
+    sweep_asides(binary);
     record_bin()?;
     let _ = std::fs::remove_file(uninstalled_marker());
     Ok(if already { "updated" } else { "installed" })
+}
+
+/// Desktop's record of the binary it installed: `{"sha256", "size"}` of the decompressed file.
+fn payload_of(binary: &Path) -> PathBuf {
+    binary.with_file_name(".payload")
+}
+
+/// Desktop's own `.payload`, kept by `install` for `uninstall`, as the original is.
+fn saved_payload(binary: &Path) -> PathBuf {
+    binary.with_file_name(".payload.real")
+}
+
+fn write_payload(payload: &Path, binary: &Path) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(binary)?;
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text = serde_json::json!({ "sha256": sha256, "size": bytes.len() });
+    std::fs::write(payload, format!("{text:#}\n"))
+}
+
+/// Removes the copies earlier installs moved aside (`claude.exe.old`, `claude.exe.real.old.2`)
+/// that nothing runs any more; a running one stays until a later install.
+fn sweep_asides(binary: &Path) {
+    let (Some(dir), Some(name)) = (binary.parent(), binary.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let prefixes = [format!("{name}.old"), format!("{name}.real.old")];
+    let is_aside = |file: &str| {
+        prefixes.iter().any(|p| {
+            file.strip_prefix(p.as_str()).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix('.')
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+            })
+        })
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(is_aside) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether `binary` is the shim with its original beside it, in two `stat`s, so the router can
+/// ask per request. The shim is a few MB and Claude Code hundreds: a binary the size of the
+/// original kept beside it is that original, put back by Desktop.
+pub fn routes(binary: &Path) -> bool {
+    match (
+        std::fs::metadata(binary),
+        std::fs::metadata(original_of(binary)),
+    ) {
+        (Ok(b), Ok(r)) => b.len() != r.len(),
+        _ => false,
+    }
+}
+
+/// Desktop's Claude Code binaries that run without mmate, so sessions started from them use the
+/// Claude subscription. Empty after a deliberate `mmate uninstall desktop`.
+pub fn unrouted() -> Vec<PathBuf> {
+    if uninstalled_marker().exists() {
+        return vec![];
+    }
+    find_binaries().into_iter().filter(|b| !routes(b)).collect()
+}
+
+/// The Claude Code version of a binary under Desktop's `claude-code/<version>/` folder, else its path.
+pub fn version_of(binary: &Path) -> String {
+    binary
+        .ancestors()
+        .find(|a| {
+            a.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "claude-code")
+        })
+        .and_then(Path::file_name)
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_else(|| binary.display().to_string())
 }
 
 pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
@@ -426,7 +545,11 @@ pub fn uninstall(binary: &Path) -> Result<&'static str, String> {
     }
     let real = original_of(binary);
     replace(&real, binary).map_err(|e| cannot("restore", binary, &e))?;
-    // So `health` stays silent instead of telling agents to reinstall what was removed on purpose.
+    let saved = saved_payload(binary);
+    if saved.is_file() {
+        let _ = rename(&saved, &payload_of(binary));
+    }
+    // So `doctor` and the band do not ask to reinstall what was removed on purpose.
     let _ = std::fs::write(uninstalled_marker(), b"\n");
     Ok("restored")
 }
@@ -489,7 +612,9 @@ fn cannot(action: &str, binary: &Path, e: &std::io::Error) -> String {
     #[cfg(windows)]
     if matches!(e.raw_os_error(), Some(5 | 32)) {
         // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: another program has the file open.
-        text.push_str(" (another program holds it: close Claude Desktop, or wait for the antivirus, and try again)");
+        text.push_str(
+            " (another program holds it: close Claude Desktop, or wait for the antivirus, and try again)",
+        );
     }
     text
 }
@@ -499,28 +624,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_detects_a_live_router_only() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
-        std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            // As a real server does: the request is read before the reply, since Windows resets a
-            // connection closed with unread data in it.
-            let mut request = [0u8; 256];
-            let _ = s.read(&mut request);
-            s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
-        });
-        assert!(answers(&addr, "/__healthz"));
+    fn router_pid_tells_a_live_router_from_another_program() {
+        let serve = |reply: &'static [u8]| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                // As a real server does: the request is read before the reply, since Windows resets a
+                // connection closed with unread data in it.
+                let mut request = [0u8; 256];
+                let _ = s.read(&mut request);
+                s.write_all(reply).unwrap();
+            });
+            addr
+        };
+        let router =
+            serve(b"HTTP/1.1 200 OK\r\ncontent-length: 22\r\n\r\n{\"ok\":true,\"pid\":4242}");
+        assert_eq!(router_pid(&router), Some(4242));
+        let other = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi");
+        assert_eq!(router_pid(&other), None);
         let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let dead_port = dead.local_addr().unwrap().port();
         drop(dead);
-        assert!(!answers(&format!("127.0.0.1:{dead_port}"), "/__healthz"));
+        assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
     }
 
     fn cfg() -> Config {
-        Config::parse(r#"{"custom": { "providers": {"g":{"format":"anthropic","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}} },
-            
-            "harnesses":{"claude":{"picker":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
+        Config::parse(r#"{"sources": {"codex": false}, "providers": {"g":{"api":"messages","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}},
+            "tools":{"claude":{"models":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
             .unwrap()
     }
 
