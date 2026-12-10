@@ -326,6 +326,8 @@ struct Record {
     bytes: u64,
     error: Option<String>,
     session: Option<String>,
+    /// The harness that sent it, as far as the request says (see [`harness_of`]).
+    harness: Option<&'static str>,
     effort: Option<String>,
     upstream_effort: Option<String>,
     /// The file `mmate debug` wrote this request to, while debugging is on.
@@ -353,12 +355,38 @@ impl Record {
             bytes: 0,
             error: None,
             session: None,
+            harness: None,
             effort: None,
             upstream_effort: None,
             dump: None,
             usage: Default::default(),
             dropped: vec![],
         }
+    }
+}
+
+/// The harness that sent a request, from what it says about itself: a Responses call is Codex's, Claude
+/// Code names its session in a header, and the others by their user agent. `None` when it does not say.
+fn harness_of(headers: &HeaderMap, responses: bool) -> Option<&'static str> {
+    if responses {
+        return Some("codex");
+    }
+    let agent = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    // Codex's calls to a Messages model come back through here with a session header of the router's own.
+    if agent.contains("codex") {
+        Some("codex")
+    } else if headers.contains_key("x-claude-code-session-id") || agent.starts_with("claude-cli") {
+        Some("claude")
+    } else if agent.contains("copilot") {
+        Some("copilot")
+    } else if agent.contains("opencode") {
+        Some("opencode")
+    } else {
+        None
     }
 }
 
@@ -380,7 +408,7 @@ impl Drop for Record {
             "model": self.model, "target": self.target, "upstreamModel": self.upstream_model, "handle": self.handle,
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64,
             "bytes": self.bytes, "error": self.error,
-            "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
+            "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
@@ -730,6 +758,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .and_then(Value::as_str)
         .map(str::to_string);
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
+    record.harness = harness_of(&parts.headers, false);
     record.session = parts
         .headers
         .get("x-claude-code-session-id")
@@ -1148,6 +1177,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let streaming = parsed["stream"] == true;
     if r.provider.api == Api::Responses {
         let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(asked));
+        record.harness = harness_of(&parts.headers, true);
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
         record.handle = Some(model.clone());
@@ -1165,6 +1195,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
         }
         let session = crate::upstream::session_of(&parts.headers, Some(&parsed));
+        record.session.clone_from(&session);
         let headers = crate::upstream::headers(
             &parts.headers,
             session.as_deref(),
@@ -1474,5 +1505,32 @@ mod tests {
         // Too short to say anything.
         assert_eq!(tokens_per_sec(5, Some(100), 3000), None);
         assert_eq!(tokens_per_sec(100, Some(2900), 3000), None);
+    }
+
+    #[test]
+    fn a_request_says_which_harness_sent_it() {
+        let with = |pairs: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in pairs {
+                h.insert(*k, HeaderValue::from_static(v));
+            }
+            h
+        };
+        assert_eq!(harness_of(&with(&[]), true), Some("codex"));
+        assert_eq!(
+            harness_of(&with(&[("x-claude-code-session-id", "s")]), false),
+            Some("claude")
+        );
+        // Codex's call to a Messages model carries a session header of the router's own.
+        let translated = [
+            ("x-claude-code-session-id", "s"),
+            ("user-agent", "codex_cli_rs/1"),
+        ];
+        assert_eq!(harness_of(&with(&translated), false), Some("codex"));
+        assert_eq!(
+            harness_of(&with(&[("user-agent", "copilot/1.0")]), false),
+            Some("copilot")
+        );
+        assert_eq!(harness_of(&with(&[("user-agent", "curl/8")]), false), None);
     }
 }

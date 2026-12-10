@@ -45,6 +45,7 @@ program.
 | `MMATE_VSIX` | The `mmate.vsix` that `mmate install vscode` installs, instead of the release's. Same as `--vsix`. |
 | `CODEX_HOME` | Codex's folder (default `~/.codex`): mmate reads the ChatGPT login from `auth.json` and the model list from `models_cache.json` there. |
 | `CLAUDE_CONFIG_DIR` | Claude Code's folder (default `~/.claude`): mmate reads Claude Code's login from `.credentials.json` there. |
+| `NO_COLOR`, `COLORTERM` | [The dashboard](/guides/dashboard/) draws without color when `NO_COLOR` is set, and in 24-bit color when `COLORTERM` is `truecolor` or `24bit` (always on Windows), else in 256 colors. |
 | `SHELL`, `PROMPT` | Which shell to write the `PATH` line for (`setup`, `install shims`, `doctor`). |
 
 Every `${VAR}` in a provider's settings is read from the router's environment

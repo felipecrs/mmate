@@ -114,6 +114,9 @@ mmate claude --model big
 [Your first run](https://mmate.felipecrs.com/getting-started/first-run/) goes through it step by
 step, Claude Desktop included.
 
+Then run `mmate` with no command for a dashboard: which model answers which session of which
+harness, how each model is doing, and keys to switch routes, check models and pick defaults.
+
 ## Learn more
 
 - [Documentation](https://mmate.felipecrs.com): the harnesses, the models, guides and the reference.

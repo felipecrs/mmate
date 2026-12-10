@@ -23,6 +23,7 @@ name.
 ```
 src/harness/<harness>/ how a harness is pointed at the router (install, doctor), its settings and routing
 src/translate/        between the APIs: Anthropic Messages <-> OpenAI chat completions and Responses
+src/tui/              the dashboard `mmate` opens with no command: data (what it shows), state (keys), view (drawing)
 src/upstream.rs       what a provider is sent for a request
 src/router.rs         the HTTP server: a front per API, audit log, streaming
 ```

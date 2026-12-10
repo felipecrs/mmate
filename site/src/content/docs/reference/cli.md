@@ -12,6 +12,9 @@ mmate [--config PATH] <command> [args]
 `--config` goes before the command. Everything after `claude`, `codex` or `copilot` is passed to
 that harness untouched. `mmate <command> --help` lists a command's options.
 
+With no command, in a terminal, `mmate` opens [the dashboard](/guides/dashboard/). In a pipe or a
+script it prints this list.
+
 ## Set up
 
 | Command | What it does |

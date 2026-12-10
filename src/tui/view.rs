@@ -1,0 +1,1201 @@
+//! Drawing: the state of the app in, widgets out. Nothing here changes it.
+
+use super::data::{self, ModelRow, Req, Session, Snapshot};
+use super::state::{App, Tab, short};
+use mmate::harness::State;
+use mmate::mode::Mode;
+use mmate::usage::ago;
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span, Text};
+use ratatui::widgets::{
+    Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline, Table, Tabs, Wrap,
+};
+
+/// The colors, which fall back to what the terminal can show: 24-bit, the 256-color cube, or none at
+/// all with `NO_COLOR` (<https://no-color.org>), where weight and underline say what color would.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    mono: bool,
+    accent: Color,
+    ok: Color,
+    warn: Color,
+    err: Color,
+    faint: Color,
+    claude: Color,
+    codex: Color,
+    copilot: Color,
+}
+
+fn rgb(truecolor: bool, r: u8, g: u8, b: u8) -> Color {
+    if truecolor {
+        return Color::Rgb(r, g, b);
+    }
+    let level = |c: u8| (u16::from(c) * 5 + 127) / 255;
+    Color::Indexed((16 + 36 * level(r) + 6 * level(g) + level(b)) as u8)
+}
+
+impl Theme {
+    pub fn detect() -> Theme {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let mono = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        let truecolor = cfg!(windows)
+            || ["truecolor", "24bit"].contains(&var("COLORTERM").as_str())
+            || !var("WT_SESSION").is_empty();
+        let c = |r, g, b| {
+            if mono {
+                Color::Reset
+            } else {
+                rgb(truecolor, r, g, b)
+            }
+        };
+        Theme {
+            mono,
+            accent: c(122, 162, 247),
+            ok: c(158, 206, 106),
+            warn: c(224, 175, 104),
+            err: c(247, 118, 142),
+            faint: c(115, 122, 162),
+            claude: c(217, 119, 87),
+            codex: c(86, 190, 160),
+            copilot: c(187, 154, 247),
+        }
+    }
+
+    fn fg(&self, c: Color) -> Style {
+        Style::new().fg(c)
+    }
+    fn accent(&self) -> Style {
+        self.fg(self.accent)
+    }
+    fn ok(&self) -> Style {
+        self.fg(self.ok)
+    }
+    fn warn(&self) -> Style {
+        self.fg(self.warn)
+    }
+    fn err(&self) -> Style {
+        let s = self.fg(self.err);
+        if self.mono {
+            s.add_modifier(Modifier::BOLD)
+        } else {
+            s
+        }
+    }
+    fn faint(&self) -> Style {
+        let s = self.fg(self.faint);
+        if self.mono {
+            s.add_modifier(Modifier::DIM)
+        } else {
+            s
+        }
+    }
+    fn bold(&self) -> Style {
+        Style::new().add_modifier(Modifier::BOLD)
+    }
+    fn selected(&self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+    }
+    fn harness(&self, name: &str) -> Style {
+        self.fg(match name {
+            "claude" => self.claude,
+            "codex" => self.codex,
+            "copilot" => self.copilot,
+            _ => self.faint,
+        })
+    }
+    fn mode(&self, m: Mode) -> Style {
+        match m {
+            Mode::On => self.ok(),
+            Mode::Native => self.warn(),
+            Mode::Off => self.faint(),
+        }
+    }
+    fn block<'a>(&self, title: impl Into<Line<'a>>) -> Block<'a> {
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(self.faint())
+            .title(title.into())
+    }
+}
+
+/// `1.2k`, `3.4M`.
+pub fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{:.1}G", n as f64 / 1e9),
+    }
+}
+
+fn trunc(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n.saturating_sub(1)).collect::<String>() + "…"
+    }
+}
+
+fn seconds(ms: u64) -> String {
+    format!("{:.1}s", ms as f64 / 1000.0)
+}
+
+/// `part` as a whole-number percent of `whole`; 0 when there is no whole.
+fn pct(part: u64, whole: u64) -> u64 {
+    (part.saturating_mul(100)).checked_div(whole).unwrap_or(0)
+}
+
+/// `████░░░░`.
+fn bar(share: f64, width: usize) -> String {
+    let full = ((share.clamp(0.0, 1.0)) * width as f64).round() as usize;
+    "█".repeat(full) + &"░".repeat(width - full)
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - w) / 2,
+        area.y + (area.height - h) / 2,
+        w,
+        h,
+    )
+}
+
+fn key<'a>(t: &Theme, k: &'a str, what: &'a str) -> [Span<'a>; 2] {
+    [
+        Span::styled(format!(" {k} "), t.accent().add_modifier(Modifier::BOLD)),
+        Span::styled(what, t.faint()),
+    ]
+}
+
+pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
+    let area = f.area();
+    if area.width < 64 || area.height < 16 {
+        f.render_widget(
+            Paragraph::new("mmate needs a window of at least 64x16.\nMake it larger, or press q.")
+                .style(t.faint()),
+            area,
+        );
+        return;
+    }
+    let [head, tabs, body, foot] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(8),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    header(f, head, app, t);
+    tab_bar(f, tabs, app, t);
+    let body = match &app.snap.config {
+        Err(e) => {
+            let [banner, rest] =
+                Layout::vertical([Constraint::Length(4), Constraint::Min(4)]).areas(body);
+            f.render_widget(
+                Paragraph::new(trunc(e, usize::from(banner.width) * 2))
+                    .wrap(Wrap { trim: true })
+                    .block(
+                        t.block(Span::styled(" config not loaded ", t.err()))
+                            .border_style(t.err()),
+                    ),
+                banner,
+            );
+            rest
+        }
+        Ok(_) => body,
+    };
+    match app.tab {
+        Tab::Live => live(f, body, app, t),
+        Tab::Sessions => sessions(f, body, app, t),
+        Tab::Models => models(f, body, app, t),
+        Tab::Log => log(f, body, app, t),
+        Tab::Health => health(f, body, app, t),
+    }
+    footer(f, foot, app, t);
+    if app.log_detail
+        && let Some(r) = app.logged()
+    {
+        detail_popup(f, area, r, t);
+    }
+    if app.help {
+        help(f, area, t);
+    }
+}
+
+fn header(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let s = &app.snap;
+    let router = match (&s.router, &s.config) {
+        (Some((addr, pid)), _) => Span::styled(format!("● router {addr} (pid {pid})"), t.ok()),
+        (None, Ok(_)) => Span::styled("○ router idle: it starts with the next session", t.faint()),
+        (None, Err(_)) => Span::styled("✖ no config", t.err()),
+    };
+    let left = Line::from(vec![
+        Span::styled(" ◆ mmate ", t.accent().add_modifier(Modifier::BOLD)),
+        router,
+    ]);
+    let mut right = vec![];
+    for (name, mode) in &s.routes {
+        right.push(Span::styled(format!(" {name} "), t.harness(name)));
+        right.push(Span::styled(
+            mode.name(),
+            t.mode(*mode).add_modifier(Modifier::BOLD),
+        ));
+    }
+    right.push(Span::styled(
+        format!("  last {} ", data::window_name(s.window_min)),
+        t.faint(),
+    ));
+    f.render_widget(Paragraph::new(left), area);
+    f.render_widget(
+        Paragraph::new(Line::from(right)).alignment(Alignment::Right),
+        area,
+    );
+}
+
+fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let problems = app.snap.problems();
+    let titles: Vec<Line> = Tab::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| {
+            let mut spans = vec![
+                Span::styled(format!("{}", i + 1), t.faint()),
+                Span::raw(format!(" {}", tab.title())),
+            ];
+            if *tab == Tab::Health && problems > 0 {
+                spans.push(Span::styled(format!(" ⚠{problems}"), t.warn()));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let at = Tab::ALL.iter().position(|x| *x == app.tab).unwrap_or(0);
+    f.render_widget(
+        Tabs::new(titles)
+            .select(at)
+            .highlight_style(
+                t.accent()
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )
+            .divider(Span::styled("│", t.faint()))
+            .padding(" ", " "),
+        area,
+    );
+}
+
+fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let mut hints: Vec<Span> = vec![];
+    let mut add = |k, what| hints.extend(key(t, k, what));
+    match app.tab {
+        Tab::Live => add("m", "route"),
+        Tab::Sessions => {
+            add("↑↓", "select");
+            add("o", "on");
+            add("n", "native");
+            add("x", "off");
+            add("c", "follow harness");
+        }
+        Tab::Models => {
+            add("/", "filter");
+            add("d", "default");
+            add("H S O", "Claude slot");
+            add("c", "check");
+            add("C", "check used");
+            add("r", "reload lists");
+        }
+        Tab::Log => {
+            add("↑↓", "select");
+            add("⏎", "details");
+            add("e", "errors only");
+        }
+        Tab::Health => add("r", "run doctor"),
+    }
+    add("w", "window");
+    add("?", "help");
+    add("q", "quit");
+    f.render_widget(Paragraph::new(Line::from(hints)), area);
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let right = if !app.busy.is_empty() {
+        let frame = spinner[(app.started.elapsed().as_millis() / 90) as usize % spinner.len()];
+        let what: Vec<&str> = app.busy.iter().copied().collect();
+        Some(Span::styled(
+            format!("{frame} {} ", what.join(", ")),
+            t.accent(),
+        ))
+    } else {
+        app.toast().map(|toast| {
+            Span::styled(
+                format!(" {} ", trunc(&toast.text, usize::from(area.width) / 2)),
+                if toast.error { t.err() } else { t.ok() }.add_modifier(Modifier::BOLD),
+            )
+        })
+    };
+    if let Some(span) = right {
+        f.render_widget(
+            Clear,
+            Rect {
+                x: area.x + area.width.saturating_sub(span.width() as u16),
+                width: (span.width() as u16).min(area.width),
+                ..area
+            },
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(span)).alignment(Alignment::Right),
+            area,
+        );
+    }
+}
+
+fn card<'a>(t: &Theme, title: &'a str, big: Span<'a>, sub: Vec<Line<'a>>) -> Paragraph<'a> {
+    Paragraph::new([vec![Line::from(big)], sub].concat()).block(
+        t.block(Span::styled(format!(" {title} "), t.faint()))
+            .padding(Padding::horizontal(1)),
+    )
+}
+
+fn live(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let s = &app.snap;
+    let [stats, spark, lower] = Layout::vertical([
+        Constraint::Length(5),
+        Constraint::Length(6),
+        Constraint::Min(6),
+    ])
+    .areas(area);
+    let cols: [Rect; 4] = Layout::horizontal([Constraint::Ratio(1, 4); 4]).areas(stats);
+    let big = |text: String| Span::styled(text, t.bold().add_modifier(Modifier::BOLD));
+    let tot = &s.totals;
+    let ok = tot.requests - tot.failed;
+    let dim = |text: String| Line::from(Span::styled(text, t.faint()));
+    f.render_widget(
+        card(
+            t,
+            "Requests",
+            big(tot.requests.to_string()),
+            vec![
+                Line::from(vec![
+                    Span::styled(format!("{ok} ok · "), t.ok()),
+                    Span::styled(
+                        format!("{} failed", tot.failed),
+                        if tot.failed > 0 { t.err() } else { t.faint() },
+                    ),
+                ]),
+                dim(format!("median {}", seconds(tot.p50_ms))),
+            ],
+        ),
+        cols[0],
+    );
+    f.render_widget(
+        card(
+            t,
+            "On your models",
+            big(format!("{}%", pct(tot.other, tot.requests))),
+            vec![
+                dim(format!("{} of {} requests", tot.other, tot.requests)),
+                dim("the rest went to Claude".into()),
+            ],
+        ),
+        cols[1],
+    );
+    f.render_widget(
+        card(
+            t,
+            "Tokens",
+            big(tokens(tot.input + tot.output)),
+            vec![
+                dim(format!(
+                    "{} in · {} out",
+                    tokens(tot.input),
+                    tokens(tot.output)
+                )),
+                dim(format!("{}% cached", pct(tot.cache_read, tot.input))),
+            ],
+        ),
+        cols[2],
+    );
+    f.render_widget(
+        card(
+            t,
+            "Saved",
+            big(if tot.saved_usd > 0.0 {
+                format!("${:.2}", tot.saved_usd)
+            } else {
+                "–".into()
+            }),
+            vec![
+                dim("vs Claude's list price".into()),
+                dim("an upper bound".into()),
+            ],
+        ),
+        cols[3],
+    );
+
+    let block = t
+        .block(Span::styled(" Requests ", t.faint()))
+        .title_bottom(Line::from(Span::styled(
+            format!(" {} ago ← → now ", data::window_name(s.window_min)),
+            t.faint(),
+        )));
+    let inner = block.inner(spark);
+    f.render_widget(block, spark);
+    let [reqs, failed] = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).areas(inner);
+    let counts: Vec<u64> = s.buckets.iter().map(|b| b.0).collect();
+    let fails: Vec<u64> = s.buckets.iter().map(|b| b.1).collect();
+    f.render_widget(Sparkline::default().data(&counts).style(t.accent()), reqs);
+    f.render_widget(
+        Sparkline::default()
+            .data(&fails)
+            .max(counts.iter().copied().max().unwrap_or(1).max(1))
+            .style(t.err()),
+        failed,
+    );
+
+    if s.reqs.is_empty() {
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("No requests in the last {}.", data::window_name(s.window_min)),
+                    t.bold(),
+                )),
+                Line::from(Span::styled(
+                    "Start a session with `mmate claude`, `mmate codex` or `mmate copilot`, or press w for a longer window.",
+                    t.faint(),
+                )),
+            ])
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .block(t.block(" Models in use ")),
+            lower,
+        );
+        return;
+    }
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)]).areas(lower);
+    models_in_use(f, left, s, t);
+    feed(f, right, s, t);
+}
+
+fn models_in_use(f: &mut Frame, area: Rect, s: &Snapshot, t: &Theme) {
+    let header = Row::new([
+        "MODEL", "PROVIDER", "REQ", "FAIL", "P50", "TOK/S", "CACHE", "LAST",
+    ])
+    .style(t.faint());
+    let rows: Vec<Row> = s
+        .stats
+        .iter()
+        .map(|m| {
+            let style = if !m.last_ok {
+                t.err()
+            } else if m.target == "anthropic" {
+                t.faint()
+            } else {
+                Style::new()
+            };
+            Row::new([
+                Cell::from(trunc(&m.model, 30)),
+                Cell::from(trunc(&m.target, 12)),
+                Cell::from(m.requests.to_string()),
+                Cell::from(Span::styled(
+                    m.failed.to_string(),
+                    if m.failed > 0 { t.err() } else { t.faint() },
+                )),
+                Cell::from(seconds(m.p50_ms)),
+                Cell::from(m.tokens_per_sec.map_or("-".into(), |v| format!("{v:.0}"))),
+                Cell::from(if m.input == 0 {
+                    "-".into()
+                } else {
+                    format!("{}%", pct(m.cache_read, m.input))
+                }),
+                Cell::from(ago(s.at.saturating_sub(m.last) / 1000)),
+            ])
+            .style(style)
+        })
+        .collect();
+    f.render_widget(
+        Table::new(
+            rows,
+            [
+                Constraint::Min(16),
+                Constraint::Length(12),
+                Constraint::Length(5),
+                Constraint::Length(5),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Length(6),
+                Constraint::Length(8),
+            ],
+        )
+        .header(header)
+        .column_spacing(1)
+        .block(t.block(" Models in use ").padding(Padding::horizontal(1))),
+        area,
+    );
+}
+
+fn feed(f: &mut Frame, area: Rect, s: &Snapshot, t: &Theme) {
+    let height = usize::from(area.height.saturating_sub(2));
+    let lines: Vec<Line> = s
+        .reqs
+        .iter()
+        .rev()
+        .take(height)
+        .map(|r| {
+            let age = ago(s.at.saturating_sub(r.at) / 1000);
+            Line::from(vec![
+                Span::styled(format!("{age:>8} "), t.faint()),
+                Span::styled(
+                    format!("{:<8}", trunc(&r.harness, 8)),
+                    t.harness(&r.harness),
+                ),
+                Span::raw(format!(" {} ", trunc(&r.model, 24))),
+                Span::styled(r.status.to_string(), if r.ok { t.ok() } else { t.err() }),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines).block(t.block(" Just now ").padding(Padding::horizontal(1))),
+        area,
+    );
+}
+
+fn sessions(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let s = &app.snap;
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(64), Constraint::Percentage(36)]).areas(area);
+    let current = app.session().map(|x| x.key.as_str());
+    let header = Row::new([
+        "", "SESSION", "HARNESS", "MODEL", "REQ", "TOKENS", "SEEN", "ROUTE",
+    ])
+    .style(t.faint());
+    let rows: Vec<Row> = s
+        .sessions
+        .iter()
+        .map(|x| {
+            let dot = if x.live(s.at) {
+                Span::styled("●", t.ok())
+            } else {
+                Span::styled("○", t.faint())
+            };
+            let route = format!("{}{}", x.mode.name(), if x.overridden { "*" } else { "" });
+            Row::new([
+                Cell::from(dot),
+                Cell::from(if x.id.is_some() {
+                    short(&x.key)
+                } else {
+                    x.key.clone()
+                }),
+                Cell::from(Span::styled(x.harness.clone(), t.harness(&x.harness))),
+                Cell::from(trunc(&x.latest.model, 28)),
+                Cell::from(x.requests.to_string()),
+                Cell::from(tokens(x.input + x.output)),
+                Cell::from(ago(s.at.saturating_sub(x.last) / 1000)),
+                Cell::from(Span::styled(route, t.mode(x.mode))),
+            ])
+        })
+        .collect();
+    let selected = s
+        .sessions
+        .iter()
+        .position(|x| Some(x.key.as_str()) == current);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Length(9),
+            Constraint::Length(8),
+            Constraint::Min(14),
+            Constraint::Length(5),
+            Constraint::Length(7),
+            Constraint::Length(8),
+            Constraint::Length(8),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .row_highlight_style(t.selected())
+    .block(
+        t.block(Line::from(vec![
+            Span::raw(" Sessions "),
+            Span::styled(format!("({}) ", s.sessions.len()), t.faint()),
+        ]))
+        .padding(Padding::horizontal(1)),
+    );
+    if s.sessions.is_empty() {
+        empty(f, left, " Sessions ", "No session in this window.", t);
+    } else {
+        let mut state = app.ts_sessions.borrow_mut();
+        state.select(selected);
+        f.render_stateful_widget(table, left, &mut state);
+    }
+    match app.session() {
+        Some(x) => session_detail(f, right, x, s.at, t),
+        None => empty(f, right, " Session ", "", t),
+    }
+}
+
+fn empty(f: &mut Frame, area: Rect, title: &str, text: &str, t: &Theme) {
+    f.render_widget(
+        Paragraph::new(text.to_string())
+            .style(t.faint())
+            .alignment(Alignment::Center)
+            .block(t.block(title.to_string())),
+        area,
+    );
+}
+
+fn session_detail(f: &mut Frame, area: Rect, x: &Session, now: u64, t: &Theme) {
+    let label = |s: &str| Span::styled(format!("{s:<9}"), t.faint());
+    let latest = &x.latest;
+    let mut lines = vec![
+        Line::from(vec![
+            label("session"),
+            Span::raw(x.id.clone().unwrap_or_else(|| "(names none)".into())),
+        ]),
+        Line::from(vec![
+            label("harness"),
+            Span::styled(x.harness.clone(), t.harness(&x.harness)),
+            Span::styled(
+                if x.live(now) {
+                    "  ● live"
+                } else {
+                    "  ○ ended"
+                },
+                if x.live(now) { t.ok() } else { t.faint() },
+            ),
+        ]),
+        Line::from(vec![
+            label("route"),
+            Span::styled(x.mode.name(), t.mode(x.mode).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                if x.overridden {
+                    "  its own choice"
+                } else {
+                    "  follows its harness"
+                },
+                t.faint(),
+            ),
+        ]),
+        Line::from(vec![
+            label("time"),
+            Span::raw(format!(
+                "{} → {}",
+                ago(now.saturating_sub(x.first) / 1000),
+                ago(now.saturating_sub(x.last) / 1000)
+            )),
+        ]),
+        Line::from(vec![
+            label("requests"),
+            Span::raw(x.requests.to_string()),
+            Span::styled(
+                if x.failed > 0 {
+                    format!("  {} failed", x.failed)
+                } else {
+                    String::new()
+                },
+                t.err(),
+            ),
+        ]),
+        Line::from(vec![
+            label("tokens"),
+            Span::raw(format!("{} in · {} out", tokens(x.input), tokens(x.output))),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("Where it goes now", t.bold())),
+        Line::from(vec![Span::raw(format!(
+            "{} → {}",
+            trunc(&latest.asked, 24),
+            trunc(&latest.model, 30)
+        ))]),
+        Line::from(Span::styled(
+            format!(
+                "{}{}{}",
+                if latest.target == "anthropic" {
+                    "Claude (native)".to_string()
+                } else {
+                    format!("via {}", latest.target)
+                },
+                latest
+                    .upstream
+                    .as_deref()
+                    .map(|u| format!(" · {}", trunc(u, 28)))
+                    .unwrap_or_default(),
+                latest
+                    .effort
+                    .as_deref()
+                    .map(|e| format!(" · effort {e}"))
+                    .unwrap_or_default(),
+            ),
+            t.faint(),
+        )),
+    ];
+    if let Some(e) = &latest.error {
+        lines.push(Line::from(Span::styled(trunc(e, 60), t.err())));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("Models it used", t.bold())));
+    let total: u64 = x.models.iter().map(|m| m.requests).sum();
+    for m in x.models.iter().take(6) {
+        let share = m.requests as f64 / total.max(1) as f64;
+        lines.push(Line::from(vec![
+            Span::styled(bar(share, 8), t.accent()),
+            Span::raw(format!(" {:>3} ", m.requests)),
+            Span::raw(trunc(&m.model, 24)),
+        ]));
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Session ").padding(Padding::horizontal(1))),
+        area,
+    );
+}
+
+fn models(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)]).areas(area);
+    let list = app.models();
+    let current = app.model().map(|m| m.handle.as_str());
+    let [filter, table_area] = if app.filtering || !app.filter.is_empty() {
+        Layout::vertical([Constraint::Length(1), Constraint::Min(3)]).areas(left)
+    } else {
+        [Rect::default(), left]
+    };
+    if filter.height > 0 {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" / ", t.accent().add_modifier(Modifier::BOLD)),
+                Span::raw(app.filter.clone()),
+                Span::styled(if app.filtering { "▏" } else { "" }, t.accent()),
+                Span::styled(
+                    format!("   {} of {}", list.len(), app.snap.models.len()),
+                    t.faint(),
+                ),
+            ])),
+            filter,
+        );
+    }
+    let header = Row::new([
+        "", "MODEL", "FROM", "PROVIDER", "CONTEXT", "KEY", "REQ", "CHECK",
+    ])
+    .style(t.faint());
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|m| {
+            let probe = app.probes.get(&m.handle);
+            Row::new([
+                Cell::from(Span::styled(if m.is_default { "★" } else { " " }, t.warn())),
+                Cell::from(trunc(&m.handle, 34)),
+                Cell::from(Span::styled(m.source, t.faint())),
+                Cell::from(trunc(&m.provider, 12)),
+                Cell::from(m.context.map_or("~128k".to_string(), tokens)),
+                Cell::from(if m.no_key.is_some() {
+                    Span::styled("missing", t.err())
+                } else {
+                    Span::styled("ok", t.ok())
+                }),
+                Cell::from(if m.requests > 0 {
+                    m.requests.to_string()
+                } else {
+                    "·".into()
+                }),
+                Cell::from(match probe {
+                    Some(p) if p.ok => Span::styled(format!("✔ {}ms", p.ms), t.ok()),
+                    Some(_) => Span::styled("✖", t.err()),
+                    None => Span::styled("", t.faint()),
+                }),
+            ])
+        })
+        .collect();
+    let selected = list.iter().position(|m| Some(m.handle.as_str()) == current);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Min(16),
+            Constraint::Length(8),
+            Constraint::Length(12),
+            Constraint::Length(7),
+            Constraint::Length(7),
+            Constraint::Length(4),
+            Constraint::Length(9),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .row_highlight_style(t.selected())
+    .block(
+        t.block(Line::from(vec![
+            Span::raw(" Models "),
+            Span::styled(format!("({}) ", app.snap.models.len()), t.faint()),
+        ]))
+        .padding(Padding::horizontal(1)),
+    );
+    if app.snap.models.is_empty() {
+        empty(
+            f,
+            table_area,
+            " Models ",
+            "No models yet. Add one under \"models\" in the config, or use opencode's with `mmate opencode on`.",
+            t,
+        );
+    } else {
+        let mut state = app.ts_models.borrow_mut();
+        state.select(selected);
+        f.render_stateful_widget(table, table_area, &mut state);
+    }
+    match app.model() {
+        Some(m) => model_detail(f, right, m, app, t),
+        None => empty(f, right, " Model ", "", t),
+    }
+}
+
+fn model_detail(f: &mut Frame, area: Rect, m: &ModelRow, app: &App, t: &Theme) {
+    let label = |s: &str| Span::styled(format!("{s:<10}"), t.faint());
+    let mut lines = vec![
+        Line::from(Span::styled(trunc(&m.name, 40), t.bold())),
+        Line::from(vec![label("handle"), Span::raw(m.handle.clone())]),
+        Line::from(vec![label("provider"), Span::raw(m.provider.clone())]),
+        Line::from(vec![label("id"), Span::raw(m.id.clone())]),
+        Line::from(vec![
+            label("context"),
+            Span::raw(m.context.map_or(
+                format!("~{} (assumed)", tokens(mmate::config::ASSUMED_CONTEXT)),
+                tokens,
+            )),
+        ]),
+        Line::from(vec![
+            label("key"),
+            match &m.no_key {
+                None => Span::styled("ok", t.ok()),
+                Some(why) => Span::styled(trunc(why, 44), t.err()),
+            },
+        ]),
+        Line::from(""),
+    ];
+    let mut roles = vec![];
+    if m.is_default {
+        roles.push("the default model".to_string());
+    }
+    roles.extend(m.slots.iter().map(|s| format!("Claude Code's {s}")));
+    lines.push(Line::from(vec![
+        label("used as"),
+        if roles.is_empty() {
+            Span::styled("nothing yet", t.faint())
+        } else {
+            Span::styled(roles.join(", "), t.warn())
+        },
+    ]));
+    lines.push(Line::from(vec![
+        label("window"),
+        Span::raw(format!("{} req · {} tokens", m.requests, tokens(m.tokens))),
+        Span::styled(
+            if m.failed > 0 {
+                format!(" · {} failed", m.failed)
+            } else {
+                String::new()
+            },
+            t.err(),
+        ),
+    ]));
+    if let Some(p) = app.probes.get(&m.handle) {
+        lines.push(Line::from(vec![
+            label("checked"),
+            if p.ok {
+                Span::styled(format!("answered in {}ms", p.ms), t.ok())
+            } else {
+                Span::styled(trunc(p.error.as_deref().unwrap_or("failed"), 44), t.err())
+            },
+        ]));
+    }
+    lines.extend([
+        Line::from(""),
+        Line::from(Span::styled("d  make it the default model", t.faint())),
+        Line::from(Span::styled("H S O  Claude Code slot", t.faint())),
+        Line::from(Span::styled(
+            "c  check it with a one-token request",
+            t.faint(),
+        )),
+    ]);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Model ").padding(Padding::horizontal(1))),
+        area,
+    );
+}
+
+fn log(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let list = app.log();
+    let at = app.snap.at;
+    let current = app.logged().map(|r| (r.at, r.id));
+    let header = Row::new([
+        "AGE", "HARNESS", "MODEL", "PROVIDER", "STATUS", "TOOK", "IN", "OUT", "EFFORT", "ERROR",
+    ])
+    .style(t.faint());
+    let rows: Vec<Row> = list.iter().map(|r| log_row(r, at, t)).collect();
+    let selected = list.iter().position(|r| Some((r.at, r.id)) == current);
+    let title = Line::from(vec![
+        Span::raw(" Log "),
+        Span::styled(
+            format!(
+                "({}{}) ",
+                list.len(),
+                if app.log_errors { ", errors only" } else { "" }
+            ),
+            t.faint(),
+        ),
+    ]);
+    if list.is_empty() {
+        empty(
+            f,
+            area,
+            " Log ",
+            if app.log_errors {
+                "No failures in this window."
+            } else {
+                "No requests in this window."
+            },
+            t,
+        );
+        return;
+    }
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(8),
+            Constraint::Length(8),
+            Constraint::Min(16),
+            Constraint::Length(12),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(7),
+            Constraint::Min(10),
+        ],
+    )
+    .header(header)
+    .column_spacing(1)
+    .row_highlight_style(t.selected())
+    .block(t.block(title).padding(Padding::horizontal(1)));
+    let mut state = app.ts_log.borrow_mut();
+    state.select(selected);
+    f.render_stateful_widget(table, area, &mut state);
+}
+
+fn log_row<'a>(r: &'a Req, now: u64, t: &Theme) -> Row<'a> {
+    Row::new([
+        Cell::from(ago(now.saturating_sub(r.at) / 1000)),
+        Cell::from(Span::styled(trunc(&r.harness, 8), t.harness(&r.harness))),
+        Cell::from(trunc(&r.model, 30)),
+        Cell::from(trunc(&r.target, 12)),
+        Cell::from(Span::styled(
+            r.status.to_string(),
+            if r.ok { t.ok() } else { t.err() },
+        )),
+        Cell::from(seconds(r.total_ms)),
+        Cell::from(tokens(r.input)),
+        Cell::from(tokens(r.output)),
+        Cell::from(r.effort.clone().unwrap_or_default()),
+        Cell::from(Span::styled(r.error.clone().unwrap_or_default(), t.err())),
+    ])
+}
+
+fn health(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let s = &app.snap;
+    let mut lines: Vec<Line> = vec![];
+    for c in &s.checks {
+        let (mark, style) = match c.state {
+            State::Ok => ("✔", t.ok()),
+            State::Info => ("•", t.faint()),
+            State::Fail => ("✖", t.err()),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{mark} "), style),
+            Span::raw(c.text.clone()),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        match s.checked_at {
+            Some(at) => format!(
+                "The last full check ran {}. Press r to run it again: it asks each harness, which takes a few seconds.",
+                ago(s.at.saturating_sub(at) / 1000)
+            ),
+            None => "A full check has not run yet. Press r: it asks each harness, which takes a few seconds.".into(),
+        },
+        t.faint(),
+    )));
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Health ").padding(Padding::horizontal(1))),
+        area,
+    );
+}
+
+fn detail_popup(f: &mut Frame, area: Rect, r: &Req, t: &Theme) {
+    let popup = centered(area, area.width * 4 / 5, area.height * 4 / 5);
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(data::pretty(r))
+            .wrap(Wrap { trim: false })
+            .block(
+                t.block(Span::styled(" Request ", t.accent()))
+                    .border_style(t.accent())
+                    .title_bottom(Line::from(Span::styled(" Esc closes ", t.faint())))
+                    .padding(Padding::horizontal(1)),
+            ),
+        popup,
+    );
+}
+
+fn help(f: &mut Frame, area: Rect, t: &Theme) {
+    let rows: [(&str, &str); 14] = [
+        ("1-5, Tab, ←→", "go to a tab"),
+        ("↑↓ j k, PgUp PgDn, g G", "move the cursor"),
+        ("w", "count the last 5m, 15m, 1h, 6h or 24h"),
+        ("m  (Live)", "switch every harness: on, native, off"),
+        (
+            "o n x c  (Sessions)",
+            "send a session to your models, to its own vendor, off, or back to its harness",
+        ),
+        ("/  (Models)", "filter by any word"),
+        ("d  (Models)", "make the model the default"),
+        (
+            "H S O  (Models)",
+            "send Claude Code's haiku, sonnet or opus to it",
+        ),
+        (
+            "c C r  (Models)",
+            "check the model, check the ones in use, reload the lists",
+        ),
+        ("e ⏎  (Log)", "errors only, the whole request"),
+        ("r  (Health)", "run mmate doctor"),
+        ("?", "this help"),
+        ("q Esc Ctrl-C", "leave"),
+        (
+            "",
+            "Changes are written at once; a running router picks them up.",
+        ),
+    ];
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|(k, what)| {
+            Line::from(vec![
+                Span::styled(format!("{k:<24}"), t.accent().add_modifier(Modifier::BOLD)),
+                Span::raw(*what),
+            ])
+        })
+        .collect();
+    let popup = centered(area, 100, rows.len() as u16 + 4);
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(Text::from(lines))
+            .wrap(Wrap { trim: true })
+            .block(
+                t.block(Span::styled(
+                    " mmate ",
+                    t.accent().add_modifier(Modifier::BOLD),
+                ))
+                .border_style(t.accent())
+                .padding(Padding::new(2, 2, 1, 1)),
+            ),
+        popup.inner(Margin::new(0, 0)),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::state::tests_support::{app, press};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::KeyCode;
+
+    const LOG: &str = concat!(
+        r#"{"at":"2026-12-08T19:59:00.000Z","id":1,"path":"/v1/messages","model":"claude-haiku-5-5","handle":"a","target":"p","upstreamModel":"vendor/a","session":"3f2b9c1e-8d4a-4b6f-9e2d-7a1c5b8e0f34","harness":"claude","status":200,"ttfbMs":300,"totalMs":2000,"tokensPerSec":40.0,"error":null,"inputTokens":1500,"outputTokens":300,"cacheReadTokens":900}"#,
+        "\n",
+        r#"{"at":"2026-12-08T19:59:30.000Z","id":2,"path":"/v1/messages","model":"b","handle":"b","target":"p","session":"3f2b9c1e-8d4a-4b6f-9e2d-7a1c5b8e0f34","harness":"claude","status":429,"totalMs":500,"error":"HTTP 429 rate limited"}"#,
+    );
+
+    fn screen(app: &App, w: u16, h: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, app, &Theme::detect())).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn every_tab_draws_what_the_snapshot_holds() {
+        let mut a = app(LOG);
+        let live = screen(&a, 120, 36);
+        for want in [
+            "◆ mmate",
+            "Requests",
+            "On your models",
+            "Models in use",
+            "Just now",
+            "last 1h",
+        ] {
+            assert!(live.contains(want), "{want}\n{live}");
+        }
+        a.key(press(KeyCode::Char('2')));
+        let sessions = screen(&a, 120, 36);
+        for want in [
+            "3f2b9c1e",
+            "claude",
+            "Where it goes now",
+            "Models it used",
+            "HTTP 429",
+        ] {
+            assert!(sessions.contains(want), "{want}\n{sessions}");
+        }
+        a.key(press(KeyCode::Char('3')));
+        let models = screen(&a, 120, 36);
+        for want in ["★", "vendor/a", "yours", "Claude Code slot"] {
+            assert!(models.contains(want), "{want}\n{models}");
+        }
+        a.key(press(KeyCode::Char('4')));
+        let log = screen(&a, 120, 36);
+        assert!(log.contains("429") && log.contains("rate limited"), "{log}");
+        a.key(press(KeyCode::Enter));
+        assert!(screen(&a, 120, 36).contains("\"status\": 429"));
+        a.key(press(KeyCode::Esc));
+        a.key(press(KeyCode::Char('5')));
+        assert!(screen(&a, 120, 36).contains("Health"));
+        a.key(press(KeyCode::Char('?')));
+        assert!(screen(&a, 120, 36).contains("make the model the default"));
+    }
+
+    #[test]
+    fn a_small_window_and_an_empty_log_draw_without_panicking() {
+        let mut a = app("");
+        assert!(screen(&a, 50, 10).contains("at least 64x16"));
+        for tab in '1'..='5' {
+            a.key(press(KeyCode::Char(tab)));
+            screen(&a, 64, 16);
+        }
+        a.key(press(KeyCode::Char('1')));
+        assert!(screen(&a, 100, 30).contains("No requests in the last 1h"));
+    }
+
+    #[test]
+    fn numbers_are_short() {
+        assert_eq!(tokens(999), "999");
+        assert_eq!(tokens(1500), "1.5k");
+        assert_eq!(tokens(2_300_000), "2.3M");
+        assert_eq!(bar(0.5, 8), "████░░░░");
+        assert_eq!(trunc("abcdefgh", 5), "abcd…");
+        assert!(matches!(rgb(false, 255, 0, 0), Color::Indexed(196)));
+    }
+}

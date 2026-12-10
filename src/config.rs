@@ -598,6 +598,27 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The config text with the string at `path` set to `value` (`["defaultModel"]`,
+/// `["harnesses", "claude", "models", "opus"]`), created with the objects above it when missing.
+/// Comments and layout stay as they are.
+pub fn set_string(text: &str, path: &[&str], value: &str) -> Result<String, String> {
+    use jsonc_parser::cst::{CstInputValue, CstRootNode};
+    let (last, parents) = path.split_last().ok_or("an empty path")?;
+    let root = CstRootNode::parse(text, &Default::default()).map_err(|e| e.to_string())?;
+    let mut object = root.object_value_or_set();
+    for key in parents {
+        object = object.object_value_or_set(key);
+    }
+    let value = CstInputValue::String(value.to_string());
+    match object.get(last) {
+        Some(prop) => prop.set_value(value),
+        None => {
+            object.append(last, value);
+        }
+    }
+    Ok(root.to_string())
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
         let value: Value = jsonc_parser::parse_to_serde_value(text, &Default::default())
@@ -1247,5 +1268,26 @@ mod tests {
     fn expands_env() {
         let env = |n: &str| (n == "USER").then(|| "me".to_string());
         assert_eq!(expand_env("u-${USER}-${NOPE}!", &env), "u-me-!");
+    }
+
+    #[test]
+    fn a_string_is_set_in_place_with_the_comments_kept_and_the_objects_made() {
+        let text =
+            "{\n  // my models\n  \"defaultModel\": \"a\", // for now\n  \"harnesses\": {}\n}";
+        let new = set_string(text, &["defaultModel"], "b").unwrap();
+        assert!(
+            new.contains("// my models") && new.contains("// for now"),
+            "{new}"
+        );
+        let new = set_string(&new, &["harnesses", "claude", "models", "opus"], "m").unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&new, &Default::default()).unwrap();
+        assert_eq!(v["defaultModel"], "b");
+        assert_eq!(v["harnesses"]["claude"]["models"]["opus"], "m");
+        assert_eq!(
+            set_string("{}", &["defaultModel"], "x")
+                .unwrap()
+                .replace([' ', '\n'], ""),
+            "{\"defaultModel\":\"x\"}"
+        );
     }
 }

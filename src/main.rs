@@ -29,6 +29,7 @@ macro_rules! print {
 
 mod inspect;
 mod manage;
+mod tui;
 use inspect::*;
 use manage::*;
 
@@ -40,7 +41,7 @@ const USAGE: u8 = 2;
     name = "mmate",
     version,
     about = "Run Claude Code, Codex, Copilot CLI and VS Code on models from any provider, through a local router",
-    after_help = "Exit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the harness, 127 the harness is not installed.\nRun 'mmate help <command>' for a command's options."
+    after_help = "Run mmate with no command, in a terminal, for the dashboard: sessions, models, requests, routes.\nExit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the harness, 127 the harness is not installed.\nRun 'mmate help <command>' for a command's options."
 )]
 struct Cli {
     /// The config file to use instead of the default one (MMATE_CONFIG does the same)
@@ -435,6 +436,14 @@ fn main() -> ExitCode {
         unsafe { std::env::set_var("MMATE_CONFIG", path) };
     }
     let Some(command) = cli.command else {
+        // The dashboard needs a terminal to draw in and to read keys from; a script gets the help.
+        use std::io::IsTerminal;
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            return match tui::run() {
+                Ok(code) => code,
+                Err(e) => fail(&e),
+            };
+        }
         let _ = cli_command().print_help();
         return ExitCode::SUCCESS;
     };
