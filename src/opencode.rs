@@ -3,7 +3,7 @@
 //! With `"sources": { "opencode": true }` in the config the router starts `opencode serve` now and then (hidden, for
 //! a few seconds, and it ends with the router), reads its model list and credentials from the API,
 //! and adds one provider per
-//! opencode provider and API family plus an `oc/<provider>/<model>` handle per model. Requests go
+//! opencode provider and API family plus an `opencode/<provider>/<model>` handle per model. Requests go
 //! straight from mmate to the model's own endpoint: Anthropic Messages as is, OpenAI-compatible
 //! chat completions translated. opencode's keys are copied into mmate's credential store (never
 //! into the model list file), and an OAuth token that is about to expire is renewed by asking
@@ -302,7 +302,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
             provider["headers"] = Value::Object(headers);
         }
         // One provider per distinct definition: models of one opencode provider may differ in endpoint.
-        let base_name = format!("oc:{}:{}", e.provider_id, e.format);
+        let base_name = format!("opencode:{}:{}", e.provider_id, e.format);
         let mut name = base_name.clone();
         let mut n = 1;
         while out_providers.get(&name).is_some_and(|p| *p != provider) {
@@ -332,7 +332,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
             }
             model["reasoning"] = reasoning;
         }
-        out_models.insert(format!("oc/{}/{}", e.provider_id, e.model_id), model);
+        out_models.insert(format!("opencode/{}/{}", e.provider_id, e.model_id), model);
     }
     json!({ "providers": out_providers, "models": out_models })
 }
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn models_become_handles_on_providers_of_their_own_api() {
         let c = build(&models(), &providers(), &credentials(), None);
-        let a = &c["providers"]["oc:anthropic:anthropic"];
+        let a = &c["providers"]["opencode:anthropic:anthropic"];
         assert_eq!(a["api"], "messages");
         assert_eq!(a["baseUrl"], "https://api.anthropic.com");
         assert_eq!(a["auth"]["credential"], "opencode:anthropic");
@@ -885,16 +885,16 @@ mod tests {
             a["forwardHeaders"],
             json!(["content-type", "anthropic-beta"])
         );
-        let g = &c["providers"]["oc:opencode-go:openai"];
+        let g = &c["providers"]["opencode:opencode-go:openai"];
         assert_eq!(g["api"], "chat");
         assert_eq!(g["baseUrl"], "https://x.example/go/openai/v1");
         assert_eq!(g["auth"]["credential"], "opencode:opencode");
         assert_eq!(g["headers"]["x-org"], "o1");
         assert_eq!(
-            c["models"]["oc/anthropic/claude-a"]["provider"],
-            "oc:anthropic:anthropic"
+            c["models"]["opencode/anthropic/claude-a"]["provider"],
+            "opencode:anthropic:anthropic"
         );
-        assert_eq!(c["models"]["oc/opencode-go/glm"]["id"], "glm");
+        assert_eq!(c["models"]["opencode/opencode-go/glm"]["id"], "glm");
         for (_, p) in c["providers"].as_object().unwrap() {
             assert!(serde_json::from_value::<Provider>(p.clone()).is_ok());
         }
@@ -908,8 +908,8 @@ mod tests {
         let c = build(&models(), &providers(), &credentials(), None);
         // The Responses model is in, the disabled one is not.
         assert_eq!(c["models"].as_object().unwrap().len(), 3);
-        assert!(c["models"].get("oc/opencode/off").is_none());
-        let r = &c["providers"]["oc:opencode:responses"];
+        assert!(c["models"].get("opencode/opencode/off").is_none());
+        let r = &c["providers"]["opencode:opencode:responses"];
         assert_eq!(r["api"], "responses");
         assert_eq!(r["sessionBody"], "prompt_cache_key");
         assert_eq!(r["sessionHeaders"][3], "session-id");
@@ -925,7 +925,7 @@ mod tests {
         let creds = [json!({ "integrationID": "openai", "active": true,
             "value": { "type": "oauth", "access": "tok", "methodID": "chatgpt-browser", "metadata": { "accountID": "acc-1" } } })];
         let c = build(&models, &providers, &creds, Some("2.4.6"));
-        let p = &c["providers"]["oc:openai:responses"];
+        let p = &c["providers"]["opencode:openai:responses"];
         assert_eq!(p["baseUrl"], "https://chatgpt.com/backend-api/codex");
         assert_eq!(p["auth"]["credential"], "opencode:openai");
         assert_eq!(p["headers"]["chatgpt-account-id"], "acc-1");
@@ -937,22 +937,26 @@ mod tests {
         ];
         let c = build(&models, &providers, &key, None);
         assert_eq!(
-            c["providers"]["oc:openai:responses"]["baseUrl"],
+            c["providers"]["opencode:openai:responses"]["baseUrl"],
             "https://api.openai.com/v1"
         );
-        assert!(c["providers"]["oc:openai:responses"].get("drop").is_none());
+        assert!(
+            c["providers"]["opencode:openai:responses"]
+                .get("drop")
+                .is_none()
+        );
     }
 
     #[test]
     fn effort_variants_become_levels_and_none_switches_thinking_off() {
         let c = build(&models(), &providers(), &credentials(), None);
-        let a = &c["models"]["oc/anthropic/claude-a"];
+        let a = &c["models"]["opencode/anthropic/claude-a"];
         assert_eq!(a["reasoning"]["levels"], json!(["low", "high"]));
         assert_eq!(a["reasoning"]["off"]["param"], "thinking");
         assert_eq!(a["vision"], false);
         assert_eq!(a["context"], 10);
         assert_eq!(a["maxOutput"], 5);
-        let g = &c["models"]["oc/opencode-go/glm"];
+        let g = &c["models"]["opencode/opencode-go/glm"];
         assert_eq!(g["reasoning"]["levels"], json!(["low", "max"]));
         assert!(g["reasoning"].get("off").is_none() && g.get("vision").is_none());
     }
@@ -965,7 +969,7 @@ mod tests {
         }
         let none = build(&models(), &providers(), &credentials(), None);
         assert!(
-            none["providers"]["oc:anthropic:anthropic"]["headers"]
+            none["providers"]["opencode:anthropic:anthropic"]["headers"]
                 .get("user-agent")
                 .is_none()
         );
@@ -984,7 +988,7 @@ mod tests {
         m[1]["settings"]["setCacheKey"] = true.into();
         let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
-            c["providers"]["oc:opencode-go:openai"]["sessionBody"],
+            c["providers"]["opencode:opencode-go:openai"]["sessionBody"],
             "prompt_cache_key"
         );
     }
@@ -992,7 +996,7 @@ mod tests {
     #[test]
     fn anthropic_requests_are_not_billed_to_claude_desktop() {
         let c = build(&models(), &providers(), &credentials(), None);
-        let rule = &c["providers"]["oc:anthropic:anthropic"]["replace"][0];
+        let rule = &c["providers"]["opencode:anthropic:anthropic"]["replace"][0];
         assert_eq!(rule["find"], "cc_entrypoint=claude-desktop");
         assert_eq!(rule["with"], "cc_entrypoint=sdk-cli");
     }
@@ -1004,7 +1008,7 @@ mod tests {
         m[0]["providerID"] = "opencode-go".into();
         let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
-            c["providers"]["oc:opencode-go:anthropic"]["auth"]["header"],
+            c["providers"]["opencode:opencode-go:anthropic"]["auth"]["header"],
             "authorization"
         );
     }
@@ -1016,8 +1020,8 @@ mod tests {
             "settings": { "baseURL": "https://y.example/v1" } }));
         let c = build(&m, &providers(), &credentials(), None);
         assert_eq!(
-            c["models"]["oc/opencode-go/glm2"]["provider"],
-            "oc:opencode-go:openai:2"
+            c["models"]["opencode/opencode-go/glm2"]["provider"],
+            "opencode:opencode-go:openai:2"
         );
     }
 
@@ -1053,18 +1057,21 @@ mod tests {
     #[test]
     fn a_name_the_config_defines_is_not_replaced() {
         let mut c = config(
-            r#"{ "sources": { "codex": false }, "providers": { "oc:opencode-go:openai": { "api": "chat", "baseUrl": "http://mine" },
+            r#"{ "sources": { "codex": false }, "providers": { "opencode:opencode-go:openai": { "api": "chat", "baseUrl": "http://mine" },
                  "p": { "api": "chat", "baseUrl": "http://p" } }, "models": { "claude-a": { "provider": "p", "id": "mine" } } }"#,
         );
         merge_list(
             &mut c,
             &build(&models(), &providers(), &credentials(), None),
         );
-        assert_eq!(c.providers["oc:opencode-go:openai"].base_url, "http://mine");
+        assert_eq!(
+            c.providers["opencode:opencode-go:openai"].base_url,
+            "http://mine"
+        );
         // Yours is under `custom/`, so opencode's model of the same name is not in its way.
-        assert_eq!(c.models["custom/claude-a"].id, "mine");
-        assert_eq!(c.models["oc/anthropic/claude-a"].id, "claude-a");
-        assert!(c.models.contains_key("oc/opencode-go/glm"));
+        assert_eq!(c.models["claude-a"].id, "mine");
+        assert_eq!(c.models["opencode/anthropic/claude-a"].id, "claude-a");
+        assert!(c.models.contains_key("opencode/opencode-go/glm"));
     }
 
     #[test]
@@ -1072,8 +1079,8 @@ mod tests {
         let mut c = config(r#"{ "sources": { "codex": false } }"#);
         // The old shape: `format`, not `api`.
         let old = json!({
-            "providers": { "oc:anthropic:anthropic": { "format": "anthropic", "baseUrl": "https://api.anthropic.com" } },
-            "models": { "oc/anthropic/claude-a": { "provider": "oc:anthropic:anthropic", "id": "claude-a" } },
+            "providers": { "opencode:anthropic:anthropic": { "format": "anthropic", "baseUrl": "https://api.anthropic.com" } },
+            "models": { "opencode/anthropic/claude-a": { "provider": "opencode:anthropic:anthropic", "id": "claude-a" } },
         });
         merge_list(&mut c, &old);
         assert!(c.models.is_empty() && c.providers.is_empty());
@@ -1105,7 +1112,7 @@ mod tests {
         let c = assemble(entries, None);
         let models = c["models"].as_object().unwrap();
         assert_eq!(models.len(), 4, "{models:?}");
-        let local = &c["models"]["oc/local/llama"];
+        let local = &c["models"]["opencode/local/llama"];
         assert_eq!(local["vision"], false);
         assert_eq!(local["maxOutput"], 2048);
         assert_eq!(local["reasoning"]["levels"], json!(["low"]));
@@ -1122,16 +1129,16 @@ mod tests {
     fn v1_anthropic_levels_only_when_variants_are_efforts() {
         let c = assemble(entries_v1(&v1_providers()).0, None);
         assert!(
-            c["models"]["oc/anthropic/claude-x"]
+            c["models"]["opencode/anthropic/claude-x"]
                 .get("reasoning")
                 .is_none()
         );
         assert_eq!(
-            c["models"]["oc/anthropic/claude-y"]["reasoning"]["levels"],
+            c["models"]["opencode/anthropic/claude-y"]["reasoning"]["levels"],
             json!(["low", "high"])
         );
         assert_eq!(
-            c["providers"]["oc:anthropic:anthropic"]["baseUrl"],
+            c["providers"]["opencode:anthropic:anthropic"]["baseUrl"],
             "https://api.anthropic.com"
         );
     }
@@ -1139,12 +1146,12 @@ mod tests {
     #[test]
     fn v1_oauth_models_are_left_out_and_openai_models_use_responses() {
         let c = assemble(entries_v1(&v1_providers()).0, None);
-        assert!(c["models"].get("oc/openai/gpt").is_none());
+        assert!(c["models"].get("opencode/openai/gpt").is_none());
         assert_eq!(
-            c["providers"]["oc:responses:responses"]["sessionBody"],
+            c["providers"]["opencode:responses:responses"]["sessionBody"],
             "prompt_cache_key"
         );
-        assert!(c["models"].get("oc/anthropic/old").is_none());
+        assert!(c["models"].get("opencode/anthropic/old").is_none());
     }
 
     #[test]
@@ -1197,12 +1204,12 @@ mod tests {
             json!({ "providerID": "claude-agent", "modelID": "default", "name": "D", "package": "@opencode/claude-agent", "settings": {} }),
         ];
         let c = build(&models, &[], &[], None);
-        let p = &c["providers"]["oc:claude-agent:anthropic"];
+        let p = &c["providers"]["opencode:claude-agent:anthropic"];
         assert_eq!(p["auth"]["credential"], "claude-code");
         assert_eq!(p["auth"]["header"], "authorization");
         assert_eq!(p["headers"]["anthropic-beta"]["add"][0], "oauth-2025-04-20");
         assert_eq!(p["systemPrefix"], CLAUDE_CODE_SYSTEM);
-        assert!(c["models"]["oc/claude-agent/default"].is_null());
+        assert!(c["models"]["opencode/claude-agent/default"].is_null());
     }
 
     #[test]
@@ -1212,7 +1219,7 @@ mod tests {
             "settings": { "baseURL": "https://api.githubcopilot.com" } }),
         ];
         let c = build(&models, &[], &[], None);
-        let p = &c["providers"]["oc:github-copilot:anthropic"];
+        let p = &c["providers"]["opencode:github-copilot:anthropic"];
         assert_eq!(p["headers"]["Openai-Intent"], "conversation-edits");
         assert_eq!(p["initiatorHeader"], "x-initiator");
         assert_eq!(p["sessionHeaders"][0], "X-Interaction-Id");

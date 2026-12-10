@@ -672,20 +672,20 @@ mod tests {
                 &c
             )
             .as_deref(),
-            Some("custom/glm")
+            Some("glm")
         );
         assert_eq!(
             launch_model(&os(&["--model", "claude-fable-5-1", "x"]), &c).as_deref(),
-            Some("custom/flash")
+            Some("flash")
         );
         assert_eq!(
             launch_model(&os(&["--model=glm"]), &c).as_deref(),
-            Some("custom/glm")
+            Some("glm")
         );
         // The handle itself, too.
         assert_eq!(
-            launch_model(&os(&["--model=custom/glm"]), &c).as_deref(),
-            Some("custom/glm")
+            launch_model(&os(&["--model=glm"]), &c).as_deref(),
+            Some("glm")
         );
     }
 

@@ -193,7 +193,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
             continue;
         }
         let model = r["model"].as_str().unwrap_or("?");
-        // A short name (`big`) is the same row as the model it stands for (`custom/big`).
+        // A short name (`big`) is the same row as the model it stands for (`big`).
         let model = match r["handle"].as_str() {
             Some(h) if h.strip_suffix(model).is_some_and(|p| p.ends_with('/')) => h,
             _ => model,
@@ -394,14 +394,14 @@ mod tests {
         let at = "2026-12-08T19:59:00.000Z";
         let with = |model: &str| {
             format!(
-                r#"{{"at":"{at}","target":"t","model":"{model}","handle":"custom/big","status":200,"totalMs":2000,"error":null}}"#
+                r#"{{"at":"{at}","target":"t","model":"{model}","handle":"big","status":200,"totalMs":2000,"error":null}}"#
             )
         };
-        let log = [with("big"), with("custom/big"), with("claude-haiku-5-5")].join("\n");
+        let log = [with("big"), with("big"), with("claude-haiku-5-5")].join("\n");
         let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000, None);
         let models: Vec<&str> = rows.iter().map(|r| r["model"].as_str().unwrap()).collect();
         assert_eq!(models.len(), 2, "{models:?}");
-        assert!(models.contains(&"custom/big") && models.contains(&"claude-haiku-5-5"));
+        assert!(models.contains(&"big") && models.contains(&"claude-haiku-5-5"));
     }
 
     #[test]

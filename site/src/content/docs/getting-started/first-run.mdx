@@ -42,11 +42,11 @@ import { Steps } from '@astrojs/starlight/components';
      "models": {
        "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000 }
      },
-     "defaultModel": "custom/big"
+     "defaultModel": "big"
    }
    ```
 
-   `big` becomes the model `custom/big`. Every harness lists it under that name, and `big` alone works
+   `big` becomes the model `big`. Every harness lists it under that name, and `big` alone works
    too. [Your models](/models/custom/) has every option.
 
 4. Check that it answers:
@@ -62,7 +62,7 @@ import { Steps } from '@astrojs/starlight/components';
 5. Start a harness on it:
 
    ```sh
-   mmate claude --model custom/big
+   mmate claude --model big
    ```
 
    With `defaultModel` set, plain `mmate codex` and `mmate copilot` start on it. `mmate claude`

@@ -20,7 +20,7 @@ a note, not a failure. `mmate doctor --models` also sends each model a short req
 
 ```sh
 mmate status            # requests per model over the last hour, the route, and what the last doctor found
-mmate status --minutes 10 --model custom/big
+mmate status --minutes 10 --model big
 mmate logs -n 50        # the last requests
 mmate check             # a short request to each model the config points at, with the reason for a failure
 ```
@@ -52,7 +52,7 @@ needed.
 | The shim exits 78 | The config does not load or the router cannot start. The message says why and what to run. |
 | `no config at <path>` | Run `mmate setup`, or point `--config` or `MMATE_CONFIG` at your file. |
 | A model fails with 401, or the key "is not set" | The key comes from `auth.env`, and the router was started without that variable (Claude Desktop and VS Code do not pass your shell's). Store it with `mmate auth add NAME` and use `"auth": { "credential": "NAME" }`. |
-| `no model "x"; did you mean custom/y?` | A typo in a `--model`, `/model` or setting. `mmate models` lists the names. |
+| `no model "x"; did you mean y?` | A typo in a `--model`, `/model` or setting. `mmate models` lists the names. |
 | A Claude Desktop session runs without mmate | Desktop downloaded a new Claude Code. Run `mmate install desktop`, then start a new session. |
 | `mmate install` says another program holds the file | Close Claude Desktop, or wait for your antivirus, and run it again. |
 | The port is in use by another program | Set `"listen": { "port": N }` in the config. |

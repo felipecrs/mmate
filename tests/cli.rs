@@ -223,7 +223,7 @@ fn the_config_flag_comes_before_the_command() {
     std::fs::write(&other, with_model()).unwrap();
     let run = env.run(&["--config", other.to_str().unwrap(), "models"]);
     assert_eq!(run.code(), Some(0), "{run}");
-    assert!(run.out().contains("custom/big"), "{run}");
+    assert!(run.out().contains("big"), "{run}");
     let after = env.run(&["models", "--config", other.to_str().unwrap()]);
     assert_eq!(after.code(), Some(2));
     assert!(after.err().starts_with("mmate: "), "{after}");
@@ -253,7 +253,7 @@ fn positionals_after_flags_and_bad_numbers() {
     );
 
     // Only the model named is checked, and the reason is given.
-    let check = env.run(&["check", "--json", "custom/nope"]);
+    let check = env.run(&["check", "--json", "nope"]);
     assert_eq!(check.code(), Some(1), "{check}");
     let results: serde_json::Value = serde_json::from_str(&check.out()).unwrap();
     assert_eq!(results.as_array().unwrap().len(), 1);
@@ -283,7 +283,7 @@ fn a_short_name_is_checked_and_a_failure_says_why() {
     assert_eq!(run.code(), Some(1), "{run}");
     assert!(
         run.out().starts_with(
-            "FAIL custom/big  401 Unauthorized: MMATE_TEST_NO_SUCH_KEY is not set in the router's environment"
+            "FAIL big  401 Unauthorized: MMATE_TEST_NO_SUCH_KEY is not set in the router's environment"
         ),
         "{run}"
     );
@@ -693,6 +693,6 @@ fn listing_models_never_renews_a_login_and_a_request_renews_it_once() {
     assert!(!doctor.out().contains("provider p"), "{doctor}");
     assert_eq!(renewals(), 0, "models and doctor only look at the token");
 
-    run(&["check", "custom/a"]);
+    run(&["check", "a"]);
     assert_eq!(renewals(), 1, "one request renews the login once");
 }

@@ -20,7 +20,7 @@ that harness untouched. `mmate <command> --help` lists a command's options.
 | `install [desktop\|plugin\|vscode\|shims]...` | Point harnesses at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: shims named `claude`, `codex` and `copilot`, then the line that puts them on your `PATH`. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
 | `uninstall [desktop\|plugin\|vscode\|shims]...` | Undo that. |
 | `auth list \| add NAME \| remove NAME \| login console` | Stored credentials. `add` reads the key from the terminal or `--key`; `list` shows each name, its organization and the last four characters of its key; `login console` signs in to Anthropic Console and stores the key it creates. |
-| `opencode on\|off\|status\|refresh` | Use the models and keys of your installed opencode, stop, say whether it is on, or read it again now. |
+| `opencode on\|off\|status` | Use the models and keys of your installed opencode, stop, or say whether it is on. |
 | `vscode settings [--json \| --apply [--file PATH]]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments ([VS Code](/harnesses/vscode/#for-a-dotfiles-repository)). |
 
 ## Run

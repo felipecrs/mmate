@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn models_must_name_models_and_only_aliases_delegate() {
         let s = claude(r#"{ "models": { "claude-x": "m", "haiku": "m" } }"#).unwrap();
-        assert_eq!(s.delegate("haiku").map(String::as_str), Some("custom/m"));
+        assert_eq!(s.delegate("haiku").map(String::as_str), Some("m"));
         assert_eq!(s.delegate("claude-x"), None);
         assert!(
             claude(r#"{ "models": { "claude-x": "zz" } }"#)

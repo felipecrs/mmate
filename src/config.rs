@@ -162,6 +162,14 @@ pub struct Provider {
     /// Text replaced in every string of the request body, after the rest is prepared.
     #[serde(default)]
     pub replace: Vec<Replace>,
+    /// Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every
+    /// few hours. `false` for a provider with no such endpoint: list its models in `models`.
+    #[serde(default = "yes")]
+    pub discover: bool,
+    /// Models of this provider by upstream id, as `provider/<provider>/<id>`. They add to the
+    /// discovered ones, and what they set wins over what discovery found.
+    #[serde(default)]
+    pub models: BTreeMap<String, ModelInput>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -265,11 +273,100 @@ impl Model {
             .unwrap_or_else(|| self.id.rsplit('/').next().unwrap_or(&self.id))
     }
 
+    /// The context window in tokens: the known one, else [`ASSUMED_CONTEXT`].
+    pub fn context_or_assumed(&self) -> u64 {
+        self.context.unwrap_or(ASSUMED_CONTEXT)
+    }
+
     /// The well-known model this one answers as: its `family`, else the one its upstream id names.
     pub fn family(&self) -> String {
         self.family
             .clone()
             .unwrap_or_else(|| crate::harness::vscode::family_of(&self.id))
+    }
+}
+
+/// What a `models` entry or a provider's `models` entry sets. Every field is optional: a provider's
+/// models get `provider` and `id` from where they are written, and an entry of `models` that names
+/// an existing model changes only the fields it sets.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelInput {
+    /// Key of an entry in `providers`. With `id`, this entry is a model of its own.
+    pub provider: Option<String>,
+    /// The upstream id: the provider's own name for the model.
+    pub id: Option<String>,
+    /// What harnesses show for the model. Default: the last part of the upstream id.
+    pub name: Option<String>,
+    /// The well-known model this one answers as, which Copilot and VS Code tune their prompts and
+    /// tools for (`claude-sonnet-4.6`, `gpt-5.4`). Default: derived from the upstream id.
+    pub family: Option<String>,
+    /// Context window in tokens. The shim hands it to Claude Code. Default: what the provider's
+    /// model list says, else 128000 (shown as assumed by `mmate check`).
+    pub context: Option<u64>,
+    /// The largest `max_tokens` the provider accepts: bigger requests are lowered to it.
+    pub max_output: Option<u64>,
+    /// `false` replaces images with a text note instead of failing.
+    pub vision: Option<bool>,
+    /// The model that takes over a request whose last message carries an image, when this one has
+    /// `vision: false`. Without it the image is replaced by a text note.
+    pub image_model: Option<String>,
+    /// Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or
+    /// cannot be reached: the request goes on to the next one and the session carries on.
+    pub fallback: Option<Vec<String>>,
+    pub reasoning: Option<Reasoning>,
+    /// Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`).
+    pub max_tokens_param: Option<String>,
+    /// Replaces the provider's `drop` for this model.
+    pub drop: Option<Vec<String>>,
+    /// Merged over the provider's `body`.
+    pub body: Option<Value>,
+}
+
+impl Model {
+    /// A model of `provider` named `id` upstream, with what `input` sets.
+    pub fn from_input(provider: &str, id: &str, input: &ModelInput) -> Model {
+        let mut m = Model {
+            provider: provider.into(),
+            id: id.into(),
+            name: None,
+            family: None,
+            context: None,
+            max_output: None,
+            vision: true,
+            image_model: None,
+            fallback: vec![],
+            reasoning: None,
+            max_tokens_param: None,
+            drop: None,
+            body: None,
+        };
+        m.apply(input);
+        m
+    }
+
+    /// Takes the fields `input` sets, leaving the others as they are.
+    pub fn apply(&mut self, input: &ModelInput) {
+        fn set<T: Clone>(field: &mut Option<T>, value: &Option<T>) {
+            if value.is_some() {
+                *field = value.clone();
+            }
+        }
+        set(&mut self.name, &input.name);
+        set(&mut self.family, &input.family);
+        set(&mut self.context, &input.context);
+        set(&mut self.max_output, &input.max_output);
+        set(&mut self.image_model, &input.image_model);
+        set(&mut self.reasoning, &input.reasoning);
+        set(&mut self.max_tokens_param, &input.max_tokens_param);
+        set(&mut self.drop, &input.drop);
+        set(&mut self.body, &input.body);
+        if let Some(v) = input.vision {
+            self.vision = v;
+        }
+        if let Some(f) = &input.fallback {
+            self.fallback = f.clone();
+        }
     }
 }
 
@@ -328,7 +425,7 @@ impl OpencodeSource {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Sources {
-    /// The models and credentials of your installed opencode, as `oc/<provider>/<model>`. The router
+    /// The models and credentials of your installed opencode, as `opencode/<provider>/<model>`. The router
     /// runs `opencode serve` to read them.
     #[serde(default)]
     pub opencode: OpencodeSource,
@@ -375,10 +472,16 @@ pub struct Config {
     /// Your providers by name. Once the config is read, also those of the sources.
     #[serde(default)]
     pub providers: BTreeMap<String, Provider>,
-    /// Your models by short name: `big` here is the model `custom/big`, and `big` keeps working as
-    /// its short name wherever a model is named. Once the config is read, every model, as
-    /// `custom/<name>`, `oc/<provider>/<model>` and `codex/<model>`.
-    #[serde(default)]
+    /// Changes to models, and models of your own, by handle. A key that is the handle of a model
+    /// (`provider/openrouter/z-ai/glm-5`, `opencode/anthropic/claude-sonnet-5-5`) changes the fields
+    /// it sets. Any other key is a model of yours, named as you like, and needs a `provider` and an
+    /// `id`; so does a key that gives both, which replaces that model.
+    #[serde(default, rename = "models")]
+    pub user_models: BTreeMap<String, ModelInput>,
+    /// Every model once the config is read, by handle: those of your providers
+    /// (`provider/<provider>/<id>`), `opencode/<provider>/<model>`, `codex/<model>` and your own.
+    #[serde(skip)]
+    #[schemars(skip)]
     pub models: BTreeMap<String, Model>,
     /// Where models come from besides your own.
     #[serde(default)]
@@ -393,14 +496,14 @@ pub struct Config {
     /// JSON lines, one per model request. Empty string turns it off. At 10 MiB the file starts
     /// over, and the full one is kept as `<file>.1` (replacing the one before).
     pub audit_log: Option<String>,
-    /// The short names of your own models, which stand for their `custom/` models.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub aliases: BTreeMap<String, String>,
 }
 
-/// The prefix of your own models.
-pub const CUSTOM: &str = "custom";
+/// The context window assumed for a model whose provider and config do not say: small enough to be
+/// safe for most models, and shown as assumed by `mmate models` and `mmate check`.
+pub const ASSUMED_CONTEXT: u64 = 128_000;
+
+/// The handle prefix of the models of a provider you define.
+pub const PROVIDER: &str = "provider";
 
 pub struct Resolved<'a> {
     pub handle: &'a str,
@@ -524,20 +627,64 @@ impl Config {
                 }
             }
         }
-        for (name, model) in std::mem::take(&mut config.models) {
-            if name.contains('/') {
-                return Err(format!(
-                    "models.{name}: a model's name cannot contain \"/\" (it becomes {CUSTOM}/<name>)"
-                ));
-            }
-            let handle = format!("{CUSTOM}/{name}");
-            config.aliases.insert(name, handle.clone());
-            config.models.insert(handle, model);
-        }
+        config.add_provider_models()?;
         crate::opencode::merge(&mut config);
         crate::chatgpt::merge(&mut config);
+        config.add_user_models()?;
         config.check()?;
         Ok(config)
+    }
+
+    /// The models of the providers you define: what the last discovery found (`mmate refresh`),
+    /// then what each provider's `models` sets.
+    fn add_provider_models(&mut self) -> Result<(), String> {
+        for (name, p) in &self.providers {
+            let mut found = if p.discover {
+                crate::discover::cached(name, p)
+            } else {
+                BTreeMap::new()
+            };
+            for (id, input) in &p.models {
+                if input.provider.is_some() || input.id.is_some() {
+                    return Err(format!(
+                        "providers.{name}.models.{id}: \"provider\" and \"id\" are the provider's and the key"
+                    ));
+                }
+                let entry = found
+                    .entry(id.clone())
+                    .or_insert_with(|| Model::from_input(name, id, &ModelInput::default()));
+                entry.apply(input);
+            }
+            for (id, mut model) in found {
+                model.provider = name.clone();
+                model.id = id.clone();
+                self.models.insert(format!("{PROVIDER}/{name}/{id}"), model);
+            }
+        }
+        Ok(())
+    }
+
+    /// Your `models`: a key that is a model's handle changes it, any other key is a model of yours.
+    fn add_user_models(&mut self) -> Result<(), String> {
+        for (handle, input) in std::mem::take(&mut self.user_models) {
+            let whole = input.provider.is_some() && input.id.is_some();
+            match self.models.get_mut(&handle) {
+                Some(m) if !whole => m.apply(&input),
+                _ => match (&input.provider, &input.id) {
+                    (Some(provider), Some(id)) => {
+                        self.models
+                            .insert(handle.clone(), Model::from_input(provider, id, &input));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "models.{handle}: no model has this handle, so it needs a \"provider\" and an \"id\" ({})",
+                            self.no_model(&handle)
+                        ));
+                    }
+                },
+            }
+        }
+        Ok(())
     }
 
     pub fn load(path: &std::path::Path) -> Result<Config, String> {
@@ -563,12 +710,11 @@ impl Config {
                 .map(|m| ("defaultModel".into(), m)),
         );
         for (handle, m) in self.models.iter_mut() {
-            let key = handle.strip_prefix(&format!("{CUSTOM}/")).unwrap_or(handle);
             for (i, f) in m.fallback.iter_mut().enumerate() {
-                out.push((format!("models.{key}.fallback[{i}]"), f));
+                out.push((format!("models.{handle}.fallback[{i}]"), f));
             }
             if let Some(im) = m.image_model.as_mut() {
-                out.push((format!("models.{key}.imageModel"), im));
+                out.push((format!("models.{handle}.imageModel"), im));
             }
         }
         let t = &mut self.harnesses;
@@ -610,13 +756,9 @@ impl Config {
     /// One pass over the loaded config: every model a setting names exists (short names become
     /// the model they stand for), and every model's own settings make sense.
     fn check(&mut self) -> Result<(), String> {
-        let aliases = self.aliases.clone();
         let known: BTreeSet<String> = self.models.keys().cloned().collect();
         let mut missing = None;
         for (path, name) in self.references() {
-            if let Some(handle) = aliases.get(name.as_str()) {
-                *name = handle.clone();
-            }
             if missing.is_none() && !known.contains(name.as_str()) {
                 missing = Some((path, name.clone()));
             }
@@ -625,10 +767,7 @@ impl Config {
             return Err(format!("{path}: {}", self.no_model(&name)));
         }
         for (handle, m) in &self.models {
-            let key = match handle.strip_prefix(&format!("{CUSTOM}/")) {
-                Some(name) => format!("models.{name}"),
-                None => handle.clone(),
-            };
+            let key = format!("models.{handle}");
             if !self.providers.contains_key(&m.provider) {
                 return Err(format!(
                     "{key}.provider: no provider \"{}\" in \"providers\"",
@@ -662,11 +801,7 @@ impl Config {
 
     /// What to say about a name that is no model: the nearest one, when there is one close enough.
     pub fn no_model(&self, name: &str) -> String {
-        let candidates = self
-            .models
-            .keys()
-            .map(|h| (h.as_str(), h.as_str()))
-            .chain(self.aliases.iter().map(|(a, h)| (a.as_str(), h.as_str())));
+        let candidates = self.models.keys().map(|h| (h.as_str(), h.as_str()));
         let ends = format!("/{name}");
         let near = candidates
             .map(|(text, handle)| {
@@ -683,6 +818,9 @@ impl Config {
             Some((_, handle)) => {
                 format!("no model \"{name}\"; did you mean {handle}? (mmate models)")
             }
+            None if name.starts_with("provider/") => format!(
+                "no model \"{name}\"; see 'mmate models', and run 'mmate refresh' if its provider's model list is new"
+            ),
             None => format!("no model \"{name}\"; see 'mmate models'"),
         }
     }
@@ -695,12 +833,14 @@ impl Config {
         }
     }
 
-    /// The model a name stands for: a model itself, or the short name of one of your own.
+    /// The handle of the model a name is, when there is one.
     pub fn canonical(&self, name: &str) -> Option<&str> {
-        self.models
-            .get_key_value(name)
-            .map(|(k, _)| k.as_str())
-            .or_else(|| self.aliases.get(name).map(String::as_str))
+        self.models.get_key_value(name).map(|(k, _)| k.as_str())
+    }
+
+    /// A model of yours (a provider you define, or an entry of `models`), not one of a source's.
+    pub fn is_own(handle: &str) -> bool {
+        !handle.starts_with("opencode/") && !handle.starts_with("codex/")
     }
 
     /// The model a harness starts on when it is given none: the harness's own `model`, else `defaultModel`,
@@ -709,7 +849,7 @@ impl Config {
         if let Some(m) = harness.or(self.default_model.as_ref()) {
             return Some(m);
         }
-        let own = |h: &&String| h.starts_with(&format!("{CUSTOM}/"));
+        let own = |h: &&String| Config::is_own(h);
         let large = |h: &&String| !crate::harness::vscode::is_small(&self.models[*h].id);
         let keys = || self.models.keys();
         keys()
@@ -795,7 +935,7 @@ mod tests {
         assert_eq!(c.providers["p"].drop, ["safeguards", "metadata"]);
         assert_eq!(c.listen.port, 8789);
         assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
-        assert!(c.models["custom/m"].vision);
+        assert!(c.models["m"].vision);
     }
 
     #[test]
@@ -812,7 +952,7 @@ mod tests {
 
     #[test]
     fn levels_are_spread_by_position_and_overridable() {
-        let r = Config::parse(BASE).unwrap().models["custom/m"]
+        let r = Config::parse(BASE).unwrap().models["m"]
             .reasoning
             .clone()
             .unwrap();
@@ -836,12 +976,12 @@ mod tests {
     fn models_and_ids_resolve() {
         let c = Config::parse(BASE).unwrap();
         // The model, its short name, and the upstream id.
-        for name in ["custom/m", "m", "vendor/m"] {
-            assert_eq!(c.resolve(name).unwrap().handle, "custom/m", "{name}");
+        for name in ["m", "m", "vendor/m"] {
+            assert_eq!(c.resolve(name).unwrap().handle, "m", "{name}");
         }
         assert!(c.resolve("other").is_none());
-        assert_eq!(c.canonical("m"), Some("custom/m"));
-        assert_eq!(c.canonical("custom/m"), Some("custom/m"));
+        assert_eq!(c.canonical("m"), Some("m"));
+        assert_eq!(c.canonical("m"), Some("m"));
         assert_eq!(c.canonical("nope"), None);
     }
 
@@ -856,33 +996,76 @@ mod tests {
                             "vscode": { "roles": { "chat": "a", "nextEdit": "b" } } } }"#,
         )
         .unwrap();
-        assert_eq!(c.models["custom/a"].fallback, ["custom/b"]);
-        assert_eq!(c.default_model.as_deref(), Some("custom/b"));
+        assert_eq!(c.models["a"].fallback, ["b"]);
+        assert_eq!(c.default_model.as_deref(), Some("b"));
         let claude = &c.harnesses.claude;
-        assert_eq!(claude.model.as_deref(), Some("custom/a"));
-        assert_eq!(
-            claude.delegate("haiku").map(String::as_str),
-            Some("custom/a")
-        );
-        assert_eq!(claude.models["claude-x"], "custom/b");
-        assert_eq!(claude.auto_mode.as_ref().unwrap().model, "custom/b");
-        assert_eq!(c.harnesses.codex.model.as_deref(), Some("custom/a"));
-        assert_eq!(c.harnesses.copilot.model.as_deref(), Some("custom/b"));
-        assert_eq!(c.harnesses.vscode.roles.chat.as_deref(), Some("custom/a"));
-        assert_eq!(
-            c.harnesses.vscode.roles.next_edit.as_deref(),
-            Some("custom/b")
-        );
+        assert_eq!(claude.model.as_deref(), Some("a"));
+        assert_eq!(claude.delegate("haiku").map(String::as_str), Some("a"));
+        assert_eq!(claude.models["claude-x"], "b");
+        assert_eq!(claude.auto_mode.as_ref().unwrap().model, "b");
+        assert_eq!(c.harnesses.codex.model.as_deref(), Some("a"));
+        assert_eq!(c.harnesses.copilot.model.as_deref(), Some("b"));
+        assert_eq!(c.harnesses.vscode.roles.chat.as_deref(), Some("a"));
+        assert_eq!(c.harnesses.vscode.roles.next_edit.as_deref(), Some("b"));
+    }
+
+    const P: &str = r#""providers": { "p": { "api": "chat", "baseUrl": "http://x", "discover": false,
+        "models": { "vendor/m": { "context": 5, "vision": false }, "n": { "name": "N" } } } }"#;
+
+    fn layered(models: &str) -> Result<Config, String> {
+        Config::parse(&format!(
+            r#"{{ "sources": {{ "codex": false }}, {P}, "models": {{ {models} }} }}"#
+        ))
     }
 
     #[test]
-    fn a_name_with_a_slash_is_refused() {
+    fn a_provider_defines_models_under_its_own_handles() {
+        let c = layered("").unwrap();
+        let m = &c.models["provider/p/vendor/m"];
+        assert_eq!((m.provider.as_str(), m.id.as_str()), ("p", "vendor/m"));
+        assert_eq!((m.context, m.vision), (Some(5), false));
+        assert_eq!(c.models["provider/p/n"].name.as_deref(), Some("N"));
+        assert_eq!(c.models.len(), 2);
+    }
+
+    #[test]
+    fn a_key_that_is_a_handle_changes_that_model_and_any_other_key_is_yours() {
+        let c = layered(
+            r#""provider/p/vendor/m": { "context": 9, "fallback": ["mine"] },
+               "mine": { "provider": "p", "id": "other" },
+               "a/b c": { "provider": "p", "id": "x", "vision": false }"#,
+        )
+        .unwrap();
+        let m = &c.models["provider/p/vendor/m"];
+        assert_eq!((m.context, m.vision), (Some(9), false));
+        assert_eq!(m.fallback, ["mine"]);
+        assert_eq!(c.models["mine"].id, "other");
+        assert!(!c.models["a/b c"].vision);
+    }
+
+    #[test]
+    fn a_key_with_a_provider_and_an_id_replaces_the_model_it_clashes_with() {
+        let c =
+            layered(r#""provider/p/vendor/m": { "provider": "p", "id": "elsewhere" }"#).unwrap();
+        let m = &c.models["provider/p/vendor/m"];
+        assert_eq!((m.id.as_str(), m.context), ("elsewhere", None));
+    }
+
+    #[test]
+    fn a_key_that_names_no_model_needs_a_provider_and_an_id() {
+        let e = layered(r#""provider/p/typo": { "context": 1 }"#).unwrap_err();
+        assert!(e.starts_with("models.provider/p/typo:"), "{e}");
+        assert!(e.contains("\"provider\" and an \"id\""), "{e}");
+    }
+
+    #[test]
+    fn a_providers_models_are_keyed_by_id_so_they_name_no_provider() {
         let e = Config::parse(
-            r#"{ "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
-                  "models": { "custom/a": { "provider": "p", "id": "a" } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x",
+               "models": { "m": { "provider": "p" } } } } }"#,
         )
         .unwrap_err();
-        assert!(e.starts_with("models.custom/a:"), "{e}");
+        assert!(e.starts_with("providers.p.models.m:"), "{e}");
     }
 
     #[test]
@@ -896,7 +1079,7 @@ mod tests {
         let e = with(r#""harnesses": { "claude": { "models": { "haiku": "n" } } }"#).unwrap_err();
         assert_eq!(
             e,
-            "harnesses.claude.models.haiku: no model \"n\"; did you mean custom/m? (mmate models)"
+            "harnesses.claude.models.haiku: no model \"n\"; did you mean m? (mmate models)"
         );
         for (setting, path) in [
             (r#""defaultModel": "zz""#, "defaultModel"),
@@ -928,11 +1111,8 @@ mod tests {
                  "models": { "big": { "provider": "p", "id": "z-ai/glm-5" }, "fast": { "provider": "p", "id": "f" } } }"#,
         )
         .unwrap();
-        assert!(c.no_model("bgi").contains("did you mean custom/big?"));
-        assert!(
-            c.no_model("custom/fsat")
-                .contains("did you mean custom/fast?")
-        );
+        assert!(c.no_model("bgi").contains("did you mean big?"));
+        assert!(c.no_model("fsat").contains("did you mean fast?"));
         assert!(!c.no_model("something-else").contains("did you mean"));
     }
 
@@ -1000,15 +1180,15 @@ mod tests {
                  "models": { "a-mini": { "provider": "p", "id": "gpt-5-mini" }, "b": { "provider": "p", "id": "glm-5" } } }"#,
         )
         .unwrap();
-        assert_eq!(c.default_for(None), Some("custom/b"));
-        let harness = "custom/a-mini".to_string();
-        assert_eq!(c.default_for(Some(&harness)), Some("custom/a-mini"));
+        assert_eq!(c.default_for(None), Some("b"));
+        let harness = "a-mini".to_string();
+        assert_eq!(c.default_for(Some(&harness)), Some("a-mini"));
         // A source's model sorts before yours, and is still not chosen while you have your own.
         let mut c = c;
-        let mut other = c.models["custom/b"].clone();
+        let mut other = c.models["b"].clone();
         other.id = "gpt-5.6".into();
         c.models.insert("codex/gpt-5.6".into(), other);
-        assert_eq!(c.default_for(None), Some("custom/b"));
+        assert_eq!(c.default_for(None), Some("b"));
         c.default_model = Some("codex/gpt-5.6".into());
         assert_eq!(c.default_for(None), Some("codex/gpt-5.6"));
     }

@@ -11,12 +11,12 @@ with the same name never collide.
 | Source | Model names | What it is |
 |--------|-------------|------------|
 | [Your models](/models/custom/) | `custom/<name>` | The `providers` and `models` of your config. |
-| [opencode](/models/opencode/) | `oc/<provider>/<model>` | The models and keys of your installed opencode. On with `mmate opencode on` (`sources.opencode`). |
+| [opencode](/models/opencode/) | `opencode/<provider>/<model>` | The models and keys of your installed opencode. On with `mmate opencode on` (`sources.opencode`). |
 | [Codex login](/models/subscriptions/#chatgpt-through-codex) | `codex/<model>` | The models your ChatGPT plan gives the Codex CLI. On when `codex login` has run (`sources.codex`). |
 
 A model's name is what you type wherever a model is named: a `--model` flag, `defaultModel`, a
 `fallback` list, a harness's settings. Your own models also have a short name, the key you gave them,
-so `big` and `custom/big` are one model.
+so `big` and `big` are one model.
 
 ```sh
 mmate models        # every model, with its provider, upstream id, context window and whether its key is there

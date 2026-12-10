@@ -24,29 +24,29 @@ flowchart LR
 In a terminal, name it:
 
 ```sh
-mmate claude --model custom/big
+mmate claude --model big
 ```
 
 Without `--model`, `mmate claude` starts on Claude Code's own model, which `harnesses.claude.models`
 (below) can map to yours; `harnesses.claude.model` names another to start on. In a
-running session, `/model custom/big` switches to another of your models, and `/model sonnet` to
+running session, `/model big` switches to another of your models, and `/model sonnet` to
 whatever `sonnet` is mapped to (below).
 
 ```jsonc partial
-{ "harnesses": { "claude": { "model": "custom/big" } } }
+{ "harnesses": { "claude": { "model": "big" } } }
 ```
 
 Claude Desktop's model picker lists Claude models only. `harnesses.claude.models` maps a Claude model to
 one of yours, so choosing it in the picker runs your model:
 
 ```jsonc partial
-{ "harnesses": { "claude": { "models": { "claude-opus-5-5": "custom/big", "haiku": "custom/fast" } } } }
+{ "harnesses": { "claude": { "models": { "claude-opus-5-5": "big", "haiku": "fast" } } } }
 ```
 
 The keys are of two kinds:
 
 - **A Claude model id**, such as `claude-opus-5-5`: an entry Desktop's picker already lists.
-  Choosing Opus 5.5 in Desktop then runs `custom/big`. The session still names the Claude id, and
+  Choosing Opus 5.5 in Desktop then runs `big`. The session still names the Claude id, and
   the router maps it on each request, so `mmate mode claude` moves it back to Claude without a
   restart.
 - **An alias**, `haiku`, `sonnet` or `opus`: every Claude model of that family that has no entry of

@@ -100,7 +100,7 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
     // One line, no matter how much the model wrote; the small model is the one for completions.
     let first = post(addr, "/__complete", ask.clone()).await;
     assert_eq!(first["text"], "total + 1;", "{first}");
-    assert_eq!(first["model"], "custom/quick", "{first}");
+    assert_eq!(first["model"], "quick", "{first}");
     assert_eq!(first["cached"], false);
     let calls = CALLS.load(Ordering::SeqCst);
     // The same place again is answered without the model.
@@ -129,7 +129,7 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
         json!([{ "startLine": 5, "endLine": 7, "lines": ["const b = 2", "const c = 3"] }]),
         "{first}"
     );
-    assert_eq!(first["model"], "custom/quick");
+    assert_eq!(first["model"], "quick");
     assert_eq!(first["cached"], false);
     assert_eq!(post(addr, "/__edit", edit).await["cached"], true);
     // Nothing to change: no edit.
@@ -160,20 +160,17 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(plan["roles"]["chat"], "custom/big", "{plan}");
-    assert_eq!(plan["roles"]["explore"], "custom/quick");
-    assert_eq!(plan["roles"]["completions"], "custom/quick");
+    assert_eq!(plan["roles"]["chat"], "big", "{plan}");
+    assert_eq!(plan["roles"]["explore"], "quick");
+    assert_eq!(plan["roles"]["completions"], "quick");
     // The labels say the name, then the model, and the settings come computed.
     let big = plan["models"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|m| m["handle"] == "custom/big")
+        .find(|m| m["handle"] == "big")
         .unwrap();
-    assert_eq!(
-        big["label"], "claude-opus-4-8-20260101 · custom/big",
-        "{big}"
-    );
+    assert_eq!(big["label"], "claude-opus-4-8-20260101 · big", "{big}");
     let ask = plan["settings"]
         .as_array()
         .unwrap()
@@ -181,10 +178,10 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
         .find(|s| s["key"] == "github.copilot.chat.askAgent.model")
         .unwrap();
     assert_eq!(
-        ask["value"], "claude-opus-4-8-20260101 · custom/big (mmate)",
+        ask["value"], "claude-opus-4-8-20260101 · big (mmate)",
         "{ask}"
     );
-    assert_eq!(ask["detail"], "custom/big");
+    assert_eq!(ask["detail"], "big");
     let fams: Vec<&str> = plan["models"]
         .as_array()
         .unwrap()

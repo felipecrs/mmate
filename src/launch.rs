@@ -397,7 +397,7 @@ mod tests {
         let run = |mode, a: &[&str]| claude_args(&cfg, mode, args(a));
         assert_eq!(
             run(Mode::Mmate, &["-p", "hi"]),
-            args(&["--model", "custom/fast", "-p", "hi"])
+            args(&["--model", "fast", "-p", "hi"])
         );
         for kept in [&["--model", "opus"][..], &["--model=big"], &["mcp", "list"]] {
             assert_eq!(run(Mode::Mmate, kept), args(kept));

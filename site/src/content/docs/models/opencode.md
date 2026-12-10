@@ -17,7 +17,7 @@ This sets `sources.opencode` in your config, and the band in Claude Code has the
 
 ## What you get
 
-Every model of your opencode (v1.x and v2) as `oc/<provider>/<model>`, with the credentials
+Every model of your opencode (v1.x and v2) as `opencode/<provider>/<model>`, with the credentials
 opencode already has, your own models from opencode's config, and a ChatGPT plan you signed in
 with, through the Codex backend.
 

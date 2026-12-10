@@ -479,7 +479,7 @@ async fn a_misspelled_model_or_a_missing_key_is_named_not_sent_anywhere() {
     assert_eq!(res.status(), 404);
     assert_eq!(
         json(res).await["error"]["message"],
-        "mmate: no model \"bgi\"; did you mean custom/big? (mmate models)"
+        "mmate: no model \"bgi\"; did you mean big? (mmate models)"
     );
     let res = ask("big").await.unwrap();
     assert_eq!(res.status(), 401);
@@ -1290,18 +1290,18 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
             }
         }
     };
-    assert_eq!(handles().await, ["custom/one"]);
+    assert_eq!(handles().await, ["one"]);
 
     write(
         r#""one": { "provider": "g", "id": "m/one" }, "two": { "provider": "g", "id": "m/two" }"#,
     );
-    wait_for(vec!["custom/one", "custom/two"]).await;
+    wait_for(vec!["one", "two"]).await;
 
     std::fs::write(&path, "{ not a config").unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(handles().await, ["custom/one", "custom/two"]);
+    assert_eq!(handles().await, ["one", "two"]);
 
     write(r#""three": { "provider": "g", "id": "m/three" }"#);
-    wait_for(vec!["custom/three"]).await;
+    wait_for(vec!["three"]).await;
     let _ = std::fs::remove_dir_all(&dir);
 }

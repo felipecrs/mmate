@@ -33,7 +33,7 @@ flowchart LR
 ```
 
 You define a model once, and every harness lists it as `custom/<name>`. opencode's models are
-`oc/<provider>/<model>` and the Codex login's are `codex/<model>`. A model can name others to try
+`opencode/<provider>/<model>` and the Codex login's are `codex/<model>`. A model can name others to try
 when it is rate limited, so the session carries on. [How it works](https://mmate.felipecrs.com/concepts/how-it-works/)
 has the details.
 
@@ -106,7 +106,7 @@ Check that it answers, then start a harness on it:
 
 ```sh
 mmate check
-mmate claude --model custom/big
+mmate claude --model big
 ```
 
 [Your first run](https://mmate.felipecrs.com/getting-started/first-run/) goes through it step by

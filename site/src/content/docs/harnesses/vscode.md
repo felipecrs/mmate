@@ -25,7 +25,7 @@ completions or next edits in a row failed. Click it for a menu of the commands b
 ## Chat
 
 Every model of your router is in the chat's model picker, in the `mmate` group, with tool calls,
-images and thinking. Each is named by its `name`, then the model: `GLM-5 · custom/big`, so two
+images and thinking. Each is named by its `name`, then the model: `GLM-5 · big`, so two
 models of one name never look the same. Each model answers as its family (`claude-haiku-5.5`,
 `gpt-5.4`), derived from its upstream id or set with `family`, so Copilot Chat gives it that family's
 prompts and tools.
@@ -63,8 +63,8 @@ fast model for the others.
 {
   "harnesses": {
     "vscode": {
-      "roles": { "chat": "custom/big", "implement": "custom/big", "explore": "custom/fast", "search": "custom/fast",
-                 "execution": "custom/fast", "completions": "custom/fast", "nextEdit": "custom/fast" }
+      "roles": { "chat": "big", "implement": "big", "explore": "fast", "search": "fast",
+                 "execution": "fast", "completions": "fast", "nextEdit": "fast" }
     }
   }
 }

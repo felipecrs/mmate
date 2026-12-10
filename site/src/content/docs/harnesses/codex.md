@@ -7,7 +7,7 @@ sidebar:
 
 ```sh
 mmate codex                    # Codex on harnesses.codex.model, else defaultModel
-mmate codex -m custom/big      # on a model you name
+mmate codex -m big      # on a model you name
 ```
 
 Everything after `mmate codex` goes to Codex untouched. After `mmate install shims`, typing
@@ -22,7 +22,7 @@ does not have gets a 404, never a pass-through to OpenAI.
 ## Choose a model
 
 ```jsonc partial
-{ "harnesses": { "codex": { "model": "custom/big" } } }
+{ "harnesses": { "codex": { "model": "big" } } }
 ```
 
 `model` is the model Codex starts on when you pass no `-m`. Without it, `defaultModel` is used
@@ -32,7 +32,7 @@ Codex also asks for models on its own, from its picker. `models` maps such a nam
 as it does for Claude Code:
 
 ```jsonc partial
-{ "harnesses": { "codex": { "models": { "gpt-5.5": "custom/big" } } } }
+{ "harnesses": { "codex": { "models": { "gpt-5.5": "big" } } } }
 ```
 
 A name that is not listed is looked up as it is.

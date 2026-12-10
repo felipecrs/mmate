@@ -7,7 +7,7 @@ sidebar:
 
 Your own models need two things in the config: a **provider**, which is one endpoint, the API it
 speaks and where its key comes from, and a **model**, which is one model on a provider. A model
-under `models.big` is the model `custom/big`, and `big` is its short name.
+under `models.big` is the model `big`, and `big` is its short name.
 
 ```jsonc
 {
@@ -19,8 +19,8 @@ under `models.big` is the model `custom/big`, and `big` is its short name.
   },
   "models": {
     "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000, "maxOutput": 32768,
-      "reasoning": { "levels": ["low", "medium", "high"] }, "fallback": ["custom/fast"] },
-    "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false, "imageModel": "custom/big" },
+      "reasoning": { "levels": ["low", "medium", "high"] }, "fallback": ["fast"] },
+    "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false, "imageModel": "big" },
     "fast": { "provider": "gateway", "id": "vendor/flash",
       "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } }
   }
@@ -32,9 +32,9 @@ Store the OpenRouter key once with `mmate auth add openrouter`. The
 
 ## Names
 
-- The key (`big`) becomes `custom/big`. It cannot contain `/`.
+- The key (`big`) becomes `big`. It cannot contain `/`.
 - `id` is the upstream id: the provider's own name for the model.
-- `name` is what harnesses show, next to the model: `GLM-5 · custom/big`. Without it, the last part of
+- `name` is what harnesses show, next to the model: `GLM-5 · big`. Without it, the last part of
   the upstream id is shown.
 - `family` is the well-known model this one answers as, which Copilot and VS Code tune their prompts
   and tools for. mmate derives it from the upstream id; set it when that guess is wrong.

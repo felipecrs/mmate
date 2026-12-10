@@ -120,14 +120,14 @@ mod tests {
         )
         .unwrap();
         let e = |m: &str| explain_in(&cfg, m, None, Mode::Mmate);
-        assert_eq!(e("mmate-sonnet")["handle"], "custom/A");
+        assert_eq!(e("mmate-sonnet")["handle"], "A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
         assert_eq!(e("mmate-opus")["via"], "claude");
-        assert_eq!(e("sonnet")["handle"], "custom/A");
+        assert_eq!(e("sonnet")["handle"], "A");
         // Claude Code's own names: a Sonnet nobody listed by id follows the `sonnet` entry, an Opus
         // with no entry stays on Claude.
-        assert_eq!(e("claude-sonnet-9-9")["handle"], "custom/A");
+        assert_eq!(e("claude-sonnet-9-9")["handle"], "A");
         assert_eq!(e("claude-opus-9-9")["via"], "claude");
         let tap = e("sonnet");
         assert_eq!(tap["context"], 200000);

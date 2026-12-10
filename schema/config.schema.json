@@ -25,10 +25,10 @@
       }
     },
     "models": {
-      "description": "Your models by short name: `big` here is the model `custom/big`, and `big` keeps working as\nits short name wherever a model is named. Once the config is read, every model, as\n`custom/<name>`, `oc/<provider>/<model>` and `codex/<model>`.",
+      "description": "Changes to models, and models of your own, by handle. A key that is the handle of a model\n(`provider/openrouter/z-ai/glm-5`, `opencode/anthropic/claude-sonnet-5-5`) changes the fields\nit sets. Any other key is a model of yours, named as you like, and needs a `provider` and an\n`id`; so does a key that gives both, which replaces that model.",
       "type": "object",
       "additionalProperties": {
-        "$ref": "#/$defs/Model"
+        "$ref": "#/$defs/ModelInput"
       }
     },
     "sources": {
@@ -162,6 +162,18 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Replace"
+          }
+        },
+        "discover": {
+          "description": "Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every\nfew hours. `false` for a provider with no such endpoint: list its models in `models`.",
+          "type": "boolean",
+          "default": true
+        },
+        "models": {
+          "description": "Models of this provider by upstream id, as `provider/<provider>/<id>`. They add to the\ndiscovered ones, and what they set wins over what discovery found.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelInput"
           }
         }
       },
@@ -298,16 +310,23 @@
         "with"
       ]
     },
-    "Model": {
+    "ModelInput": {
+      "description": "What a `models` entry or a provider's `models` entry sets. Every field is optional: a provider's\nmodels get `provider` and `id` from where they are written, and an entry of `models` that names\nan existing model changes only the fields it sets.",
       "type": "object",
       "properties": {
         "provider": {
-          "description": "Key of an entry in `providers`.",
-          "type": "string"
+          "description": "Key of an entry in `providers`. With `id`, this entry is a model of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "description": "The upstream id: the provider's own name for the model.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "What harnesses show for the model. Default: the last part of the upstream id.",
@@ -324,7 +343,7 @@
           ]
         },
         "context": {
-          "description": "Context window in tokens. The shim hands it to Claude Code.",
+          "description": "Context window in tokens. The shim hands it to Claude Code. Default: what the provider's\nmodel list says, else 128000 (shown as assumed by `mmate check`).",
           "type": [
             "integer",
             "null"
@@ -343,8 +362,10 @@
         },
         "vision": {
           "description": "`false` replaces images with a text note instead of failing.",
-          "type": "boolean",
-          "default": true
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "imageModel": {
           "description": "The model that takes over a request whose last message carries an image, when this one has\n`vision: false`. Without it the image is replaced by a text note.",
@@ -355,11 +376,13 @@
         },
         "fallback": {
           "description": "Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or\ncannot be reached: the request goes on to the next one and the session carries on.",
-          "type": "array",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "type": "string"
-          },
-          "default": []
+          }
         },
         "reasoning": {
           "anyOf": [
@@ -392,11 +415,7 @@
           "description": "Merged over the provider's `body`."
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "provider",
-        "id"
-      ]
+      "additionalProperties": false
     },
     "Reasoning": {
       "type": "object",
@@ -465,7 +484,7 @@
       "type": "object",
       "properties": {
         "opencode": {
-          "description": "The models and credentials of your installed opencode, as `oc/<provider>/<model>`. The router\nruns `opencode serve` to read them.",
+          "description": "The models and credentials of your installed opencode, as `opencode/<provider>/<model>`. The router\nruns `opencode serve` to read them.",
           "$ref": "#/$defs/OpencodeSource"
         },
         "codex": {

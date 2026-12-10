@@ -10,10 +10,10 @@ It cannot run for another endpoint, and no pass-through makes a non-Anthropic up
 anything. With `harnesses.claude.autoMode` set, mmate answers it from the router instead.
 
 ```jsonc partial
-{ "harnesses": { "claude": { "autoMode": "custom/fast" } } }
+{ "harnesses": { "claude": { "autoMode": "fast" } } }
 ```
 
-`autoMode` is a model, or `{ "model": "custom/fast", "rules": "...", "timeoutSeconds": 30 }` with
+`autoMode` is a model, or `{ "model": "fast", "rules": "...", "timeoutSeconds": 30 }` with
 extra policy text and a time limit per check.
 
 When a request carries the `safeguards` field (the `dangerous-tool-use-2026-09-03` beta), the

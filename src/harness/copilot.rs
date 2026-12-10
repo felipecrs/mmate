@@ -52,10 +52,9 @@ fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
         "name": label(handle, m),
         "capabilities": { "supports": { "vision": m.vision, "toolCalls": true, "streaming": true } },
     });
-    if let Some(c) = m.context {
-        entry["maxPromptTokens"] = c.into();
-        entry["maxContextWindowTokens"] = c.into();
-    }
+    let c = m.context_or_assumed();
+    entry["maxPromptTokens"] = c.into();
+    entry["maxContextWindowTokens"] = c.into();
     if let Some(o) = m.max_output {
         entry["maxOutputTokens"] = o.into();
     }
@@ -177,15 +176,15 @@ mod tests {
         let models = file["models"].as_array().unwrap();
         assert_eq!(models.len(), 3);
         let m = &models[0];
-        assert_eq!(m["id"], "custom/m");
+        assert_eq!(m["id"], "m");
         assert_eq!(m["provider"], "mmate");
-        assert_eq!(m["wireModel"], "custom/m");
-        assert_eq!(m["name"], "claude-opus-4-8 · custom/m");
+        assert_eq!(m["wireModel"], "m");
+        assert_eq!(m["name"], "claude-opus-4-8 · m");
         assert_eq!(m["maxPromptTokens"], 1000);
         assert_eq!(m["maxOutputTokens"], 50);
         assert_eq!(m["capabilities"]["supports"]["vision"], false);
-        assert!(models[1].get("maxPromptTokens").is_none());
-        assert_eq!(models[1]["name"], "GPT · custom/n");
+        assert_eq!(models[1]["maxPromptTokens"], crate::config::ASSUMED_CONTEXT);
+        assert_eq!(models[1]["name"], "GPT · n");
     }
 
     #[test]
@@ -215,12 +214,12 @@ mod tests {
         // A short name or a model of ours, in either spelling of the flag.
         let mut a = args(&["--model", "m", "-p", "hi"]);
         select_model(&mut a, &cfg);
-        assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
-        let mut a = args(&["--model=custom/n"]);
+        assert_eq!(a, args(&["--model", "mmate/m", "-p", "hi"]));
+        let mut a = args(&["--model=n"]);
         select_model(&mut a, &cfg);
-        assert_eq!(a, args(&["--model=mmate/custom/n"]));
+        assert_eq!(a, args(&["--model=mmate/n"]));
         // One GitHub hosts, or already spelled for Copilot, is left alone.
-        for keep in [&["--model", "gpt-5.4"][..], &["--model=mmate/custom/m"][..]] {
+        for keep in [&["--model", "gpt-5.4"][..], &["--model=mmate/m"][..]] {
             let mut a = args(keep);
             select_model(&mut a, &cfg);
             assert_eq!(a, args(keep));
@@ -228,9 +227,9 @@ mod tests {
         // None given: the default model, or Copilot's own.
         let mut a = args(&["-p", "hi"]);
         select_model(&mut a, &cfg);
-        assert_eq!(a, args(&["--model", "mmate/custom/m", "-p", "hi"]));
+        assert_eq!(a, args(&["--model", "mmate/m", "-p", "hi"]));
         let mut a = args(&["-p", "hi"]);
         select_model(&mut a, &config(r#"{ "model": "o" }"#));
-        assert_eq!(a, args(&["--model", "mmate/custom/o", "-p", "hi"]));
+        assert_eq!(a, args(&["--model", "mmate/o", "-p", "hi"]));
     }
 }

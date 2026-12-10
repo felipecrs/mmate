@@ -65,7 +65,13 @@ enum Command {
         #[command(subcommand)]
         command: Option<AuthCommand>,
     },
-    /// Use opencode's models: on, off, status, or refresh (reload them now)
+    /// Reload now what the router reads from elsewhere: opencode's models and each provider's model list
+    Refresh {
+        /// Print what was found as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Use opencode's models: on, off or status
     Opencode {
         #[arg(value_enum)]
         action: Option<OpencodeAction>,
@@ -214,7 +220,10 @@ const GROUPS: [(&str, &[&str]); 4] = [
         ],
     ),
     ("Run", &["claude", "codex", "copilot"]),
-    ("Router", &["start", "stop", "restart", "serve", "mode"]),
+    (
+        "Router",
+        &["start", "stop", "restart", "serve", "mode", "refresh"],
+    ),
     (
         "Inspect",
         &["status", "doctor", "models", "check", "logs", "debug"],
@@ -307,7 +316,6 @@ enum OpencodeAction {
     On,
     Off,
     Status,
-    Refresh,
 }
 
 #[derive(Subcommand)]
@@ -517,6 +525,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Uninstall(a) => install(&a.targets, a.binary, None, None, false),
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::List)),
+        Command::Refresh { json } => refresh(json),
         Command::Opencode { action, json } => {
             opencode(action.unwrap_or(OpencodeAction::Status), json)
         }
@@ -614,6 +623,7 @@ fn serve(on_demand: bool) -> ExitCode {
         );
         let (router, state) = router::app(cfg);
         tokio::spawn(mmate::opencode::keep(state.clone()));
+        tokio::spawn(mmate::discover::keep(state.clone()));
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),
@@ -938,6 +948,16 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         out.push(Check::fail(no_models()));
         return out;
     }
+    for (name, p) in cfg
+        .providers
+        .iter()
+        .filter(|(n, _)| !n.starts_with("opencode:") && n.as_str() != "codex")
+    {
+        let used = cfg.models.values().any(|m| &m.provider == name);
+        if let Some(why) = mmate::discover::problem(name, p, used) {
+            out.push(Check::fail(why));
+        }
+    }
     out.push(Check::ok(match cfg.models.len() {
         1 => "1 model".to_string(),
         n => format!("{n} models"),
@@ -1216,7 +1236,10 @@ fn models(json: bool) -> Result<ExitCode, String> {
             h.clone(),
             m.provider.clone(),
             m.id.clone(),
-            m.context.map_or("-".into(), |c| c.to_string()),
+            m.context
+                .map_or(format!("~{}", mmate::config::ASSUMED_CONTEXT), |c| {
+                    c.to_string()
+                }),
             key(m).into(),
         ]
     }));
@@ -1555,7 +1578,7 @@ fn starter_config(with_opencode: bool) -> String {
   // "models": {{
   //   "big": {{ "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000 }}
   // }},
-  // "defaultModel": "custom/big"
+  // "defaultModel": "big"
 }}
 "#
     )
@@ -1676,7 +1699,7 @@ fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
     if !targets.is_empty() && install(&targets, None, None, None, true)? != ExitCode::SUCCESS {
         code = ExitCode::FAILURE;
     }
-    if with_opencode && refresh().is_err() {
+    if with_opencode && refresh(false).is_err() {
         code = ExitCode::FAILURE;
     }
 
@@ -1705,7 +1728,6 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
     let on = match action {
         OpencodeAction::On => true,
         OpencodeAction::Off => false,
-        OpencodeAction::Refresh => return refresh(),
         OpencodeAction::Status => {
             let cfg = Config::load(&path).ok();
             let command = cfg.as_ref().and_then(mmate::opencode::command);
@@ -1722,7 +1744,7 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
                     "{}",
                     match (enabled, version) {
                         (true, Some(v)) => format!(
-                            "on: the models of opencode {v} are under oc/ ('mmate opencode off' stops using them)"
+                            "on: the models of opencode {v} are under opencode/ ('mmate opencode off' stops using them)"
                         ),
                         (true, None) =>
                             "on, but opencode is not on the PATH, so it adds no models".to_string(),
@@ -1748,34 +1770,88 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
         std::fs::write(&path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     println!("opencode's models are {}", if on { "on" } else { "off" });
-    if on { refresh() } else { Ok(ExitCode::SUCCESS) }
+    if on {
+        refresh(false)
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
 }
 
-/// Reads opencode's models and credentials now: through the running router when there is one, so
-/// it reloads its config, else into the model list the next start uses.
-fn refresh() -> Result<ExitCode, String> {
+/// Reads opencode's models and each provider's model list now: through the running router when there
+/// is one, so it reloads its config, else into the files the next start uses.
+fn refresh(json: bool) -> Result<ExitCode, String> {
     let cfg = load()?;
-    let Some(command) = mmate::opencode::command(&cfg) else {
-        return Err("opencode is off; 'mmate opencode on' uses its models".into());
-    };
     let url = format!("http://{}:{}/__refresh", cfg.listen.host, cfg.listen.port);
+    let report = |answer: Value, through_router: bool| {
+        if json {
+            println!("{answer}");
+        } else {
+            if answer["opencode"] == true {
+                println!("opencode's models reloaded");
+            }
+            for p in answer["providers"].as_array().into_iter().flatten() {
+                match p["error"].as_str() {
+                    Some(e) => println!(
+                        "provider {}: {e} ({} models from the last list)",
+                        p["provider"].as_str().unwrap_or("?"),
+                        p["models"]
+                    ),
+                    None => println!(
+                        "provider {}: {} models",
+                        p["provider"].as_str().unwrap_or("?"),
+                        p["models"]
+                    ),
+                }
+            }
+            if !through_router {
+                println!("(no router is running: it reads these files at its next start)");
+            }
+        }
+        if answer["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| !p["error"].is_null())
+        {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    };
     runtime().block_on(async {
         let sent = reqwest::Client::new()
             .post(&url)
-            .timeout(std::time::Duration::from_secs(120))
+            .timeout(std::time::Duration::from_secs(180))
             .send()
             .await;
         let direct = || async {
-            mmate::opencode::refresh(&command).await?;
-            println!("opencode's models reloaded (a router reads them at its next start)");
-            Ok::<_, String>(ExitCode::SUCCESS)
+            let opencode = match mmate::opencode::command(&cfg) {
+                Some(command) => {
+                    mmate::opencode::refresh(&command).await?;
+                    true
+                }
+                None => false,
+            };
+            // Reloaded from the files, so a provider added since the router started is included.
+            let cfg = load()?;
+            let providers: Vec<Value> = mmate::discover::refresh(&cfg, true)
+                .await
+                .iter()
+                .map(|o| o.to_json())
+                .collect();
+            Ok::<_, String>(report(
+                json!({ "ok": true, "opencode": opencode, "providers": providers }),
+                false,
+            ))
         };
         match sent {
             Ok(r) if r.status().is_success() => {
-                println!("opencode's models reloaded (the router has them now)");
-                Ok(ExitCode::SUCCESS)
+                let answer: Value =
+                    serde_json::from_slice(&r.bytes().await.map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                Ok(report(answer, true))
             }
-            // Nothing is listening, or an older router without the route: update the file directly.
+            // Nothing is listening, or an older router without the route: update the files directly.
             Ok(r) if r.status().as_u16() != 404 => {
                 Err(format!("the router answered {}", r.status()))
             }
@@ -1921,7 +1997,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let cfg = Config::parse(&uncommented).unwrap_or_else(|e| panic!("{e}\n{uncommented}"));
-        assert_eq!(cfg.default_for(None), Some("custom/big"));
+        assert_eq!(cfg.default_for(None), Some("big"));
         assert_eq!(
             cfg.providers["openrouter"].auth.credential.as_deref(),
             Some("openrouter")

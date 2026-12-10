@@ -2,6 +2,7 @@ pub mod auth;
 pub mod chatgpt;
 pub mod complete;
 pub mod config;
+pub mod discover;
 pub mod edit;
 pub mod harness;
 pub mod launch;

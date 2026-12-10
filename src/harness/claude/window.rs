@@ -27,7 +27,7 @@ pub fn context_limits(cfg: &Config, picked: Option<&str>) -> ContextLimits {
         .into_iter()
         .filter_map(|alias| s.delegate(alias).map(String::as_str))
         .chain(picked)
-        .filter_map(|h| cfg.resolve(h).and_then(|r| r.model.context))
+        .filter_map(|h| cfg.resolve(h).map(|r| r.model.context_or_assumed()))
         .min();
     ContextLimits {
         window,
@@ -57,7 +57,7 @@ mod tests {
             r#"{ "models": { "claude-sonnet-5-5": "b", "claude-fable-5-1": "small", "opus": "a" } }"#,
         );
         assert_eq!(
-            context_limits(&c, Some("custom/b")),
+            context_limits(&c, Some("b")),
             ContextLimits {
                 window: Some(256000),
                 auto_compact_at: Some(256000)
@@ -65,10 +65,7 @@ mod tests {
         );
         // Another mapped Claude id the session was not launched on does not count.
         assert_eq!(context_limits(&c, None).window, Some(256000));
-        assert_eq!(
-            context_limits(&c, Some("custom/small")).window,
-            Some(128000)
-        );
+        assert_eq!(context_limits(&c, Some("small")).window, Some(128000));
     }
 
     #[test]
@@ -78,14 +75,23 @@ mod tests {
     }
 
     #[test]
-    fn nothing_known_means_no_limit() {
+    fn an_unknown_window_is_assumed() {
         let c = cfg(r#"{ "models": { "sonnet": "c" } }"#);
+        let assumed = crate::config::ASSUMED_CONTEXT;
         assert_eq!(
-            context_limits(&c, Some("custom/c")),
-            ContextLimits::default()
+            context_limits(&c, Some("c")),
+            ContextLimits {
+                window: Some(assumed),
+                auto_compact_at: Some(assumed)
+            }
+        );
+        // A launch model that is not one of ours adds nothing; the mapped sonnet still counts.
+        assert_eq!(
+            context_limits(&c, Some("claude-opus-5-5")).window,
+            Some(assumed)
         );
         assert_eq!(
-            context_limits(&c, Some("claude-opus-5-5")),
+            context_limits(&cfg("{}"), Some("claude-opus-5-5")),
             ContextLimits::default()
         );
     }

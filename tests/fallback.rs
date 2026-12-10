@@ -85,15 +85,11 @@ async fn a_model_that_cannot_answer_hands_over_to_the_next() {
 
     // 429, then 402, then an answer: the third model's.
     let (status, used, text) = ask(addr, "primary").await;
-    assert_eq!(
-        (status, used.as_deref()),
-        (200, Some("custom/good")),
-        "{text}"
-    );
+    assert_eq!((status, used.as_deref()), (200, Some("good")), "{text}");
     assert!(text.contains("answered by g"), "{text}");
     // A 400 is the request's fault: the next model would say the same, so it is returned as it is.
     let (status, used, _) = ask(addr, "strict").await;
-    assert_eq!((status, used.as_deref()), (400, Some("custom/strict")));
+    assert_eq!((status, used.as_deref()), (400, Some("strict")));
     // No fallback configured: the 429 reaches the client untouched.
     let (status, used, _) = ask(addr, "alone").await;
     assert_eq!((status, used), (429, None));

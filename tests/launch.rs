@@ -124,7 +124,7 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
         "{seen}"
     );
     assert!(
-        seen.contains("model=custom/m1"),
+        seen.contains("model=m1"),
         "the first model is the default: {seen}"
     );
     assert!(seen.contains("exec hi"), "{seen}");

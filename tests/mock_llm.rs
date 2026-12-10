@@ -181,7 +181,7 @@ async fn a_codex_model_stands_for_yours_and_its_conversation_reaches_the_provide
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
               "resp": {{ "api": "responses", "baseUrl": "{}/v1", "sessionHeaders": ["x-opencode-session"] }} }},
               "models": {{ "r": {{ "provider": "resp", "id": "gpt-4o" }} }},
-              "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "custom/r" }} }} }} }}"#,
+              "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "r" }} }} }} }}"#,
         server.base_url()
     );
     let (router, _h) = router::spawn(Config::parse(&text).unwrap()).await.unwrap();

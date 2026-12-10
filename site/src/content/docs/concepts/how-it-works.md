@@ -31,7 +31,7 @@ The router is an HTTP server on `127.0.0.1`. It answers the APIs the harnesses s
 Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few routes of its own
 ([HTTP endpoints](/reference/endpoints/)). For each request it:
 
-1. finds the model: a model name such as `custom/big`, a short name such as `big`, or a Claude
+1. finds the model: a model name such as `big`, a short name such as `big`, or a Claude
    name that `harnesses.claude.models` maps to one of your models;
 2. applies the model's settings: the output limit, vision, the reasoning level, dropped fields;
 3. translates the request to the provider's API and sends it with the provider's key and headers;

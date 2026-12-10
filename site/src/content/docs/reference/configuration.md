@@ -25,18 +25,18 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 ```jsonc
 {
   "$schema": "https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json",
-  "defaultModel": "custom/big",
+  "defaultModel": "big",
   "providers": {
     "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } }
   },
   "models": {
-    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000, "fallback": ["custom/fast"] },
+    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000, "fallback": ["fast"] },
     "fast": { "provider": "openrouter", "id": "qwen/qwen3-coder" }
   },
   "sources": { "opencode": true, "codex": false },
   "harnesses": {
-    "claude": { "models": { "claude-opus-5-5": "custom/big", "haiku": "custom/fast" } },
-    "vscode": { "roles": { "completions": "custom/fast" } }
+    "claude": { "models": { "claude-opus-5-5": "big", "haiku": "fast" } },
+    "vscode": { "roles": { "completions": "fast" } }
   }
 }
 ```
@@ -47,7 +47,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 |-----|---------|
 | `defaultModel` | The model every harness starts on when it is given none; a harness's own `model` wins. Default: the first of your models, a large one before a small one, else the first model of any source. |
 | `providers` | Your providers, by name. |
-| `models` | Your models, by short name: `big` is the model `custom/big`. |
+| `models` | Your models, by short name: `big` is the model `big`. |
 | `sources` | Where other models come from: `opencode` and `codex`. |
 | `tools` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. |
@@ -80,7 +80,7 @@ The name cannot contain `/`.
 |-----|---------|
 | `provider` | The key of an entry in `providers`. |
 | `id` | The upstream id: the provider's own name for the model. |
-| `name` | What harnesses show: `GLM-5 · custom/big`. Default: the last part of the upstream id. |
+| `name` | What harnesses show: `GLM-5 · big`. Default: the last part of the upstream id. |
 | `family` | The well-known model this one answers as, for Copilot and VS Code. Default: derived from the upstream id. |
 | `context` | The context window in tokens. |
 | `maxOutput`, `maxTokensParam` | The largest `max_tokens` the provider accepts (requests are lowered to it), and the field's name when it is not `max_tokens`. |
@@ -94,7 +94,7 @@ The name cannot contain `/`.
 
 | Key | Meaning |
 |-----|---------|
-| `opencode` | `true` adds opencode's models as `oc/<provider>/<model>`. `{ "command": "/path/to/opencode" }` also turns it on, for an opencode that is not on the `PATH`. Default `false`. [opencode's models](/models/opencode/). |
+| `opencode` | `true` adds opencode's models as `opencode/<provider>/<model>`. `{ "command": "/path/to/opencode" }` also turns it on, for an opencode that is not on the `PATH`. Default `false`. [opencode's models](/models/opencode/). |
 | `codex` | The models of your Codex login as `codex/<model>`, when `codex login` has run. Default `true`. |
 
 ## `tools`

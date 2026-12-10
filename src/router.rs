@@ -606,24 +606,40 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             return Response::new(body);
         }
         "/__refresh" => {
-            // Reads opencode now (the band's Refresh button), then answers with what changed.
-            // The file, not the loaded config: the band may have just switched opencode on or off.
+            // Reads opencode and every provider's model list now (the band's Refresh button, `mmate
+            // refresh`), then answers with what was found. The file, not the loaded config: the
+            // band may have just switched opencode on or off.
             let cfg = Config::load(&crate::config::default_config_path())
                 .map(Arc::new)
                 .unwrap_or_else(|_| app.cfg());
-            let Some(command) = crate::opencode::command(&cfg) else {
-                app.reload((*cfg).clone());
-                return json_response(StatusCode::OK, &json!({ "ok": true, "opencode": false }));
-            };
-            return match crate::opencode::sync(&app, &command).await {
-                Ok(changed) => json_response(
-                    StatusCode::OK,
-                    &json!({ "ok": true, "opencode": true, "changed": changed }),
-                ),
-                Err(e) => {
-                    json_response(StatusCode::BAD_GATEWAY, &json!({ "ok": false, "error": e }))
+            app.reload((*cfg).clone());
+            let mut opencode = false;
+            let mut changed = false;
+            if let Some(command) = crate::opencode::command(&cfg) {
+                match crate::opencode::sync(&app, &command).await {
+                    Ok(c) => {
+                        opencode = true;
+                        changed = c;
+                    }
+                    Err(e) => {
+                        return json_response(
+                            StatusCode::BAD_GATEWAY,
+                            &json!({ "ok": false, "error": e }),
+                        );
+                    }
                 }
-            };
+            }
+            let providers = crate::discover::sync(&app, true).await;
+            changed |= providers.iter().any(|p| p.changed);
+            return json_response(
+                StatusCode::OK,
+                &json!({
+                    "ok": true,
+                    "opencode": opencode,
+                    "changed": changed,
+                    "providers": providers.iter().map(|p| p.to_json()).collect::<Vec<_>>(),
+                }),
+            );
         }
         "/__models" => {
             let models: Vec<Value> = app

@@ -43,17 +43,17 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
     let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         printed["github.copilot.chat.askAgent.model"],
-        "Big · custom/big (mmate)"
+        "Big · big (mmate)"
     );
     // The extension follows the router's role for these, so they are not pinned.
     assert!(printed.get("mmate.completions.model").is_none());
     assert!(printed.get("mmate.nextEdit.model").is_none());
     assert_eq!(
-        printed["github.copilot.chat.modelCapabilityOverrides"]["custom/quick"]["family"],
+        printed["github.copilot.chat.modelCapabilityOverrides"]["quick"]["family"],
         "claude-haiku-4.5"
     );
     assert_eq!(
-        printed["github.copilot.chat.modelCapabilityOverrides"]["custom/big"]["family"],
+        printed["github.copilot.chat.modelCapabilityOverrides"]["big"]["family"],
         "claude-opus-4.8"
     );
 
@@ -72,10 +72,7 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
     assert!(text.contains("// mine"), "{text}");
     let v: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
     assert_eq!(v["editor.fontSize"], 14);
-    assert_eq!(
-        v["github.copilot.chat.askAgent.model"],
-        "Big · custom/big (mmate)"
-    );
+    assert_eq!(v["github.copilot.chat.askAgent.model"], "Big · big (mmate)");
     // Applying again says nothing changed.
     let again = run(
         &config,

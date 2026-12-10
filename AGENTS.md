@@ -52,7 +52,7 @@ build, test and release details for everyone.
 
 - User docs are pages in `site/src/content/docs/`; link between them with absolute paths. The
   README stays short: the problem, how it works, when to use it, security, install.
-- Examples name models with their prefix (`custom/big`, `oc/anthropic/claude-sonnet-5-5`). Every
+- Examples name models with their prefix (`big`, `opencode/anthropic/claude-sonnet-5-5`). Every
   full config in the README and the site must load (`tests/docs.rs`); tag a fragment
   ` ```jsonc partial `.
 - Write for a reader who skims. Say what a thing does before how it is built.

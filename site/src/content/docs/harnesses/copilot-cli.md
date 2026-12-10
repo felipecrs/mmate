@@ -7,7 +7,7 @@ sidebar:
 
 ```sh
 mmate copilot                       # Copilot on harnesses.copilot.model, else defaultModel
-mmate copilot --model custom/big    # on a model you name
+mmate copilot --model big    # on a model you name
 ```
 
 After `mmate install shims`, typing `copilot` does the same, and `MMATE_BYPASS=1 copilot` runs
@@ -19,9 +19,9 @@ that speaks the Anthropic Messages API to the router and an entry for each of yo
 starts `copilot` with `COPILOT_PROVIDERS_CONFIG` pointing at it. The file is rewritten on each start,
 and you never edit it.
 
-- `/model` lists every mmate model next to GitHub's own, named like `GLM-5 · custom/big`: the
+- `/model` lists every mmate model next to GitHub's own, named like `GLM-5 · big`: the
   model's `name`, then the model.
-- `--model` takes a model or its short name: `mmate copilot --model big` runs `custom/big`. A model
+- `--model` takes a model or its short name: `mmate copilot --model big` runs `big`. A model
   GitHub hosts is left alone and goes to GitHub as usual. The router has no pass-through: a model
   it does not have gets a 404.
 - A model's `context`, `maxOutput` and `vision` become Copilot's token limits and image support.
@@ -29,7 +29,7 @@ and you never edit it.
 ## Choose a model
 
 ```jsonc partial
-{ "harnesses": { "copilot": { "model": "custom/big" } } }
+{ "harnesses": { "copilot": { "model": "big" } } }
 ```
 
 Without `model`, Copilot starts on `defaultModel` ([The default model](/models/#the-default-model)).

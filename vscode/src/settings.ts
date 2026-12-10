@@ -49,7 +49,7 @@ export const isSet = (now: unknown, wanted: unknown): boolean => now !== undefin
 export const choosable = (s: PlannedSetting, models: ModelInfo[]): boolean => typeof s.value === "string" && models.some((m) => m.handle === s.detail)
 
 /** A planned setting's value for another model, in the form the router wrote it: the model itself (`mmate.*`), or its
- *  label in the text VS Code shows (`GLM-5 · custom/big (mmate)`). */
+ *  label in the text VS Code shows (`GLM-5 · big (mmate)`). */
 export function valueFor(s: PlannedSetting, models: ModelInfo[], handle: string): string | undefined {
   if (s.value === s.detail) return handle
   const planned = models.find((m) => m.handle === s.detail)

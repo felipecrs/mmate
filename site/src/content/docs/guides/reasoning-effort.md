@@ -37,7 +37,7 @@ next turn.
 ## Measure it
 
 ```sh
-mmate debug effort --model custom/big --level low --level high --samples 3
+mmate debug effort --model big --level low --level high --samples 3
 ```
 
 sends the same task at each level, as Claude Code would (so `->` shows what the model got),

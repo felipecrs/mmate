@@ -125,8 +125,8 @@ pub fn roles(cfg: &Config) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let small = || {
         // Your own models come first: they are the ones you chose to have.
-        let own = cfg.models.iter().filter(|(h, _)| h.starts_with("custom/"));
-        let rest = cfg.models.iter().filter(|(h, _)| !h.starts_with("custom/"));
+        let own = cfg.models.iter().filter(|(h, _)| Config::is_own(h));
+        let rest = cfg.models.iter().filter(|(h, _)| !Config::is_own(h));
         own.chain(rest)
             .find(|(_, m)| is_small(&m.id))
             .map(|(h, _)| h.as_str())
@@ -568,29 +568,23 @@ mod tests {
     #[test]
     fn labels_are_the_name_then_the_model_and_unique() {
         let c = config();
-        assert_eq!(
-            label("custom/big", &c.models["custom/big"]),
-            "GLM-5.3 · custom/big"
-        );
-        assert_eq!(
-            label("custom/twin", &c.models["custom/twin"]),
-            "GLM-5.3 · custom/twin"
-        );
+        assert_eq!(label("big", &c.models["big"]), "GLM-5.3 · big");
+        assert_eq!(label("twin", &c.models["twin"]), "GLM-5.3 · twin");
         // A model with no name shows the last part of the upstream id; never the provider.
         assert_eq!(
-            label("custom/quick", &c.models["custom/quick"]),
-            "claude-haiku-4-5-20251001 · custom/quick"
+            label("quick", &c.models["quick"]),
+            "claude-haiku-4-5-20251001 · quick"
         );
-        let mut m = c.models["custom/quick"].clone();
+        let mut m = c.models["quick"].clone();
         m.id = "z-ai/glm-5".into();
-        assert_eq!(label("oc/zen/glm-5", &m), "glm-5 · oc/zen/glm-5");
-        // A name that is the model itself is not said twice.
-        m.name = Some("oc/zen/glm-5".into());
-        assert_eq!(label("oc/zen/glm-5", &m), "oc/zen/glm-5");
         assert_eq!(
-            describe("custom/big", &c.models["custom/big"])["label"],
-            "GLM-5.3 · custom/big"
+            label("opencode/zen/glm-5", &m),
+            "glm-5 · opencode/zen/glm-5"
         );
+        // A name that is the model itself is not said twice.
+        m.name = Some("opencode/zen/glm-5".into());
+        assert_eq!(label("opencode/zen/glm-5", &m), "opencode/zen/glm-5");
+        assert_eq!(describe("big", &c.models["big"])["label"], "GLM-5.3 · big");
     }
 
     #[test]
@@ -599,12 +593,12 @@ mod tests {
         // Asked for by a short name in the config, written as the model's label with VS Code's vendor once.
         assert_eq!(
             s["github.copilot.chat.askAgent.model"],
-            "GLM-5.3 · custom/big (mmate)"
+            "GLM-5.3 · big (mmate)"
         );
-        assert_eq!(s["chat.defaultModel"], "GLM-5.3 · custom/big (mmate)");
+        assert_eq!(s["chat.defaultModel"], "GLM-5.3 · big (mmate)");
         assert_eq!(
             s["github.copilot.chat.exploreAgent.model"],
-            "claude-haiku-4-5-20251001 · custom/quick (mmate)"
+            "claude-haiku-4-5-20251001 · quick (mmate)"
         );
         // Unset, so the extension follows the router's role when the config changes.
         assert!(s.get("mmate.completions.model").is_none());
@@ -613,9 +607,9 @@ mod tests {
         let overrides = s["github.copilot.chat.modelCapabilityOverrides"]
             .as_object()
             .unwrap();
-        assert_eq!(overrides["custom/big"]["family"], "claude-opus-4.8");
-        assert_eq!(overrides["custom/quick"]["family"], "claude-haiku-4.5");
-        assert!(!overrides.contains_key("custom/twin"));
+        assert_eq!(overrides["big"]["family"], "claude-opus-4.8");
+        assert_eq!(overrides["quick"]["family"], "claude-haiku-4.5");
+        assert!(!overrides.contains_key("twin"));
     }
 
     #[test]
@@ -625,7 +619,7 @@ mod tests {
         let file = dir.join("settings.json");
         std::fs::write(
             &file,
-            "{\n  // mine\n  \"editor.fontSize\": 14,\n  \"chat.defaultModel\": \"Old (x)\",\n  \"github.copilot.chat.modelCapabilityOverrides\": { \"other-model\": { \"family\": \"keep\" }, \"custom/big\": { \"thinkingInHistory\": true } }\n}\n",
+            "{\n  // mine\n  \"editor.fontSize\": 14,\n  \"chat.defaultModel\": \"Old (x)\",\n  \"github.copilot.chat.modelCapabilityOverrides\": { \"other-model\": { \"family\": \"keep\" }, \"big\": { \"thinkingInHistory\": true } }\n}\n",
         )
         .unwrap();
         let wanted = settings(&config());
@@ -637,11 +631,11 @@ mod tests {
             "{text}"
         );
         let v: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
-        assert_eq!(v["chat.defaultModel"], "GLM-5.3 · custom/big (mmate)");
+        assert_eq!(v["chat.defaultModel"], "GLM-5.3 · big (mmate)");
         let o = &v["github.copilot.chat.modelCapabilityOverrides"];
         assert_eq!(o["other-model"]["family"], "keep");
-        assert_eq!(o["custom/big"]["thinkingInHistory"], true);
-        assert_eq!(o["custom/big"]["family"], "claude-opus-4.8");
+        assert_eq!(o["big"]["thinkingInHistory"], true);
+        assert_eq!(o["big"]["family"], "claude-opus-4.8");
         assert_eq!(
             apply_settings(&file, &wanted).unwrap(),
             0,
@@ -692,10 +686,10 @@ mod tests {
     #[test]
     fn every_role_gets_a_model_and_unknown_roles_are_refused() {
         let r = roles(&config());
-        assert_eq!(r["chat"], "custom/big");
-        assert_eq!(r["implement"], "custom/big");
-        assert_eq!(r["completions"], "custom/quick");
-        assert_eq!(r["nextEdit"], "custom/quick");
+        assert_eq!(r["chat"], "big");
+        assert_eq!(r["implement"], "big");
+        assert_eq!(r["completions"], "quick");
+        assert_eq!(r["nextEdit"], "quick");
         assert_eq!(r.len(), 7);
         let e = Config::parse(r#"{ "harnesses": { "vscode": { "roles": { "nes": "x" } } } }"#)
             .unwrap_err();

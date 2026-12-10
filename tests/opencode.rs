@@ -4,7 +4,7 @@
 //!
 //! Each test starts the real `mmate` binary with its own config and state folder, so nothing of
 //! yours is read or changed. They send a handful of small requests with opencode's Anthropic credential.
-//! `OPENCODE_E2E_MODEL` picks another model (a handle such as `oc/anthropic/claude-sonnet-4-6`).
+//! `OPENCODE_E2E_MODEL` picks another model (a handle such as `opencode/anthropic/claude-sonnet-4-6`).
 
 use serde_json::{Value, json};
 use std::net::TcpListener;
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const DEFAULT_MODEL: &str = "oc/anthropic/claude-sonnet-4-6";
+const DEFAULT_MODEL: &str = "opencode/anthropic/claude-sonnet-4-6";
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
@@ -123,7 +123,7 @@ router log:
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|l| l.split('\t').next())
-            .filter(|h| h.starts_with("oc/"))
+            .filter(|h| h.starts_with("opencode/"))
             .map(String::from)
             .collect()
     }
@@ -302,7 +302,7 @@ async fn refresh_answers(live: &Live) {
 async fn local_models_from_opencode_config_are_listed() {
     let live = Live::start_with(None, true);
     assert!(
-        live.models().contains(&"oc/local/llama".to_string()),
+        live.models().contains(&"opencode/local/llama".to_string()),
         "{:?}",
         live.models()
     );
@@ -317,7 +317,7 @@ async fn opencode_v1_lists_its_models_and_local_ones() {
     let v1 = std::env::var("OPENCODE_V1_COMMAND").expect("OPENCODE_V1_COMMAND");
     let live = Live::start_with(Some(v1), true);
     let models = live.models();
-    assert!(models.contains(&"oc/local/llama".to_string()), "{models:?}");
+    assert!(models.contains(&"opencode/local/llama".to_string()), "{models:?}");
     assert!(
         models.len() > 1,
         "opencode's own models are listed too: {models:?}"
@@ -364,7 +364,7 @@ async fn a_claude_code_session_works_on_an_opencode_model() {
 async fn a_responses_model_works_through_the_router() {
     let live = Live::start();
     let model = std::env::var("OPENCODE_E2E_RESPONSES_MODEL")
-        .unwrap_or("oc/opencode/muse-ember-1.1-free".into());
+        .unwrap_or("opencode/opencode/muse-ember-1.1-free".into());
     assert!(
         live.models().contains(&model),
         "{model} is not among the opencode models"
