@@ -196,3 +196,22 @@ async fn a_completion_is_cleaned_cached_and_planned_for() {
         "{fams:?}"
     );
 }
+
+#[tokio::test]
+async fn a_completion_without_its_key_says_so_once() {
+    let cfg = Config::parse(
+        r#"{ "listen": { "port": 0 }, "auditLog": "", "sources": { "codex": false },
+             "providers": { "p": { "api": "chat", "baseUrl": "http://127.0.0.1:1/v1", "auth": { "env": "MMATE_TEST_KEY_THAT_IS_NOT_SET" } } },
+             "models": { "quick": { "provider": "p", "id": "claude-haiku-4-5-20251001" } } }"#,
+    )
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let ask = json!({ "prefix": "let a = ", "suffix": "\n", "language": "rust", "path": "a.rs" });
+    let reply = post(addr, "/__complete", ask).await;
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("mmate: MMATE_TEST_KEY_THAT_IS_NOT_SET is not set"),
+        "{message}"
+    );
+    assert!(!message.contains("mmate: mmate:"), "{message}");
+}

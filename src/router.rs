@@ -669,6 +669,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             return to_claude(record, &parsed).await;
         }
         let message = cfg.no_model(&handle);
+        record.target = "-".into(); // nothing was sent to any provider
         record.status = 404;
         record.error = Some(message.clone());
         return error_response(StatusCode::NOT_FOUND, &message);
@@ -839,8 +840,10 @@ async fn model_text(
                 .filter_map(|b| b["text"].as_str())
                 .collect());
         }
+        // The inner reply already says "mmate: ..."; `error_response` adds it once more.
         let message = reply["error"]["message"]
             .as_str()
+            .map(|m| m.strip_prefix("mmate: ").unwrap_or(m))
             .unwrap_or("the model failed");
         // A model that refuses `temperature` is asked again without it, once, and remembered.
         if attempt == 0 && message.contains("temperature") && body.get("temperature").is_some() {
