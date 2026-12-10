@@ -84,7 +84,8 @@ pub fn resolve(name: &str) -> String {
 
 /// Whether the tool should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
 pub fn bypassed() -> bool {
-    bypass_env() || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
+    bypass_env()
+        || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
 }
 
 /// Whether this environment leaves mmate out on purpose: `MMATE_BYPASS`, or `MMATE_MODE=off`.

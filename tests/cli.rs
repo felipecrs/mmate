@@ -233,7 +233,10 @@ fn positionals_after_flags_and_bad_numbers() {
     assert_eq!(env.run(&["mode"]).out().trim(), "mmate");
     let bad = env.run(&["mode", "--session", "../x", "claude"]);
     assert_eq!(bad.code(), Some(1), "{bad}");
-    assert!(bad.err().contains("up to 64 letters, digits and dashes"), "{bad}");
+    assert!(
+        bad.err().contains("up to 64 letters, digits and dashes"),
+        "{bad}"
+    );
     let cleared = env.run(&["mode", "--clear", "--session", "abc"]);
     assert!(
         cleared.out().contains("follows the global route (mmate)"),
@@ -481,7 +484,10 @@ fn a_renamed_copy_is_still_mmate() {
         "mmate (1)"
     });
     std::fs::copy(MMATE, &copy).unwrap();
-    let run = Run(env.command_of(&copy, &["status", "--json"]).output().unwrap());
+    let run = Run(env
+        .command_of(&copy, &["status", "--json"])
+        .output()
+        .unwrap());
     assert!(run.out().starts_with('{'), "{run}");
     assert!(!run.err().contains("cannot start"), "{run}");
 }
@@ -494,7 +500,11 @@ fn a_key_with_a_space_or_a_non_ascii_character_is_refused() {
         assert_eq!(run.code(), Some(1), "{run}");
         assert!(run.err().contains("paste the key alone"), "{run}");
     }
-    assert!(env.run(&["auth", "list"]).out().starts_with("no credentials"));
+    assert!(
+        env.run(&["auth", "list"])
+            .out()
+            .starts_with("no credentials")
+    );
 }
 
 #[test]
@@ -516,19 +526,32 @@ fn opencode_on_never_writes_over_a_config_it_cannot_read() {
 fn status_says_the_route_a_session_started_here_gets() {
     let env = Env::new(&with_model());
     let status = |vars: &[(&str, &str)]| -> serde_json::Value {
-        let out = env.command(&["status", "--json"]).envs(vars.iter().copied()).output().unwrap();
+        let out = env
+            .command(&["status", "--json"])
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
     };
     let plain = status(&[]);
-    assert_eq!((plain["launchMode"].as_str(), plain["bypass"].as_bool()), (Some("mmate"), Some(false)));
+    assert_eq!(
+        (plain["launchMode"].as_str(), plain["bypass"].as_bool()),
+        (Some("mmate"), Some(false))
+    );
     assert_eq!(plain["savedUsd"].to_string(), "0.0");
     let off = status(&[("MMATE_MODE", "off")]);
-    assert_eq!((off["launchMode"].as_str(), off["bypass"].as_bool()), (Some("off"), Some(true)));
+    assert_eq!(
+        (off["launchMode"].as_str(), off["bypass"].as_bool()),
+        (Some("off"), Some(true))
+    );
     assert_eq!(off["defaultMode"], "mmate");
     assert_eq!(status(&[("MMATE_BYPASS", "1")])["bypass"], true);
     env.run(&["mode", "claude"]);
     let saved = status(&[]);
-    assert_eq!((saved["launchMode"].as_str(), saved["bypass"].as_bool()), (Some("claude"), Some(false)));
+    assert_eq!(
+        (saved["launchMode"].as_str(), saved["bypass"].as_bool()),
+        (Some("claude"), Some(false))
+    );
     assert!(env.run(&["status"]).out().contains("route claude"));
 }
 
@@ -586,7 +609,10 @@ fn installing_the_shims_says_how_to_put_them_first_on_the_path() {
     let run = env.run(&["install", "shims"]);
     assert_eq!(run.code(), Some(0), "{run}");
     let last = run.out().lines().last().unwrap_or_default().to_string();
-    assert!(last.starts_with("put the shims first on your PATH"), "{run}");
+    assert!(
+        last.starts_with("put the shims first on your PATH"),
+        "{run}"
+    );
     assert!(last.contains("shims"), "{run}");
 }
 
@@ -617,7 +643,13 @@ fn listing_models_never_renews_a_login_and_a_request_renews_it_once() {
     let codex = stale_codex_login(&env);
     env.tool("codex");
     let renewals = || env.seen("codex").lines().count();
-    let run = |args: &[&str]| Run(env.command(args).env("CODEX_HOME", &codex).output().unwrap());
+    let run = |args: &[&str]| {
+        Run(env
+            .command(args)
+            .env("CODEX_HOME", &codex)
+            .output()
+            .unwrap())
+    };
 
     let models = run(&["models"]);
     assert_eq!(models.code(), Some(0), "{models}");

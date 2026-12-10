@@ -481,7 +481,9 @@ mod tests {
     #[test]
     fn tail_reads_whole_lines_back_across_chunks() {
         let path = std::env::temp_dir().join(format!("mmate-tail-{}.jsonl", std::process::id()));
-        let all: Vec<String> = (0..5000).map(|i| format!("line {i} {}.", "x".repeat(i % 97))).collect();
+        let all: Vec<String> = (0..5000)
+            .map(|i| format!("line {i} {}.", "x".repeat(i % 97)))
+            .collect();
         std::fs::write(&path, all.join("\n") + "\n").unwrap();
         let mut n = 0;
         let last = tail(&path, |_| {

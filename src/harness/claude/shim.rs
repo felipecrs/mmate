@@ -772,7 +772,11 @@ mod tests {
         readonly.set_readonly(true);
         std::fs::set_permissions(&payload, readonly).unwrap();
         // Root writes anyway: nothing to test there.
-        if std::fs::OpenOptions::new().write(true).open(&payload).is_err() {
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open(&payload)
+            .is_err()
+        {
             let e = install(&binary, true).unwrap_err();
             assert!(e.starts_with("cannot write"), "{e}");
             untouched(&binary);

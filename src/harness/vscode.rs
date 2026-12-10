@@ -232,7 +232,11 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
     }
     // `mmate.completions.model` and `mmate.nextEdit.model` stay unset: the extension then asks the
     // router for the role, so a later change to `tools.vscode.roles` reaches it.
-    used.extend(["completions", "nextEdit"].iter().filter_map(|r| roles.get(*r)));
+    used.extend(
+        ["completions", "nextEdit"]
+            .iter()
+            .filter_map(|r| roles.get(*r)),
+    );
     used.sort();
     used.dedup();
     let overrides: serde_json::Map<String, Value> = used
