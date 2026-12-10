@@ -118,16 +118,16 @@ variable for Claude ids, so the auto-compact window is what bounds the session.
 
 ## The band
 
-The band is a Claude Code plugin from this repository: a line above the prompt in sessions that run
-through mmate. `mmate setup` installs it; on its own:
+The band is a Claude Code plugin that comes inside the mmate program: a line above the prompt in
+sessions that run through mmate. `mmate setup` installs it, from the files in your copy of mmate (nothing is
+downloaded), and `mmate install` updates it with mmate. On its own:
 
 ```sh
 mmate install plugin
 ```
 
-In a Claude Code session, `/plugin install mmate --marketplace felipecrs/mmate` does the same. In
-Claude Desktop, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add
-marketplace with `felipecrs/mmate`, then Add plugin.
+`/plugin install mmate --marketplace felipecrs/mmate` installs the latest from GitHub instead, which
+may be newer than your mmate. In Claude Desktop, where `/plugin` does not run, use `mmate install plugin`.
 
 It shows the session's route (the model and its provider), the effort level the provider receives,
 the tokens kept off Claude, the speed, the context window and the setup's health. It has the

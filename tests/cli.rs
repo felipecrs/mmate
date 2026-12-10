@@ -460,6 +460,32 @@ fn path_flags_install_only_into_the_stand_ins() {
 }
 
 #[test]
+fn the_band_installs_from_the_files_inside_the_binary() {
+    let env = Env::new(&empty());
+    env.tool("claude");
+    let run = env.run(&["install", "plugin"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let band = env.dir.join("state").join("band");
+    let claude = env.seen("claude");
+    assert!(
+        claude.contains(&format!(
+            "plugin install mmate --marketplace {} --scope user -y",
+            band.display()
+        )),
+        "{claude}"
+    );
+    // Nothing is fetched: no marketplace is read from GitHub.
+    assert!(!claude.contains("felipecrs/mmate"), "{claude}");
+    let manifest = std::fs::read_to_string(band.join(".claude-plugin/plugin.json")).unwrap();
+    assert!(
+        manifest.contains("\"version\": \"0.0.0-development+"),
+        "{manifest}"
+    );
+    assert!(band.join("hooks/register.tsx").is_file());
+    assert!(!band.join("node_modules").exists());
+}
+
+#[test]
 fn setup_shows_its_plan_and_asks_first() {
     let env = Env::new("");
     let dry = env.run(&["setup", "--dry-run"]);
