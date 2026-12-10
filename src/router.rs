@@ -419,6 +419,8 @@ impl Drop for Record {
     }
 }
 
+use crate::translate::chat::LEAKED_TOOL_CALL as LEAKED;
+
 /// Streams a response body through unchanged while counting it for the audit record.
 struct Tracked {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
@@ -434,6 +436,11 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 self.record.bytes += chunk.len() as u64;
                 self.scan.feed(chunk);
+                if self.record.error.is_none()
+                    && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
+                {
+                    self.record.error = Some(LEAKED.into());
+                }
                 if self.record.ttfb_ms.is_none() {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
                     // A refusal carries its reason in the first chunk; the audit keeps it.
@@ -1382,6 +1389,24 @@ async fn chat_call(
                 .map(|v| crate::translate::chat::response(&v, id))
         };
         return match parsed {
+            Ok(message)
+                if message["content"].as_array().is_some_and(|c| {
+                    c.iter().all(|b| b["type"] != "tool_use")
+                        && crate::translate::chat::leaked_call(
+                            &c.iter()
+                                .filter_map(|b| b["text"].as_str())
+                                .collect::<String>(),
+                        )
+                }) =>
+            {
+                // 529 is Anthropic's "overloaded": the harness retries it.
+                record.status = 529;
+                record.error = Some(LEAKED.into());
+                json_response(
+                    StatusCode::from_u16(529).expect("a status"),
+                    &json!({ "type": "error", "error": { "type": "overloaded_error", "message": LEAKED } }),
+                )
+            }
             Ok(mut message) => {
                 if let Some(g) = &guard {
                     let calls = crate::translate::chat::tool_uses_of(&message);

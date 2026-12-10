@@ -177,6 +177,10 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
         ),
         ("tool_removal", "emulated: the tool leaves the tools list"),
         (
+            "a tool call a chat model wrote into its text",
+            "retried by the harness: the turn ends in an overloaded error, not a normal stop",
+        ),
+        (
             "documents, search results, other block types",
             "refused: no translation yet",
         ),

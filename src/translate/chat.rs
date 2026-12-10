@@ -238,6 +238,18 @@ fn message_id(id: &Value) -> String {
     )
 }
 
+/// What the harness is told when a chat model wrote its tool call into its text.
+pub const LEAKED_TOOL_CALL: &str = "mmate: the model wrote a tool call into its text instead of calling the tool, so the turn is not ended; retry";
+
+/// Some open chat models leave a Qwen-style `<tool_call>` tag in their text instead of calling the tool. Ended as a
+/// normal turn, the harness stops with no error to read. A tag that closes the text, or never closes, is that;
+/// one followed by more prose is a model talking about the tag.
+pub fn leaked_call(text: &str) -> bool {
+    let text = text.trim_end();
+    text.rfind("<tool_call")
+        .is_some_and(|i| text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"))
+}
+
 /// Anthropic message for a non-streaming chat response.
 pub fn response(chat: &Value, model: &str) -> Value {
     let choice = &chat["choices"][0];
@@ -318,6 +330,8 @@ pub struct Stream {
     id: Value,
     finish: Option<String>,
     usage: Value,
+    /// The text so far, to tell a leaked tool call at the end.
+    text: String,
 }
 
 fn sse(out: &mut Vec<u8>, event: &str, data: Value) {
@@ -339,6 +353,7 @@ impl Stream {
             id: Value::Null,
             finish: None,
             usage: Value::Null,
+            text: String::new(),
         }
     }
 
@@ -444,6 +459,7 @@ impl Stream {
             );
         }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+            self.text.push_str(t);
             self.start(out);
             let i = self.block(out, Open::Text, json!({ "type": "text", "text": "" }));
             sse(
@@ -515,6 +531,15 @@ impl Stream {
     fn emit_tail(&mut self, out: &mut Vec<u8>, safeguards: Option<&Value>) {
         self.start(out);
         self.close(out);
+        if self.calls.is_empty() && leaked_call(&self.text) {
+            // An error the harness retries by itself, in place of a turn that ends with no tool call to run.
+            sse(
+                out,
+                "error",
+                json!({ "type": "error", "error": { "type": "overloaded_error", "message": LEAKED_TOOL_CALL } }),
+            );
+            return;
+        }
         let usage = if self.usage.is_null() {
             json!({ "output_tokens": 0 })
         } else {
@@ -663,6 +688,40 @@ mod tests {
             .map(|t| t["function"]["name"].as_str().unwrap())
             .collect();
         assert_eq!(names, ["keep"]);
+    }
+
+    #[test]
+    fn a_tool_call_left_in_the_text_is_told_from_one_the_model_talks_about() {
+        assert!(leaked_call(
+            "Now checking.<tool_call>`true`\n</tool_call>\n"
+        ));
+        assert!(leaked_call("Now checking.<tool_call>{\"name\": \"ls\""));
+        assert!(!leaked_call(
+            "The <tool_call>x</tool_call> tag is Qwen's, and it is not used here."
+        ));
+        assert!(!leaked_call("a plain answer"));
+    }
+
+    #[test]
+    fn a_stream_whose_text_leaks_a_tool_call_ends_in_an_error_not_a_stop() {
+        let chunk = |c: &str| {
+            format!(
+                "data: {}\n\n",
+                json!({ "id": "x", "choices": [{ "delta": { "content": c }, "index": 0 }] })
+            )
+        };
+        let mut s = Stream::new("m", false);
+        let mut out = s.feed(chunk("Now aligning.<tool_call>`true`\n</tool_call>").as_bytes());
+        out.extend(s.feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("event: error") && text.contains("overloaded_error"),
+            "{text}"
+        );
+        assert!(!text.contains("message_stop"), "{text}");
     }
 
     #[test]
