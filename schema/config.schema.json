@@ -10,23 +10,37 @@
         "null"
       ]
     },
-    "custom": {
-      "description": "Your own providers and models, next to opencode's: a model named `LARGE-1` here has the handle\n`custom/LARGE-1`, which is what `delegate`, `picker`, `classifier`, `probe` and the shim use. The bare name\nkeeps working as an alias.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Custom"
-        },
-        {
-          "type": "null"
-        }
+    "defaultModel": {
+      "description": "The model every tool starts on when it is given none; a tool's own `model` wins. Default: the\nfirst of your models (a large one first), else the first model of any source.",
+      "type": [
+        "string",
+        "null"
       ]
     },
-    "harnesses": {
-      "description": "What each harness (the coding tool that talks to the router) adds on top of the shared models.",
-      "$ref": "#/$defs/Harnesses"
+    "providers": {
+      "description": "Your providers by name. Once the config is read, also those of the sources.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Provider"
+      }
+    },
+    "models": {
+      "description": "Your models by short name: `big` here is the model `custom/big`, and `big` keeps working as\nits short name wherever a model is named. Once the config is read, every model, as\n`custom/<name>`, `oc/<provider>/<model>` and `codex/<model>`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Model"
+      }
+    },
+    "sources": {
+      "description": "Where models come from besides your own.",
+      "$ref": "#/$defs/Sources"
+    },
+    "tools": {
+      "description": "What each tool adds on top of the shared models.",
+      "$ref": "#/$defs/Tools"
     },
     "listen": {
-      "description": "Where the router listens. The shim starts it on demand on the first session and reuses a running one, so a fixed port, not 0.",
+      "description": "Where the router listens. The shim starts it on demand on the first session and reuses a\nrunning one, so a fixed port, not 0.",
       "$ref": "#/$defs/Listen"
     },
     "auditLog": {
@@ -35,71 +49,24 @@
         "string",
         "null"
       ]
-    },
-    "opencode": {
-      "description": "Use the models and credentials of the installed opencode: `{}` turns it on. The router runs\n`opencode serve`, and adds its models as `oc/<provider>/<model>`.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Opencode"
-        },
-        {
-          "type": "null"
-        }
-      ]
     }
   },
   "additionalProperties": false,
   "$defs": {
-    "Custom": {
-      "description": "The source of your own providers and models (the other sources are `opencode` and the Codex login).",
-      "type": "object",
-      "properties": {
-        "providers": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Provider"
-          }
-        },
-        "models": {
-          "description": "Name -> model. The handle is `custom/<name>`.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Model"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
     "Provider": {
       "type": "object",
       "properties": {
-        "format": {
-          "$ref": "#/$defs/Format"
+        "api": {
+          "description": "The API the provider speaks.",
+          "$ref": "#/$defs/Api"
         },
         "baseUrl": {
-          "description": "Anthropic format: the host root (`https://api.anthropic.com`). OpenAI format: the root the\nSDKs take (`https://api.openai.com/v1`).",
+          "description": "Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI\nSDKs take (`https://api.openai.com/v1`).",
           "type": "string"
         },
-        "apiKeyEnv": {
-          "description": "Environment variable holding the API key.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "credential": {
-          "description": "Name of a key minted by `mmate login` and kept in mmate's state folder. The environment\nvariable above wins when it is set.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "authHeader": {
-          "description": "Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "auth": {
+          "description": "Where the key comes from.",
+          "$ref": "#/$defs/Auth"
         },
         "headers": {
           "description": "Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment).\n`null` drops the header from the request instead (for a gateway that rejects one the client\nsends). An object edits the comma-separated list in the header the client sent, with no\nneed to list it in `forwardHeaders`, for example `{ \"remove\": [\"oauth-*\"] }` on `anthropic-beta`.",
@@ -166,13 +133,14 @@
           ]
         },
         "systemPrefix": {
-          "description": "Anthropic format: text the first system block must start with. A subscription token (OAuth) is\nonly accepted for requests that say they come from Claude Code; a request that already starts\nwith it is left as it is.",
+          "description": "Messages API: text the first system block must start with. A subscription token (OAuth) is\nonly accepted for requests that say they come from Claude Code; a request that already starts\nwith it is left as it is.",
           "type": [
             "string",
             "null"
           ]
         },
         "countTokens": {
+          "description": "How Claude Code's token counts are answered.",
           "$ref": "#/$defs/CountTokens"
         },
         "drop": {
@@ -199,21 +167,21 @@
       },
       "additionalProperties": false,
       "required": [
-        "format",
+        "api",
         "baseUrl"
       ]
     },
-    "Format": {
+    "Api": {
       "oneOf": [
         {
-          "description": "Anthropic Messages API: `<baseUrl>/v1/messages`.",
+          "description": "The Anthropic Messages API: `<baseUrl>/v1/messages`.",
           "type": "string",
-          "const": "anthropic"
+          "const": "messages"
         },
         {
           "description": "OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.",
           "type": "string",
-          "const": "openai"
+          "const": "chat"
         },
         {
           "description": "OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex\nbackend speaks only this. Requests and replies are translated.",
@@ -221,6 +189,34 @@
           "const": "responses"
         }
       ]
+    },
+    "Auth": {
+      "description": "Where a provider's key comes from. When both are set, `env` wins while the variable is set.",
+      "type": "object",
+      "properties": {
+        "env": {
+          "description": "Environment variable holding the key, read from the router's environment: a router that\nClaude Desktop or an editor started does not see your shell's variables. Prefer `credential`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credential": {
+          "description": "Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "HeaderSetting": {
       "anyOf": [
@@ -263,19 +259,19 @@
     "CountTokens": {
       "oneOf": [
         {
-          "description": "Ask the provider, and estimate locally when it does not answer with success.",
+          "description": "Ask the provider, and count locally when it does not answer with success.",
           "type": "string",
           "const": "auto"
         },
         {
           "description": "Never ask: for providers without the endpoint or that rate limit bursts.",
           "type": "string",
-          "const": "estimate"
+          "const": "local"
         },
         {
           "description": "Relay the provider's answer, whatever it is.",
           "type": "string",
-          "const": "forward"
+          "const": "provider"
         }
       ]
     },
@@ -310,10 +306,18 @@
           "type": "string"
         },
         "id": {
-          "description": "The model id the provider knows.",
+          "description": "The upstream id: the provider's own name for the model.",
           "type": "string"
         },
         "name": {
+          "description": "What tools show for the model. Default: the last part of the upstream id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "family": {
+          "description": "The well-known model this one answers as, which Copilot and VS Code tune their prompts and\ntools for (`claude-sonnet-4.6`, `gpt-5.4`). Default: derived from the upstream id.",
           "type": [
             "string",
             "null"
@@ -343,7 +347,7 @@
           "default": true
         },
         "imageModel": {
-          "description": "Handle of the model that takes over a request whose last message carries an image, when this\none has `vision: false`. Without it the image is replaced by a text note.",
+          "description": "The model that takes over a request whose last message carries an image, when this one has\n`vision: false`. Without it the image is replaced by a text note.",
           "type": [
             "string",
             "null"
@@ -398,7 +402,7 @@
       "type": "object",
       "properties": {
         "param": {
-          "description": "Where the level goes, as a dotted path in the request body. Default `reasoning_effort` for\nOpenAI format and `output_config.effort` for Anthropic format.",
+          "description": "Where the level goes, as a dotted path in the request body. Default `output_config.effort`\nfor the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.",
           "type": [
             "string",
             "null"
@@ -456,16 +460,59 @@
         }
       ]
     },
-    "Harnesses": {
+    "Sources": {
+      "description": "Where models come from besides your own `models`.",
+      "type": "object",
+      "properties": {
+        "opencode": {
+          "description": "The models and credentials of your installed opencode, as `oc/<provider>/<model>`. The router\nruns `opencode serve` to read them.",
+          "$ref": "#/$defs/OpencodeSource"
+        },
+        "codex": {
+          "description": "The models of your Codex login (`codex login`), as `codex/<model>`. On when you are signed in.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "OpencodeSource": {
+      "description": "`true`, `false`, or opencode's options (which also mean on).",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/Opencode"
+        }
+      ]
+    },
+    "Opencode": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The opencode executable, when it is not `opencode` on the PATH.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Tools": {
+      "description": "What each tool adds on top of the shared models.",
       "type": "object",
       "properties": {
         "claude": {
+          "description": "Claude Code, in a terminal and in Claude Desktop.",
           "$ref": "#/$defs/ClaudeSettings"
         },
         "codex": {
           "$ref": "#/$defs/CodexSettings"
         },
         "copilot": {
+          "description": "GitHub Copilot CLI.",
           "$ref": "#/$defs/CopilotSettings"
         },
         "vscode": {
@@ -477,11 +524,26 @@
     "ClaudeSettings": {
       "type": "object",
       "properties": {
-        "delegate": {
-          "description": "Claude Code's `haiku`, `sonnet` and `opus` run these.",
+        "model": {
+          "description": "The model `mmate claude` starts on when you pass no `--model`. Default: `defaultModel`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "description": "A Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id -> the model that answers\nfor it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids\nare entries Claude Desktop's model picker already lists, which shows Claude models only.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "autoMode": {
+          "description": "The model that stands in for Claude Code's Auto mode check.",
           "anyOf": [
             {
-              "$ref": "#/$defs/Delegate"
+              "$ref": "#/$defs/Classifier"
             },
             {
               "type": "null"
@@ -493,82 +555,20 @@
           "$ref": "#/$defs/ClaudeIds"
         },
         "fallbackToClaude": {
-          "description": "A delegate request fails when its provider does. `true`: answer from Claude instead (spends the Claude subscription unasked).",
+          "description": "A request for an alias fails when its provider does. `true`: answer from Claude instead\n(spends the Claude subscription unasked).",
           "type": "boolean",
           "default": false
         },
-        "picker": {
-          "description": "Entries Claude Desktop's picker already lists -> the model they run. Desktop lists Claude models only.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
-        },
-        "classifier": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Classifier"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "anthropic": {
-          "description": "Where requests for models that are not configured go, with the client's own login.",
+          "description": "Where requests for Claude models go, with the client's own login.",
           "type": "string",
           "default": "https://api.anthropic.com"
         }
       },
       "additionalProperties": false
     },
-    "Delegate": {
-      "description": "Claude Code aliases and the model each runs. Any subset.",
-      "type": "object",
-      "properties": {
-        "haiku": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sonnet": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "opus": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "ClaudeIds": {
-      "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
-      "type": "object",
-      "properties": {
-        "haiku": {
-          "type": "string",
-          "default": "claude-haiku-5-5"
-        },
-        "sonnet": {
-          "type": "string",
-          "default": "claude-sonnet-5-5"
-        },
-        "opus": {
-          "type": "string",
-          "default": "claude-opus-5-5"
-        }
-      },
-      "additionalProperties": false
-    },
     "Classifier": {
-      "description": "A handle, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does\nnot exist for other endpoints: this model judges each tool call of a `safeguards` reply in its\nplace, and the router hands the verdicts back as `safeguard_results`.",
+      "description": "A model, or this object. Claude Code's own Auto mode check runs on Anthropic's servers and does\nnot exist for other endpoints: this model judges each tool call of a `safeguards` reply in its\nplace, and the router hands the verdicts back as `safeguard_results`.",
       "anyOf": [
         {
           "type": "string"
@@ -602,20 +602,32 @@
         "model"
       ]
     },
+    "ClaudeIds": {
+      "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
+      "type": "object",
+      "properties": {
+        "haiku": {
+          "type": "string",
+          "default": "claude-haiku-5-5"
+        },
+        "sonnet": {
+          "type": "string",
+          "default": "claude-sonnet-5-5"
+        },
+        "opus": {
+          "type": "string",
+          "default": "claude-opus-5-5"
+        }
+      },
+      "additionalProperties": false
+    },
     "CodexSettings": {
       "type": "object",
       "properties": {
         "model": {
-          "description": "Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.",
+          "description": "The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.",
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "login": {
-          "description": "Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.",
-          "type": [
-            "boolean",
             "null"
           ]
         }
@@ -626,14 +638,14 @@
       "type": "object",
       "properties": {
         "model": {
-          "description": "Model Copilot starts on when you pass none (`--model`): a handle from `models`. Defaults to the first model.",
+          "description": "The model Copilot starts on when you pass none (`--model`). Default: `defaultModel`.",
           "type": [
             "string",
             "null"
           ]
         },
-        "modelId": {
-          "description": "The well-known model Copilot configures its agent for (tools, prompts, limits), whatever model answers.\nA Claude model id by default, since Copilot talks to mmate in the Anthropic API.",
+        "family": {
+          "description": "The well-known model Copilot configures its agent for (tools, prompts, limits) for every model\nthat sets no `family` of its own. Default: each model's family, from its upstream id.",
           "type": [
             "string",
             "null"
@@ -645,20 +657,64 @@
     "VscodeSettings": {
       "type": "object",
       "properties": {
-        "completion": {
-          "description": "Model for inline code completions (ghost text): a handle from `models`. Without one, mmate picks the\nfastest model it knows (a haiku, mini or flash).",
+        "roles": {
+          "description": "Which model fills each job in VS Code. A role left out gets mmate's choice: the default model\nfor `chat` and `implement`, a small fast model (a haiku, mini or flash) for the others.",
+          "$ref": "#/$defs/Roles"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Roles": {
+      "type": "object",
+      "properties": {
+        "chat": {
+          "description": "The chat's default model, and the Ask agent's.",
           "type": [
             "string",
             "null"
           ]
         },
-        "roles": {
-          "description": "Which model fills each role the extension can set in VS Code (`ask`, `implement`, `explore`, `search`,\n`execution`, `nes`): a handle each. A role left out gets mmate's pick by model size.",
-          "type": "object",
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {}
+        "implement": {
+          "description": "Implementation after planning.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "explore": {
+          "description": "The Explore agent and subagent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "search": {
+          "description": "The search subagent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "execution": {
+          "description": "The execution subagent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completions": {
+          "description": "Inline code completions (ghost text).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextEdit": {
+          "description": "Next edit suggestions.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -667,6 +723,7 @@
       "type": "object",
       "properties": {
         "host": {
+          "description": "A loopback address: the router serves this machine only.",
           "type": "string",
           "default": "127.0.0.1"
         },
@@ -676,19 +733,6 @@
           "minimum": 0,
           "maximum": 65535,
           "default": 8789
-        }
-      },
-      "additionalProperties": false
-    },
-    "Opencode": {
-      "type": "object",
-      "properties": {
-        "command": {
-          "description": "The opencode executable, when it is not `opencode` on the PATH.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "additionalProperties": false

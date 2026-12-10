@@ -38,13 +38,13 @@ fn hi(model: &str, stream: bool) -> Value {
 
 fn config(base: &str) -> Config {
     Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "" , "custom": {{ "providers": {{
-              "resp": {{ "format": "responses", "baseUrl": "{base}/v1", "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key" }},
-              "chat": {{ "format": "openai", "baseUrl": "{base}/v1" }},
-              "ant": {{ "format": "anthropic", "baseUrl": "{base}", "headers": {{ "anthropic-version": "2023-06-01" }} }} }}, "models": {{
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "resp": {{ "api": "responses", "baseUrl": "{base}/v1", "sessionHeaders": ["session-id"], "sessionBody": "prompt_cache_key" }},
+              "chat": {{ "api": "chat", "baseUrl": "{base}/v1" }},
+              "ant": {{ "api": "messages", "baseUrl": "{base}", "headers": {{ "anthropic-version": "2023-06-01" }} }} }}, "models": {{
               "r": {{ "provider": "resp", "id": "gpt-4o" }},
               "c": {{ "provider": "chat", "id": "gpt-4o" }},
-              "a": {{ "provider": "ant", "id": "claude-sonnet-4-5" }} }} }} }}"#
+              "a": {{ "provider": "ant", "id": "claude-sonnet-4-5" }} }} }}"#
     ))
     .unwrap()
 }

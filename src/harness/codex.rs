@@ -16,10 +16,8 @@ pub struct Codex;
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexSettings {
-    /// Model Codex starts on when you pass none (`-m`): a handle from `models`. Defaults to the first model.
+    /// The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.
     pub model: Option<String>,
-    /// Offer the models of your Codex login (`codex login`) as `codex/<model>`. Default: yes, when signed in.
-    pub login: Option<bool>,
 }
 
 impl Harness for Codex {
@@ -97,7 +95,8 @@ pub fn run(rest: Vec<OsString>) -> ! {
         let model = if names_a_model(&rest) {
             None
         } else {
-            launch::default_model(&cfg, &cfg.harnesses.codex.model)
+            cfg.default_for(cfg.tools.codex.model.as_ref())
+                .map(String::from)
         };
         command.args(overrides(&url, model.as_deref()));
         if let Some(bin) = shim::recorded_bin() {

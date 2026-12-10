@@ -17,7 +17,7 @@ fn a_second_router_on_a_taken_port_exits_quietly() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
-        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }} }}"#),
+        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#),
     )
     .unwrap();
     let start = || {
@@ -71,7 +71,7 @@ fn up_starts_the_router_once_and_prints_where_it_is() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
-        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }} }}"#),
+        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#),
     )
     .unwrap();
     let up = || {
@@ -131,7 +131,7 @@ fn attach_stays_while_its_input_is_open_and_ends_with_it() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
-        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "harnesses": {{ "codex": {{ "login": false }} }} }}"#),
+        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#),
     )
     .unwrap();
     let mut attach = Command::new(MMATE)

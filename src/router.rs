@@ -1,4 +1,4 @@
-use crate::config::{Config, CountTokens, Format, Resolved};
+use crate::config::{Api, Config, CountTokens, Resolved};
 use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
@@ -219,7 +219,7 @@ fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
     Some(Guard {
-        classifier: app.cfg().harnesses.claude.classifier.clone()?,
+        classifier: app.cfg().tools.claude.auto_mode.clone()?,
         context: entry["classifier_context"].clone(),
         texts: classifier::recent_texts(&parsed["messages"]),
     })
@@ -598,7 +598,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
     let (parts, body) = req.into_parts();
     let cfg = app.cfg();
-    let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
+    let anthropic_url = format!("{}{}{}", cfg.tools.claude.anthropic, path, query);
 
     if !is_model_call {
         let record = Record::new(&app, &parts.method, &path, None);
@@ -663,7 +663,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         Route::Tap { handle, fallback } => (handle, fallback),
     };
     let Some(mut r) = cfg.resolve(&handle) else {
-        return to_claude(record, &parsed).await;
+        // Claude's own models go to Claude; anything else is a model name with a typo in it, which
+        // Anthropic would only answer with an unrelated auth error.
+        if handle.is_empty() || handle.starts_with("claude-") {
+            return to_claude(record, &parsed).await;
+        }
+        let message = cfg.no_model(&handle);
+        record.status = 404;
+        record.error = Some(message.clone());
+        return error_response(StatusCode::NOT_FOUND, &message);
     };
     let mut handle = handle;
     debug_tail(&app, &parsed);
@@ -679,10 +687,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.handle = Some(handle.clone());
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
-
-    if counting
-        && (r.provider.format.translated() || r.provider.count_tokens == CountTokens::Estimate)
+    if let Some(message) =
+        crate::upstream::missing_key(r.provider_name, r.provider, &env, &credential)
     {
+        record.status = 401;
+        record.error = Some(message.clone());
+        return error_response(StatusCode::UNAUTHORIZED, &message);
+    }
+
+    if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;
         return json_response(
@@ -695,7 +708,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .as_str()
         .or(p.body["output_config"]["effort"].as_str())
         .map(str::to_string);
-    if p.format.translated() {
+    if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
         let guard = guard_for(&app, &parsed);
@@ -869,8 +882,8 @@ async fn edit_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .model
         .clone()
         .and_then(|m| cfg.canonical(&m).map(str::to_string))
-        .or_else(|| roles.remove("nes"))
-        .or_else(|| roles.remove("completion"))
+        .or_else(|| roles.remove("nextEdit"))
+        .or_else(|| roles.remove("completions"))
     else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -931,7 +944,7 @@ async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .model
         .clone()
         .and_then(|m| cfg.canonical(&m).map(str::to_string))
-        .or_else(|| crate::harness::vscode::roles(&cfg).remove("completion"))
+        .or_else(|| crate::harness::vscode::roles(&cfg).remove("completions"))
     else {
         return error_response(
             StatusCode::NOT_FOUND,
@@ -988,11 +1001,11 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(r) = cfg.resolve(&model) else {
         return openai_error(
             StatusCode::NOT_FOUND,
-            &format!("mmate has no model \"{model}\": see `mmate models`"),
+            &format!("mmate: {}", cfg.no_model(&model)),
         );
     };
     let streaming = parsed["stream"] == true;
-    if r.provider.format == Format::Responses {
+    if r.provider.api == Api::Responses {
         let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(model.clone()));
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
@@ -1000,6 +1013,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
+        if let Some(message) =
+            crate::upstream::missing_key(r.provider_name, r.provider, &env, &credential)
+        {
+            record.status = 401;
+            record.error = Some(message.clone());
+            return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
+        }
         let headers = crate::upstream::headers(&parts.headers, r.provider, &env, &credential);
         let url = format!("{}/responses", r.provider.base_url);
         let mut headers = headers;
@@ -1123,7 +1143,7 @@ async fn chat_call(
     guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
-    let responses = p.format == Format::Responses;
+    let responses = p.api == Api::Responses;
     dump_request(
         app,
         &mut record,

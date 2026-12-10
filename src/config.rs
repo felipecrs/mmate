@@ -1,10 +1,10 @@
-//! The configuration: providers (an endpoint speaking one wire format), models (a handle for a
-//! model served by a provider), and how Claude Code reaches them.
+//! The configuration: providers (an endpoint speaking one API), models (served by a provider), the
+//! sources other models come from, and what each tool adds on top.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 /// Claude Code's effort levels, lowest to highest. A model's `reasoning.levels` is spread over them.
@@ -18,33 +18,47 @@ pub enum Compress {
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum Format {
-    /// Anthropic Messages API: `<baseUrl>/v1/messages`.
-    Anthropic,
+pub enum Api {
+    /// The Anthropic Messages API: `<baseUrl>/v1/messages`.
+    Messages,
     /// OpenAI chat completions: `<baseUrl>/chat/completions`. Requests and replies are translated.
-    Openai,
+    Chat,
     /// OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex
     /// backend speaks only this. Requests and replies are translated.
     Responses,
 }
 
-impl Format {
-    /// The format is not Anthropic's own, so requests and replies are translated.
+impl Api {
+    /// The API is not the Messages API Claude Code speaks, so requests and replies are translated.
     pub fn translated(self) -> bool {
-        self != Format::Anthropic
+        self != Api::Messages
     }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CountTokens {
-    /// Ask the provider, and estimate locally when it does not answer with success.
+    /// Ask the provider, and count locally when it does not answer with success.
     #[default]
     Auto,
     /// Never ask: for providers without the endpoint or that rate limit bursts.
-    Estimate,
+    Local,
     /// Relay the provider's answer, whatever it is.
-    Forward,
+    Provider,
+}
+
+/// Where a provider's key comes from. When both are set, `env` wins while the variable is set.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Auth {
+    /// Environment variable holding the key, read from the router's environment: a router that
+    /// Claude Desktop or an editor started does not see your shell's variables. Prefer `credential`.
+    pub env: Option<String>,
+    /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.
+    pub credential: Option<String>,
+    /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
+    /// token) for the others.
+    pub header: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -101,17 +115,14 @@ fn default_drop() -> Vec<String> {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Provider {
-    pub format: Format,
-    /// Anthropic format: the host root (`https://api.anthropic.com`). OpenAI format: the root the
+    /// The API the provider speaks.
+    pub api: Api,
+    /// Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI
     /// SDKs take (`https://api.openai.com/v1`).
     pub base_url: String,
-    /// Environment variable holding the API key.
-    pub api_key_env: Option<String>,
-    /// Name of a key minted by `mmate login` and kept in mmate's state folder. The environment
-    /// variable above wins when it is set.
-    pub credential: Option<String>,
-    /// Header carrying the key: `x-api-key` for Anthropic format, `authorization` (as a bearer token) for OpenAI.
-    pub auth_header: Option<String>,
+    /// Where the key comes from.
+    #[serde(default)]
+    pub auth: Auth,
     /// Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment).
     /// `null` drops the header from the request instead (for a gateway that rejects one the client
     /// sends). An object edits the comma-separated list in the header the client sent, with no
@@ -136,10 +147,11 @@ pub struct Provider {
     pub vision_header: Option<String>,
     /// Compress request bodies (`"zstd"`). The ChatGPT backend refuses large bodies uncompressed.
     pub compress: Option<Compress>,
-    /// Anthropic format: text the first system block must start with. A subscription token (OAuth) is
+    /// Messages API: text the first system block must start with. A subscription token (OAuth) is
     /// only accepted for requests that say they come from Claude Code; a request that already starts
     /// with it is left as it is.
     pub system_prefix: Option<String>,
+    /// How Claude Code's token counts are answered.
     #[serde(default)]
     pub count_tokens: CountTokens,
     /// Request fields never sent to this provider.
@@ -175,8 +187,8 @@ pub enum Off {
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reasoning {
-    /// Where the level goes, as a dotted path in the request body. Default `reasoning_effort` for
-    /// OpenAI format and `output_config.effort` for Anthropic format.
+    /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`
+    /// for the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.
     pub param: Option<String>,
     /// The model's levels, lowest reasoning first. Claude Code's five levels are spread over them
     /// by position. Empty: Claude Code's level names are sent as they are.
@@ -215,9 +227,13 @@ fn yes() -> bool {
 pub struct Model {
     /// Key of an entry in `providers`.
     pub provider: String,
-    /// The model id the provider knows.
+    /// The upstream id: the provider's own name for the model.
     pub id: String,
+    /// What tools show for the model. Default: the last part of the upstream id.
     pub name: Option<String>,
+    /// The well-known model this one answers as, which Copilot and VS Code tune their prompts and
+    /// tools for (`claude-sonnet-4.6`, `gpt-5.4`). Default: derived from the upstream id.
+    pub family: Option<String>,
     /// Context window in tokens. The shim hands it to Claude Code.
     pub context: Option<u64>,
     /// The largest `max_tokens` the provider accepts: bigger requests are lowered to it.
@@ -225,8 +241,8 @@ pub struct Model {
     /// `false` replaces images with a text note instead of failing.
     #[serde(default = "yes")]
     pub vision: bool,
-    /// Handle of the model that takes over a request whose last message carries an image, when this
-    /// one has `vision: false`. Without it the image is replaced by a text note.
+    /// The model that takes over a request whose last message carries an image, when this one has
+    /// `vision: false`. Without it the image is replaced by a text note.
     pub image_model: Option<String>,
     /// Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or
     /// cannot be reached: the request goes on to the next one and the session carries on.
@@ -241,9 +257,26 @@ pub struct Model {
     pub body: Option<Value>,
 }
 
+impl Model {
+    /// What tools show for the model: its `name`, else the last part of the upstream id.
+    pub fn display_name(&self) -> &str {
+        self.name
+            .as_deref()
+            .unwrap_or_else(|| self.id.rsplit('/').next().unwrap_or(&self.id))
+    }
+
+    /// The well-known model this one answers as: its `family`, else the one its upstream id names.
+    pub fn family(&self) -> String {
+        self.family
+            .clone()
+            .unwrap_or_else(|| crate::harness::vscode::family_of(&self.id))
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Listen {
+    /// A loopback address: the router serves this machine only.
     #[serde(default = "default_host")]
     pub host: String,
     #[serde(default = "default_port")]
@@ -265,6 +298,70 @@ fn default_host() -> String {
 fn default_port() -> u16 {
     8789
 }
+
+/// `true`, `false`, or opencode's options (which also mean on).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OpencodeSource {
+    On(bool),
+    With(crate::opencode::Opencode),
+}
+
+impl Default for OpencodeSource {
+    fn default() -> Self {
+        OpencodeSource::On(false)
+    }
+}
+
+impl OpencodeSource {
+    /// The options, when opencode's models are on.
+    pub fn options(&self) -> Option<crate::opencode::Opencode> {
+        match self {
+            OpencodeSource::On(true) => Some(Default::default()),
+            OpencodeSource::On(false) => None,
+            OpencodeSource::With(o) => Some(o.clone()),
+        }
+    }
+}
+
+/// Where models come from besides your own `models`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Sources {
+    /// The models and credentials of your installed opencode, as `oc/<provider>/<model>`. The router
+    /// runs `opencode serve` to read them.
+    #[serde(default)]
+    pub opencode: OpencodeSource,
+    /// The models of your Codex login (`codex login`), as `codex/<model>`. On when you are signed in.
+    #[serde(default = "yes")]
+    pub codex: bool,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Sources {
+            opencode: OpencodeSource::default(),
+            codex: true,
+        }
+    }
+}
+
+/// What each tool adds on top of the shared models.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tools {
+    /// Claude Code, in a terminal and in Claude Desktop.
+    #[serde(default)]
+    pub claude: crate::harness::claude::ClaudeSettings,
+    #[serde(default)]
+    pub codex: crate::harness::codex::CodexSettings,
+    /// GitHub Copilot CLI.
+    #[serde(default)]
+    pub copilot: crate::harness::copilot::CopilotSettings,
+    #[serde(default)]
+    pub vscode: crate::harness::vscode::VscodeSettings,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
@@ -272,61 +369,37 @@ pub struct Config {
     #[serde(rename = "$schema")]
     #[allow(dead_code)]
     schema: Option<String>,
-    /// Your own providers and models, next to opencode's: a model named `LARGE-1` here has the handle
-    /// `custom/LARGE-1`, which is what `delegate`, `picker`, `classifier`, `probe` and the shim use. The bare name
-    /// keeps working as an alias.
-    pub custom: Option<Custom>,
-    /// Every provider: yours, opencode's and the Codex login's, once the config is read.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub providers: BTreeMap<String, Provider>,
-    /// Every model by handle: `custom/<name>`, `oc/<provider>/<model>`, `codex/<model>`.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub models: BTreeMap<String, Model>,
-    /// The bare names of your own models, which stand for their `custom/` handles.
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub aliases: BTreeMap<String, String>,
-    /// What each harness (the coding tool that talks to the router) adds on top of the shared models.
+    /// The model every tool starts on when it is given none; a tool's own `model` wins. Default: the
+    /// first of your models (a large one first), else the first model of any source.
+    pub default_model: Option<String>,
+    /// Your providers by name. Once the config is read, also those of the sources.
     #[serde(default)]
-    pub harnesses: Harnesses,
-    /// Where the router listens. The shim starts it on demand on the first session and reuses a running one, so a fixed port, not 0.
+    pub providers: BTreeMap<String, Provider>,
+    /// Your models by short name: `big` here is the model `custom/big`, and `big` keeps working as
+    /// its short name wherever a model is named. Once the config is read, every model, as
+    /// `custom/<name>`, `oc/<provider>/<model>` and `codex/<model>`.
+    #[serde(default)]
+    pub models: BTreeMap<String, Model>,
+    /// Where models come from besides your own.
+    #[serde(default)]
+    pub sources: Sources,
+    /// What each tool adds on top of the shared models.
+    #[serde(default)]
+    pub tools: Tools,
+    /// Where the router listens. The shim starts it on demand on the first session and reuses a
+    /// running one, so a fixed port, not 0.
     #[serde(default)]
     pub listen: Listen,
     /// JSON lines, one per model request. Empty string turns it off.
     pub audit_log: Option<String>,
-    /// Use the models and credentials of the installed opencode: `{}` turns it on. The router runs
-    /// `opencode serve`, and adds its models as `oc/<provider>/<model>`.
-    pub opencode: Option<crate::opencode::Opencode>,
+    /// The short names of your own models, which stand for their `custom/` models.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub aliases: BTreeMap<String, String>,
 }
 
-/// The source of your own providers and models (the other sources are `opencode` and the Codex login).
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Custom {
-    #[serde(default)]
-    pub providers: BTreeMap<String, Provider>,
-    /// Name -> model. The handle is `custom/<name>`.
-    #[serde(default)]
-    pub models: BTreeMap<String, Model>,
-}
-
-/// The prefix of the handles of your own models.
+/// The prefix of your own models.
 pub const CUSTOM: &str = "custom";
-
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Harnesses {
-    #[serde(default)]
-    pub claude: crate::harness::claude::ClaudeSettings,
-    #[serde(default)]
-    pub codex: crate::harness::codex::CodexSettings,
-    #[serde(default)]
-    pub copilot: crate::harness::copilot::CopilotSettings,
-    #[serde(default)]
-    pub vscode: crate::harness::vscode::VscodeSettings,
-}
 
 pub struct Resolved<'a> {
     pub handle: &'a str,
@@ -392,87 +465,224 @@ pub fn default_audit_path() -> PathBuf {
     state_dir().join("audit.jsonl")
 }
 
+/// Edit distance between two names, for "did you mean".
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != *cb));
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        let mut config: Config = jsonc_parser::parse_to_serde_value(text, &Default::default())
+        let value: Value = jsonc_parser::parse_to_serde_value(text, &Default::default())
             .map_err(|e| e.to_string())?;
-        config.harnesses.claude.anthropic = config
-            .harnesses
+        let mut config: Config = serde_path_to_error::deserialize(value).map_err(|e| {
+            match e.path().to_string().as_str() {
+                "." => e.inner().to_string(),
+                path => format!("{path}: {}", e.inner()),
+            }
+        })?;
+        let host = &config.listen.host;
+        if host != "localhost"
+            && !host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|a| a.is_loopback())
+        {
+            return Err(format!(
+                "listen.host: \"{host}\" is not a loopback address; the router serves this machine only (use \"127.0.0.1\")"
+            ));
+        }
+        config.tools.claude.anthropic = config
+            .tools
             .claude
             .anthropic
             .trim_end_matches('/')
             .to_string();
-        if let Some(custom) = config.custom.take() {
-            config.providers = custom.providers;
-            for (name, model) in custom.models {
-                let handle = if name.starts_with("custom/") {
-                    name.clone()
-                } else {
-                    format!("{CUSTOM}/{name}")
-                };
-                if handle != name {
-                    config.aliases.insert(name, handle.clone());
-                }
-                config.models.insert(handle, model);
-            }
-        }
         for (name, p) in config.providers.iter_mut() {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
             for h in p.forward_headers.iter_mut() {
                 *h = h.to_ascii_lowercase();
                 if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {
                     return Err(format!(
-                        "provider \"{name}\": forwardHeaders cannot include \"{h}\", the client's credentials never go to a provider"
+                        "providers.{name}.forwardHeaders: cannot include \"{h}\", the client's credentials never go to a provider"
                     ));
                 }
                 if axum::http::HeaderName::try_from(h.as_str()).is_err() {
                     return Err(format!(
-                        "provider \"{name}\": forwardHeaders has \"{h}\", which is not a header name"
+                        "providers.{name}.forwardHeaders: \"{h}\" is not a header name"
                     ));
                 }
             }
         }
+        for (name, model) in std::mem::take(&mut config.models) {
+            if name.contains('/') {
+                return Err(format!(
+                    "models.{name}: a model's name cannot contain \"/\" (it becomes {CUSTOM}/<name>)"
+                ));
+            }
+            let handle = format!("{CUSTOM}/{name}");
+            config.aliases.insert(name, handle.clone());
+            config.models.insert(handle, model);
+        }
         crate::opencode::merge(&mut config);
         crate::chatgpt::merge(&mut config);
-        config.use_handles();
-        for (handle, m) in &config.models {
-            if !config.providers.contains_key(&m.provider) {
+        config.check()?;
+        Ok(config)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Config, String> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(format!(
-                    "model \"{handle}\" uses provider \"{}\", which is not a provider (see `custom.providers`)",
+                    "no config at {}: run 'mmate setup'",
+                    path.display()
+                ));
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Every setting that names a model, with its key path.
+    fn references(&mut self) -> Vec<(String, &mut String)> {
+        let mut out: Vec<(String, &mut String)> = vec![];
+        out.extend(
+            self.default_model
+                .as_mut()
+                .map(|m| ("defaultModel".into(), m)),
+        );
+        for (handle, m) in self.models.iter_mut() {
+            let key = handle.strip_prefix(&format!("{CUSTOM}/")).unwrap_or(handle);
+            for (i, f) in m.fallback.iter_mut().enumerate() {
+                out.push((format!("models.{key}.fallback[{i}]"), f));
+            }
+            if let Some(im) = m.image_model.as_mut() {
+                out.push((format!("models.{key}.imageModel"), im));
+            }
+        }
+        let t = &mut self.tools;
+        out.extend(
+            t.claude
+                .model
+                .as_mut()
+                .map(|m| ("tools.claude.model".into(), m)),
+        );
+        for (k, v) in t.claude.models.iter_mut() {
+            out.push((format!("tools.claude.models.{k}"), v));
+        }
+        if let Some(c) = t.claude.auto_mode.as_mut() {
+            out.push(("tools.claude.autoMode".into(), &mut c.model));
+        }
+        out.extend(
+            t.codex
+                .model
+                .as_mut()
+                .map(|m| ("tools.codex.model".into(), m)),
+        );
+        out.extend(
+            t.copilot
+                .model
+                .as_mut()
+                .map(|m| ("tools.copilot.model".into(), m)),
+        );
+        for (role, h) in t.vscode.roles.each_mut() {
+            if let Some(h) = h {
+                out.push((format!("tools.vscode.roles.{role}"), h));
+            }
+        }
+        out
+    }
+
+    /// One pass over the loaded config: every model a setting names exists (short names become
+    /// the model they stand for), and every model's own settings make sense.
+    fn check(&mut self) -> Result<(), String> {
+        let aliases = self.aliases.clone();
+        let known: BTreeSet<String> = self.models.keys().cloned().collect();
+        let mut missing = None;
+        for (path, name) in self.references() {
+            if let Some(handle) = aliases.get(name.as_str()) {
+                *name = handle.clone();
+            }
+            if missing.is_none() && !known.contains(name.as_str()) {
+                missing = Some((path, name.clone()));
+            }
+        }
+        if let Some((path, name)) = missing {
+            return Err(format!("{path}: {}", self.no_model(&name)));
+        }
+        for (handle, m) in &self.models {
+            let key = match handle.strip_prefix(&format!("{CUSTOM}/")) {
+                Some(name) => format!("models.{name}"),
+                None => handle.clone(),
+            };
+            if !self.providers.contains_key(&m.provider) {
+                return Err(format!(
+                    "{key}.provider: no provider \"{}\" in \"providers\"",
                     m.provider
                 ));
             }
-            for target in &m.fallback {
-                if target == handle || !config.models.contains_key(target) {
-                    return Err(format!(
-                        "model \"{handle}\": fallback \"{target}\" must be another configured model"
-                    ));
-                }
+            if m.fallback.contains(handle) {
+                return Err(format!(
+                    "{key}.fallback: a model cannot fall back to itself"
+                ));
             }
             if let Some(target) = &m.image_model
-                && !config.models.get(target).is_some_and(|t| t.vision)
+                && !self.models[target].vision
             {
                 return Err(format!(
-                    "model \"{handle}\": imageModel \"{target}\" must be a configured model with vision"
+                    "{key}.imageModel: {target} has \"vision\": false, so it cannot take images"
                 ));
             }
             if let Some(r) = &m.reasoning {
                 for v in r.map.values() {
                     if !r.levels.is_empty() && !r.levels.contains(v) {
                         return Err(format!(
-                            "model \"{handle}\": reasoning.map sends \"{v}\", which is not in its `levels`"
+                            "{key}.reasoning.map: \"{v}\" is not one of its \"levels\""
                         ));
                     }
                 }
             }
         }
-        config.harnesses.claude.validate(&config.models)?;
-        Ok(config)
+        Ok(())
     }
 
-    pub fn load(path: &std::path::Path) -> Result<Config, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Config::parse(&text)
+    /// What to say about a name that is no model: the nearest one, when there is one close enough.
+    pub fn no_model(&self, name: &str) -> String {
+        let candidates = self
+            .models
+            .keys()
+            .map(|h| (h.as_str(), h.as_str()))
+            .chain(self.aliases.iter().map(|(a, h)| (a.as_str(), h.as_str())));
+        let ends = format!("/{name}");
+        let near = candidates
+            .map(|(text, handle)| {
+                let d = if text.ends_with(&ends) {
+                    0
+                } else {
+                    distance(name, text)
+                };
+                (d, handle)
+            })
+            .filter(|(d, _)| *d <= (name.chars().count() / 3).max(2))
+            .min();
+        match near {
+            Some((_, handle)) => {
+                format!("no model \"{name}\"; did you mean {handle}? (mmate models)")
+            }
+            None => format!("no model \"{name}\"; see 'mmate models'"),
+        }
     }
 
     pub fn audit_path(&self) -> Option<PathBuf> {
@@ -483,7 +693,7 @@ impl Config {
         }
     }
 
-    /// The handle a name stands for: a handle itself, or the bare name of one of your own models.
+    /// The model a name stands for: a model itself, or the short name of one of your own.
     pub fn canonical(&self, name: &str) -> Option<&str> {
         self.models
             .get_key_value(name)
@@ -491,41 +701,26 @@ impl Config {
             .or_else(|| self.aliases.get(name).map(String::as_str))
     }
 
-    /// Writes the handles settings name by a bare custom name as the handle it stands for, so everything after
-    /// parsing compares plain handles.
-    fn use_handles(&mut self) {
-        let aliases = self.aliases.clone();
-        let fix = |h: &mut String| {
-            if let Some(handle) = aliases.get(h.as_str()) {
-                *h = handle.clone();
-            }
-        };
-        let fix_opt = |h: &mut Option<String>| h.iter_mut().for_each(fix);
-        for m in self.models.values_mut() {
-            m.fallback.iter_mut().for_each(fix);
-            fix_opt(&mut m.image_model);
+    /// The model a tool starts on when it is given none: the tool's own `model`, else `defaultModel`,
+    /// else the first of your models (a large one before a small one), else the first of any source's.
+    pub fn default_for<'a>(&'a self, tool: Option<&'a String>) -> Option<&'a str> {
+        if let Some(m) = tool.or(self.default_model.as_ref()) {
+            return Some(m);
         }
-        let claude = &mut self.harnesses.claude;
-        claude.picker.values_mut().for_each(fix);
-        if let Some(d) = claude.delegate.as_mut() {
-            fix_opt(&mut d.haiku);
-            fix_opt(&mut d.sonnet);
-            fix_opt(&mut d.opus);
-        }
-        if let Some(c) = claude.classifier.as_mut() {
-            fix(&mut c.model);
-        }
-        fix_opt(&mut self.harnesses.codex.model);
-        fix_opt(&mut self.harnesses.copilot.model);
-        fix_opt(&mut self.harnesses.vscode.completion);
-        self.harnesses.vscode.roles.values_mut().for_each(fix);
+        let own = |h: &&String| h.starts_with(&format!("{CUSTOM}/"));
+        let large = |h: &&String| !crate::harness::vscode::is_small(&self.models[*h].id);
+        let keys = || self.models.keys();
+        keys()
+            .filter(own)
+            .find(large)
+            .or_else(|| keys().find(own))
+            .or_else(|| keys().find(large))
+            .or_else(|| keys().next())
+            .map(String::as_str)
     }
 
     pub fn handle(&self, handle: &str) -> Option<Resolved<'_>> {
-        let (key, model) = self.models.get_key_value(handle).or_else(|| {
-            self.models
-                .get_key_value(self.aliases.get(handle)?.as_str())
-        })?;
+        let (key, model) = self.models.get_key_value(self.canonical(handle)?)?;
         let (provider_name, provider) = self.providers.get_key_value(&model.provider)?;
         Some(Resolved {
             handle: key,
@@ -535,7 +730,7 @@ impl Config {
         })
     }
 
-    /// A request's model: a handle, or the one handle whose provider id it is.
+    /// A request's model: a model or short name, or the one model whose upstream id it is.
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
         if let Some(r) = self.handle(name) {
             return Some(r);
@@ -574,9 +769,14 @@ mod tests {
     use super::*;
 
     const BASE: &str = r#"{ // jsonc on purpose
-        "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x/v1/" } }, "models": { "m": { "provider": "p", "id": "vendor/m", "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } } }
-        
+        "sources": { "codex": false },
+        "providers": { "p": { "api": "chat", "baseUrl": "http://x/v1/" } },
+        "models": { "m": { "provider": "p", "id": "vendor/m", "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } }
     }"#;
+
+    fn with(extra: &str) -> Result<Config, String> {
+        Config::parse(&BASE.replace("\"sources\"", &format!("{extra}, \"sources\"")))
+    }
 
     #[test]
     fn parses_jsonc_and_defaults() {
@@ -584,7 +784,7 @@ mod tests {
         assert_eq!(c.providers["p"].base_url, "http://x/v1");
         assert_eq!(c.providers["p"].drop, ["safeguards", "metadata"]);
         assert_eq!(c.listen.port, 8789);
-        assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
+        assert_eq!(c.tools.claude.native.sonnet, "claude-sonnet-5-5");
         assert!(c.models["custom/m"].vision);
     }
 
@@ -592,7 +792,7 @@ mod tests {
     fn image_model_must_exist_and_see() {
         let with = |m: &str| {
             Config::parse(&format!(
-                r#"{{ "custom": {{ "providers": {{ "p": {{ "format": "openai", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "a", "vision": false, "imageModel": "b" }}{m} }} }} }}"#
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "http://x" }} }}, "models": {{ "a": {{ "provider": "p", "id": "a", "vision": false, "imageModel": "b" }}{m} }} }}"#
             ))
         };
         assert!(with("").is_err());
@@ -623,9 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn handles_and_ids_resolve() {
+    fn models_and_ids_resolve() {
         let c = Config::parse(BASE).unwrap();
-        // The handle, the bare name it used to have, and the id the provider knows it by.
+        // The model, its short name, and the upstream id.
         for name in ["custom/m", "m", "vendor/m"] {
             assert_eq!(c.resolve(name).unwrap().handle, "custom/m", "{name}");
         }
@@ -636,72 +836,181 @@ mod tests {
     }
 
     #[test]
-    fn settings_may_name_a_model_by_its_bare_name_and_are_read_as_the_handle() {
+    fn settings_may_name_a_model_by_its_short_name_and_are_read_as_the_model() {
         let c = Config::parse(
-            r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
-                  "models": { "a": { "provider": "p", "id": "a", "fallback": ["b"] }, "b": { "provider": "p", "id": "b", "vision": true } } },
-                "harnesses": { "claude": { "delegate": { "haiku": "a" }, "picker": { "claude-x": "b" }, "classifier": "b" },
-                               "vscode": { "completion": "b", "roles": { "ask": "a" } } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "a": { "provider": "p", "id": "a", "fallback": ["b"] }, "b": { "provider": "p", "id": "b", "vision": true } },
+                 "defaultModel": "b",
+                 "tools": { "claude": { "model": "a", "models": { "haiku": "a", "claude-x": "b" }, "autoMode": "b" },
+                            "codex": { "model": "a" }, "copilot": { "model": "b" },
+                            "vscode": { "roles": { "chat": "a", "nextEdit": "b" } } } }"#,
         )
         .unwrap();
         assert_eq!(c.models["custom/a"].fallback, ["custom/b"]);
+        assert_eq!(c.default_model.as_deref(), Some("custom/b"));
+        let claude = &c.tools.claude;
+        assert_eq!(claude.model.as_deref(), Some("custom/a"));
         assert_eq!(
-            c.harnesses
-                .claude
-                .delegate
-                .as_ref()
-                .unwrap()
-                .haiku
-                .as_deref(),
+            claude.delegate("haiku").map(String::as_str),
             Some("custom/a")
         );
-        assert_eq!(c.harnesses.claude.picker["claude-x"], "custom/b");
-        assert_eq!(
-            c.harnesses.claude.classifier.as_ref().unwrap().model,
-            "custom/b"
-        );
-        assert_eq!(c.harnesses.vscode.completion.as_deref(), Some("custom/b"));
-        assert_eq!(c.harnesses.vscode.roles["ask"], "custom/a");
+        assert_eq!(claude.models["claude-x"], "custom/b");
+        assert_eq!(claude.auto_mode.as_ref().unwrap().model, "custom/b");
+        assert_eq!(c.tools.codex.model.as_deref(), Some("custom/a"));
+        assert_eq!(c.tools.copilot.model.as_deref(), Some("custom/b"));
+        assert_eq!(c.tools.vscode.roles.chat.as_deref(), Some("custom/a"));
+        assert_eq!(c.tools.vscode.roles.next_edit.as_deref(), Some("custom/b"));
     }
 
     #[test]
-    fn a_name_that_already_has_the_prefix_is_not_prefixed_twice() {
+    fn a_name_with_a_slash_is_refused() {
+        let e = Config::parse(
+            r#"{ "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                  "models": { "custom/a": { "provider": "p", "id": "a" } } }"#,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("models.custom/a:"), "{e}");
+    }
+
+    #[test]
+    fn a_missing_model_names_the_setting_and_the_nearest_model() {
+        let e = with(r#""tools": { "vscode": { "roles": { "nextEdit": "gone" } } }"#).unwrap_err();
+        assert_eq!(
+            e,
+            "tools.vscode.roles.nextEdit: no model \"gone\"; see 'mmate models'"
+        );
+        let e = with(r#""tools": { "claude": { "models": { "haiku": "n" } } }"#).unwrap_err();
+        assert_eq!(
+            e,
+            "tools.claude.models.haiku: no model \"n\"; did you mean custom/m? (mmate models)"
+        );
+        for (setting, path) in [
+            (r#""defaultModel": "zz""#, "defaultModel"),
+            (
+                r#""tools": { "claude": { "model": "zz" } }"#,
+                "tools.claude.model",
+            ),
+            (
+                r#""tools": { "claude": { "autoMode": "zz" } }"#,
+                "tools.claude.autoMode",
+            ),
+            (
+                r#""tools": { "codex": { "model": "zz" } }"#,
+                "tools.codex.model",
+            ),
+            (
+                r#""tools": { "copilot": { "model": "zz" } }"#,
+                "tools.copilot.model",
+            ),
+        ] {
+            assert!(with(setting).unwrap_err().starts_with(path), "{setting}");
+        }
+    }
+
+    #[test]
+    fn did_you_mean_finds_typos_and_upstream_names() {
         let c = Config::parse(
-            r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x" } },
-                  "models": { "custom/a": { "provider": "p", "id": "a" } } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "big": { "provider": "p", "id": "z-ai/glm-5" }, "fast": { "provider": "p", "id": "f" } } }"#,
         )
         .unwrap();
-        assert!(c.models.contains_key("custom/a") && c.aliases.is_empty());
+        assert!(c.no_model("bgi").contains("did you mean custom/big?"));
+        assert!(
+            c.no_model("custom/fsat")
+                .contains("did you mean custom/fast?")
+        );
+        assert!(!c.no_model("something-else").contains("did you mean"));
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_everywhere_with_their_path() {
+        for (extra, path) in [
+            (
+                r#""tools": { "vscode": { "roles": { "ask": "m" } } }"#,
+                "tools.vscode.roles",
+            ),
+            (
+                r#""tools": { "vscode": { "completion": "m" } }"#,
+                "tools.vscode",
+            ),
+            (r#""tools": { "codex": { "login": false } }"#, "tools.codex"),
+            (
+                r#""tools": { "copilot": { "modelId": "x" } }"#,
+                "tools.copilot",
+            ),
+            (r#""tools": { "claude": { "picker": {} } }"#, "tools.claude"),
+            (r#""harnesses": {}"#, "harnesses"),
+        ] {
+            let e = with(extra).unwrap_err();
+            assert!(
+                e.starts_with(path) && e.contains("unknown field"),
+                "{extra}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_router_listens_on_loopback_only() {
+        for host in ["127.0.0.1", "::1", "localhost", "127.0.0.2"] {
+            assert!(
+                with(&format!(r#""listen": {{ "host": "{host}" }}"#)).is_ok(),
+                "{host}"
+            );
+        }
+        for host in ["0.0.0.0", "::", "192.168.1.2", "example.com"] {
+            let e = with(&format!(r#""listen": {{ "host": "{host}" }}"#)).unwrap_err();
+            assert!(e.starts_with("listen.host:"), "{host}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_missing_file_says_to_run_setup() {
+        let path = std::env::temp_dir().join("mmate-no-such-config.jsonc");
+        let e = Config::load(&path).unwrap_err();
+        assert_eq!(
+            e,
+            format!("no config at {}: run 'mmate setup'", path.display())
+        );
+    }
+
+    #[test]
+    fn the_default_model_is_yours_and_large_first() {
+        let c = Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "a-mini": { "provider": "p", "id": "gpt-5-mini" }, "b": { "provider": "p", "id": "glm-5" } } }"#,
+        )
+        .unwrap();
+        assert_eq!(c.default_for(None), Some("custom/b"));
+        let tool = "custom/a-mini".to_string();
+        assert_eq!(c.default_for(Some(&tool)), Some("custom/a-mini"));
+        // A source's model sorts before yours, and is still not chosen while you have your own.
+        let mut c = c;
+        let mut other = c.models["custom/b"].clone();
+        other.id = "gpt-5.6".into();
+        c.models.insert("codex/gpt-5.6".into(), other);
+        assert_eq!(c.default_for(None), Some("custom/b"));
+        c.default_model = Some("codex/gpt-5.6".into());
+        assert_eq!(c.default_for(None), Some("codex/gpt-5.6"));
     }
 
     #[test]
     fn mistakes_are_named() {
         let bad = |t: &str| Config::parse(t).unwrap_err();
         assert!(
-            bad(r#"{ "custom": { "models": { "m": { "provider": "nope", "id": "x" } } } }"#)
-                .contains("not a provider")
+            bad(r#"{ "models": { "m": { "provider": "nope", "id": "x" } } }"#)
+                .starts_with("models.m.provider: no provider \"nope\"")
         );
         assert!(
-            bad(&BASE.replace(
-                "\"custom\"",
-                "\"harnesses\": { \"claude\": { \"delegate\": { \"haiku\": \"zz\" } } }, \"custom\""
-            ))
-            .contains("delegate.haiku")
-        );
-        assert!(
-            bad(&BASE.replace(
-                "\"custom\"",
-                "\"harnesses\": { \"claude\": { \"classifier\": \"zz\" } }, \"custom\""
-            ))
-            .contains("classifier")
-        );
-        assert!(
-            bad(r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "x", "oops": 1 } } } }"#)
+            bad(r#"{ "providers": { "p": { "api": "chat", "baseUrl": "x", "oops": 1 } } }"#)
                 .contains("oops")
         );
         assert!(
-            bad(r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "x", "forwardHeaders": ["Authorization"] } } } }"#)
-                .contains("forwardHeaders")
+            bad(r#"{ "providers": { "p": { "api": "chat", "baseUrl": "x", "forwardHeaders": ["Authorization"] } } }"#)
+                .starts_with("providers.p.forwardHeaders")
+        );
+        assert!(
+            bad(r#"{ "providers": { "p": { "api": "openai", "baseUrl": "x" } } }"#)
+                .starts_with("providers.p.api")
         );
     }
 

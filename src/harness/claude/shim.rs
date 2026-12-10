@@ -41,7 +41,7 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         };
         // A picker entry, or one of your models by its handle or its bare name.
         if let Some(v) = value {
-            if let Some(handle) = cfg.harnesses.claude.picker.get(v) {
+            if let Some(handle) = cfg.tools.claude.models.get(v) {
                 return Some(handle.clone());
             }
             if let Some(handle) = cfg.canonical(v) {
@@ -217,13 +217,11 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
             .env("ANTHROPIC_BASE_URL", &url)
             .env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
-        if let Some(delegate) = &cfg.harnesses.claude.delegate {
-            // The user's own setting wins.
-            for (alias, id) in super::settings::DELEGATE_IDS {
-                let name = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase());
-                if delegate.get(alias).is_some() && std::env::var_os(&name).is_none() {
-                    command.env(name, id);
-                }
+        // The user's own setting wins.
+        for (alias, id) in super::settings::DELEGATE_IDS {
+            let name = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase());
+            if cfg.tools.claude.delegate(alias).is_some() && std::env::var_os(&name).is_none() {
+                command.env(name, id);
             }
         }
         let picked = launch_model(&rest, &cfg);
@@ -518,9 +516,8 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        Config::parse(r#"{"custom": { "providers": {"g":{"format":"anthropic","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}} },
-            
-            "harnesses":{"claude":{"picker":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
+        Config::parse(r#"{"sources": {"codex": false}, "providers": {"g":{"api":"messages","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}},
+            "tools":{"claude":{"models":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
             .unwrap()
     }
 

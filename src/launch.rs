@@ -4,6 +4,7 @@
 //! looked up, so a shim never starts itself.
 
 use crate::config::state_dir;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Where the launchers live.
@@ -177,11 +178,42 @@ pub fn start(tool: &str) -> (PathBuf, Option<(crate::config::Config, String)>) {
     (real, Some((cfg, url)))
 }
 
-/// The model a tool starts on: the one it was told (`--model`), else the harness's own setting, else the first.
-pub fn default_model(cfg: &crate::config::Config, setting: &Option<String>) -> Option<String> {
-    setting
-        .clone()
-        .or_else(|| cfg.models.keys().next().cloned())
+/// Claude Code's subcommands, which take no `--model`.
+const CLAUDE_SUBCOMMANDS: [&str; 9] = [
+    "mcp",
+    "plugin",
+    "config",
+    "doctor",
+    "update",
+    "install",
+    "migrate-installer",
+    "setup-token",
+    "auth",
+];
+
+/// The arguments for `mmate claude`. Claude Code starts on Claude unless told otherwise, so a session
+/// given no `--model` starts on `tools.claude.model` (else the default model), unless the route is
+/// `claude`, which asks for Claude.
+pub fn claude_args(
+    cfg: &crate::config::Config,
+    mode: crate::harness::claude::mode::Mode,
+    mut args: Vec<OsString>,
+) -> Vec<OsString> {
+    let named = args
+        .iter()
+        .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="));
+    let subcommand = args
+        .first()
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
+    if !named
+        && !subcommand
+        && mode == crate::harness::claude::mode::Mode::Mmate
+        && let Some(m) = cfg.default_for(cfg.tools.claude.model.as_ref())
+    {
+        args.splice(0..0, ["--model".into(), m.into()]);
+    }
+    args
 }
 
 /// The command for the real tool. On Unix Rust forks and execs it (setting `arg0` to what it already is
@@ -195,4 +227,34 @@ pub fn command(real: &Path) -> std::process::Command {
         command.arg0(real.as_os_str());
     }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::claude::mode::Mode;
+
+    fn args(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn claude_starts_on_your_model_unless_told_otherwise() {
+        let cfg = crate::config::Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "big": { "provider": "p", "id": "glm-5" }, "fast": { "provider": "p", "id": "glm-flash" } },
+                 "tools": { "claude": { "model": "fast" } } }"#,
+        )
+        .unwrap();
+        let run = |mode, a: &[&str]| claude_args(&cfg, mode, args(a));
+        assert_eq!(
+            run(Mode::Mmate, &["-p", "hi"]),
+            args(&["--model", "custom/fast", "-p", "hi"])
+        );
+        for kept in [&["--model", "opus"][..], &["--model=big"], &["mcp", "list"]] {
+            assert_eq!(run(Mode::Mmate, kept), args(kept));
+        }
+        // The route `claude` asks for Claude.
+        assert_eq!(run(Mode::Claude, &["-p", "hi"]), args(&["-p", "hi"]));
+    }
 }

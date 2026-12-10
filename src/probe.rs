@@ -3,7 +3,7 @@
 //! answer next month. Nothing about a gateway lives here: models, endpoints and headers come from
 //! the user's config.
 
-use crate::config::{Config, Format, Resolved};
+use crate::config::{Api, Config, Resolved};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -98,14 +98,14 @@ async fn call_once(
         .collect());
     }
     let seconds = started.elapsed().as_secs_f64();
-    match p.format {
-        Format::Openai => Ok(Sample {
+    match p.api {
+        Api::Chat => Ok(Sample {
             output_tokens: v["usage"]["completion_tokens"].as_u64().ok_or("no usage")?,
             reasoning: v["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             seconds,
         }),
-        Format::Responses => Err("probe does not speak the Responses API yet".into()),
-        Format::Anthropic => Ok(Sample {
+        Api::Responses => Err("probe does not speak the Responses API yet".into()),
+        Api::Messages => Ok(Sample {
             output_tokens: v["usage"]["output_tokens"].as_u64().ok_or("no usage")?,
             reasoning: Some(
                 v["content"]
@@ -123,7 +123,7 @@ async fn call_once(
 
 pub struct Row {
     pub handle: String,
-    pub format: Format,
+    pub api: Api,
     /// Claude Code's level, and the one the model gets for it.
     pub effort: String,
     pub sent: String,
@@ -149,7 +149,7 @@ impl Row {
             .collect();
         let outs: Vec<u64> = ok.iter().map(|s| s.output_tokens).collect();
         let reasons: Vec<u64> = ok.iter().filter_map(|s| s.reasoning).collect();
-        let unit = if self.format == Format::Openai {
+        let unit = if self.api == Api::Chat {
             "tok"
         } else {
             "chars"
@@ -157,7 +157,7 @@ impl Row {
         let mut line = format!(
             "{:<12} {:<9} {:<7} -> {:<7} n={} out(min/med/max)={}/{}/{} reasoning({unit}) med={}",
             self.handle,
-            if self.format == Format::Openai {
+            if self.api == Api::Chat {
                 "openai"
             } else {
                 "anthropic"
@@ -206,10 +206,10 @@ fn sent(r: &Resolved<'_>, level: &str) -> String {
         .reasoning
         .as_ref()
         .and_then(|x| x.param.as_deref())
-        .unwrap_or(match r.provider.format {
-            Format::Openai => "reasoning_effort",
-            Format::Responses => "reasoning.effort",
-            Format::Anthropic => "output_config.effort",
+        .unwrap_or(match r.provider.api {
+            Api::Chat => "reasoning_effort",
+            Api::Responses => "reasoning.effort",
+            Api::Messages => "output_config.effort",
         });
     let found = param.split('.').try_fold(&p.body, |at, key| at.get(key));
     match found {
@@ -259,7 +259,7 @@ pub async fn effort(
             }
             let row = Row {
                 handle: r.handle.to_string(),
-                format: r.provider.format,
+                api: r.provider.api,
                 effort: level.clone(),
                 sent: sent(&r, level),
                 outcomes,
