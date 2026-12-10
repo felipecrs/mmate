@@ -266,12 +266,17 @@ enum AuthCommand {
     List,
     /// Store a key you already have: --key, or paste it on stdin
     Add {
+        /// The name a provider uses for it: "auth": { "credential": "NAME" }
         name: String,
+        /// The key (else it is read from stdin, which keeps it out of your shell history)
         #[arg(long)]
         key: Option<String>,
     },
     /// Forget a stored credential
-    Remove { name: String },
+    Remove {
+        /// The name it was stored under
+        name: String,
+    },
     /// Sign in to Anthropic Console and store the API key it creates (for plain API use, billed to that account)
     Login {
         #[arg(value_enum)]
@@ -1200,7 +1205,7 @@ fn log_row(line: &str) -> String {
     format!(
         "{:<8}  {:>6}  {:>7}  {:<34}  {:<14}  {}",
         at.get(11..19).unwrap_or(at),
-        v["status"],
+        v["status"].as_u64().map_or("-".into(), |s| s.to_string()),
         v["totalMs"]
             .as_u64()
             .map_or("-".into(), |m| format!("{m}ms")),
