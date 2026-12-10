@@ -21,7 +21,7 @@ file you already have.
 
 Every model of your router is in the chat's model picker, in the `mmate` group, with tool calls,
 images and thinking. Each is named by its `name`, then the model: `GLM-5 · custom/big`, so two
-models of one name never look the same. Each model answers as its family (`claude-haiku-4.5`,
+models of one name never look the same. Each model answers as its family (`claude-haiku-5.5`,
 `gpt-5.4`), derived from its upstream id or set with `family`, so Copilot Chat gives it that family's
 prompts and tools.
 
