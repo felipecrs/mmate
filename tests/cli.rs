@@ -483,6 +483,17 @@ fn a_renamed_copy_is_still_mmate() {
     assert!(!run.err().contains("cannot start"), "{run}");
 }
 
+#[test]
+fn a_key_with_a_space_or_a_non_ascii_character_is_refused() {
+    let env = Env::new(&empty());
+    for key in ["sk-é-0123456789", "sk-abc 0123456789"] {
+        let run = env.run(&["auth", "add", "x", "--key", key]);
+        assert_eq!(run.code(), Some(1), "{run}");
+        assert!(run.err().contains("paste the key alone"), "{run}");
+    }
+    assert!(env.run(&["auth", "list"]).out().starts_with("no credentials"));
+}
+
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
 fn stale_codex_login(env: &Env) -> PathBuf {
     use base64::Engine;

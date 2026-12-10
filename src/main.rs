@@ -1351,6 +1351,12 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
             if key.is_empty() {
                 return Err("the key is empty".into());
             }
+            // A header value carries no such character: it is a paste of more than the key.
+            if !key.chars().all(|c| c.is_ascii_graphic()) {
+                return Err(
+                    "the key has a space or a non-ASCII character in it, which no API key has; paste the key alone".into(),
+                );
+            }
             auth::save(&name, auth::from_key(key))?;
             // What the last `doctor` found about keys is out of date now.
             let _ = std::fs::remove_file(cache_file());
@@ -1394,11 +1400,13 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The last four characters of a key, when it is long enough to keep the rest hidden.
 fn masked(key: &str) -> String {
-    if key.len() <= 8 {
+    let n = key.chars().count();
+    if n <= 8 {
         return "…".into();
     }
-    format!("…{}", &key[key.len() - 4..])
+    format!("…{}", key.chars().skip(n - 4).collect::<String>())
 }
 
 /// `mmate vscode settings`: the settings the extension writes, for whoever keeps `settings.json` somewhere else.
@@ -1464,7 +1472,8 @@ fn install(
         targets.to_vec()
     };
     // The editor extension and the shims start this very file, not whatever name the PATH gives it.
-    if installing {
+    // A stand-in Desktop binary is a test of this file: what the real setup runs stays recorded.
+    if installing && binary.is_none() {
         let _ = claude::shim::record_bin();
     }
     // What it found is out of date now.
@@ -1883,5 +1892,12 @@ mod tests {
         );
         assert_eq!(reason(r#"{"error":"bad key"}"#), "bad key");
         assert_eq!(reason("Bad Gateway\n"), "Bad Gateway");
+    }
+
+    #[test]
+    fn a_masked_key_shows_its_last_four_characters_whatever_they_are() {
+        assert_eq!(masked("sk-or-v1-abcdef"), "…cdef");
+        assert_eq!(masked("short"), "…");
+        assert_eq!(masked("ключ-ключ-ключ"), "…ключ");
     }
 }
