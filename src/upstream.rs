@@ -183,8 +183,34 @@ pub fn missing_key(
     })
 }
 
+/// Headers a client names its conversation in: Claude Code's own, then the ones Codex and the
+/// providers' own clients use.
+const SESSION_HEADERS: [&str; 5] = [
+    "x-claude-code-session-id",
+    "session_id",
+    "session-id",
+    "x-session-id",
+    "x-opencode-session",
+];
+
+/// The id of the client's conversation: a header it sends, else the `prompt_cache_key` of a Responses
+/// request (Codex sets it to its conversation id). Providers that route by session need it.
+pub fn session_of(client: &HeaderMap, body: Option<&Value>) -> Option<String> {
+    SESSION_HEADERS
+        .iter()
+        .find_map(|name| client.get(*name).and_then(|v| v.to_str().ok()))
+        .map(str::to_string)
+        .or_else(|| {
+            body?["prompt_cache_key"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+}
+
 pub fn headers(
     client: &HeaderMap,
+    session: Option<&str>,
     p: &Provider,
     env: &dyn Fn(&str) -> Option<String>,
     credential: &dyn Fn(&str) -> Option<String>,
@@ -198,7 +224,7 @@ pub fn headers(
             out.insert(n, v.clone());
         }
     }
-    if let Some(id) = client.get("x-claude-code-session-id") {
+    if let Some(id) = session.and_then(|s| HeaderValue::from_str(s).ok()) {
         for name in &p.session_headers {
             if let Ok(n) = HeaderName::try_from(name.as_str()) {
                 out.insert(n, id.clone());
@@ -384,12 +410,8 @@ pub fn prepare(
     if let Some(over) = &m.body {
         merge(&mut body, over);
     }
-    if let (Some(path), Some(id)) = (
-        &p.session_body,
-        client
-            .get("x-claude-code-session-id")
-            .and_then(|v| v.to_str().ok()),
-    ) {
+    let session = session_of(client, None);
+    if let (Some(path), Some(id)) = (&p.session_body, &session) {
         set_path(&mut body, path, json!(id));
     }
     if let Some(name) = &m.max_tokens_param
@@ -414,7 +436,7 @@ pub fn prepare(
         (Api::Chat, _) => format!("{}/chat/completions", p.base_url),
         (Api::Responses, _) => format!("{}/responses", p.base_url),
     };
-    let mut headers = headers(client, p, env, credential);
+    let mut headers = headers(client, session.as_deref(), p, env, credential);
     if let Some(name) = &p.initiator_header {
         let agent = last_message_is_tool_result(anthropic);
         set_header(&mut headers, name, if agent { "agent" } else { "user" });
@@ -780,6 +802,24 @@ mod tests {
         );
         assert!(sent.headers.get("x-session-affinity").is_none());
         assert!(sent.body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn a_session_is_found_in_the_headers_codex_sends_or_in_its_body() {
+        let mut codex = HeaderMap::new();
+        codex.insert("session_id", HeaderValue::from_static("conv-1"));
+        assert_eq!(session_of(&codex, None).as_deref(), Some("conv-1"));
+        // Some Codex versions send no header, but name the conversation in the request.
+        let body = json!({ "prompt_cache_key": "conv-2" });
+        assert_eq!(
+            session_of(&HeaderMap::new(), Some(&body)).as_deref(),
+            Some("conv-2")
+        );
+        // Claude Code's own header wins, and no session is no answer.
+        let mut both = codex.clone();
+        both.insert("x-claude-code-session-id", HeaderValue::from_static("cc-1"));
+        assert_eq!(session_of(&both, Some(&body)).as_deref(), Some("cc-1"));
+        assert_eq!(session_of(&HeaderMap::new(), Some(&json!({}))), None);
     }
 
     #[test]

@@ -108,6 +108,7 @@ The name cannot contain `/`.
 | `claude.fallbackToClaude` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |
 | `claude.anthropic` | Where requests for Claude models go, with your own login. Default `https://api.anthropic.com`. |
 | `codex.model` | The model Codex starts on when you pass no `-m`. |
+| `codex.models` | A model name Codex asks for on its own, mapped to the model that answers for it. |
 | `copilot.model` | The model Copilot CLI starts on when you pass no `--model`. |
 | `copilot.family` | The family Copilot configures its agent for, for every model that sets none of its own. |
 | `vscode.roles` | `chat`, `implement`, `explore`, `search`, `execution`, `completions` and `nextEdit`: a model each. A role left out gets mmate's choice. [VS Code](/tools/vscode/#roles). |

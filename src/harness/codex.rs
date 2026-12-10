@@ -14,6 +14,10 @@ use std::ffi::OsString;
 pub struct CodexSettings {
     /// The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.
     pub model: Option<String>,
+    /// A model Codex asks for on its own (its own picker, `-m gpt-5.5`) -> the model that answers
+    /// for it. Names not listed here are looked up as they are.
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether Codex is installed: it needs nothing else, since `mmate codex` points it at the router.

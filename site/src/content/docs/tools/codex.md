@@ -28,6 +28,15 @@ does not have gets a 404, never a pass-through to OpenAI.
 `model` is the model Codex starts on when you pass no `-m`. Without it, `defaultModel` is used
 ([The default model](/models/#the-default-model)).
 
+Codex also asks for models on its own, from its picker. `models` maps such a name to one of yours,
+as it does for Claude Code:
+
+```jsonc partial
+{ "tools": { "codex": { "models": { "gpt-5.5": "custom/big" } } } }
+```
+
+A name that is not listed is looked up as it is.
+
 ## Your ChatGPT plan
 
 When `codex login` has been run, its models are listed as `codex/<model>`, for Codex and every

@@ -1055,9 +1055,18 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         return openai_error(StatusCode::BAD_REQUEST, "request body is not JSON");
     };
     let cfg = app.cfg();
-    let Some(model) = parsed["model"].as_str().map(str::to_string) else {
+    let Some(asked) = parsed["model"].as_str().map(str::to_string) else {
         return openai_error(StatusCode::BAD_REQUEST, "the request names no model");
     };
+    // A model Codex chose for itself may stand for one of yours (`tools.codex.models`).
+    let model = cfg
+        .tools
+        .codex
+        .models
+        .get(&asked)
+        .cloned()
+        .unwrap_or_else(|| asked.clone());
+    parsed["model"] = json!(model);
     let Some(r) = cfg.resolve(&model) else {
         return openai_error(
             StatusCode::NOT_FOUND,
@@ -1066,7 +1075,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     };
     let streaming = parsed["stream"] == true;
     if r.provider.api == Api::Responses {
-        let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(model.clone()));
+        let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(asked));
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
         record.handle = Some(model);
@@ -1083,7 +1092,14 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             record.error = Some(message.clone());
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
         }
-        let headers = crate::upstream::headers(&parts.headers, r.provider, &env, &credential);
+        let session = crate::upstream::session_of(&parts.headers, Some(&parsed));
+        let headers = crate::upstream::headers(
+            &parts.headers,
+            session.as_deref(),
+            r.provider,
+            &env,
+            &credential,
+        );
         let url = format!("{}/responses", r.provider.base_url);
         let mut headers = headers;
         let body =
@@ -1105,6 +1121,12 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         if k != "content-length" && k != "content-type" {
             inner = inner.header(k, v);
         }
+    }
+    // A client with no session header (some Codex versions) still names its conversation in the body.
+    if !parts.headers.contains_key("x-claude-code-session-id")
+        && let Some(id) = crate::upstream::session_of(&parts.headers, Some(&parsed))
+    {
+        inner = inner.header("x-claude-code-session-id", id);
     }
     let inner = inner
         .header("content-type", "application/json")

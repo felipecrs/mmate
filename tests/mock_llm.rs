@@ -171,3 +171,26 @@ async fn a_responses_client_reaches_every_kind_of_model() {
     assert_eq!(status, 404);
     assert!(body.contains("\"error\""));
 }
+
+/// Codex picks its own model (`tools.codex.models` maps it), and some versions name the conversation
+/// only in the request body: a provider that routes by session still gets it.
+#[tokio::test]
+async fn a_codex_model_stands_for_yours_and_its_conversation_reaches_the_provider() {
+    let server = mock().await;
+    let text = format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "resp": {{ "api": "responses", "baseUrl": "{}/v1", "sessionHeaders": ["x-opencode-session"] }} }},
+              "models": {{ "r": {{ "provider": "resp", "id": "gpt-4o" }} }},
+              "tools": {{ "codex": {{ "models": {{ "gpt-5.5": "custom/r" }} }} }} }}"#,
+        server.base_url()
+    );
+    let (router, _h) = router::spawn(Config::parse(&text).unwrap()).await.unwrap();
+    let mut body = asks("gpt-5.5", false);
+    body["prompt_cache_key"] = json!("conv-9");
+    let (status, answer) = codex(router, body).await;
+    assert_eq!(status, 200, "{answer}");
+    let seen = server.requests();
+    let sent = seen.iter().find(|r| r.path == "/v1/responses").unwrap();
+    assert_eq!(sent.json["model"], "gpt-4o");
+    assert_eq!(sent.header("x-opencode-session"), Some("conv-9"));
+}

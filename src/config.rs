@@ -590,6 +590,9 @@ impl Config {
                 .as_mut()
                 .map(|m| ("tools.codex.model".into(), m)),
         );
+        for (k, v) in t.codex.models.iter_mut() {
+            out.push((format!("tools.codex.models.{k}"), v));
+        }
         out.extend(
             t.copilot
                 .model

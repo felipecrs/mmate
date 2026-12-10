@@ -236,10 +236,12 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
         }
         // What opencode's own session runtime sends on every request: a gateway keeps one
         // conversation on one backend, which prompt caching needs.
+        // `x-opencode-session` is the one opencode Go documents (and refuses a request without).
         provider["sessionHeaders"] = json!([
             "x-opencode-session-id",
             "x-session-affinity",
-            "x-session-id"
+            "x-session-id",
+            "x-opencode-session"
         ]);
         if e.cache_key && !anthropic {
             provider["sessionBody"] = "prompt_cache_key".into();
@@ -251,7 +253,8 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
                 "x-opencode-session-id",
                 "x-session-affinity",
                 "x-session-id",
-                "session-id"
+                "session-id",
+                "x-opencode-session"
             ]);
         }
         if e.provider_id == "github-copilot" {

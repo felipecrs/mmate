@@ -630,6 +630,14 @@
             "string",
             "null"
           ]
+        },
+        "models": {
+          "description": "A model Codex asks for on its own (its own picker, `-m gpt-5.5`) -> the model that answers\nfor it. Names not listed here are looked up as they are.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       },
       "additionalProperties": false
