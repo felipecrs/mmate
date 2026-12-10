@@ -15,7 +15,7 @@ suite("mmate router start", () => {
     const port = 18700 + Math.floor(Math.random() * 200)
     const dir = mkdtempSync(join(tmpdir(), "mmate-e2e-"))
     const config = join(dir, "config.jsonc")
-    writeFileSync(config, JSON.stringify({ listen: { port }, auditLog: "", harnesses: { codex: { login: false } }, custom: { providers: { p: { format: "anthropic", baseUrl: "http://127.0.0.1:9" } }, models: { m: { provider: "p", id: "x" } } } }))
+    writeFileSync(config, JSON.stringify({ listen: { port }, auditLog: "", sources: { codex: false }, providers: { p: { api: "messages", baseUrl: "http://127.0.0.1:9" } }, models: { m: { provider: "p", id: "x" } } }))
     process.env.MMATE_CONFIG = config
     process.env.MMATE_STATE = dir
     const settings = vscode.workspace.getConfiguration("mmate")

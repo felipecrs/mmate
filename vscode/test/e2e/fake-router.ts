@@ -4,9 +4,10 @@ import type { AddressInfo } from "node:net"
 /** A stand-in for the mmate router, with the endpoints the extension uses. `seen` records what it was asked. */
 export async function fakeRouter() {
   const seen: { path: string; body: any }[] = []
+  // What the real router answers for two custom models (captured from `mmate start`).
   const models = [
-    { handle: "custom/big", id: "claude-opus-4-8", name: "Big", label: "Big (gw)", family: "claude-opus-4.8", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
-    { handle: "custom/quick", id: "claude-haiku-4-5", name: "Quick", label: "Quick (gw)", family: "claude-haiku-4.5", provider: "gw", context: 100_000, maxOutput: 8_000, vision: false },
+    { handle: "custom/big", id: "claude-opus-5-5", name: "Big", label: "Big · custom/big", family: "claude-opus-5.5", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
+    { handle: "custom/quick", id: "claude-haiku-5-5", name: null, label: "claude-haiku-5-5 · custom/quick", family: "claude-haiku-5.5", provider: "gw", context: 100_000, maxOutput: null, vision: false },
   ]
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -20,21 +21,25 @@ export async function fakeRouter() {
     if (path === "/__register") return void res.writeHead(200) // held open, as the real router does
     if (path === "/__models") return json(models)
     if (path === "/__vscode/plan") {
-      const ask = "Big (gw) (mmate)"
-      const quick = "Quick (gw) (mmate)"
+      const big = "Big · custom/big (mmate)"
+      const quick = "claude-haiku-5-5 · custom/quick (mmate)"
       return json({
-        roles: { ask: "custom/big", implement: "custom/big", explore: "custom/quick", search: "custom/quick", execution: "custom/quick", completion: "custom/quick", nes: "custom/quick" },
+        roles: { chat: "custom/big", completions: "custom/quick", execution: "custom/quick", explore: "custom/quick", implement: "custom/big", nextEdit: "custom/quick", search: "custom/quick" },
         models,
         settings: [
-          { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: ask },
-          { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "custom/big", value: ask },
+          { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: big },
+          { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "custom/big", value: big },
           { key: "github.copilot.chat.exploreAgent.model", label: "Explore subagent", detail: "custom/quick", value: quick },
           { key: "mmate.completions.model", label: "Inline completions", detail: "custom/quick", value: "custom/quick" },
-          { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "claude-opus-4.8" }, "custom/quick": { family: "claude-haiku-4.5" } } },
+          { key: "mmate.nextEdit.model", label: "Next edit suggestions", detail: "custom/quick", value: "custom/quick" },
+          { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "claude-opus-5.5" }, "custom/quick": { family: "claude-haiku-5.5" } } },
         ],
       })
     }
     if (path === "/__edit") return json({ model: "quick", cached: false, edits: [{ startLine: body.window.startLine + 1, endLine: body.window.startLine + 2, lines: ["const b = 2"] }] })
+    // The real router's answer when the provider's key is missing.
+    if (path === "/__complete" && body.prefix.includes("fail me"))
+      return void res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ type: "error", error: { type: "api_error", message: "mmate: NOPE_KEY is not set in the router's environment" } }))
     if (path === "/__complete") return json({ text: "completed()", model: body.model ?? "quick", cached: false })
     if (path === "/v1/messages") {
       res.writeHead(200, { "content-type": "text/event-stream" })

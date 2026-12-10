@@ -14,7 +14,7 @@ export const fmtTokens = (t: number): string => {
 export function parseStatus(stdout: string, stderr = ''): Status {
   const failed = (text: string): Status => ({
     ok: false,
-    mode: 'models',
+    mode: 'mmate',
     windowMinutes: 0,
     problems: [`mmate status failed: ${text.trim().slice(0, 120)}`],
     rows: [],
@@ -27,8 +27,9 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   }
   return {
     ok: s.ok === true,
-    mode: s.mode === 'claude' ? 'claude' : 'models',
-    defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'models',
+    mode: s.mode === 'claude' || s.mode === 'off' ? s.mode : 'mmate',
+    defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'mmate',
+    unrouted: Array.isArray(s.unrouted) ? s.unrouted.map(p => String(p)) : [],
     opencode:
       s.opencode && typeof s.opencode === 'object'
         ? { enabled: s.opencode.enabled === true, installed: s.opencode.installed === true }
@@ -41,6 +42,18 @@ export function parseStatus(stdout: string, stderr = ''): Status {
     savedUsd: typeof s.savedUsd === 'number' && Number.isFinite(s.savedUsd) ? s.savedUsd : undefined,
     rows: Array.isArray(s.rows) ? (s.rows as Row[]) : [],
   }
+}
+
+// A session the shim did not start (no MMATE_URL): the band warns when Desktop has binaries without mmate, or
+// when mmate is not off on purpose. null when there is nothing to warn about, or mmate did not answer.
+export function unroutedStatus(stdout: string): Status | null {
+  try {
+    JSON.parse(stdout)
+  } catch {
+    return null
+  }
+  const s = parseStatus(stdout)
+  return s.unrouted?.length || s.defaultMode !== 'off' ? { ...s, notUsingMmate: true } : null
 }
 
 // The main loop's row: the newest one that says an effort level.
@@ -88,12 +101,17 @@ export function routing(route: Route | null | undefined, sessionModel?: string):
   return { value, sub: [route.upstreamModel ?? route.name, route.provider].filter(Boolean).join(' · ') }
 }
 
-export function saved(s: Status): { tokens: number; requests: number; share: number } {
+// What did not go to Claude: priced at Claude's list price when the router knows it (an upper bound), else in tokens.
+export function saved(s: Status): { value: string; sub: string } {
   const other = s.totals?.other
   const requests = n(other?.requests)
   const tokens = n(other?.inputTokens) + n(other?.outputTokens)
   const all = requests + n(s.totals?.claude?.requests)
-  return { tokens, requests, share: all === 0 ? 0 : Math.round((requests / all) * 100) }
+  const share = all === 0 ? 0 : Math.round((requests / all) * 100)
+  return {
+    value: s.savedUsd ? `$${s.savedUsd.toFixed(2)} avoided` : `${fmtTokens(tokens)} tok`,
+    sub: `${share}% not on Claude`,
+  }
 }
 
 export function contextInfo(
@@ -110,7 +128,10 @@ export function health(s: Status): { ok: boolean; value: string; images: string 
   const ok = s.ok && s.problems.length === 0
   const images =
     s.route != null && s.route.via === 'mmate' && s.route.vision === false && s.route.imageModel ? `images → ${s.route.imageModel}` : ''
-  return { ok, value: ok ? 'ok' : (s.problems[0] ?? 'not ok'), images }
+  // A model failing right now says more than "not ok": the newest failed row's error.
+  const failed = s.rows.filter(r => r.lastOk === false && r.lastError).sort((a, b) => n(a.lastAgoSec) - n(b.lastAgoSec))[0]
+  const problem = s.problems[0] ?? (failed ? `${failed.handle ?? failed.model}: ${failed.lastError}` : undefined)
+  return { ok: ok && !problem, value: problem ?? (ok ? 'ok' : 'not ok'), images }
 }
 
 // `haiku → FLASH-2 · sonnet → LARGE-1 · opus → Claude`
@@ -124,7 +145,7 @@ export function delegateLine(delegates: Status['delegates']): string {
     .join(' · ')
 }
 
-export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${String(c.status)}`)
+export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
 
 export type Col = { key: string; label: string; value: string; sub: string; tone?: 'success' | 'error' }
 
@@ -136,23 +157,28 @@ const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-ser
 // shortcut: an app theme that differs from the system theme gets the wrong text color; pass the theme in if that bites.
 const STYLE = `.l{fill:#87867f;font:11px ${FONT}}.s{fill:#87867f;font:10px ${FONT}}.v{fill:#1f1e1d;font:600 15px ${FONT}}.d{stroke:#1f1e1d;stroke-opacity:.12}.success{fill:#2e7d32}.error{fill:#c62828}@media (prefers-color-scheme:dark){.v{fill:#ecebe6}.d{stroke:#fff;stroke-opacity:.14}.success{fill:#6abf69}.error{fill:#ef6a5a}}`
 
-// Column widths for five columns over 720px, sized so the longest ordinary line fits: the effort map is the widest.
-const WIDTHS = [125, 260, 135, 90, 110]
+// One width per column (routing, effort, speed, price, context, status), each sized to its usual longest text as
+// Chrome draws it in Segoe UI: `sonnet → custom/big` 150px, the effort map `medium→high high→medium xhigh→max` 193px.
+// The desktop scales the image down to a narrower slot, so the columns keep their proportions at any width.
+export const WIDTHS = [165, 205, 100, 120, 90, 122]
+// Pixels per character, measured as above with a little slack: 15px semibold values, 10px sub lines.
+const VALUE_PX = 7.6
+const SUB_PX = 5.5
 
 // The strip as one SVG for surfaces that draw it: real 1px dividers and exact columns.
-export function stripSvg(cols: Col[], width = 720): string {
+export function stripSvg(cols: Col[]): string {
   const height = 62
-  const widths = WIDTHS.slice(0, cols.length).map(w => (w * width) / WIDTHS.slice(0, cols.length).reduce((a, b) => a + b, 0))
+  const width = WIDTHS.reduce((a, b) => a + b, 0)
   let x = 0
   let body = `<line class="d" x1="0" y1="0.5" x2="${width}" y2="0.5"/>`
   cols.forEach((c, i) => {
-    const w = widths[i] ?? 0
+    const w = WIDTHS[i] ?? 0
     const left = x + (i === 0 ? 0 : 12)
     if (i > 0) body += `<line class="d" x1="${x}" y1="12" x2="${x}" y2="${height - 2}"/>`
     body += `<text class="l" x="${left}" y="18">${esc(c.label)}</text>`
     // The system font runs wider than its size suggests; without the slack a column's text meets its neighbour's.
-    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / 8.5)))}</text>`
-    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / 6)))}</text>`
+    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / VALUE_PX)))}</text>`
+    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / SUB_PX)))}</text>`
     x += w
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>${STYLE}</style>${body}</svg>`

@@ -37,8 +37,12 @@ export type Totals = { requests: number; inputTokens: number; outputTokens: numb
 
 export type Status = {
   ok: boolean
-  mode: 'models' | 'claude'
-  defaultMode?: 'models' | 'claude' | 'off'
+  mode: 'mmate' | 'claude' | 'off'
+  defaultMode?: 'mmate' | 'claude' | 'off'
+  // Claude Desktop's Claude Code binaries that run without mmate (Desktop updated Claude Code and replaced the shim).
+  unrouted?: string[]
+  // Set by the band, not mmate: this session has no router (no MMATE_URL).
+  notUsingMmate?: boolean
   opencode?: { enabled: boolean; installed: boolean }
   windowMinutes: number
   problems: string[]
@@ -49,7 +53,7 @@ export type Status = {
   rows: Row[]
 }
 
-export type CheckRow = { handle: string; provider?: string | null; ok: boolean; status: string | number; ms: number }
+export type CheckRow = { handle: string; provider?: string | null; ok: boolean; status: string | number; ms: number; error?: string | null }
 
 declare module 'claude-code' {
   interface PluginState {

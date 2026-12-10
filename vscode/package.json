@@ -34,23 +34,33 @@
   "contributes": {
     "commands": [
       {
-        "command": "mmate.settings",
-        "title": "Open Settings",
+        "command": "mmate.chooseModels",
+        "title": "Choose Models for VS Code",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.useRecommended",
+        "title": "Use Recommended Models",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.chooseCompletionModel",
+        "title": "Choose Completion Model",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.chooseNextEditModel",
+        "title": "Choose Next Edit Model",
         "category": "mmate"
       },
       {
         "command": "mmate.refresh",
-        "title": "Refresh Models",
+        "title": "Reload Models",
         "category": "mmate"
       },
       {
-        "command": "mmate.applyRecommended",
-        "title": "Point VS Code at mmate's Recommended Models",
-        "category": "mmate"
-      },
-      {
-        "command": "mmate.pickCompletionModel",
-        "title": "Pick the Inline Completion Model",
+        "command": "mmate.showLog",
+        "title": "Show Log",
         "category": "mmate"
       }
     ],
@@ -58,7 +68,7 @@
       {
         "vendor": "mmate",
         "displayName": "mmate",
-        "managementCommand": "mmate.settings"
+        "managementCommand": "mmate.chooseModels"
       }
     ],
     "configuration": {
@@ -67,7 +77,7 @@
         "mmate.binary": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The `mmate` program, started in the background when its router is not running. Empty: the file `mmate install` recorded, else `mmate` from the PATH."
+          "markdownDescription": "The `mmate` program that starts the router when none runs. Empty: `mmate` from the PATH, else the file `mmate install` recorded. A version manager's shim on the PATH (a `shims` folder) gives way to the recorded file, as it would open a console window."
         },
         "mmate.url": {
           "type": "string",
@@ -78,53 +88,41 @@
           "type": "string",
           "enum": [
             "off",
-            "alongside",
-            "replace-copilot"
+            "with-copilot",
+            "instead-of-copilot"
           ],
           "enumDescriptions": [
             "No inline completions from mmate.",
-            "mmate's suggestions next to GitHub Copilot's.",
-            "mmate's suggestions instead of GitHub Copilot's."
+            "mmate's inline completions next to GitHub Copilot's.",
+            "mmate's inline completions instead of GitHub Copilot's."
           ],
-          "default": "alongside",
+          "default": "with-copilot",
           "markdownDescription": "Inline completions (ghost text) from an mmate model."
         },
         "mmate.completions.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Handle of the model for inline completions. Empty: the one mmate picks (a small, fast model)."
-        },
-        "mmate.completions.debounceMs": {
-          "type": "number",
-          "default": 120,
-          "minimum": 0,
-          "markdownDescription": "Wait this long after typing stops before asking for a completion."
+          "markdownDescription": "The model for inline completions, such as `custom/quick`. Empty: the one mmate recommends (a small, fast model). `mmate: Choose Completion Model` sets it."
         },
         "mmate.nextEdit.mode": {
           "type": "string",
           "enum": [
             "off",
-            "alongside",
-            "replace-copilot"
+            "with-copilot",
+            "instead-of-copilot"
           ],
           "enumDescriptions": [
             "No next edit suggestions from mmate.",
-            "mmate's suggestions next to GitHub Copilot's.",
-            "mmate's suggestions instead of GitHub Copilot's."
+            "mmate's next edit suggestions next to GitHub Copilot's.",
+            "mmate's next edit suggestions instead of GitHub Copilot's."
           ],
-          "default": "alongside",
-          "markdownDescription": "Next edit suggestions: after you change something, the lines you are likely to change next. Needs the proposed APIs (`mmate: Open Settings` enables them)."
+          "default": "with-copilot",
+          "markdownDescription": "Next edit suggestions: after you change something, the lines you are likely to change next. Needs the completion model picker and thinking option, which `mmate: Choose Models for VS Code` turns on."
         },
         "mmate.nextEdit.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Handle of the model that predicts edits. Empty: the one mmate picks (the `nes` role)."
-        },
-        "mmate.nextEdit.debounceMs": {
-          "type": "number",
-          "default": 250,
-          "minimum": 0,
-          "markdownDescription": "Wait this long after typing stops before asking for a next edit."
+          "markdownDescription": "The model that predicts next edits, such as `custom/quick`. Empty: the one mmate recommends. `mmate: Choose Next Edit Model` sets it."
         }
       }
     }
