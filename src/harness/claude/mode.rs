@@ -1,6 +1,6 @@
 //! Which models the delegation ids resolve to, switchable while sessions run.
 //!
-//! `models` (default): the delegate ids run on the configured models.
+//! `mmate` (default): the aliases and mapped Claude ids run on the configured models.
 //! `claude`: they run on Claude, for a session that should stay on the subscription.
 //! `off`: the shim leaves Claude Code alone at launch (the router never sees it).
 //! A file per session overrides the global one, so Claude itself can choose for its own session.
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
-    Models,
+    Mmate,
     Claude,
     Off,
 }
@@ -18,7 +18,7 @@ pub enum Mode {
 impl Mode {
     pub fn parse(text: &str) -> Option<Mode> {
         match text.trim() {
-            "models" => Some(Mode::Models),
+            "mmate" => Some(Mode::Mmate),
             "claude" => Some(Mode::Claude),
             "off" => Some(Mode::Off),
             _ => None,
@@ -27,7 +27,7 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Models => "models",
+            Mode::Mmate => "mmate",
             Mode::Claude => "claude",
             Mode::Off => "off",
         }
@@ -50,13 +50,13 @@ fn read(path: &PathBuf) -> Option<Mode> {
         .and_then(|t| Mode::parse(&t))
 }
 
-/// Session override, else the global file, else `models`. Unreadable or unknown content means the default.
+/// Session override, else the global file, else `mmate`. Unreadable or unknown content means the default.
 pub fn effective(session: Option<&str>) -> Mode {
     session
         .and_then(session_file)
         .and_then(|f| read(&f))
         .or_else(|| read(&global_file()))
-        .unwrap_or(Mode::Models)
+        .unwrap_or(Mode::Mmate)
 }
 
 /// Mode the shim applies at launch: the environment wins over the global file.
@@ -102,6 +102,8 @@ mod tests {
     #[test]
     fn parses_modes_and_reads_the_session_id() {
         assert_eq!(Mode::parse(" claude\n"), Some(Mode::Claude));
+        assert_eq!(Mode::parse("mmate"), Some(Mode::Mmate));
+        assert_eq!(Mode::parse("models"), None);
         assert_eq!(Mode::parse("nope"), None);
         let body = serde_json::json!({ "metadata": { "user_id": "{\"session_id\":\"abc\"}" } });
         assert_eq!(session_of(&body).as_deref(), Some("abc"));

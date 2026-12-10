@@ -1,7 +1,7 @@
-//! Coding tools (harnesses) the router serves. Each brings its own way to be pointed at the router,
-//! its own settings (`harnesses.<name>` in the config) and its own front API; providers and models
+//! The tools the router serves (the code calls each a harness). Each brings its own way to be pointed at the router,
+//! its own settings (`tools.<name>` in the config) and its own front API; providers and models
 //! are shared. A new harness is a module here that implements `Harness`, a section in
-//! `config::Harnesses`, and a front for its API in `router`.
+//! `config::Tools`, and a front for its API in `router`.
 
 pub mod claude;
 pub mod codex;

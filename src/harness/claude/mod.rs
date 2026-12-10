@@ -9,7 +9,7 @@ pub mod shim;
 pub mod window;
 
 pub use route::{Route, route};
-pub use settings::{Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS, Delegate};
+pub use settings::{Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS};
 
 use super::{Check, Harness, Outcome};
 use crate::config::Config;
@@ -91,10 +91,13 @@ impl Harness for Claude {
                     mode::effective(None).name()
                 ),
             );
-            if cfg.harnesses.claude.delegate.is_none() {
+            if !DELEGATE_IDS
+                .iter()
+                .any(|(alias, _)| cfg.tools.claude.delegate(alias).is_some())
+            {
                 say(
                     true,
-                    "note: `delegate` is not configured, so haiku, sonnet and opus stay on Claude"
+                    "note: tools.claude.models maps no alias, so haiku, sonnet and opus stay on Claude"
                         .into(),
                 );
             }

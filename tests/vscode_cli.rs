@@ -12,10 +12,10 @@ fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
     let config = dir.join("config.jsonc");
     std::fs::write(
         &config,
-        r#"{ "harnesses": { "codex": { "login": false } },
-             "custom": { "providers": { "gw": { "format": "anthropic", "baseUrl": "http://x" } },
+        r#"{ "sources": { "codex": false },
+             "providers": { "gw": { "api": "messages", "baseUrl": "http://x" } },
                "models": { "big": { "provider": "gw", "id": "claude-opus-4-8", "name": "Big" },
-                           "quick": { "provider": "gw", "id": "claude-haiku-4-5" } } } }"#,
+                           "quick": { "provider": "gw", "id": "claude-haiku-4-5" } } }"#,
     )
     .unwrap();
     (dir, config)
@@ -43,7 +43,7 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
     let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         printed["github.copilot.chat.askAgent.model"],
-        "Big (gw) (mmate)"
+        "Big · custom/big (mmate)"
     );
     assert_eq!(printed["mmate.completions.model"], "custom/quick");
     assert_eq!(
@@ -66,7 +66,10 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
     assert!(text.contains("// mine"), "{text}");
     let v: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default()).unwrap();
     assert_eq!(v["editor.fontSize"], 14);
-    assert_eq!(v["github.copilot.chat.askAgent.model"], "Big (gw) (mmate)");
+    assert_eq!(
+        v["github.copilot.chat.askAgent.model"],
+        "Big · custom/big (mmate)"
+    );
     // Applying again says nothing changed.
     let again = run(
         &config,
@@ -81,11 +84,7 @@ fn without_models_there_is_nothing_to_recommend() {
     let dir = std::env::temp_dir().join(format!("mmate-vscli-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.jsonc");
-    std::fs::write(
-        &config,
-        r#"{ "harnesses": { "codex": { "login": false } } }"#,
-    )
-    .unwrap();
+    std::fs::write(&config, r#"{ "sources": { "codex": false } }"#).unwrap();
     let out = run(&config, &["settings", "--json"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to recommend"));

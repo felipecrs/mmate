@@ -1,7 +1,7 @@
 //! What a provider is sent for one request: URL, headers and body, with the model's quirks applied.
 //! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
 
-use crate::config::{Format, HeaderSetting, Off, Provider, Reasoning, Resolved, expand_env};
+use crate::config::{Api, HeaderSetting, Off, Provider, Reasoning, Resolved, expand_env};
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
@@ -15,7 +15,7 @@ pub struct Prepared {
     pub headers: HeaderMap,
     /// In the provider's own format.
     pub body: Value,
-    pub format: Format,
+    pub api: Api,
 }
 
 fn set_path(body: &mut Value, path: &str, value: Value) {
@@ -143,6 +143,46 @@ fn add_system_prefix(body: &mut Value, prefix: &str) {
     };
 }
 
+/// The provider's key: the environment variable when it is set, else the stored credential.
+fn key(
+    p: &Provider,
+    env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let found = |name: Option<&str>, look: &dyn Fn(&str) -> Option<String>| {
+        name.and_then(look).filter(|k| !k.is_empty())
+    };
+    found(p.auth.env.as_deref(), env).or_else(|| found(p.auth.credential.as_deref(), credential))
+}
+
+/// Why a provider that needs a key has none, with what to do about it. `None` when it has one, or
+/// needs none.
+pub fn missing_key(
+    name: &str,
+    p: &Provider,
+    env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let a = &p.auth;
+    if (a.env.is_none() && a.credential.is_none()) || key(p, env, credential).is_some() {
+        return None;
+    }
+    let stored = a.credential.as_deref().unwrap_or(name);
+    let fix = match stored {
+        crate::auth::CODEX => "sign in with 'codex login'".to_string(),
+        crate::auth::CLAUDE_CODE => "sign in with 'claude auth login'".to_string(),
+        s if s.starts_with("opencode:") => "sign in to it in opencode again".to_string(),
+        s if a.credential.is_some() => format!("store the key with 'mmate auth add {s}'"),
+        s => format!(
+            "store the key with 'mmate auth add {s}' and set \"auth\": {{ \"credential\": \"{s}\" }} on provider \"{name}\""
+        ),
+    };
+    Some(match &a.env {
+        Some(var) => format!("{var} is not set in the router's environment; {fix}"),
+        None => format!("provider \"{name}\" has no key: {fix}"),
+    })
+}
+
 pub fn headers(
     client: &HeaderMap,
     p: &Provider,
@@ -190,22 +230,12 @@ pub fn headers(
             }
         }
     }
-    if let Some(key) = p
-        .api_key_env
-        .as_deref()
-        .and_then(env)
-        .filter(|k| !k.is_empty())
-        .or_else(|| {
-            p.credential
-                .as_deref()
-                .and_then(credential)
-                .filter(|k| !k.is_empty())
-        })
-    {
+    if let Some(key) = key(p, env, credential) {
         let name = p
-            .auth_header
+            .auth
+            .header
             .as_deref()
-            .unwrap_or(if p.format == Format::Anthropic {
+            .unwrap_or(if p.api == Api::Messages {
                 "x-api-key"
             } else {
                 "authorization"
@@ -271,11 +301,11 @@ fn replace_text_at(v: &mut Value, rest: Option<&str>, find: &str, with: &str) {
     }
 }
 
-fn apply_reasoning(body: &mut Value, r: &Reasoning, format: Format, claude_level: Option<&str>) {
-    let param = r.param.as_deref().unwrap_or(match format {
-        Format::Anthropic => "output_config.effort",
-        Format::Openai => "reasoning_effort",
-        Format::Responses => "reasoning.effort",
+fn apply_reasoning(body: &mut Value, r: &Reasoning, api: Api, claude_level: Option<&str>) {
+    let param = r.param.as_deref().unwrap_or(match api {
+        Api::Messages => "output_config.effort",
+        Api::Chat => "reasoning_effort",
+        Api::Responses => "reasoning.effort",
     });
     match claude_level {
         Some("off") => match &r.off {
@@ -309,8 +339,8 @@ pub fn prepare(
     {
         src["max_tokens"] = json!(cap);
     }
-    let mut body = match p.format {
-        Format::Anthropic => {
+    let mut body = match p.api {
+        Api::Messages => {
             // The level is re-set below from the model's own setup, so what Claude Code sent goes first.
             if let Some(cfg) = src.get_mut("output_config").and_then(Value::as_object_mut) {
                 cfg.remove("effort");
@@ -323,8 +353,8 @@ pub fn prepare(
             }
             src
         }
-        Format::Openai => crate::translate::chat::request(&src, &m.id),
-        Format::Responses => {
+        Api::Chat => crate::translate::chat::request(&src, &m.id),
+        Api::Responses => {
             let mut body = crate::translate::responses::request(&src, &m.id);
             // A model with no reasoning setup may refuse the parameter.
             if m.reasoning.is_none()
@@ -337,14 +367,14 @@ pub fn prepare(
         }
     };
     if let (Some(rs), Some(l)) = (&m.reasoning, level.as_deref()) {
-        apply_reasoning(&mut body, rs, p.format, Some(l));
-    } else if p.format == Format::Anthropic
+        apply_reasoning(&mut body, rs, p.api, Some(l));
+    } else if p.api == Api::Messages
         && let Some(l) = level.as_deref().filter(|l| *l != "off")
     {
         set_path(&mut body, "output_config.effort", json!(l));
     }
     if let Some(prefix) = &p.system_prefix
-        && p.format == Format::Anthropic
+        && p.api == Api::Messages
     {
         add_system_prefix(&mut body, prefix);
     }
@@ -378,11 +408,11 @@ pub fn prepare(
     for rule in &p.replace {
         replace_text(&mut body, rule.path.as_deref(), &rule.find, &rule.with);
     }
-    let url = match (p.format, count) {
-        (Format::Anthropic, false) => format!("{}/v1/messages", p.base_url),
-        (Format::Anthropic, true) => format!("{}/v1/messages/count_tokens", p.base_url),
-        (Format::Openai, _) => format!("{}/chat/completions", p.base_url),
-        (Format::Responses, _) => format!("{}/responses", p.base_url),
+    let url = match (p.api, count) {
+        (Api::Messages, false) => format!("{}/v1/messages", p.base_url),
+        (Api::Messages, true) => format!("{}/v1/messages/count_tokens", p.base_url),
+        (Api::Chat, _) => format!("{}/chat/completions", p.base_url),
+        (Api::Responses, _) => format!("{}/responses", p.base_url),
     };
     let mut headers = headers(client, p, env, credential);
     if let Some(name) = &p.initiator_header {
@@ -398,7 +428,7 @@ pub fn prepare(
         url,
         headers,
         body,
-        format: p.format,
+        api: p.api,
     }
 }
 
@@ -409,7 +439,7 @@ mod tests {
 
     fn cfg(models: &str, provider_extra: &str) -> Config {
         Config::parse(&format!(
-            r#"{{ "custom": {{ "providers": {{ "a": {{ "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K" {provider_extra} }}, "o": {{ "format": "openai", "baseUrl": "http://o/v1", "apiKeyEnv": "K" }} }}, "models": {models} }} }}"#
+            r#"{{ "sources": {{ "codex": false }}, "providers": {{ "a": {{ "api": "messages", "baseUrl": "http://a", "auth": {{ "env": "K" }} {provider_extra} }}, "o": {{ "api": "chat", "baseUrl": "http://o/v1", "auth": {{ "env": "K" }} }} }}, "models": {models} }}"#
         ))
         .unwrap()
     }
@@ -681,7 +711,7 @@ mod tests {
     #[test]
     fn a_stored_credential_fills_in_when_the_environment_does_not() {
         let c = Config::parse(
-            r#"{ "custom": { "providers": { "a": { "format": "anthropic", "baseUrl": "http://a", "apiKeyEnv": "K", "credential": "console" } }, "models": { "m": { "provider": "a", "id": "x" } } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "a": { "api": "messages", "baseUrl": "http://a", "auth": { "env": "K", "credential": "console" } } }, "models": { "m": { "provider": "a", "id": "x" } } }"#,
         )
         .unwrap();
         let r = c.handle("m").unwrap();
@@ -689,9 +719,38 @@ mod tests {
         let unset = |_: &str| None;
         let p = prepare(&r, &req("low"), &HeaderMap::new(), &unset, &stored, false);
         assert_eq!(p.headers["x-api-key"], "stored-key");
+        assert_eq!(missing_key("a", r.provider, &unset, &stored), None);
         // An environment variable still wins when it is set.
         let p = prepare(&r, &req("low"), &HeaderMap::new(), &env, &stored, false);
         assert_eq!(p.headers["x-api-key"], "secret");
+    }
+
+    #[test]
+    fn a_missing_key_says_where_it_was_looked_for_and_how_to_store_it() {
+        let c = cfg(r#"{ "m": { "provider": "o", "id": "x" } }"#, "");
+        let unset = |_: &str| None;
+        assert_eq!(
+            missing_key("openrouter", &c.providers["o"], &unset, &no_credential).unwrap(),
+            "K is not set in the router's environment; store the key with 'mmate auth add openrouter' and set \"auth\": { \"credential\": \"openrouter\" } on provider \"openrouter\""
+        );
+        assert_eq!(
+            missing_key("o", &c.providers["o"], &env, &no_credential),
+            None
+        );
+        let mut p = c.providers["o"].clone();
+        p.auth.credential = Some("openrouter".into());
+        assert_eq!(
+            missing_key("o", &p, &unset, &no_credential).unwrap(),
+            "K is not set in the router's environment; store the key with 'mmate auth add openrouter'"
+        );
+        p.auth.env = None;
+        assert_eq!(
+            missing_key("o", &p, &unset, &no_credential).unwrap(),
+            "provider \"o\" has no key: store the key with 'mmate auth add openrouter'"
+        );
+        // A provider that needs no key never misses one.
+        p.auth.credential = None;
+        assert_eq!(missing_key("o", &p, &unset, &no_credential), None);
     }
 
     #[test]

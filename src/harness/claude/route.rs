@@ -1,4 +1,4 @@
-//! Which model a Claude Code request is for: a delegate id, a picker entry, or a handle.
+//! Which model a Claude Code request is for: an alias id, a mapped Claude id, or a model.
 
 use super::mode::{self, Mode};
 use super::settings::DELEGATE_IDS;
@@ -23,14 +23,10 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
 
 fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     let model = body["model"].as_str().unwrap_or("");
-    let s = &cfg.harnesses.claude;
+    let s = &cfg.tools.claude;
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
-        let target = s
-            .delegate
-            .as_ref()
-            .and_then(|d| d.get(alias))
-            .filter(|_| mode != Mode::Claude);
+        let target = s.delegate(alias).filter(|_| mode != Mode::Claude);
         return match target {
             Some(handle) => Route::Tap {
                 handle: handle.clone(),
@@ -39,12 +35,12 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
             None => Route::Native(Some(claude)),
         };
     }
-    // A picker entry stands for a Claude id, so like the aliases it moves to Claude when the
+    // A mapped Claude id stands for Claude, so like the aliases it moves to Claude when the
     // session asked for that. The id the client sent is already the one Anthropic knows.
-    if s.picker.contains_key(model) && mode == Mode::Claude {
+    if s.models.contains_key(model) && mode == Mode::Claude {
         return Route::Native(None);
     }
-    let handle = s.picker.get(model).map(String::as_str).unwrap_or(model);
+    let handle = s.models.get(model).map(String::as_str).unwrap_or(model);
     Route::Tap {
         handle: handle.into(),
         fallback: None,
@@ -104,13 +100,12 @@ mod tests {
     #[test]
     fn explain_says_whether_mmate_or_claude_answers() {
         let cfg = Config::parse(
-            r#"{ "custom": { "providers": { "p": { "format": "openai", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
-                                    "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } } },
-                 
-                 "harnesses": { "claude": { "delegate": { "sonnet": "A" }, "picker": { "claude-haiku-5-5": "A" } } } }"#,
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
+                                    "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
+                 "tools": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
-        let e = |m: &str| explain_in(&cfg, m, None, Mode::Models);
+        let e = |m: &str| explain_in(&cfg, m, None, Mode::Mmate);
         assert_eq!(e("mmate-sonnet")["handle"], "custom/A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");

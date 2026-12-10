@@ -24,8 +24,8 @@ const USAGE: &str = "mmate <command> [--config path]
   setup              first-time setup in one go: a config, opencode's models, the shims of every tool found,
                      and a check of the result
   claude [ARGS...]   run Claude Code under mmate (the one on the PATH; Desktop's if none)
-  codex [ARGS...]    run Codex under mmate, on the model from harnesses.codex.model or the first one
-  copilot [ARGS...]  run GitHub Copilot CLI under mmate, on the model from harnesses.copilot.model or the first one
+  codex [ARGS...]    run Codex under mmate, on tools.codex.model or the default model
+  copilot [ARGS...]  run GitHub Copilot CLI under mmate, on tools.copilot.model or the default model
   shim add|remove|list [claude|codex|copilot]
                      launchers so typing `claude` or `codex` does the same (put the folder first on PATH)
   models             print the configured models and what each harness maps to them
@@ -40,7 +40,7 @@ const USAGE: &str = "mmate <command> [--config path]
                      the Claude Code binary Claude Desktop launches with a shim)
   uninstall [HARNESS] [--target PATH]
                      undo that
-  mode [models|claude|off] [--session ID|--clear]
+  mode [mmate|claude|off] [--session ID|--clear]
                      show or set where the Claude harness's delegate models (haiku, sonnet, opus) run
   login [--name NAME] [--manual] [--no-browser]
                      sign in to Anthropic Console with OAuth and store the API key it mints; that
@@ -328,18 +328,8 @@ fn cli(args: &[OsString]) -> ExitCode {
                         m.context.map(|c| c.to_string()).unwrap_or_default()
                     );
                 }
-                let claude = &cfg.harnesses.claude;
-                let mut picker: Vec<_> = claude.picker.iter().collect();
-                picker.sort();
-                for (from, to) in picker {
-                    println!("claude picker\t{from} -> {to}");
-                }
-                if let Some(d) = &claude.delegate {
-                    for alias in ["haiku", "sonnet", "opus"] {
-                        if let Some(to) = d.get(alias) {
-                            println!("claude delegate\t{alias} -> {to}");
-                        }
-                    }
+                for (from, to) in &cfg.tools.claude.models {
+                    println!("claude\t{from} -> {to}");
                 }
                 ExitCode::SUCCESS
             }
@@ -369,7 +359,12 @@ fn cli(args: &[OsString]) -> ExitCode {
                 plain.args(&args[1..]);
                 claude::shim::supervise(plain, &real)
             }
-            claude::shim::launch(real, &"claude".into(), args[1..].to_vec())
+            let rest = match load() {
+                Ok(cfg) => launch::claude_args(&cfg, claude::mode::at_launch(), args[1..].to_vec()),
+                // The shim stops with the reason.
+                Err(_) => args[1..].to_vec(),
+            };
+            claude::shim::launch(real, &"claude".into(), rest)
         }
         "codex" => harness::codex::run(args[1..].to_vec()),
         "copilot" => harness::copilot::run(args[1..].to_vec()),
@@ -673,7 +668,7 @@ fn mode(args: &[OsString]) -> ExitCode {
             }
             Err(e) => fail(&e),
         },
-        Some(None) => fail("mode is models, claude or off"),
+        Some(None) => fail("mode is mmate, claude or off"),
         None => {
             println!("{}", mode::effective(session.as_deref()).name());
             ExitCode::SUCCESS
@@ -807,7 +802,9 @@ fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
     }
     if let Some(cfg) = &cfg {
         for (provider, p) in &cfg.providers {
-            let Some(name) = &p.credential else { continue };
+            let Some(name) = &p.auth.credential else {
+                continue;
+            };
             let stored = auth::api_key(name).is_some();
             out.push((
                 stored,
@@ -956,14 +953,10 @@ fn setup() -> ExitCode {
             "{{
   \"$schema\": \"https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json\",
   // Models and credentials of your installed opencode. `mmate opencode off` stops using them.
-  {}
+  \"sources\": {{ \"opencode\": {} }}
 }}
 ",
-            if with_opencode {
-                "\"opencode\": {}"
-            } else {
-                "// \"opencode\": {}"
-            }
+            with_opencode
         );
         let written = path
             .parent()
@@ -980,7 +973,7 @@ fn setup() -> ExitCode {
     };
     say("opencode's models");
     let _ = run(&["refresh"]);
-    say("harnesses");
+    say("tools");
     let _ = run(&["install"]);
     say("shims, so typing the tool's name runs it under mmate");
     let _ = run(&["shim", "add"]);
@@ -1085,7 +1078,7 @@ fn refresh() -> ExitCode {
         Err(e) => return fail(&format!("cannot load config: {e}")),
     };
     let Some(command) = mmate::opencode::command(&cfg) else {
-        println!("opencode is not enabled in the config (\"opencode\": {{}})");
+        println!("opencode is not enabled in the config (\"sources\": {{ \"opencode\": true }})");
         return ExitCode::SUCCESS;
     };
     let host = match cfg.listen.host.as_str() {
