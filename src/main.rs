@@ -1351,6 +1351,8 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
                 return Err("the key is empty".into());
             }
             auth::save(&name, auth::from_key(key))?;
+            // What the last `doctor` found about keys is out of date now.
+            let _ = std::fs::remove_file(cache_file());
             println!(
                 "stored credential \"{name}\" {} in {}",
                 masked(key),
@@ -1373,6 +1375,7 @@ fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
             no_browser,
         } => {
             let done = runtime().block_on(auth::login(&name, manual, !no_browser))?;
+            let _ = std::fs::remove_file(cache_file());
             println!(
                 "signed in: credential \"{}\"{} stored in {}",
                 done.name,
@@ -1680,6 +1683,7 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
     };
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
     let new = mmate::opencode::set_enabled(&text, on)?;
+    let _ = std::fs::remove_file(cache_file());
     if new != text {
         std::fs::write(&path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
