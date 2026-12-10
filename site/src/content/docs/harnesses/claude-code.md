@@ -120,6 +120,14 @@ conversation can land on: the one it started on, and the models mapped to `sonne
 `haiku`'s: Claude Code gives it only short requests of its own. Claude Code ignores the first
 variable for Claude ids, so the auto-compact window is what bounds the session.
 
+Only a session that starts on `on` gets the limit. In `native` and `off` Claude's own models answer, so
+Claude Code keeps its own window, and a session started from another session takes back the limits its
+parent was given (not ones you set yourself). The window is fixed when the session starts: switching a
+running session to `native` does not widen it, so start a new session to get the full window. A model
+of yours takes its window from the same model of its provider when discovery or opencode lists it (Anthropic,
+OpenRouter and Gemini report it). One nobody knows is assumed to have 128,000 tokens (`mmate models`
+shows it as `~128000`): set `context` on it if it has more.
+
 ## The band
 
 The band is a Claude Code plugin that comes inside the mmate program: a line above the prompt in

@@ -712,8 +712,18 @@ impl Config {
                 Some(m) if !whole => m.apply(&input),
                 _ => match (&input.provider, &input.id) {
                     (Some(provider), Some(id)) => {
-                        self.models
-                            .insert(handle.clone(), Model::from_input(provider, id, &input));
+                        // The same model of the same provider that discovery or opencode already lists keeps what
+                        // they found (its context window, output size, reasoning levels); yours go over it.
+                        let mut model = self
+                            .models
+                            .values()
+                            .find(|m| &m.provider == provider && &m.id == id)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                Model::from_input(provider, id, &ModelInput::default())
+                            });
+                        model.apply(&input);
+                        self.models.insert(handle.clone(), model);
                     }
                     _ => {
                         return Err(format!(
@@ -1288,6 +1298,28 @@ mod tests {
                 .unwrap()
                 .replace([' ', '\n'], ""),
             "{\"defaultModel\":\"x\"}"
+        );
+    }
+
+    #[test]
+    fn a_model_of_yours_keeps_what_is_known_of_the_same_model_of_its_provider() {
+        let c = Config::parse(
+            r#"{ "sources": { "codex": false, "opencode": false },
+                "providers": { "p": { "api": "messages", "baseUrl": "http://x",
+                    "models": { "claude-x": { "context": 500000, "maxOutput": 32000 } } } },
+                "models": {
+                    "mine": { "provider": "p", "id": "claude-x" },
+                    "mine-small": { "provider": "p", "id": "claude-x", "context": 100000 },
+                    "other": { "provider": "p", "id": "claude-y" } } }"#,
+        )
+        .unwrap();
+        assert_eq!(c.models["mine"].context, Some(500000));
+        assert_eq!(c.models["mine"].max_output, Some(32000));
+        assert_eq!(c.models["mine-small"].context, Some(100000), "yours wins");
+        assert_eq!(c.models["mine-small"].max_output, Some(32000));
+        assert_eq!(
+            c.models["other"].context, None,
+            "nothing known, so it is assumed"
         );
     }
 }
