@@ -427,25 +427,16 @@ pub fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
-/// The folder of mmate's config, where each system keeps a user's settings.
+/// The folder of mmate's config: `~/.config/mmate` on every system. Not `%APPDATA%` on Windows: a Microsoft
+/// Store program (Claude Desktop) sees its own copy of that folder, so its shim would read another config.
 fn config_dir() -> PathBuf {
-    #[cfg(unix)]
-    return home().join(".config/mmate");
-    #[cfg(windows)]
-    return std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("AppData/Roaming"))
-        .join("mmate");
+    home().join(".config/mmate")
 }
 
-/// The folder of mmate's state, files no one is meant to edit.
+/// The folder of mmate's state, files no one is meant to edit: `~/.local/state/mmate` on every system, for
+/// the same reason (`%LOCALAPPDATA%` is private to a Store program too).
 fn state_root() -> PathBuf {
-    #[cfg(unix)]
-    return home().join(".local/state/mmate");
-    #[cfg(windows)]
-    return local_app_data()
-        .unwrap_or_else(|| home().join("AppData/Local"))
-        .join("mmate");
+    home().join(".local/state/mmate")
 }
 
 pub fn default_config_path() -> PathBuf {

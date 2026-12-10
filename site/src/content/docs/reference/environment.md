@@ -7,10 +7,10 @@ sidebar:
 
 ## Files
 
-| What | Linux and macOS | Windows |
-|------|-----------------|---------|
-| Config | `~/.config/mmate/config.jsonc` | `%APPDATA%\mmate\config.jsonc` |
-| State folder | `~/.local/state/mmate/` | `%LOCALAPPDATA%\mmate\` |
+| What | Path (every system; `~` is `%USERPROFILE%` on Windows) |
+|------|------|
+| Config | `~/.config/mmate/config.jsonc` |
+| State folder | `~/.local/state/mmate/` |
 
 The state folder holds:
 
@@ -26,9 +26,10 @@ The state folder holds:
 | `dumps/` | Requests saved by `mmate debug on`. |
 | `uninstalled` | Set by `uninstall` and cleared by `install`: the setup is deliberately not in place. |
 
-On Windows, a program from the Microsoft Store (Claude Desktop is one) may see its own copy of
-`%APPDATA%` and `%LOCALAPPDATA%` for files it creates there. Keep mmate's files where `mmate` itself
-put them.
+mmate does not use `%APPDATA%` or `%LOCALAPPDATA%` on Windows: a program from the Microsoft Store
+(Claude Desktop is one) sees its own private copy of those folders, so its shim would read another
+config and other credentials than your terminal does. Folders under your home are the same for every
+program.
 
 ## Variables mmate reads
 

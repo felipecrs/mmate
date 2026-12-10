@@ -3,10 +3,8 @@ import { homedir } from "node:os"
 import { join, posix, win32 } from "node:path"
 
 /** mmate's state folder, as the program itself reckons it (`MMATE_STATE` wins). */
-export function stateDir(env: NodeJS.ProcessEnv = process.env, platform = process.platform): string {
-  if (env.MMATE_STATE) return env.MMATE_STATE
-  if (platform === "win32") return join(env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "mmate")
-  return join(homedir(), ".local", "state", "mmate")
+export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MMATE_STATE || join(homedir(), ".local", "state", "mmate")
 }
 
 /** Where `mmate install` recorded the program's own file. Starting that, and not a name on the PATH, matters on Windows:

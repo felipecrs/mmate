@@ -20,9 +20,11 @@ build, test and release details for everyone.
   point them at a stand-in.
 - `mmate check` also checks the Codex login's models: set `"sources": { "codex": false }` in a test
   config so no real request is sent.
-- Files you create under `%APPDATA%` or `%LOCALAPPDATA%` by a tool of your own can be invisible to
-  Claude Desktop (a Microsoft Store app sees its own copy). Stage a file in the repository for the
-  user to copy.
+- mmate keeps its config and state under the home folder (`~/.config/mmate`, `~/.local/state/mmate`)
+  on every system, never `%APPDATA%` or `%LOCALAPPDATA%`: Claude Desktop is a Microsoft Store app and
+  sees its own private copy of those, so its shim read a stale config (ADR 0013). Keep it that way.
+  Files you create there by a tool of your own can still be invisible to it: stage a file in the
+  repository for the user to copy.
 - Never start a visible console window: every process mmate or the extension starts is hidden
   (`process::hidden`, nano-spawn with `windowsHide: true`).
 

@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { recordedBinary, stateDir } from "../../src/state.ts"
 
 test("the state folder follows the program's own rules", () => {
-  expect(stateDir({ MMATE_STATE: "/x" }, "linux")).toBe("/x")
-  expect(stateDir({ LOCALAPPDATA: "C:\L" }, "win32")).toBe(join("C:\L", "mmate"))
+  expect(stateDir({ MMATE_STATE: "/x" })).toBe("/x")
+  // The same folder on every system, not %LOCALAPPDATA%, which a Store program sees a copy of.
+  expect(stateDir({ LOCALAPPDATA: "C:\L" })).toBe(join(homedir(), ".local", "state", "mmate"))
 })
 
 test("the binary mmate recorded is the one to start, and none recorded is no answer", () => {

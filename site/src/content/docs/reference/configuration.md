@@ -5,8 +5,7 @@ sidebar:
   order: 1
 ---
 
-The config is `config.jsonc`: `~/.config/mmate/config.jsonc` on Linux and macOS,
-`%APPDATA%\mmate\config.jsonc` on Windows. It allows comments and trailing commas. `--config` or
+The config is `config.jsonc`: `~/.config/mmate/config.jsonc`, in your home folder on Windows too. It allows comments and trailing commas. `--config` or
 `MMATE_CONFIG` names another file.
 
 For completion and checking in your editor, add the schema:

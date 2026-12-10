@@ -84,8 +84,8 @@ Then set up the tools you have. `mmate setup` shows what it will change and asks
 mmate setup
 ```
 
-Store a key, and add a model to the config it wrote (`~/.config/mmate/config.jsonc`, or
-`%APPDATA%\mmate\config.jsonc` on Windows):
+Store a key, and add a model to the config it wrote (`~/.config/mmate/config.jsonc`, in your home
+folder on Windows too):
 
 ```sh
 mmate auth add openrouter

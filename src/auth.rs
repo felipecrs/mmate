@@ -57,8 +57,7 @@ fn version() -> u32 {
     1
 }
 
-/// Where stored credentials live: `~/.local/state/mmate/credentials.json` on Unix,
-/// `%LOCALAPPDATA%\mmate\credentials.json` on Windows.
+/// Where stored credentials live: `~/.local/state/mmate/credentials.json`.
 pub fn path() -> PathBuf {
     crate::config::state_dir().join("credentials.json")
 }
