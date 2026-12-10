@@ -123,11 +123,13 @@ pub fn request(body: &Value, model: &str) -> Value {
     if !body["max_tokens"].is_null() {
         out["max_output_tokens"] = body["max_tokens"].clone();
     }
+    let gone = super::withdrawn(body);
     let tools: Vec<Value> = body["tools"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|t| t["type"].is_null() || t["type"] == "custom")
+        .filter(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)))
         .map(|t| json!({ "type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"], "strict": false }))
         .collect();
     if !tools.is_empty() {

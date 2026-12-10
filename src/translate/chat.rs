@@ -187,11 +187,13 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
+    let gone = super::withdrawn(body);
     let tools: Vec<Value> = body["tools"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|t| t["type"].is_null() || t["type"] == "custom")
+        .filter(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)))
         .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
         .collect();
     if !tools.is_empty() {
@@ -631,6 +633,36 @@ mod tests {
         assert_eq!(m[1]["content"], "done");
         assert_eq!(m[2]["role"], "user");
         assert_eq!(m[2]["content"][1]["image_url"]["url"], "http://i/x.png");
+    }
+
+    #[test]
+    fn a_mid_conversation_tool_change_leaves_no_message_and_a_removed_tool_leaves_the_list() {
+        let tool = |n: &str| json!({ "name": n, "description": "d", "input_schema": { "type": "object" } });
+        let r = request(
+            &json!({ "tools": [tool("keep"), tool("gone")], "messages": [
+                { "role": "user", "content": "hi" },
+                { "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_reference", "name": "keep" } }] },
+                { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "gone" } }] },
+                { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [
+                    { "type": "text", "text": "ok" }, { "type": "tool_reference", "name": "keep" }] }] }] }),
+            "m",
+            false,
+        );
+        let roles: Vec<&str> = r["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "tool"]);
+        assert_eq!(r["messages"][1]["content"], "ok");
+        let names: Vec<&str> = r["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["keep"]);
     }
 
     #[test]

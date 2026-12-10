@@ -18,7 +18,11 @@ use serde_json::Value;
 
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
-const SKIPPED_BLOCKS: [&str; 6] = [
+const SKIPPED_BLOCKS: [&str; 8] = [
+    // `tool_addition` and `tool_removal` (mid-conversation tool changes) are acted on in `withdrawn`: the
+    // `tools` array is rebuilt on every request, so the block itself says nothing the target needs.
+    "tool_addition",
+    "tool_removal",
     "redacted_thinking",
     "server_tool_use",
     "web_search_tool_result",
@@ -30,6 +34,23 @@ const SKIPPED_BLOCKS: [&str; 6] = [
 /// What the chat and Responses translators carry.
 const CARRIED_BLOCKS: [&str; 5] = ["text", "image", "thinking", "tool_use", "tool_result"];
 
+/// Names of the tools a harness withdrew mid-conversation (`tool_removal` in a system message) and did not add
+/// back after, which a translated request leaves out of its `tools`.
+pub fn withdrawn(body: &Value) -> Vec<&str> {
+    let mut gone: Vec<&str> = vec![];
+    for b in blocks_of(body) {
+        let Some(name) = b["tool"]["name"].as_str() else {
+            continue;
+        };
+        match b["type"].as_str() {
+            Some("tool_removal") if !gone.contains(&name) => gone.push(name),
+            Some("tool_addition") => gone.retain(|n| *n != name),
+            _ => {}
+        }
+    }
+    gone
+}
+
 /// What a request asks for that its target API cannot take.
 #[derive(Debug, Default, PartialEq)]
 pub struct Gaps {
@@ -37,6 +58,12 @@ pub struct Gaps {
     pub refused: Option<String>,
     /// Features that are left out. They change speed or cost, never the meaning of the request.
     pub dropped: Vec<&'static str>,
+}
+
+fn drop_once(out: &mut Gaps, what: &'static str) {
+    if !out.dropped.contains(&what) {
+        out.dropped.push(what);
+    }
 }
 
 fn blocks_of(body: &Value) -> impl Iterator<Item = &Value> {
@@ -69,10 +96,16 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             ));
             return out;
         }
+        if kind == "tool_addition" {
+            drop_once(&mut out, "tool_addition");
+        }
         if kind == "tool_result" {
             for inner in b["content"].as_array().into_iter().flatten() {
                 let t = inner["type"].as_str().unwrap_or("");
-                if t != "text" && t != "image" {
+                if t == "tool_reference" {
+                    // It only surfaces a tool of `tools`, which the target has already seen.
+                    drop_once(&mut out, "tool_reference");
+                } else if t != "text" && t != "image" {
                     out.refused = Some(format!(
                         "a \"{t}\" block inside a tool result cannot be sent to a `{target}` provider yet"
                     ));
@@ -139,6 +172,11 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "left out: they only record work Anthropic did",
         ),
         (
+            "tool_reference and tool_addition (tools surfaced mid-conversation)",
+            "dropped, and logged: the target already has every tool",
+        ),
+        ("tool_removal", "emulated: the tool leaves the tools list"),
+        (
             "documents, search results, other block types",
             "refused: no translation yet",
         ),
@@ -181,6 +219,24 @@ mod tests {
             { "type": "text", "text": "hi" }] }] });
         assert_eq!(gaps(&record, Api::Chat, false), Gaps::default());
         assert_eq!(gaps(&doc, Api::Messages, false), Gaps::default());
+    }
+
+    #[test]
+    fn tools_surfaced_or_withdrawn_mid_conversation_are_not_refused() {
+        let body = json!({ "messages": [
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [
+                { "type": "text", "text": "ok" }, { "type": "tool_reference", "name": "get_forecast" }] }] },
+            { "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_reference", "name": "a" } }] },
+            { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "b" } }] },
+            { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "a" } }] },
+            { "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_reference", "name": "a" } }] }] });
+        for api in [Api::Chat, Api::Responses] {
+            let g = gaps(&body, api, false);
+            assert!(g.refused.is_none(), "{:?}", g.refused);
+            assert_eq!(g.dropped, ["tool_reference", "tool_addition"]);
+        }
+        // `b` is gone; `a` was removed and added back, so it stays.
+        assert_eq!(withdrawn(&body), ["b"]);
     }
 
     #[test]
