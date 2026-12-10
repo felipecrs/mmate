@@ -31,6 +31,15 @@ impl Env {
         self.dir.join("config.jsonc")
     }
 
+    /// The stand-ins and nothing else, except `/usr/bin` on macOS: installing the shim runs `codesign`.
+    fn path(&self) -> std::ffi::OsString {
+        let mut dirs = vec![self.dir.join("bin")];
+        if cfg!(target_os = "macos") {
+            dirs.push("/usr/bin".into());
+        }
+        std::env::join_paths(dirs).unwrap()
+    }
+
     /// A stand-in tool on this PATH that appends its arguments to `<name>.seen` beside it.
     fn tool(&self, name: &str) {
         #[cfg(windows)]
@@ -69,7 +78,7 @@ impl Env {
         c.args(args)
             .env("MMATE_STATE", self.dir.join("state"))
             .env("MMATE_CONFIG", self.config())
-            .env("PATH", self.dir.join("bin"))
+            .env("PATH", self.path())
             .env("LOCALAPPDATA", &home)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
