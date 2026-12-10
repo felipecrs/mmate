@@ -116,9 +116,24 @@ const KEPT_DUMPS: usize = 30;
 /// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
 /// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
 /// this is the request to look at.
-fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, body: &[u8]) {
+fn dump_request(
+    app: &App,
+    record: &mut Record,
+    provider: &crate::config::Provider,
+    url: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) {
     let Some(dir) = debug_dir_when_on(app).map(|d| d.join("dumps")) else {
         return;
+    };
+    // The provider's own key header, and any header filled in from the environment, can hold a
+    // secret as well as the usual ones.
+    let from_env = |name: &str| {
+        provider.headers.iter().any(|(n, v)| {
+            n.eq_ignore_ascii_case(name)
+                && matches!(v, Some(crate::config::HeaderSetting::Value(v)) if v.contains("${"))
+        })
     };
     let shown: serde_json::Map<String, Value> = headers
         .iter()
@@ -126,7 +141,12 @@ fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, 
             let secret = matches!(
                 k.as_str(),
                 "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
-            );
+            ) || provider
+                .auth
+                .header
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
+                || from_env(k.as_str());
             let value = if secret {
                 "<redacted>"
             } else {
@@ -137,12 +157,19 @@ fn dump_request(app: &App, record: &mut Record, url: &str, headers: &HeaderMap, 
         .collect();
     let body = serde_json::from_slice::<Value>(body)
         .unwrap_or_else(|_| json!(String::from_utf8_lossy(body)));
-    let session = record.session.as_deref().unwrap_or("none");
+    // The client chooses the session id: only its first letters, digits and dashes name the file.
+    let session: String = record
+        .session
+        .as_deref()
+        .unwrap_or("none")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(8)
+        .collect();
     let name = format!(
-        "{}-{:04}-{}.json",
+        "{}-{:04}-{session}.json",
         iso(record.started_ms).replace([':', '.'], "-"),
         record.id,
-        &session[..session.len().min(8)]
     );
     let dump = json!({
         "at": iso(record.started_ms), "id": record.id, "session": record.session,
@@ -747,7 +774,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut p = p;
     let plain = serde_json::to_vec(&p.body).expect("json value");
-    dump_request(&app, &mut record, &p.url, &p.headers, &plain);
+    dump_request(&app, &mut record, r.provider, &p.url, &p.headers, &plain);
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -1183,6 +1210,7 @@ async fn chat_call(
     dump_request(
         app,
         &mut record,
+        r.provider,
         &p.url,
         &p.headers,
         p.body.to_string().as_bytes(),

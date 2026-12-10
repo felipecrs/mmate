@@ -545,6 +545,9 @@ async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line
     let text = std::fs::read_to_string(files[0].path()).unwrap();
     assert!(!text.contains("SECRET"), "{text}");
     let dump: Value = serde_json::from_str(&text).unwrap();
+    // A header filled in from the environment may hold a key.
+    assert_eq!(dump["headers"]["x-from-env"], "<redacted>");
+    assert_eq!(dump["headers"]["x-static"], "fixed");
     assert_eq!(dump["body"]["model"], "vendor/glm");
     assert!(dump["url"].as_str().unwrap().ends_with("/v1/messages"));
     assert!(
@@ -561,6 +564,26 @@ async fn debug_on_saves_the_request_sent_to_a_provider_and_points_the_audit_line
         .collect();
     assert_eq!(lines[0]["dump"], Value::Null);
     assert_eq!(lines[1]["dump"], files[0].path().display().to_string());
+
+    // The client names the session: a path-like id still makes a plain file name beside the others.
+    let res = client()
+        .post(format!("http://{}/v1/messages", r.router))
+        .header("content-type", "application/json")
+        .header("x-claude-code-session-id", "../../x")
+        .body(json!({ "model": "vendor/glm", "messages": [] }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    res.text().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let names: Vec<String> = std::fs::read_dir(dir.join("dumps"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.iter().any(|n| n.ends_with("-x.json")), "{names:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
