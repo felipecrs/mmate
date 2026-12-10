@@ -430,13 +430,14 @@ pub fn local_app_data() -> Option<PathBuf> {
 /// The folder of mmate's config: `~/.config/mmate` on every system. Not `%APPDATA%` on Windows: a Microsoft
 /// Store program (Claude Desktop) sees its own copy of that folder, so its shim would read another config.
 fn config_dir() -> PathBuf {
-    home().join(".config/mmate")
+    // One segment at a time: a `/` inside a string stays a `/` in a Windows path.
+    home().join(".config").join("mmate")
 }
 
 /// The folder of mmate's state, files no one is meant to edit: `~/.local/state/mmate` on every system, for
 /// the same reason (`%LOCALAPPDATA%` is private to a Store program too).
 fn state_root() -> PathBuf {
-    home().join(".local/state/mmate")
+    home().join(".local").join("state").join("mmate")
 }
 
 pub fn default_config_path() -> PathBuf {
@@ -764,6 +765,14 @@ pub fn expand_env(value: &str, env: &dyn Fn(&str) -> Option<String>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn the_default_folders_use_one_kind_of_separator() {
+        for dir in [config_dir(), state_root()] {
+            assert!(!dir.to_string_lossy().contains('/'), "{}", dir.display());
+        }
+    }
+
     use super::*;
 
     const BASE: &str = r#"{ // jsonc on purpose
