@@ -60,7 +60,11 @@ impl Env {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(MMATE);
+        self.command_of(Path::new(MMATE), args)
+    }
+
+    fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut c = Command::new(program);
         let home = self.dir.join("home");
         c.args(args)
             .env("MMATE_STATE", self.dir.join("state"))
@@ -463,6 +467,20 @@ fn setup_shows_its_plan_and_asks_first() {
     // A second run finds nothing to do.
     let again = env.run(&["setup", "--yes"]);
     assert!(again.out().starts_with("Nothing to set up"), "{again}");
+}
+
+#[test]
+fn a_renamed_copy_is_still_mmate() {
+    let env = Env::new(&empty());
+    let copy = env.dir.join(if cfg!(windows) {
+        "mmate (1).exe"
+    } else {
+        "mmate (1)"
+    });
+    std::fs::copy(MMATE, &copy).unwrap();
+    let run = Run(env.command_of(&copy, &["status", "--json"]).output().unwrap());
+    assert!(run.out().starts_with('{'), "{run}");
+    assert!(!run.err().contains("cannot start"), "{run}");
 }
 
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.

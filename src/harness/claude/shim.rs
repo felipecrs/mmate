@@ -256,7 +256,7 @@ pub fn supervise(mut command: Command, real: &Path) -> ! {
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(error) => {
-            eprintln!("{MARKER}: cannot start {}: {error}", real.display());
+            eprintln!("mmate: cannot start {}: {error}", real.display());
             std::process::exit(127)
         }
     };

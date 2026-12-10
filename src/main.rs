@@ -381,15 +381,15 @@ fn cli_command() -> clap::Command {
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // A copy of mmate named `claude` is Desktop's shim: every argument is Claude Code's, except the
-    // router the shim starts from its own file when the recorded binary is gone.
-    let installed_as_shim = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.file_name()
-                .map(|n| !matches!(n.to_str(), Some("mmate" | "mmate.exe")))
-        })
-        .unwrap_or(false);
+    // A copy of mmate named `claude`, or with the original it replaced beside it, is Desktop's shim:
+    // every argument is Claude Code's, except the router the shim starts from its own file when the
+    // recorded binary is gone. Any other name (`mmate (1).exe`) is mmate.
+    let installed_as_shim = std::env::current_exe().is_ok_and(|p| {
+        matches!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some("claude" | "claude.exe")
+        ) || claude::shim::original_of(&p).is_file()
+    });
     let serving = args.get(1).is_some_and(|a| a == "serve")
         && args.get(2).is_some_and(|a| a == "--on-demand");
     if installed_as_shim && !serving {
