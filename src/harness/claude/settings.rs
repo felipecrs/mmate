@@ -17,7 +17,7 @@ pub const DELEGATE_IDS: [(&str, &str); 3] = [
     ("opus", "mmate-opus"),
 ];
 
-/// The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.
+/// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeIds {
@@ -123,13 +123,13 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
-    /// The Claude models the aliases mean on the `claude` route, and when `fallbackToClaude` applies.
+    /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
     #[serde(default)]
     pub native: ClaudeIds,
     /// A request for an alias fails when its provider does. `true`: answer from Claude instead
     /// (spends the Claude subscription unasked).
     #[serde(default)]
-    pub fallback_to_claude: bool,
+    pub fallback_to_native: bool,
     /// Where requests for Claude models go, with your Claude login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
@@ -142,7 +142,7 @@ impl Default for ClaudeSettings {
             models: BTreeMap::new(),
             auto_mode: None,
             native: ClaudeIds::default(),
-            fallback_to_claude: false,
+            fallback_to_native: false,
             anthropic: default_anthropic(),
         }
     }

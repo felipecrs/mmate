@@ -570,10 +570,10 @@
           ]
         },
         "native": {
-          "description": "The Claude models the aliases mean on the `claude` route, and when `fallbackToClaude` applies.",
+          "description": "The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.",
           "$ref": "#/$defs/ClaudeIds"
         },
-        "fallbackToClaude": {
+        "fallbackToNative": {
           "description": "A request for an alias fails when its provider does. `true`: answer from Claude instead\n(spends the Claude subscription unasked).",
           "type": "boolean",
           "default": false
@@ -622,7 +622,7 @@
       ]
     },
     "ClaudeIds": {
-      "description": "The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.",
+      "description": "The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.",
       "type": "object",
       "properties": {
         "haiku": {

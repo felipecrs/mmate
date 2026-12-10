@@ -232,15 +232,15 @@ fn the_config_flag_comes_before_the_command() {
 #[test]
 fn positionals_after_flags_and_bad_numbers() {
     let env = Env::new(&with_model());
-    let set = env.run(&["mode", "--session", "abc", "claude"]);
+    let set = env.run(&["mode", "--session", "abc", "native"]);
     assert_eq!(set.code(), Some(0), "{set}");
-    assert_eq!(set.out().trim(), "route claude for session abc");
+    assert_eq!(set.out().trim(), "native for session abc");
     assert_eq!(
         env.run(&["mode", "--session", "abc"]).out().trim(),
-        "claude"
+        "native"
     );
-    assert_eq!(env.run(&["mode"]).out().trim(), "mmate");
-    let bad = env.run(&["mode", "--session", "../x", "claude"]);
+    assert_eq!(env.run(&["mode"]).out().trim(), "on");
+    let bad = env.run(&["mode", "--session", "../x", "native"]);
     assert_eq!(bad.code(), Some(1), "{bad}");
     assert!(
         bad.err().contains("up to 64 letters, digits and dashes"),
@@ -248,7 +248,7 @@ fn positionals_after_flags_and_bad_numbers() {
     );
     let cleared = env.run(&["mode", "--clear", "--session", "abc"]);
     assert!(
-        cleared.out().contains("follows the global route (mmate)"),
+        cleared.out().contains("follows the default (on)"),
         "{cleared}"
     );
 
@@ -571,7 +571,7 @@ fn status_says_the_route_a_session_started_here_gets() {
     let plain = status(&[]);
     assert_eq!(
         (plain["launchMode"].as_str(), plain["bypass"].as_bool()),
-        (Some("mmate"), Some(false))
+        (Some("on"), Some(false))
     );
     assert_eq!(plain["savedUsd"].to_string(), "0.0");
     let off = status(&[("MMATE_MODE", "off")]);
@@ -579,15 +579,15 @@ fn status_says_the_route_a_session_started_here_gets() {
         (off["launchMode"].as_str(), off["bypass"].as_bool()),
         (Some("off"), Some(true))
     );
-    assert_eq!(off["defaultMode"], "mmate");
+    assert_eq!(off["defaultMode"], "on");
     assert_eq!(status(&[("MMATE_BYPASS", "1")])["bypass"], true);
-    env.run(&["mode", "claude"]);
+    env.run(&["mode", "native"]);
     let saved = status(&[]);
     assert_eq!(
         (saved["launchMode"].as_str(), saved["bypass"].as_bool()),
-        (Some("claude"), Some(false))
+        (Some("native"), Some(false))
     );
-    assert!(env.run(&["status"]).out().contains("route claude"));
+    assert!(env.run(&["status"]).out().contains("route native"));
 }
 
 #[test]

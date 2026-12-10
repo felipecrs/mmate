@@ -1074,27 +1074,48 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(asked) = parsed["model"].as_str().map(str::to_string) else {
         return openai_error(StatusCode::BAD_REQUEST, "the request names no model");
     };
-    // A model Codex chose for itself may stand for one of yours (`harnesses.codex.models`).
-    let model = cfg
-        .harnesses
-        .codex
-        .models
-        .get(&asked)
-        .cloned()
-        .unwrap_or_else(|| asked.clone());
+    // In native mode Codex's own model goes to its own login: the ChatGPT plan's `codex/<model>`, or the
+    // OpenAI API with the key it signed in with. Otherwise a model Codex chose for itself may stand
+    // for one of yours (`harnesses.codex.models`).
+    let native = crate::mode::effective(
+        "codex",
+        crate::upstream::session_of(&parts.headers, Some(&parsed)).as_deref(),
+    ) == crate::mode::Mode::Native;
+    let model = if native {
+        format!("codex/{asked}")
+    } else {
+        cfg.harnesses
+            .codex
+            .models
+            .get(&asked)
+            .cloned()
+            .unwrap_or_else(|| asked.clone())
+    };
     parsed["model"] = json!(model);
-    let Some(r) = cfg.resolve(&model) else {
-        return openai_error(
-            StatusCode::NOT_FOUND,
-            &format!("mmate: {}", cfg.no_model(&model)),
-        );
+    let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
+    let resolved = cfg.resolve(&model).or_else(|| {
+        let provider = cfg.providers.get("codex-api").filter(|_| native)?;
+        Some(crate::config::Resolved {
+            handle: &model,
+            provider_name: "codex-api",
+            provider,
+            model: &api_key_model,
+        })
+    });
+    let Some(r) = resolved else {
+        let why = if native {
+            "Codex is in native mode, which needs the login of 'codex login'".to_string()
+        } else {
+            cfg.no_model(&model)
+        };
+        return openai_error(StatusCode::NOT_FOUND, &format!("mmate: {why}"));
     };
     let streaming = parsed["stream"] == true;
     if r.provider.api == Api::Responses {
         let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(asked));
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
-        record.handle = Some(model);
+        record.handle = Some(model.clone());
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);

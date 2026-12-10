@@ -218,7 +218,7 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
 
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
-    if crate::harness::claude::mode::at_launch() != crate::harness::claude::mode::Mode::Off {
+    if crate::mode::at_launch("claude") != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));

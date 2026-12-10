@@ -18,6 +18,18 @@ pub fn merge(config: &mut Config) {
     if !config.sources.codex {
         return;
     }
+    // A Codex signed in with an API key has no model list of its own: `native` mode sends what Codex
+    // asks for to the OpenAI API with that key.
+    if crate::auth::codex_api_key().is_some()
+        && let Ok(p) = serde_json::from_value::<Provider>(json!({
+            "api": "responses",
+            "baseUrl": "https://api.openai.com/v1",
+            "auth": { "credential": crate::auth::CODEX_API_KEY },
+            "discover": false,
+        }))
+    {
+        config.providers.entry("codex-api".into()).or_insert(p);
+    }
     let dir = codex_home();
     let signed_in = std::fs::read_to_string(dir.join("auth.json"))
         .ok()

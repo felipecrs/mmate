@@ -60,7 +60,10 @@ pub fn run(rest: Vec<OsString>) -> ! {
     let (real, router) = launch::start("codex");
     let mut command = launch::command(&real);
     if let Some((cfg, url)) = router {
-        let model = if names_a_model(&rest) {
+        // In native mode Codex keeps the model it chose: the router sends it to Codex's own login.
+        let model = if names_a_model(&rest)
+            || crate::mode::at_launch("codex") == crate::mode::Mode::Native
+        {
             None
         } else {
             cfg.default_for(cfg.harnesses.codex.model.as_ref())

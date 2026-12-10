@@ -42,7 +42,7 @@ else is passed through ([How it works](/concepts/how-it-works/#the-router)).
 ## Failing closed
 
 If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason instead
-of starting Claude Code on your subscription behind your back. `harnesses.claude.fallbackToClaude` is
+of starting Claude Code on your subscription behind your back. `harnesses.claude.fallbackToNative` is
 off by default for the same reason: answering from Claude spends the subscription. `mmate mode off`
 is the one deliberate bypass.
 

@@ -82,15 +82,14 @@ pub fn resolve(name: &str) -> String {
     find_real(name).map_or_else(|| name.to_string(), |p| p.display().to_string())
 }
 
-/// Whether the harness should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
-pub fn bypassed() -> bool {
-    bypass_env()
-        || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
+/// Whether the harness should run without mmate: `MMATE_BYPASS=1`, or its mode is `off`.
+pub fn bypassed(harness: &str) -> bool {
+    bypass_env() || crate::mode::at_launch(harness) == crate::mode::Mode::Off
 }
 
 /// Whether this environment leaves mmate out on purpose: `MMATE_BYPASS`, or `MMATE_MODE=off`.
 pub fn bypass_env() -> bool {
-    use crate::harness::claude::mode::Mode;
+    use crate::mode::Mode;
     std::env::var_os("MMATE_BYPASS").is_some_and(|v| v != "0" && !v.is_empty())
         || std::env::var("MMATE_MODE")
             .ok()
@@ -286,8 +285,17 @@ pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>
         );
         std::process::exit(127)
     };
-    if bypassed() {
+    if bypassed(harness) {
         return (real, None);
+    }
+    // A harness without a native route fails with the reason, not by running on your models.
+    if crate::mode::at_launch(harness) == crate::mode::Mode::Native
+        && !["claude", "codex"].contains(&harness)
+    {
+        eprintln!(
+            "mmate: {harness} has no native route yet. Run it on your models with 'mmate mode on --harness {harness}', or leave mmate out with 'mmate mode off --harness {harness}'."
+        );
+        std::process::exit(78)
     }
     let cfg =
         crate::config::Config::load(&crate::config::default_config_path()).unwrap_or_else(|e| {
@@ -320,7 +328,7 @@ const CLAUDE_SUBCOMMANDS: [&str; 9] = [
 /// to start on. The route `claude` asks for Claude.
 pub fn claude_args(
     cfg: &crate::config::Config,
-    mode: crate::harness::claude::mode::Mode,
+    mode: crate::mode::Mode,
     mut args: Vec<OsString>,
 ) -> Vec<OsString> {
     let named = args
@@ -332,7 +340,7 @@ pub fn claude_args(
         .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
     if !named
         && !subcommand
-        && mode == crate::harness::claude::mode::Mode::Mmate
+        && mode == crate::mode::Mode::On
         && let Some(m) = &cfg.harnesses.claude.model
     {
         args.splice(0..0, ["--model".into(), m.into()]);
@@ -356,7 +364,7 @@ pub fn command(real: &Path) -> std::process::Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::claude::mode::Mode;
+    use crate::mode::Mode;
 
     fn args(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
@@ -396,14 +404,14 @@ mod tests {
         .unwrap();
         let run = |mode, a: &[&str]| claude_args(&cfg, mode, args(a));
         assert_eq!(
-            run(Mode::Mmate, &["-p", "hi"]),
+            run(Mode::On, &["-p", "hi"]),
             args(&["--model", "fast", "-p", "hi"])
         );
         for kept in [&["--model", "opus"][..], &["--model=big"], &["mcp", "list"]] {
-            assert_eq!(run(Mode::Mmate, kept), args(kept));
+            assert_eq!(run(Mode::On, kept), args(kept));
         }
         // The route `claude` asks for Claude.
-        assert_eq!(run(Mode::Claude, &["-p", "hi"]), args(&["-p", "hi"]));
+        assert_eq!(run(Mode::Native, &["-p", "hi"]), args(&["-p", "hi"]));
         // Without `harnesses.claude.model`, not even `defaultModel` is put on the command line.
         let plain = crate::config::Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
@@ -411,7 +419,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            claude_args(&plain, Mode::Mmate, args(&["-p", "hi"])),
+            claude_args(&plain, Mode::On, args(&["-p", "hi"])),
             args(&["-p", "hi"])
         );
     }

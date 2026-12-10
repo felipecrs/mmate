@@ -129,14 +129,17 @@ enum Command {
         #[arg(long, hide = true, num_args = 0..=1)]
         fd: Option<Option<String>>,
     },
-    /// Show or choose where Claude Code sessions' requests go: mmate (your models), claude, or off
+    /// Show or choose where sessions' requests go: on (your models), native (the harness's own vendor), or off
     Mode {
         #[arg(value_enum)]
-        route: Option<Route>,
-        /// Only this Claude Code session
+        route: Option<ModeArg>,
+        /// Only this harness's sessions (default: every harness)
+        #[arg(long, value_name = "NAME", value_parser = ["claude", "codex", "copilot"], conflicts_with = "session")]
+        harness: Option<String>,
+        /// Only this session (a Claude Code session id)
         #[arg(long, value_name = "ID")]
         session: Option<String>,
-        /// Forget the choice, so the session (or every session) follows the default again
+        /// Forget the choice, so the session (or the harness, or every harness) follows the default again
         #[arg(long, conflicts_with = "route")]
         clear: bool,
     },
@@ -335,9 +338,9 @@ enum VscodeCommand {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Route {
-    Mmate,
-    Claude,
+enum ModeArg {
+    On,
+    Native,
     Off,
 }
 
@@ -547,9 +550,10 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Mode {
             route,
+            harness,
             session,
             clear,
-        } => mode(route, session, clear),
+        } => mode(route, harness, session, clear),
         Command::Attach => attach(),
         Command::Status {
             json,
@@ -624,6 +628,7 @@ fn serve(on_demand: bool) -> ExitCode {
         let (router, state) = router::app(cfg);
         tokio::spawn(mmate::opencode::keep(state.clone()));
         tokio::spawn(mmate::discover::keep(state.clone()));
+        mmate::mode::prune_sessions();
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),
@@ -741,13 +746,13 @@ fn run_claude(args: Vec<OsString>) -> ! {
             eprintln!("mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)");
             std::process::exit(127)
         });
-    if launch::bypassed() {
+    if launch::bypassed("claude") {
         let mut plain = std::process::Command::new(&real);
         plain.args(&args);
         claude::shim::supervise(plain, &real)
     }
     let rest = match load() {
-        Ok(cfg) => launch::claude_args(&cfg, claude::mode::at_launch(), args),
+        Ok(cfg) => launch::claude_args(&cfg, mmate::mode::at_launch("claude"), args),
         // The shim stops with the reason.
         Err(_) => args,
     };
@@ -853,7 +858,7 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
     let (now, window) = (router::now_ms(), minutes.saturating_mul(60_000));
     let log = mmate::usage::recent(&path, now, window);
     let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
-    let mode = claude::mode::effective(session.as_deref()).name();
+    let mode = mmate::mode::effective("claude", session.as_deref()).name();
     let route = cfg
         .as_ref()
         .zip(model)
@@ -885,7 +890,7 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
             .collect();
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "launchMode": claude::mode::at_launch().name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -951,7 +956,7 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
     for (name, p) in cfg
         .providers
         .iter()
-        .filter(|(n, _)| !n.starts_with("opencode:") && n.as_str() != "codex")
+        .filter(|(n, _)| !n.starts_with("opencode:") && !n.starts_with("codex"))
     {
         let used = cfg.models.values().any(|m| &m.provider == name);
         if let Some(why) = mmate::discover::problem(name, p, used) {
@@ -1346,35 +1351,48 @@ fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
     }
 }
 
-fn mode(route: Option<Route>, session: Option<String>, clear: bool) -> Result<ExitCode, String> {
-    use claude::mode::{self, Mode};
-    let session = session.as_deref();
+fn mode(
+    route: Option<ModeArg>,
+    harness: Option<String>,
+    session: Option<String>,
+    clear: bool,
+) -> Result<ExitCode, String> {
+    use mmate::mode::{self, Mode};
+    let (harness, session) = (harness.as_deref(), session.as_deref());
+    // What the choice applies to, in words.
+    let scope = match (session, harness) {
+        (Some(s), _) => format!("session {s}"),
+        (None, Some(h)) => format!("every {h} session"),
+        (None, None) => "every session".to_string(),
+    };
     if clear {
-        mode::set(None, session)?;
-        let global = mode::effective(None).name();
-        match session {
-            Some(s) => println!("cleared session {s}; it follows the global route ({global})"),
-            None => println!("cleared the global route; it is {global}, the default"),
-        }
+        mode::set(None, harness, session)?;
+        let now = mode::effective(harness.unwrap_or("claude"), None).name();
+        println!("cleared the choice for {scope}; it follows the default ({now})");
         return Ok(ExitCode::SUCCESS);
     }
     let Some(route) = route else {
-        println!("{}", mode::effective(session).name());
+        println!(
+            "{}",
+            mode::effective(harness.unwrap_or("claude"), session).name()
+        );
         return Ok(ExitCode::SUCCESS);
     };
     let m = match route {
-        Route::Mmate => Mode::Mmate,
-        Route::Claude => Mode::Claude,
-        Route::Off => Mode::Off,
+        ModeArg::On => Mode::On,
+        ModeArg::Native => Mode::Native,
+        ModeArg::Off => Mode::Off,
     };
-    mode::set(Some(m), session)?;
-    match session {
-        Some(s) => println!("route {} for session {s}", m.name()),
-        None => println!(
-            "route {} for every session (a session with its own route keeps it)",
-            m.name()
-        ),
-    }
+    mode::set(Some(m), harness, session)?;
+    println!(
+        "{} for {scope}{}",
+        m.name(),
+        if session.is_none() {
+            " (a session or harness with its own choice keeps it)"
+        } else {
+            ""
+        }
+    );
     Ok(ExitCode::SUCCESS)
 }
 

@@ -63,16 +63,16 @@ const refresh = async ($: EngineInterface) => {
 const reloadModels = async ($: EngineInterface) => {
   await update($, busy, () => true)
   try {
-    const ran = await run($, ['opencode', 'refresh'], 120_000).catch(err => ({ stdout: '', stderr: String(err) }))
+    const ran = await run($, ['refresh'], 120_000).catch(err => ({ stdout: '', stderr: String(err) }))
     const line = ran.stdout.trim().split(String.fromCharCode(10)).pop()?.trim() ?? ''
-    if (line.includes('reloaded')) $.ui.toast(line)
+    if (line.includes('reloaded') || line.includes('models')) $.ui.toast(line)
     await refresh($)
   } finally {
     await update($, busy, () => false)
   }
 }
 
-const LABEL: Record<string, string> = { mmate: 'mmate', claude: 'Claude', off: 'off', on: 'on' }
+const LABEL: Record<string, string> = { on: 'on', native: 'native', off: 'off' }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -142,12 +142,12 @@ export const register: Register = on => {
     // The shim may rewrite the id to the model; routing() keeps that from printing `X → X`.
     const sessionModel = await $.session.model().catch(() => undefined)
 
-    const setMode = async (mode: 'mmate' | 'claude') => {
+    const setMode = async (mode: 'on' | 'native') => {
       await run($, ['mode', mode, '--session', await $.session.id()]).catch(() => {})
       await refresh($)
     }
     // The default for sessions that start later; `off` leaves Claude Code alone at launch.
-    const setDefault = async (mode: 'mmate' | 'claude' | 'off') => {
+    const setDefault = async (mode: 'on' | 'native' | 'off') => {
       await run($, ['mode', mode]).catch(() => {})
       await refresh($)
     }
@@ -243,7 +243,7 @@ export const register: Register = on => {
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" gap={1}>
           <Button key="toggle" plain label="▾ mmate" onPress={toggle} />
-          {(['mmate', 'claude'] as const).map(m => choice(m, m, s.mode, () => setMode(m)))}
+          {(['on', 'native'] as const).map(m => choice(m, m, s.mode, () => setMode(m)))}
           <Box flexGrow={1} />
           {reloadButton}
           <Button key="settings" plain label={settingsOpen ? '⚙ Settings ▴' : '⚙ Settings'} onPress={() => update($, settings, () => !settingsOpen)} />
@@ -253,7 +253,7 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Box flexDirection="row" alignItems="center" gap={1}>
               <Text dimColor>Default for new sessions</Text>
-              {(['mmate', 'claude', 'off'] as const).map(m => choice(`default-${m}`, m, s.defaultMode ?? 'mmate', () => setDefault(m)))}
+              {(['on', 'native', 'off'] as const).map(m => choice(`default-${m}`, m, s.defaultMode ?? 'on', () => setDefault(m)))}
             </Box>
             {s.opencode?.installed && (
               <Box flexDirection="row" alignItems="center" gap={1}>

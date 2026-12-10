@@ -14,7 +14,7 @@ export const fmtTokens = (t: number): string => {
 export function parseStatus(stdout: string, stderr = ''): Status {
   const failed = (text: string): Status => ({
     ok: false,
-    mode: 'mmate',
+    mode: 'on',
     windowMinutes: 0,
     problems: [`mmate status failed: ${text.trim().slice(0, 120)}`],
     rows: [],
@@ -27,9 +27,9 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   }
   return {
     ok: s.ok === true,
-    mode: s.mode === 'claude' || s.mode === 'off' ? s.mode : 'mmate',
-    defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'mmate',
-    launchMode: s.launchMode === 'claude' || s.launchMode === 'off' ? s.launchMode : 'mmate',
+    mode: s.mode === 'native' || s.mode === 'off' ? s.mode : 'on',
+    defaultMode: s.defaultMode === 'native' || s.defaultMode === 'off' ? s.defaultMode : 'on',
+    launchMode: s.launchMode === 'native' || s.launchMode === 'off' ? s.launchMode : 'on',
     bypass: s.bypass === true,
     unrouted: Array.isArray(s.unrouted) ? s.unrouted.map(p => String(p)) : [],
     opencode:

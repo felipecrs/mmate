@@ -31,5 +31,5 @@ request goes to `other`, then to `local`, and the session carries on without a p
   ["opencode/anthropic/claude-sonnet-5-5"]`.
 
 `fallback` works for every harness, since it happens in the router. For the Claude Code aliases mapped
-in `harnesses.claude.models` there is also [`fallbackToClaude`](/harnesses/claude-code/#safeguards), which
+in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
 falls back to your Claude login and so spends your subscription.

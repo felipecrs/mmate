@@ -6,6 +6,7 @@ pub mod discover;
 pub mod edit;
 pub mod harness;
 pub mod launch;
+pub mod mode;
 pub mod opencode;
 pub mod probe;
 pub mod process;

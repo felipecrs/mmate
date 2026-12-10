@@ -1,25 +1,27 @@
-//! Which models the delegation ids resolve to, switchable while sessions run.
+//! Where a session's requests go, switchable while sessions run.
 //!
-//! `mmate` (default): the aliases and mapped Claude ids run on the configured models.
-//! `claude`: they run on Claude, for a session that should stay on the subscription.
-//! `off`: the shim leaves Claude Code alone at launch (the router never sees it).
-//! A file per session overrides the global one, so Claude itself can choose for its own session.
+//! `on` (default): its model requests run on your models, as the config maps them.
+//! `native`: the harness's own vendor answers (Claude for Claude Code, the ChatGPT plan or API key of
+//! `codex login` for Codex) with its own login, through the router, so the audit log still sees it.
+//! `off`: a launcher leaves the harness alone (the router never sees it).
+//! A file per session overrides the one of its harness, which overrides the global one, so a
+//! harness can choose for its own session.
 
 use crate::config::state_dir;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
-    Mmate,
-    Claude,
+    On,
+    Native,
     Off,
 }
 
 impl Mode {
     pub fn parse(text: &str) -> Option<Mode> {
         match text.trim() {
-            "mmate" => Some(Mode::Mmate),
-            "claude" => Some(Mode::Claude),
+            "on" => Some(Mode::On),
+            "native" => Some(Mode::Native),
             "off" => Some(Mode::Off),
             _ => None,
         }
@@ -27,8 +29,8 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
-            Mode::Mmate => "mmate",
-            Mode::Claude => "claude",
+            Mode::On => "on",
+            Mode::Native => "native",
             Mode::Off => "off",
         }
     }
@@ -40,8 +42,11 @@ fn session_file(id: &str) -> Option<PathBuf> {
         .then(|| state_dir().join("modes").join(id))
 }
 
-fn global_file() -> PathBuf {
-    state_dir().join("mode")
+fn global_file(harness: Option<&str>) -> PathBuf {
+    match harness {
+        Some(h) => state_dir().join(format!("mode.{h}")),
+        None => state_dir().join("mode"),
+    }
 }
 
 fn read(path: &PathBuf) -> Option<Mode> {
@@ -50,31 +55,34 @@ fn read(path: &PathBuf) -> Option<Mode> {
         .and_then(|t| Mode::parse(&t))
 }
 
-/// Session override, else the global file, else `mmate`. Unreadable or unknown content means the default.
-pub fn effective(session: Option<&str>) -> Mode {
+/// The session's own mode, else its harness's, else the global one, else `on`. Unreadable or unknown
+/// content means the next one.
+pub fn effective(harness: &str, session: Option<&str>) -> Mode {
     session
         .and_then(session_file)
         .and_then(|f| read(&f))
-        .or_else(|| read(&global_file()))
-        .unwrap_or(Mode::Mmate)
+        .or_else(|| read(&global_file(Some(harness))))
+        .or_else(|| read(&global_file(None)))
+        .unwrap_or(Mode::On)
 }
 
-/// Mode the shim applies at launch: the environment wins over the global file.
-pub fn at_launch() -> Mode {
+/// Mode a launcher applies at launch: the environment wins over the files.
+pub fn at_launch(harness: &str) -> Mode {
     std::env::var("MMATE_MODE")
         .ok()
         .and_then(|v| Mode::parse(&v))
-        .unwrap_or_else(|| effective(None))
+        .unwrap_or_else(|| effective(harness, None))
 }
 
-pub fn set(mode: Option<Mode>, session: Option<&str>) -> Result<(), String> {
+/// Sets (or, with `None`, clears) the mode of one session, of one harness, or of everything.
+pub fn set(mode: Option<Mode>, harness: Option<&str>, session: Option<&str>) -> Result<(), String> {
     let path = match session {
         Some(id) => session_file(id).ok_or_else(|| {
             format!(
                 "\"{id}\" is not a session id: one is up to 64 letters, digits and dashes, like Claude Code's 3f2b9c1e-8d4a-4b6f-9e2d-7a1c5b8e0f34"
             )
         })?,
-        None => global_file(),
+        None => global_file(harness),
     };
     match mode {
         Some(m) => {
@@ -88,6 +96,23 @@ pub fn set(mode: Option<Mode>, session: Option<&str>) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         },
+    }
+}
+
+/// Deletes the files of sessions that have not been touched for a month, so they do not pile up.
+pub fn prune_sessions() {
+    let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+    let Ok(dir) = std::fs::read_dir(state_dir().join("modes")) else {
+        return;
+    };
+    for f in dir.flatten() {
+        let old = f
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > month));
+        if old {
+            let _ = std::fs::remove_file(f.path());
+        }
     }
 }
 
@@ -105,8 +130,15 @@ mod tests {
 
     #[test]
     fn parses_modes_and_reads_the_session_id() {
-        assert_eq!(Mode::parse(" claude\n"), Some(Mode::Claude));
-        assert_eq!(Mode::parse("mmate"), Some(Mode::Mmate));
+        assert_eq!(
+            Mode::parse(
+                " native
+"
+            ),
+            Some(Mode::Native)
+        );
+        assert_eq!(Mode::parse("on"), Some(Mode::On));
+        assert_eq!(Mode::parse("claude"), None);
         assert_eq!(Mode::parse("models"), None);
         assert_eq!(Mode::parse("nope"), None);
         let body = serde_json::json!({ "metadata": { "user_id": "{\"session_id\":\"abc\"}" } });

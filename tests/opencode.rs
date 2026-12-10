@@ -317,7 +317,10 @@ async fn opencode_v1_lists_its_models_and_local_ones() {
     let v1 = std::env::var("OPENCODE_V1_COMMAND").expect("OPENCODE_V1_COMMAND");
     let live = Live::start_with(Some(v1), true);
     let models = live.models();
-    assert!(models.contains(&"opencode/local/llama".to_string()), "{models:?}");
+    assert!(
+        models.contains(&"opencode/local/llama".to_string()),
+        "{models:?}"
+    );
     assert!(
         models.len() > 1,
         "opencode's own models are listed too: {models:?}"

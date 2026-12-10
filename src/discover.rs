@@ -232,7 +232,7 @@ pub async fn refresh(config: &Config, force: bool) -> Vec<Outcome> {
     let now = now_ms();
     for (name, p) in config.providers.iter().filter(|(_, p)| p.discover) {
         // A source's provider (opencode's, the Codex login's) lists its own models.
-        if name.starts_with("opencode:") || name == "codex" {
+        if name.starts_with("opencode:") || name.starts_with("codex") {
             continue;
         }
         let old = entry(&cache, name, p).cloned();

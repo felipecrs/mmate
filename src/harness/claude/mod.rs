@@ -2,7 +2,6 @@
 //! runs a router for the session and points Claude Code at it.
 
 pub mod classifier;
-pub mod mode;
 pub mod route;
 pub mod settings;
 pub mod shim;
@@ -86,7 +85,7 @@ impl Harness for Claude {
         if let Some(cfg) = cfg {
             out.push(Check::info(format!(
                 "Claude Code route {} (set with 'mmate mode'; sessions may override)",
-                mode::effective(None).name()
+                crate::mode::effective("claude", None).name()
             )));
             if !DELEGATE_IDS
                 .iter()

@@ -104,8 +104,8 @@ The name cannot contain `/`.
 | `claude.model` | The model `mmate claude` starts on when you pass no `--model`. Default: Claude Code's own. |
 | `claude.models` | A Claude alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the model that answers for it. [Choose a model](/harnesses/claude-code/#choose-a-model). |
 | `claude.autoMode` | The model that answers Auto mode's check, or `{ "model", "rules", "timeoutSeconds" }`. [Auto mode](/guides/auto-mode/). |
-| `claude.native` | The Claude models the aliases mean on the `claude` route. Defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`. |
-| `claude.fallbackToClaude` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |
+| `claude.native` | The Claude models the aliases mean in `native` mode. Defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`. |
+| `claude.fallbackToNative` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |
 | `claude.anthropic` | Where requests for Claude models go, with your own login. Default `https://api.anthropic.com`. |
 | `codex.model` | The model Codex starts on when you pass no `-m`. |
 | `codex.models` | A model name Codex asks for on its own, mapped to the model that answers for it. |

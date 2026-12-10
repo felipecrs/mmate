@@ -1,8 +1,8 @@
 //! Which model a Claude Code request is for: an alias id, a mapped Claude id, or a model.
 
-use super::mode::{self, Mode};
 use super::settings::DELEGATE_IDS;
 use crate::config::{CLAUDE_LEVELS, Config};
+use crate::mode::{self, Mode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ pub enum Route {
 
 pub fn route(cfg: &Config, body: &Value) -> Route {
     let session = mode::session_of(body);
-    route_in(cfg, body, mode::effective(session.as_deref()))
+    route_in(cfg, body, mode::effective("claude", session.as_deref()))
 }
 
 fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
@@ -26,18 +26,18 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     let s = &cfg.harnesses.claude;
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
-        let target = s.delegate(alias).filter(|_| mode != Mode::Claude);
+        let target = s.delegate(alias).filter(|_| mode != Mode::Native);
         return match target {
             Some(handle) => Route::Tap {
                 handle: handle.clone(),
-                fallback: s.fallback_to_claude.then_some(claude),
+                fallback: s.fallback_to_native.then_some(claude),
             },
             None => Route::Native(Some(claude)),
         };
     }
     // A mapped Claude id stands for Claude, so like the aliases it moves to Claude when the
     // session asked for that. The id the client sent is already the one Anthropic knows.
-    if s.models.contains_key(model) && mode == Mode::Claude {
+    if s.models.contains_key(model) && mode == Mode::Native {
         return Route::Native(None);
     }
     // A Claude model that is not listed by id (a newer Sonnet than the one you mapped) follows its
@@ -46,10 +46,10 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
         && model.starts_with("claude-")
         && let Some((alias, _)) = DELEGATE_IDS.iter().find(|(alias, _)| model.contains(alias))
     {
-        return match s.delegate(alias).filter(|_| mode != Mode::Claude) {
+        return match s.delegate(alias).filter(|_| mode != Mode::Native) {
             Some(handle) => Route::Tap {
                 handle: handle.clone(),
-                fallback: s.fallback_to_claude.then(|| model.to_string()),
+                fallback: s.fallback_to_native.then(|| model.to_string()),
             },
             None => Route::Native(None),
         };
@@ -63,7 +63,7 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
 
 /// Where a session's requests for `model` end up, for `status`: mmate or Claude, and which model.
 pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
-    explain_in(cfg, model, session, mode::effective(session))
+    explain_in(cfg, model, session, mode::effective("claude", session))
 }
 
 fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> Value {
@@ -119,7 +119,7 @@ mod tests {
                  "harnesses": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
-        let e = |m: &str| explain_in(&cfg, m, None, Mode::Mmate);
+        let e = |m: &str| explain_in(&cfg, m, None, Mode::On);
         assert_eq!(e("mmate-sonnet")["handle"], "A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");

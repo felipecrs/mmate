@@ -162,7 +162,7 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
             "anthropic": "http://{an}",
             "models": {{ "haiku": "flash", "sonnet": "glm", "claude-haiku-5-5": "flash" }},
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
-            "fallbackToClaude": {fallback}
+            "fallbackToNative": {fallback}
           }} }},
         }}"#
     ))
@@ -274,10 +274,10 @@ async fn a_picker_entry_runs_its_model() {
 
 #[tokio::test]
 async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_to_the_next() {
-    use mmate::harness::claude::mode::{Mode, set};
+    use mmate::mode::{Mode, set};
     init();
     let r = rig("", false).await;
-    set(Some(Mode::Claude), Some("s-flip")).unwrap();
+    set(Some(Mode::Native), None, Some("s-flip")).unwrap();
     call(
         &r,
         "/v1/messages",
@@ -308,7 +308,7 @@ async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_
         "nothing may reach the gateway unasked"
     );
 
-    set(Some(Mode::Mmate), Some("s-flip")).unwrap();
+    set(Some(Mode::On), None, Some("s-flip")).unwrap();
     call(
         &r,
         "/v1/messages",
@@ -318,7 +318,7 @@ async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_
     .text()
     .await
     .unwrap();
-    set(None, Some("s-flip")).unwrap();
+    set(None, None, Some("s-flip")).unwrap();
     assert_eq!(
         r.gateway.lock().unwrap()[0].body.as_ref().unwrap()["model"],
         "vendor/flash"
@@ -707,10 +707,10 @@ async fn delegation_ids_run_on_the_upstream_with_a_shaped_request() {
 
 #[tokio::test]
 async fn a_session_can_send_delegation_ids_to_claude() {
-    use mmate::harness::claude::mode::{Mode, set};
+    use mmate::mode::{Mode, set};
     init();
     let r = rig("", false).await;
-    set(Some(Mode::Claude), Some("s-claude")).unwrap();
+    set(Some(Mode::Native), None, Some("s-claude")).unwrap();
     call(
         &r,
         "/v1/messages",
@@ -729,7 +729,7 @@ async fn a_session_can_send_delegation_ids_to_claude() {
     .text()
     .await
     .unwrap();
-    set(None, Some("s-claude")).unwrap();
+    set(None, None, Some("s-claude")).unwrap();
     let anthropic = r.anthropic.lock().unwrap().clone();
     assert_eq!(anthropic.len(), 1);
     assert_eq!(

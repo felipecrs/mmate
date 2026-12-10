@@ -143,7 +143,7 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
 
 ## Safeguards
 
-- A failing provider is an error. `harnesses.claude.fallbackToClaude: true` answers a failed alias
+- A failing provider is an error. `harnesses.claude.fallbackToNative: true` answers a failed alias
   request from Claude instead, which spends your Claude subscription unasked.
 - If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
   the fix. It never runs Claude Code on your subscription behind your back.

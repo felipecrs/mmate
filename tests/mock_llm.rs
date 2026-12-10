@@ -194,3 +194,66 @@ async fn a_codex_model_stands_for_yours_and_its_conversation_reaches_the_provide
     assert_eq!(sent.json["model"], "gpt-4o");
     assert_eq!(sent.header("x-opencode-session"), Some("conv-9"));
 }
+
+/// Native mode sends the model Codex asked for to Codex's own login (`codex/<model>`), not to the model
+/// `harnesses.codex.models` maps it to; with no such login it says so instead of using yours.
+#[tokio::test]
+async fn a_native_codex_session_goes_to_the_codex_login_and_not_to_your_models() {
+    use mmate::mode::{Mode, set};
+    let server = mock().await;
+    let text = format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "resp": {{ "api": "responses", "baseUrl": "{0}/v1" }},
+              "login": {{ "api": "responses", "baseUrl": "{0}/v1" }} }},
+              "models": {{ "r": {{ "provider": "resp", "id": "mine" }},
+                           "codex/gpt-5.5": {{ "provider": "login", "id": "gpt-5.5" }} }},
+              "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "r" }} }} }} }}"#,
+        server.base_url()
+    );
+    let (router, _h) = router::spawn(Config::parse(&text).unwrap()).await.unwrap();
+    let mut body = asks("gpt-5.5", false);
+    body["prompt_cache_key"] = json!("conv-native");
+    set(Some(Mode::Native), None, Some("conv-native")).unwrap();
+    let (status, answer) = codex(router, body.clone()).await;
+    set(None, None, Some("conv-native")).unwrap();
+    assert_eq!(status, 200, "{answer}");
+    let seen = server.requests();
+    let sent = seen.iter().find(|r| r.path == "/v1/responses").unwrap();
+    assert_eq!(
+        sent.json["model"], "gpt-5.5",
+        "Codex's own model, not the mapped one"
+    );
+    assert_eq!(seen.len(), 1);
+
+    // The same session on `on` goes to the model it is mapped to.
+    let (status, _) = codex(router, body).await;
+    assert_eq!(status, 200);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|r| r.path == "/v1/responses" && r.json["model"] == "mine")
+    );
+}
+
+#[tokio::test]
+async fn a_native_codex_session_without_a_codex_login_is_refused() {
+    use mmate::mode::{Mode, set};
+    let server = mock().await;
+    let text = format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "resp": {{ "api": "responses", "baseUrl": "{}/v1" }} }},
+              "models": {{ "r": {{ "provider": "resp", "id": "mine" }} }},
+              "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "r" }} }} }} }}"#,
+        server.base_url()
+    );
+    let (router, _h) = router::spawn(Config::parse(&text).unwrap()).await.unwrap();
+    let mut body = asks("gpt-5.5", false);
+    body["prompt_cache_key"] = json!("conv-nologin");
+    set(Some(Mode::Native), None, Some("conv-nologin")).unwrap();
+    let (status, answer) = codex(router, body).await;
+    set(None, None, Some("conv-nologin")).unwrap();
+    assert_eq!(status, 404);
+    assert!(answer.contains("native mode"), "{answer}");
+    assert!(server.requests().is_empty());
+}

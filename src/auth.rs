@@ -95,6 +95,9 @@ fn key_of(name: &str, renew: bool) -> Option<String> {
     if name == CODEX {
         return codex_login(renew).map(|l| l.0);
     }
+    if name == CODEX_API_KEY {
+        return codex_api_key();
+    }
     load()
         .ok()?
         .get(name)
@@ -107,6 +110,9 @@ pub const CLAUDE_CODE: &str = "claude-code";
 
 /// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
 pub const CODEX: &str = "codex";
+
+/// The credential name that stands for the API key a Codex CLI signed in with (`codex login --with-api-key`).
+pub const CODEX_API_KEY: &str = "codex-api-key";
 
 /// Environment lookup for provider settings: the variable, or the account id of the Codex login for
 /// `CODEX_ACCOUNT_ID` (the ChatGPT backend wants it in a header next to the token). The account id
@@ -160,6 +166,19 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
         .stdin(std::process::Stdio::null());
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, a, _)| (t, a))
+}
+
+/// The API key in Codex's login file, when it was signed in with one.
+pub fn codex_api_key() -> Option<String> {
+    let file = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home().join(".codex"))
+        .join("auth.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    v["OPENAI_API_KEY"]
+        .as_str()
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
 }
 
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it

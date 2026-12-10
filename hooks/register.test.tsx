@@ -12,9 +12,9 @@ const CHECK = JSON.stringify([
 const status = (extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     ok: true,
-    mode: 'mmate',
-    defaultMode: 'mmate',
-    launchMode: 'mmate',
+    mode: 'on',
+    defaultMode: 'on',
+    launchMode: 'on',
     bypass: false,
     opencode: { enabled: false, installed: true },
     windowMinutes: 1440,
@@ -86,7 +86,7 @@ const bare = status({
 
 // What the binary prints for a command other than status and check (captured from it).
 const ANSWERS: Record<string, { exitCode: number; stdout: string; stderr: string }> = {
-  'opencode refresh': { exitCode: 0, stdout: "opencode's models reloaded (the router has them now)\n", stderr: '' },
+  'refresh': { exitCode: 0, stdout: "opencode's models reloaded (the router has them now)\n", stderr: '' },
 }
 
 // Everything the band reads from `$`, answered as the engine would; `ran` records every process.run.
@@ -134,12 +134,12 @@ test('parseStatus: a bad run keeps its reason, a missing field reads as empty', 
   expect(bad.rows).toEqual([])
   const s = parseStatus(status({ savedUsd: 0.0347 }))
   expect(s.ok).toBe(true)
-  expect(s.mode).toBe('mmate')
+  expect(s.mode).toBe('on')
   expect(s.route?.handle).toBe('LARGE-1')
   expect(s.savedUsd).toBe(0.0347)
   expect(parseStatus(status()).savedUsd).toBeUndefined()
-  const old = parseStatus('{"ok":true,"mode":"claude"}')
-  expect(old.mode).toBe('claude')
+  const old = parseStatus('{"ok":true,"mode":"native"}')
+  expect(old.mode).toBe('native')
   expect(old.rows).toEqual([])
   expect(old.route).toBeNull()
 })
@@ -155,7 +155,7 @@ test('the band draws the strip on every surface, with the buttons beside it', as
   for (const surface of ['desktop', 'vscode', 'terminal'] as const) {
     const ui = await mount($, surface)
     const buttons = (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
-    expect(buttons).toEqual(['▾ mmate', 'mmate', 'Claude', 'Reload models', '⚙ Settings'])
+    expect(buttons).toEqual(['▾ mmate', 'on', 'native', 'Reload models', '⚙ Settings'])
     if (surface === 'desktop') {
       const svg = await ui.find({ type: 'Svg' })
       expect(String(svg?.props?.source)).toContain('sonnet → LARGE-1')
@@ -191,7 +191,7 @@ test('a shim-rewritten id shows the handle once, never LARGE-1 → LARGE-1', asy
 })
 
 test('a session answered by Claude says it is not routed', async ($: any, on: any) => {
-  await start($, on, status({ mode: 'claude', route: { model: 'sonnet', via: 'claude' }, rows: [], totals: {} }))
+  await start($, on, status({ mode: 'native', route: { model: 'sonnet', via: 'claude' }, rows: [], totals: {} }))
   const ui = await mount($, 'vscode')
   const t = await all(ui)
   expect(t).toContain('sonnet → Claude')
@@ -305,10 +305,10 @@ test('Check models lists each model until the next refresh', async ($: any, on: 
 test('the mode switch runs mmate mode, and Copy status reaches the clipboard', async ($: any, on: any) => {
   const { ran, copied, toasts } = await start($, on, status())
   const ui = await mount($, 'desktop')
-  await ui.press({ key: 'claude' })
-  expect(ran).toContainEqual(['/bin/mmate', 'mode', 'claude', '--session', 'sid'])
-  await ui.press({ key: 'mmate' })
-  expect(ran).toContainEqual(['/bin/mmate', 'mode', 'mmate', '--session', 'sid'])
+  await ui.press({ key: 'native' })
+  expect(ran).toContainEqual(['/bin/mmate', 'mode', 'native', '--session', 'sid'])
+  await ui.press({ key: 'on' })
+  expect(ran).toContainEqual(['/bin/mmate', 'mode', 'on', '--session', 'sid'])
   await ui.press({ key: 'settings' })
   await ui.press({ key: 'copy' })
   expect(copied[0]).toContain('"ok"')
@@ -343,14 +343,14 @@ test('Reload models reads opencode again before the status, and says so', async 
   const ui = await mount($, 'vscode')
   ran.length = 0
   await ui.press({ key: 'reload' })
-  expect(ran[0]).toEqual(['/bin/mmate', 'opencode', 'refresh'])
+  expect(ran[0]).toEqual(['/bin/mmate', 'refresh'])
   expect(ran[1]?.slice(0, 3)).toEqual(['/bin/mmate', 'status', '--json'])
   expect(toasts).toContain("opencode's models reloaded (the router has them now)")
   await ui.unmount()
 })
 
 test('Settings sets the default for new sessions and switches opencode on', async ($: any, on: any) => {
-  const { ran } = await start($, on, status({ defaultMode: 'mmate', opencode: { enabled: false, installed: true } }))
+  const { ran } = await start($, on, status({ defaultMode: 'on', opencode: { enabled: false, installed: true } }))
   const ui = await mount($, 'vscode')
   expect(await all(ui)).not.toContain('Default for new sessions')
   await ui.press({ key: 'settings' })
