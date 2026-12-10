@@ -87,7 +87,7 @@ async fn call_once(
     let status = res.status();
     let text = res.text().await.map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(&text)
-        .map_err(|_| format!("{status}: {}", &text[..text.len().min(120)]))?;
+        .map_err(|_| format!("{status}: {}", text.chars().take(120).collect::<String>()))?;
     if !status.is_success() || v.get("error").is_some() {
         return Err(format!(
             "{status}: {}",
@@ -104,7 +104,9 @@ async fn call_once(
             reasoning: v["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             seconds,
         }),
-        Api::Responses => Err("probe does not speak the Responses API yet".into()),
+        Api::Responses => Err(
+            "'mmate debug effort' cannot measure a provider with \"api\": \"responses\" yet".into(),
+        ),
         Api::Messages => Ok(Sample {
             output_tokens: v["usage"]["output_tokens"].as_u64().ok_or("no usage")?,
             reasoning: Some(
@@ -157,10 +159,10 @@ impl Row {
         let mut line = format!(
             "{:<12} {:<9} {:<7} -> {:<7} n={} out(min/med/max)={}/{}/{} reasoning({unit}) med={}",
             self.handle,
-            if self.api == Api::Chat {
-                "openai"
-            } else {
-                "anthropic"
+            match self.api {
+                Api::Messages => "messages",
+                Api::Chat => "chat",
+                Api::Responses => "responses",
             },
             self.effort,
             self.sent,

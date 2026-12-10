@@ -260,7 +260,9 @@ pub fn saved(rows: &[Value]) -> f64 {
                     / 1e6,
             )
         })
-        .sum()
+        .sum::<f64>()
+        // An empty sum is -0.0, which JSON would print as is.
+        + 0.0
 }
 
 /// `claude-haiku-5-5 -> LARGE-1 (vendor/model)` or `... -> Claude`.

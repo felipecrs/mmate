@@ -509,6 +509,26 @@ fn opencode_on_never_writes_over_a_config_it_cannot_read() {
     assert!(env.config().is_dir());
 }
 
+#[test]
+fn status_says_the_route_a_session_started_here_gets() {
+    let env = Env::new(&with_model());
+    let status = |vars: &[(&str, &str)]| -> serde_json::Value {
+        let out = env.command(&["status", "--json"]).envs(vars.iter().copied()).output().unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let plain = status(&[]);
+    assert_eq!((plain["launchMode"].as_str(), plain["bypass"].as_bool()), (Some("mmate"), Some(false)));
+    assert_eq!(plain["savedUsd"].to_string(), "0.0");
+    let off = status(&[("MMATE_MODE", "off")]);
+    assert_eq!((off["launchMode"].as_str(), off["bypass"].as_bool()), (Some("off"), Some(true)));
+    assert_eq!(off["defaultMode"], "mmate");
+    assert_eq!(status(&[("MMATE_BYPASS", "1")])["bypass"], true);
+    env.run(&["mode", "claude"]);
+    let saved = status(&[]);
+    assert_eq!((saved["launchMode"].as_str(), saved["bypass"].as_bool()), (Some("claude"), Some(false)));
+    assert!(env.run(&["status"]).out().contains("route claude"));
+}
+
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
 fn stale_codex_login(env: &Env) -> PathBuf {
     use base64::Engine;

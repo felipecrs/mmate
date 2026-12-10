@@ -845,11 +845,13 @@ fn status(json: bool, minutes: u64, session: Option<String>, model: Option<Strin
             .iter()
             .map(|p| p.display().to_string())
             .collect();
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        // What a session started from this environment gets: MMATE_MODE wins over the saved route,
+        // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "launchMode": claude::mode::at_launch().name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
-            "mmate: {}   mode {mode}   last {minutes} min",
+            "mmate: {}   route {mode}   last {minutes} min",
             if working {
                 "working"
             } else {
@@ -908,7 +910,10 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         out.push(Check::fail(no_models()));
         return out;
     }
-    out.push(Check::ok(format!("{} models", cfg.models.len())));
+    out.push(Check::ok(match cfg.models.len() {
+        1 => "1 model".to_string(),
+        n => format!("{n} models"),
+    }));
     let used: std::collections::BTreeSet<&String> =
         cfg.models.values().map(|m| &m.provider).collect();
     for name in used {
