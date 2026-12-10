@@ -8,16 +8,16 @@ open a public issue for it. Include the version (`mmate --version`), what you di
 
 ## Security model
 
-mmate is a router on your machine between your coding tools and your models, so it sees every
+mmate is a router on your machine between your coding harnesses and your models, so it sees every
 prompt and every key it forwards. In short:
 
 - The router listens on a loopback address only, and refuses any other.
-- A key goes to the provider it belongs to and nowhere else. A tool's own credentials are never
+- A key goes to the provider it belongs to and nowhere else. A harness's own credentials are never
   passed on to a provider.
 - Keys you store with `mmate auth add`, and opencode's keys while its models are on, are kept in
   plain text in `credentials.json`, a file only you can read. Claude and Codex login tokens are read
-  from those tools' own files each time.
-- If mmate cannot start, a tool set up for it stops with the reason instead of running Claude Code
+  from those harnesses' own files each time.
+- If mmate cannot start, a harness set up for it stops with the reason instead of running Claude Code
   on your subscription.
 - The audit log never holds the conversation. Debug dumps do, and exist only after
   `mmate debug on`.

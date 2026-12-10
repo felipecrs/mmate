@@ -34,7 +34,7 @@ Store the OpenRouter key once with `mmate auth add openrouter`. The
 
 - The key (`big`) becomes `custom/big`. It cannot contain `/`.
 - `id` is the upstream id: the provider's own name for the model.
-- `name` is what tools show, next to the model: `GLM-5 · custom/big`. Without it, the last part of
+- `name` is what harnesses show, next to the model: `GLM-5 · custom/big`. Without it, the last part of
   the upstream id is shown.
 - `family` is the well-known model this one answers as, which Copilot and VS Code tune their prompts
   and tools for. mmate derives it from the upstream id; set it when that guess is wrong.
@@ -56,10 +56,10 @@ details.
 
 ## Headers and the request
 
-- A provider gets `user-agent: mmate/<version>` (never the tool's), your `headers`, its own key, and
-  only the tool's headers listed in its `forwardHeaders` (default `["content-type"]`).
+- A provider gets `user-agent: mmate/<version>` (never the harness's), your `headers`, its own key, and
+  only the harness's headers listed in its `forwardHeaders` (default `["content-type"]`).
 - `${VAR}` in a header comes from the router's environment. A `null` value drops that header.
-- A header can be an object that edits the tool's comma-separated list, such as
+- A header can be an object that edits the harness's comma-separated list, such as
   `"anthropic-beta": { "remove": ["oauth-*"], "add": ["some-beta"] }`.
 - `drop` names request fields that are never sent (default `safeguards` and `metadata`, which
   carry the working directory, git state and account ids), and `body` is JSON merged over every

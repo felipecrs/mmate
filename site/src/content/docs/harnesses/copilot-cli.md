@@ -6,12 +6,12 @@ sidebar:
 ---
 
 ```sh
-mmate copilot                       # Copilot on tools.copilot.model, else defaultModel
+mmate copilot                       # Copilot on harnesses.copilot.model, else defaultModel
 mmate copilot --model custom/big    # on a model you name
 ```
 
 After `mmate install shims`, typing `copilot` does the same, and `MMATE_BYPASS=1 copilot` runs
-the real tool without mmate.
+the real harness without mmate.
 
 mmate uses Copilot's own way to bring models, a `providers.json`. It writes
 `copilot-providers.json` in [the state folder](/reference/environment/#files), with one provider
@@ -29,14 +29,14 @@ and you never edit it.
 ## Choose a model
 
 ```jsonc partial
-{ "tools": { "copilot": { "model": "custom/big" } } }
+{ "harnesses": { "copilot": { "model": "custom/big" } } }
 ```
 
 Without `model`, Copilot starts on `defaultModel` ([The default model](/models/#the-default-model)).
 
 Copilot configures its agent (tools, prompts, limits) for a well-known model, the family. mmate
 derives each model's family from its upstream id, so `z-ai/glm-5` is `glm-5`. A model's `family`
-overrides that guess, and `tools.copilot.family` sets one family for every model that sets none.
+overrides that guess, and `harnesses.copilot.family` sets one family for every model that sets none.
 
 ## Your own providers.json
 
@@ -44,4 +44,4 @@ While Copilot runs under mmate, the models of your own `~/.copilot/providers.jso
 because Copilot reads one file. `MMATE_BYPASS=1 copilot` runs it with them.
 
 Copilot CLI sessions that VS Code starts in its terminal go through the same shim. VS Code's own
-chat does not: see [VS Code](/tools/vscode/#agent-harnesses).
+chat does not: see [VS Code](/harnesses/vscode/#agent-harnesses).

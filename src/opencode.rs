@@ -727,7 +727,7 @@ fn cache_usable() -> bool {
 
 /// The opencode command to read before the config is loaded: the config asks for opencode and there
 /// is no usable model list (a first start, or one an older mmate wrote), so models the config names
-/// (`tools.claude.models`, `tools.vscode.roles`, ...) would not exist.
+/// (`harnesses.claude.models`, `harnesses.vscode.roles`, ...) would not exist.
 pub fn list_wanted(config_text: &str) -> Option<String> {
     let root =
         jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default()).ok()?;

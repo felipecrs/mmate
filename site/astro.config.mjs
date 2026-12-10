@@ -25,7 +25,7 @@ export default defineConfig({
         { label: 'Why mmate', items: [{ autogenerate: { directory: 'why' } }] },
         { label: 'Start here', items: [{ autogenerate: { directory: 'getting-started' } }] },
         { label: 'Models', items: [{ autogenerate: { directory: 'models' } }] },
-        { label: 'Tools', items: [{ autogenerate: { directory: 'tools' } }] },
+        { label: 'Harnesses', items: [{ autogenerate: { directory: 'harnesses' } }] },
         { label: 'Guides', items: [{ autogenerate: { directory: 'guides' } }] },
         { label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
         {

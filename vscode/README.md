@@ -1,6 +1,6 @@
 # mmate for VS Code
 
-Your [mmate](https://mmate.felipecrs.com) models, in VS Code: chat, inline completions and next edit suggestions. [Documentation](https://mmate.felipecrs.com/tools/vscode/).
+Your [mmate](https://mmate.felipecrs.com) models, in VS Code: chat, inline completions and next edit suggestions. [Documentation](https://mmate.felipecrs.com/harnesses/vscode/).
 
 - **Chat:** every model of your router appears in the chat model picker (the `mmate` group), named `GLM-5 · custom/big`, with tool calls, images and thinking. Each model answers as its known family (`claude-haiku-5.5`, `gpt-5.4`...), so Copilot Chat gives it that family's prompts and tools.
 - **Inline completions:** ghost text from an mmate model, next to GitHub Copilot's or instead of it (`mmate.completions.mode`: `off`, `with-copilot`, `instead-of-copilot`). The router builds the prompt, trims the answer to what belongs at the cursor and caches it; the extension only sends the text around the cursor and the open files most like it.

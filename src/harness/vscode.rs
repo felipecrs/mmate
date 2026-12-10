@@ -133,7 +133,7 @@ pub fn roles(cfg: &Config) -> BTreeMap<String, String> {
             .or_else(|| cfg.default_for(None))
     };
     for (role, wants_small) in ROLES {
-        let chosen = cfg.tools.vscode.roles.get(role).map(String::as_str);
+        let chosen = cfg.harnesses.vscode.roles.get(role).map(String::as_str);
         let fallback = if wants_small {
             small()
         } else {
@@ -231,7 +231,7 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
         });
     }
     // `mmate.completions.model` and `mmate.nextEdit.model` stay unset: the extension then asks the
-    // router for the role, so a later change to `tools.vscode.roles` reaches it.
+    // router for the role, so a later change to `harnesses.vscode.roles` reaches it.
     used.extend(
         ["completions", "nextEdit"]
             .iter()
@@ -556,7 +556,7 @@ mod tests {
 
     fn config() -> Config {
         Config::parse(
-            r#"{ "sources": { "codex": false }, "tools": { "vscode": { "roles": { "chat": "big" } } },
+            r#"{ "sources": { "codex": false }, "harnesses": { "vscode": { "roles": { "chat": "big" } } },
                  "providers": { "gw": { "api": "messages", "baseUrl": "http://x" }, "other": { "api": "messages", "baseUrl": "http://y" } },
                  "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3" },
                              "quick": { "provider": "gw", "id": "claude-haiku-4-5-20251001" },
@@ -697,10 +697,10 @@ mod tests {
         assert_eq!(r["completions"], "custom/quick");
         assert_eq!(r["nextEdit"], "custom/quick");
         assert_eq!(r.len(), 7);
-        let e =
-            Config::parse(r#"{ "tools": { "vscode": { "roles": { "nes": "x" } } } }"#).unwrap_err();
+        let e = Config::parse(r#"{ "harnesses": { "vscode": { "roles": { "nes": "x" } } } }"#)
+            .unwrap_err();
         assert!(
-            e.starts_with("tools.vscode.roles") && e.contains("unknown field `nes`"),
+            e.starts_with("harnesses.vscode.roles") && e.contains("unknown field `nes`"),
             "{e}"
         );
     }

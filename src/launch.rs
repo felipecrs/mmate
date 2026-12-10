@@ -1,6 +1,6 @@
-//! Starting a coding tool under mmate from the command line: `mmate claude ...`, `mmate codex ...`,
-//! and shims, small launchers named like the tool, in a folder you put ahead of the real tool on the PATH
-//! so that typing `claude` or `codex` does the same. The shim folder is skipped when the real tool is
+//! Starting a coding harness under mmate from the command line: `mmate claude ...`, `mmate codex ...`,
+//! and shims, small launchers named like the harness, in a folder you put ahead of the real harness on the PATH
+//! so that typing `claude` or `codex` does the same. The shim folder is skipped when the real harness is
 //! looked up, so a shim never starts itself.
 
 use crate::config::state_dir;
@@ -82,7 +82,7 @@ pub fn resolve(name: &str) -> String {
     find_real(name).map_or_else(|| name.to_string(), |p| p.display().to_string())
 }
 
-/// Whether the tool should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
+/// Whether the harness should run without mmate: `MMATE_BYPASS=1`, or mode `off`.
 pub fn bypassed() -> bool {
     bypass_env()
         || crate::harness::claude::mode::at_launch() == crate::harness::claude::mode::Mode::Off
@@ -98,31 +98,31 @@ pub fn bypass_env() -> bool {
             == Some(Mode::Off)
 }
 
-/// The tools a PATH shim can stand in for.
+/// The harnesses a PATH shim can stand in for.
 pub const SHIM_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
 
-/// Where the launcher for `tool` is.
-pub fn shim_path(tool: &str) -> PathBuf {
+/// Where the launcher for `harness` is.
+pub fn shim_path(harness: &str) -> PathBuf {
     #[cfg(windows)]
-    return shim_dir().join(format!("{tool}.cmd"));
+    return shim_dir().join(format!("{harness}.cmd"));
     #[cfg(not(windows))]
-    return shim_dir().join(tool);
+    return shim_dir().join(harness);
 }
 
-/// The launcher for `tool`, which runs `<this program> <tool> <arguments>`.
-fn launcher(tool: &str, me: &Path) -> String {
+/// The launcher for `harness`, which runs `<this program> <harness> <arguments>`.
+fn launcher(harness: &str, me: &Path) -> String {
     #[cfg(windows)]
-    return format!("@echo off\r\n\"{}\" {tool} %*\r\n", me.display());
+    return format!("@echo off\r\n\"{}\" {harness} %*\r\n", me.display());
     #[cfg(not(windows))]
-    return format!("#!/bin/sh\nexec \"{}\" {tool} \"$@\"\n", me.display());
+    return format!("#!/bin/sh\nexec \"{}\" {harness} \"$@\"\n", me.display());
 }
 
-/// Writes the launcher for `tool` and returns where it is.
-fn add_shim(tool: &str) -> Result<PathBuf, String> {
+/// Writes the launcher for `harness` and returns where it is.
+fn add_shim(harness: &str) -> Result<PathBuf, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(shim_dir()).map_err(|e| e.to_string())?;
-    let path = shim_path(tool);
-    std::fs::write(&path, launcher(tool, &me)).map_err(|e| e.to_string())?;
+    let path = shim_path(harness);
+    std::fs::write(&path, launcher(harness, &me)).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -132,7 +132,7 @@ fn add_shim(tool: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The shims `install shims` writes: one for each tool on the PATH that has none yet.
+/// The shims `install shims` writes: one for each harness on the PATH that has none yet.
 pub fn missing_shims() -> Vec<&'static str> {
     SHIM_TOOLS
         .into_iter()
@@ -258,8 +258,8 @@ fn path_command_for(shell: Option<&str>, cmd_prompt: bool, dir: &Path) -> String
     }
 }
 
-/// Whether the shim folder comes before the real tool on the PATH, so typing the name runs the shim.
-pub fn shim_wins(tool: &str) -> bool {
+/// Whether the shim folder comes before the real harness on the PATH, so typing the name runs the shim.
+pub fn shim_wins(harness: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -268,21 +268,21 @@ pub fn shim_wins(tool: &str) -> bool {
         if shims.is_some() && dir.canonicalize().ok() == shims {
             return true;
         }
-        if candidates(tool).iter().any(|f| dir.join(f).is_file()) {
+        if candidates(harness).iter().any(|f| dir.join(f).is_file()) {
             return false;
         }
     }
     false
 }
 
-/// What every harness launcher needs: the real tool, and, unless bypassed, the config and the URL of the
-/// shared router (started when it is down, with this session registered so it outlives the tool).
-/// Never returns on failure: the tool is not started on a silent fallback.
-pub fn start(tool: &str) -> (PathBuf, Option<(crate::config::Config, String)>) {
-    let Some(real) = find_real(tool) else {
+/// What every harness launcher needs: the real harness, and, unless bypassed, the config and the URL of the
+/// shared router (started when it is down, with this session registered so it outlives the harness).
+/// Never returns on failure: the harness is not started on a silent fallback.
+pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>) {
+    let Some(real) = find_real(harness) else {
         eprintln!(
-            "mmate: {tool} is not on the PATH (set MMATE_REAL_{} to its path)",
-            tool.to_uppercase()
+            "mmate: {harness} is not on the PATH (set MMATE_REAL_{} to its path)",
+            harness.to_uppercase()
         );
         std::process::exit(127)
     };
@@ -316,7 +316,7 @@ const CLAUDE_SUBCOMMANDS: [&str; 9] = [
 ];
 
 /// The arguments for `mmate claude`. A session given no `--model` keeps Claude Code's own choice,
-/// which `tools.claude.models` may map to your models, unless `tools.claude.model` names the model
+/// which `harnesses.claude.models` may map to your models, unless `harnesses.claude.model` names the model
 /// to start on. The route `claude` asks for Claude.
 pub fn claude_args(
     cfg: &crate::config::Config,
@@ -333,14 +333,14 @@ pub fn claude_args(
     if !named
         && !subcommand
         && mode == crate::harness::claude::mode::Mode::Mmate
-        && let Some(m) = &cfg.tools.claude.model
+        && let Some(m) = &cfg.harnesses.claude.model
     {
         args.splice(0..0, ["--model".into(), m.into()]);
     }
     args
 }
 
-/// The command for the real tool. On Unix Rust forks and execs it (setting `arg0` to what it already is
+/// The command for the real harness. On Unix Rust forks and execs it (setting `arg0` to what it already is
 /// does that) instead of using posix_spawn, which macOS answers with ENOENT for a script it has not run before.
 pub fn command(real: &Path) -> std::process::Command {
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -391,7 +391,7 @@ mod tests {
         let cfg = crate::config::Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
                  "models": { "big": { "provider": "p", "id": "glm-5" }, "fast": { "provider": "p", "id": "glm-flash" } },
-                 "tools": { "claude": { "model": "fast" } } }"#,
+                 "harnesses": { "claude": { "model": "fast" } } }"#,
         )
         .unwrap();
         let run = |mode, a: &[&str]| claude_args(&cfg, mode, args(a));
@@ -404,7 +404,7 @@ mod tests {
         }
         // The route `claude` asks for Claude.
         assert_eq!(run(Mode::Claude, &["-p", "hi"]), args(&["-p", "hi"]));
-        // Without `tools.claude.model`, not even `defaultModel` is put on the command line.
+        // Without `harnesses.claude.model`, not even `defaultModel` is put on the command line.
         let plain = crate::config::Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
                  "models": { "big": { "provider": "p", "id": "glm-5" } }, "defaultModel": "big" }"#,

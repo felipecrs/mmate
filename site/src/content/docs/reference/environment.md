@@ -19,7 +19,7 @@ The state folder holds:
 | `audit.jsonl` | One JSON line per model request. |
 | `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. |
 | `opencode-models.json` | The models read from opencode. |
-| `bin` | The path `install` recorded for `mmate`, for tools that cannot find it on the `PATH`. |
+| `bin` | The path `install` recorded for `mmate`, for harnesses that cannot find it on the `PATH`. |
 | `shims/` | The shims made by `mmate install shims`. |
 | `copilot-providers.json` | The providers file `mmate copilot` hands to Copilot CLI. Rewritten on each start. |
 | `mode`, `modes/<session>` | The global and per-session route (`mmate mode`). |
@@ -37,9 +37,9 @@ program.
 |----------|---------|
 | `MMATE_CONFIG` | The config file. Same as `--config`. |
 | `MMATE_STATE` | The state folder. |
-| `MMATE_MODE` | The route for sessions started here: `mmate`, `claude` or `off`. It wins over `mmate mode`. `off` makes every shim run its tool without mmate. |
+| `MMATE_MODE` | The route for sessions started here: `mmate`, `claude` or `off`. It wins over `mmate mode`. `off` makes every shim run its harness without mmate. |
 | `MMATE_BYPASS` | Any value but empty or `0` runs the real `claude`, `codex` or `copilot` without mmate. |
-| `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real tool, when it is not on the `PATH` or the first one there is the wrong one. |
+| `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real harness, when it is not on the `PATH` or the first one there is the wrong one. |
 | `MMATE_URL` | Where the router sends its own [auto mode](/guides/auto-mode/) classifier requests; without it, the `listen` address. A shim sets it (below). |
 | `MMATE_VSIX` | The `mmate.vsix` that `mmate install vscode` installs, instead of the release's. Same as `--vsix`. |
 | `CODEX_HOME` | Codex's folder (default `~/.codex`): mmate reads the ChatGPT login from `auth.json` and the model list from `models_cache.json` there. |
@@ -51,7 +51,7 @@ Every `${VAR}` in a provider's settings is read from the router's environment
 
 ## Variables mmate sets
 
-For the tool it starts:
+For the harness it starts:
 
 | Variable | Meaning |
 |----------|---------|
@@ -59,4 +59,4 @@ For the tool it starts:
 | `MMATE_BIN` | The path of `mmate`, for Claude Code, Codex and Copilot CLI, so the band can run it without the `PATH`. Set only once `mmate install` (or `setup`) recorded it in the state folder's `bin`. |
 | `ANTHROPIC_BASE_URL` | The router, for Claude Code. |
 | `COPILOT_PROVIDERS_CONFIG` | The `copilot-providers.json` mmate wrote, for Copilot CLI. |
-| `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | The smallest `context` among the session's model and the models mapped to `sonnet` and `opus` ([Context window](/tools/claude-code/#context-window)). |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | The smallest `context` among the session's model and the models mapped to `sonnet` and `opus` ([Context window](/harnesses/claude-code/#context-window)). |

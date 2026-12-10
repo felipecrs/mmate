@@ -158,7 +158,7 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
               "levels": ["low", "medium", "high", "xhigh", "max"], "map": {{ "max": "xhigh" }},
               "off": {{ "param": "thinking", "value": {{ "type": "disabled" }} }} }} }}
           }},
-          "tools": {{ "claude": {{
+          "harnesses": {{ "claude": {{
             "anthropic": "http://{an}",
             "models": {{ "haiku": "flash", "sonnet": "glm", "claude-haiku-5-5": "flash" }},
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
@@ -442,7 +442,7 @@ async fn non_model_paths_pass_through_to_anthropic() {
 async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
     init();
     let cfg = Config::parse(
-        r#"{ "listen": {"port": 0}, "sources": { "codex": false }, "tools": { "claude": { "anthropic": "http://127.0.0.1:1" } }, "auditLog": "" }"#,
+        r#"{ "listen": {"port": 0}, "sources": { "codex": false }, "harnesses": { "claude": { "anthropic": "http://127.0.0.1:1" } }, "auditLog": "" }"#,
     )
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();
@@ -465,7 +465,7 @@ async fn a_misspelled_model_or_a_missing_key_is_named_not_sent_anywhere() {
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
               "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://{gw}", "auth": {{ "env": "MMATE_TEST_NEVER_SET_KEY" }} }} }},
               "models": {{ "big": {{ "provider": "g", "id": "vendor/big" }} }},
-              "tools": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#
+              "harnesses": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#
     ))
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();

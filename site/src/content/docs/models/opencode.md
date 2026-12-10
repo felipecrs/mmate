@@ -1,6 +1,6 @@
 ---
 title: opencode's models
-description: Use the models and credentials of your installed opencode in every tool mmate serves, with no setup of their own.
+description: Use the models and credentials of your installed opencode in every harness mmate serves, with no setup of their own.
 sidebar:
   order: 4
 ---

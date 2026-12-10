@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-mmate sits between your tools and your models, so it sees every prompt and every key it forwards.
+mmate sits between your harnesses and your models, so it sees every prompt and every key it forwards.
 This page says what it does with them.
 
 ## What it listens on
@@ -23,14 +23,14 @@ way a program that can read `credentials.json` can. Both need to run as you, or 
 |------|-------|-------|
 | Keys you store with `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files) | Plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
 | opencode's keys, while `sources.opencode` is on | The same `credentials.json`, as `opencode:<provider>` | Copied each time the router reads opencode. Turning opencode off stops the copying; `mmate auth remove` deletes what was copied. |
-| Claude and Codex login tokens (`claude-code`, `codex`) | The tool's own file | Read each time, never copied. |
+| Claude and Codex login tokens (`claude-code`, `codex`) | The harness's own file | Read each time, never copied. |
 | A key from `auth.env` | The router's environment | Read when a request needs it. |
 | The audit log | `audit.jsonl` | The model, status, timings, token counts and session id. Never the conversation. `"auditLog": ""` turns it off. |
 | Debug dumps | `dumps/` | The whole request, conversation included. Only after `mmate debug on`; `mmate debug clear` deletes them. |
 
 ## What a provider receives
 
-- Its own key, and none of the tool's: a tool's `authorization`, `x-api-key` and `cookie` headers
+- Its own key, and none of the harness's: a harness's `authorization`, `x-api-key` and `cookie` headers
   are never passed on, and `forwardHeaders` refuses them.
 - `user-agent: mmate/<version>`, unless you set one (opencode's providers get opencode's).
 - The request body without `safeguards` and `metadata`, which carry the working directory, git
@@ -42,7 +42,7 @@ else is passed through ([How it works](/concepts/how-it-works/#the-router)).
 ## Failing closed
 
 If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason instead
-of starting Claude Code on your subscription behind your back. `tools.claude.fallbackToClaude` is
+of starting Claude Code on your subscription behind your back. `harnesses.claude.fallbackToClaude` is
 off by default for the same reason: answering from Claude spends the subscription. `mmate mode off`
 is the one deliberate bypass.
 

@@ -1,6 +1,6 @@
 ---
 title: Your first run
-description: Set up mmate, store a key, add a model, check it and start a tool on it.
+description: Set up mmate, store a key, add a model, check it and start a harness on it.
 sidebar:
   order: 2
 ---
@@ -9,7 +9,7 @@ import { Steps } from '@astrojs/starlight/components';
 
 <Steps>
 
-1. [Install mmate](/getting-started/install/) and set up the tools you have:
+1. [Install mmate](/getting-started/install/) and set up the harnesses you have:
 
    ```sh
    mmate setup
@@ -22,7 +22,7 @@ import { Steps } from '@astrojs/starlight/components';
    last. When opencode is installed, the config it writes turns opencode's models on, and their
    keys are copied into mmate's credentials file ([opencode](/models/opencode/)).
 
-2. Store the key of your provider. mmate keeps it in its own credentials file, which every tool
+2. Store the key of your provider. mmate keeps it in its own credentials file, which every harness
    and the router read, wherever they were started from:
 
    ```sh
@@ -46,7 +46,7 @@ import { Steps } from '@astrojs/starlight/components';
    }
    ```
 
-   `big` becomes the model `custom/big`. Every tool lists it under that name, and `big` alone works
+   `big` becomes the model `custom/big`. Every harness lists it under that name, and `big` alone works
    too. [Your models](/models/custom/) has every option.
 
 4. Check that it answers:
@@ -59,17 +59,17 @@ import { Steps } from '@astrojs/starlight/components';
    why it failed (a missing key, a 401, a wrong upstream id). `mmate models` lists every model mmate
    knows.
 
-5. Start a tool on it:
+5. Start a harness on it:
 
    ```sh
    mmate claude --model custom/big
    ```
 
    With `defaultModel` set, plain `mmate codex` and `mmate copilot` start on it. `mmate claude`
-   keeps Claude Code's own model, which `tools.claude.models` can map to yours.
+   keeps Claude Code's own model, which `harnesses.claude.models` can map to yours.
    After the shims are on your `PATH`, typing `claude`, `codex` or `copilot` does the same.
    For Claude Desktop's Code tab, map a Claude model in its picker to yours:
-   [Choose a model](/tools/claude-code/#choose-a-model).
+   [Choose a model](/harnesses/claude-code/#choose-a-model).
 
 6. See what went through the router:
 

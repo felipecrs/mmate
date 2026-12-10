@@ -1,5 +1,5 @@
 //! The configuration: providers (an endpoint speaking one API), models (served by a provider), the
-//! sources other models come from, and what each tool adds on top.
+//! sources other models come from, and what each harness adds on top.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -229,7 +229,7 @@ pub struct Model {
     pub provider: String,
     /// The upstream id: the provider's own name for the model.
     pub id: String,
-    /// What tools show for the model. Default: the last part of the upstream id.
+    /// What harnesses show for the model. Default: the last part of the upstream id.
     pub name: Option<String>,
     /// The well-known model this one answers as, which Copilot and VS Code tune their prompts and
     /// tools for (`claude-sonnet-4.6`, `gpt-5.4`). Default: derived from the upstream id.
@@ -258,7 +258,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// What tools show for the model: its `name`, else the last part of the upstream id.
+    /// What harnesses show for the model: its `name`, else the last part of the upstream id.
     pub fn display_name(&self) -> &str {
         self.name
             .as_deref()
@@ -346,10 +346,10 @@ impl Default for Sources {
     }
 }
 
-/// What each tool adds on top of the shared models.
+/// What each harness adds on top of the shared models.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Tools {
+pub struct Harnesses {
     /// Claude Code, in a terminal and in Claude Desktop.
     #[serde(default)]
     pub claude: crate::harness::claude::ClaudeSettings,
@@ -369,7 +369,7 @@ pub struct Config {
     #[serde(rename = "$schema")]
     #[allow(dead_code)]
     schema: Option<String>,
-    /// The model every tool starts on when it is given none; a tool's own `model` wins. Default: the
+    /// The model every harness starts on when it is given none; a harness's own `model` wins. Default: the
     /// first of your models (a large one first), else the first model of any source.
     pub default_model: Option<String>,
     /// Your providers by name. Once the config is read, also those of the sources.
@@ -383,9 +383,9 @@ pub struct Config {
     /// Where models come from besides your own.
     #[serde(default)]
     pub sources: Sources,
-    /// What each tool adds on top of the shared models.
+    /// What each harness adds on top of the shared models.
     #[serde(default)]
-    pub tools: Tools,
+    pub harnesses: Harnesses,
     /// Where the router listens. The shim starts it on demand on the first session and reuses a
     /// running one, so a fixed port, not 0.
     #[serde(default)]
@@ -502,8 +502,8 @@ impl Config {
                 "listen.host: \"{host}\" is not a loopback address; the router serves this machine only (use \"127.0.0.1\")"
             ));
         }
-        config.tools.claude.anthropic = config
-            .tools
+        config.harnesses.claude.anthropic = config
+            .harnesses
             .claude
             .anthropic
             .trim_end_matches('/')
@@ -571,37 +571,37 @@ impl Config {
                 out.push((format!("models.{key}.imageModel"), im));
             }
         }
-        let t = &mut self.tools;
+        let t = &mut self.harnesses;
         out.extend(
             t.claude
                 .model
                 .as_mut()
-                .map(|m| ("tools.claude.model".into(), m)),
+                .map(|m| ("harnesses.claude.model".into(), m)),
         );
         for (k, v) in t.claude.models.iter_mut() {
-            out.push((format!("tools.claude.models.{k}"), v));
+            out.push((format!("harnesses.claude.models.{k}"), v));
         }
         if let Some(c) = t.claude.auto_mode.as_mut() {
-            out.push(("tools.claude.autoMode".into(), &mut c.model));
+            out.push(("harnesses.claude.autoMode".into(), &mut c.model));
         }
         out.extend(
             t.codex
                 .model
                 .as_mut()
-                .map(|m| ("tools.codex.model".into(), m)),
+                .map(|m| ("harnesses.codex.model".into(), m)),
         );
         for (k, v) in t.codex.models.iter_mut() {
-            out.push((format!("tools.codex.models.{k}"), v));
+            out.push((format!("harnesses.codex.models.{k}"), v));
         }
         out.extend(
             t.copilot
                 .model
                 .as_mut()
-                .map(|m| ("tools.copilot.model".into(), m)),
+                .map(|m| ("harnesses.copilot.model".into(), m)),
         );
         for (role, h) in t.vscode.roles.each_mut() {
             if let Some(h) = h {
-                out.push((format!("tools.vscode.roles.{role}"), h));
+                out.push((format!("harnesses.vscode.roles.{role}"), h));
             }
         }
         out
@@ -703,10 +703,10 @@ impl Config {
             .or_else(|| self.aliases.get(name).map(String::as_str))
     }
 
-    /// The model a tool starts on when it is given none: the tool's own `model`, else `defaultModel`,
+    /// The model a harness starts on when it is given none: the harness's own `model`, else `defaultModel`,
     /// else the first of your models (a large one before a small one), else the first of any source's.
-    pub fn default_for<'a>(&'a self, tool: Option<&'a String>) -> Option<&'a str> {
-        if let Some(m) = tool.or(self.default_model.as_ref()) {
+    pub fn default_for<'a>(&'a self, harness: Option<&'a String>) -> Option<&'a str> {
+        if let Some(m) = harness.or(self.default_model.as_ref()) {
             return Some(m);
         }
         let own = |h: &&String| h.starts_with(&format!("{CUSTOM}/"));
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(c.providers["p"].base_url, "http://x/v1");
         assert_eq!(c.providers["p"].drop, ["safeguards", "metadata"]);
         assert_eq!(c.listen.port, 8789);
-        assert_eq!(c.tools.claude.native.sonnet, "claude-sonnet-5-5");
+        assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
         assert!(c.models["custom/m"].vision);
     }
 
@@ -851,14 +851,14 @@ mod tests {
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
                  "models": { "a": { "provider": "p", "id": "a", "fallback": ["b"] }, "b": { "provider": "p", "id": "b", "vision": true } },
                  "defaultModel": "b",
-                 "tools": { "claude": { "model": "a", "models": { "haiku": "a", "claude-x": "b" }, "autoMode": "b" },
+                 "harnesses": { "claude": { "model": "a", "models": { "haiku": "a", "claude-x": "b" }, "autoMode": "b" },
                             "codex": { "model": "a" }, "copilot": { "model": "b" },
                             "vscode": { "roles": { "chat": "a", "nextEdit": "b" } } } }"#,
         )
         .unwrap();
         assert_eq!(c.models["custom/a"].fallback, ["custom/b"]);
         assert_eq!(c.default_model.as_deref(), Some("custom/b"));
-        let claude = &c.tools.claude;
+        let claude = &c.harnesses.claude;
         assert_eq!(claude.model.as_deref(), Some("custom/a"));
         assert_eq!(
             claude.delegate("haiku").map(String::as_str),
@@ -866,10 +866,13 @@ mod tests {
         );
         assert_eq!(claude.models["claude-x"], "custom/b");
         assert_eq!(claude.auto_mode.as_ref().unwrap().model, "custom/b");
-        assert_eq!(c.tools.codex.model.as_deref(), Some("custom/a"));
-        assert_eq!(c.tools.copilot.model.as_deref(), Some("custom/b"));
-        assert_eq!(c.tools.vscode.roles.chat.as_deref(), Some("custom/a"));
-        assert_eq!(c.tools.vscode.roles.next_edit.as_deref(), Some("custom/b"));
+        assert_eq!(c.harnesses.codex.model.as_deref(), Some("custom/a"));
+        assert_eq!(c.harnesses.copilot.model.as_deref(), Some("custom/b"));
+        assert_eq!(c.harnesses.vscode.roles.chat.as_deref(), Some("custom/a"));
+        assert_eq!(
+            c.harnesses.vscode.roles.next_edit.as_deref(),
+            Some("custom/b")
+        );
     }
 
     #[test]
@@ -884,33 +887,34 @@ mod tests {
 
     #[test]
     fn a_missing_model_names_the_setting_and_the_nearest_model() {
-        let e = with(r#""tools": { "vscode": { "roles": { "nextEdit": "gone" } } }"#).unwrap_err();
+        let e =
+            with(r#""harnesses": { "vscode": { "roles": { "nextEdit": "gone" } } }"#).unwrap_err();
         assert_eq!(
             e,
-            "tools.vscode.roles.nextEdit: no model \"gone\"; see 'mmate models'"
+            "harnesses.vscode.roles.nextEdit: no model \"gone\"; see 'mmate models'"
         );
-        let e = with(r#""tools": { "claude": { "models": { "haiku": "n" } } }"#).unwrap_err();
+        let e = with(r#""harnesses": { "claude": { "models": { "haiku": "n" } } }"#).unwrap_err();
         assert_eq!(
             e,
-            "tools.claude.models.haiku: no model \"n\"; did you mean custom/m? (mmate models)"
+            "harnesses.claude.models.haiku: no model \"n\"; did you mean custom/m? (mmate models)"
         );
         for (setting, path) in [
             (r#""defaultModel": "zz""#, "defaultModel"),
             (
-                r#""tools": { "claude": { "model": "zz" } }"#,
-                "tools.claude.model",
+                r#""harnesses": { "claude": { "model": "zz" } }"#,
+                "harnesses.claude.model",
             ),
             (
-                r#""tools": { "claude": { "autoMode": "zz" } }"#,
-                "tools.claude.autoMode",
+                r#""harnesses": { "claude": { "autoMode": "zz" } }"#,
+                "harnesses.claude.autoMode",
             ),
             (
-                r#""tools": { "codex": { "model": "zz" } }"#,
-                "tools.codex.model",
+                r#""harnesses": { "codex": { "model": "zz" } }"#,
+                "harnesses.codex.model",
             ),
             (
-                r#""tools": { "copilot": { "model": "zz" } }"#,
-                "tools.copilot.model",
+                r#""harnesses": { "copilot": { "model": "zz" } }"#,
+                "harnesses.copilot.model",
             ),
         ] {
             assert!(with(setting).unwrap_err().starts_with(path), "{setting}");
@@ -936,20 +940,26 @@ mod tests {
     fn unknown_keys_are_refused_everywhere_with_their_path() {
         for (extra, path) in [
             (
-                r#""tools": { "vscode": { "roles": { "ask": "m" } } }"#,
-                "tools.vscode.roles",
+                r#""harnesses": { "vscode": { "roles": { "ask": "m" } } }"#,
+                "harnesses.vscode.roles",
             ),
             (
-                r#""tools": { "vscode": { "completion": "m" } }"#,
-                "tools.vscode",
+                r#""harnesses": { "vscode": { "completion": "m" } }"#,
+                "harnesses.vscode",
             ),
-            (r#""tools": { "codex": { "login": false } }"#, "tools.codex"),
             (
-                r#""tools": { "copilot": { "modelId": "x" } }"#,
-                "tools.copilot",
+                r#""harnesses": { "codex": { "login": false } }"#,
+                "harnesses.codex",
             ),
-            (r#""tools": { "claude": { "picker": {} } }"#, "tools.claude"),
-            (r#""harnesses": {}"#, "harnesses"),
+            (
+                r#""harnesses": { "copilot": { "modelId": "x" } }"#,
+                "harnesses.copilot",
+            ),
+            (
+                r#""harnesses": { "claude": { "picker": {} } }"#,
+                "harnesses.claude",
+            ),
+            (r#""tools": {}"#, "tools"),
         ] {
             let e = with(extra).unwrap_err();
             assert!(
@@ -991,8 +1001,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.default_for(None), Some("custom/b"));
-        let tool = "custom/a-mini".to_string();
-        assert_eq!(c.default_for(Some(&tool)), Some("custom/a-mini"));
+        let harness = "custom/a-mini".to_string();
+        assert_eq!(c.default_for(Some(&harness)), Some("custom/a-mini"));
         // A source's model sorts before yours, and is still not chosen while you have your own.
         let mut c = c;
         let mut other = c.models["custom/b"].clone();

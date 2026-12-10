@@ -1,6 +1,6 @@
-//! `mmate codex` and `mmate claude`, and the shims that run them: the tool is started with its
+//! `mmate codex` and `mmate claude`, and the shims that run them: the harness is started with its
 //! requests pointed at the router (the router itself started on demand), or untouched when bypassed.
-//! A stand-in tool writes its arguments and environment to a file.
+//! A stand-in harness writes its arguments and environment to a file.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -35,7 +35,7 @@ impl Setup {
         setup
     }
 
-    /// A tool that records its arguments, and the variables a launch sets, in the file `SEEN` names.
+    /// A harness that records its arguments, and the variables a launch sets, in the file `SEEN` names.
     /// One script for every test, written once before any of them starts a process: another test's fork
     /// holding the file open for writing makes macOS refuse to run it.
     fn tool(&self) -> PathBuf {
@@ -46,7 +46,7 @@ impl Setup {
             std::fs::create_dir_all(&dir).unwrap();
             #[cfg(windows)]
             let (path, text) = (
-                dir.join("tool.cmd"),
+                dir.join("harness.cmd"),
                 "@echo off
 echo ARGS %* > \"%SEEN%\"
 echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
@@ -54,7 +54,7 @@ echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
             );
             #[cfg(not(windows))]
             let (path, text) = (
-                dir.join("tool.sh"),
+                dir.join("harness.sh"),
                 "#!/bin/sh
 echo ARGS \"$@\" > \"$SEEN\"
 echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
@@ -71,18 +71,21 @@ echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
         .clone()
     }
 
-    fn run(&self, tool: &str, args: &[&str], bypass: bool) -> String {
+    fn run(&self, harness: &str, args: &[&str], bypass: bool) -> String {
         let seen = self.dir.join("seen.txt");
         let _ = std::fs::remove_file(&seen);
         let mut c = Command::new(MMATE);
-        c.arg(tool)
+        c.arg(harness)
             .env_remove("ANTHROPIC_BASE_URL")
             .env_remove("MMATE_MODE")
             .args(args)
             .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
             .env("MMATE_STATE", self.dir.join("state"))
             .env("SEEN", &seen)
-            .env(format!("MMATE_REAL_{}", tool.to_uppercase()), self.tool());
+            .env(
+                format!("MMATE_REAL_{}", harness.to_uppercase()),
+                self.tool(),
+            );
         if bypass {
             c.env("MMATE_BYPASS", "1");
         }
@@ -92,7 +95,7 @@ echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        // A .cmd stand-in shows the quotes the way cmd.exe does; the tool itself is not asked about them.
+        // A .cmd stand-in shows the quotes the way cmd.exe does; the harness itself is not asked about them.
         std::fs::read_to_string(seen)
             .unwrap_or_default()
             .replace('"', "")
@@ -150,7 +153,7 @@ fn claude_starts_with_its_requests_going_to_the_router() {
     assert!(!plain.contains("127.0.0.1"), "{plain}");
 }
 
-/// `install shims` writes a launcher for each tool on the PATH, which runs the tool through mmate, and the real tool
+/// `install shims` writes a launcher for each harness on the PATH, which runs the harness through mmate, and the real harness
 /// is never the shim itself.
 #[test]
 fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
@@ -186,7 +189,7 @@ fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
     let written: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().collect();
     assert_eq!(written.len(), 1, "only codex is installed: {written:?}");
 
-    // With only the shim folder on the PATH there is no real tool to find.
+    // With only the shim folder on the PATH there is no real harness to find.
     let doctor = mmate(&["doctor"], &shims, false);
     let text = String::from_utf8_lossy(&doctor.stdout);
     assert!(text.contains("--   Codex is not installed"), "{text}");

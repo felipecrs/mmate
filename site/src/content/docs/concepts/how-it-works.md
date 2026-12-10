@@ -5,12 +5,12 @@ sidebar:
   order: 1
 ---
 
-mmate is one program that does three jobs: the command line, the shim a tool is launched through,
+mmate is one program that does three jobs: the command line, the shim a harness is launched through,
 and the router.
 
 ```mermaid
 flowchart LR
-    subgraph tools["Your tools"]
+    subgraph harnesses["Your harnesses"]
         CC["Claude Code"]
         CX["Codex"]
         CP["Copilot CLI"]
@@ -27,12 +27,12 @@ flowchart LR
 
 ## The router
 
-The router is an HTTP server on `127.0.0.1`. It answers the APIs the tools speak (Anthropic
+The router is an HTTP server on `127.0.0.1`. It answers the APIs the harnesses speak (Anthropic
 Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few routes of its own
 ([HTTP endpoints](/reference/endpoints/)). For each request it:
 
 1. finds the model: a model name such as `custom/big`, a short name such as `big`, or a Claude
-   name that `tools.claude.models` maps to one of your models;
+   name that `harnesses.claude.models` maps to one of your models;
 2. applies the model's settings: the output limit, vision, the reasoning level, dropped fields;
 3. translates the request to the provider's API and sends it with the provider's key and headers;
 4. translates the reply back, streaming as it arrives, and writes one audit line;
@@ -53,9 +53,9 @@ When a session starts, the shim:
 
 1. finds the router, or starts one;
 2. registers the session with it, and holds that connection open;
-3. starts the real tool pointed at the router, on the model you chose, with the context window the
+3. starts the real harness pointed at the router, on the model you chose, with the context window the
    session should use;
-4. passes signals on, and exits with the tool's status.
+4. passes signals on, and exits with the harness's status.
 
 If the config cannot be loaded or the router cannot start, it exits 78 with the reason. It never
 runs Claude Code on your subscription behind your back.
@@ -77,4 +77,4 @@ no session restarts and no request is refused. Edits to the config are picked up
 
 VS Code has no shim. The extension runs `mmate attach`, which starts or finds the router, prints
 its address and stays registered until VS Code closes. The router does the heavy parts of
-completions and next edit suggestions, so the extension stays small ([VS Code](/tools/vscode/)).
+completions and next edit suggestions, so the extension stays small ([VS Code](/harnesses/vscode/)).

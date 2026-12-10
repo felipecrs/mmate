@@ -23,7 +23,7 @@ pub fn route(cfg: &Config, body: &Value) -> Route {
 
 fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     let model = body["model"].as_str().unwrap_or("");
-    let s = &cfg.tools.claude;
+    let s = &cfg.harnesses.claude;
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
         let target = s.delegate(alias).filter(|_| mode != Mode::Claude);
@@ -41,7 +41,7 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
         return Route::Native(None);
     }
     // A Claude model that is not listed by id (a newer Sonnet than the one you mapped) follows its
-    // family: the `haiku`, `sonnet` or `opus` entry of `tools.claude.models`, else Claude as asked.
+    // family: the `haiku`, `sonnet` or `opus` entry of `harnesses.claude.models`, else Claude as asked.
     if !s.models.contains_key(model)
         && model.starts_with("claude-")
         && let Some((alias, _)) = DELEGATE_IDS.iter().find(|(alias, _)| model.contains(alias))
@@ -116,7 +116,7 @@ mod tests {
         let cfg = Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
                                     "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
-                 "tools": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
+                 "harnesses": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
         let e = |m: &str| explain_in(&cfg, m, None, Mode::Mmate);

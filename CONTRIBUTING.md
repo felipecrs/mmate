@@ -13,15 +13,15 @@ name.
   option or code path with a better replacement, or used by almost no one, goes.
 - Delegate to the router whatever can leave the VS Code extension. The extension tracks the editor and
   shows results; the router builds prompts, picks models and caches.
-- Providers and models are shared by every tool. A new tool is a module in `src/harness/` that
-  implements `harness::Harness` (install, doctor), its settings in `config::Tools`, and a front in
-  the router for the API it speaks. The code still says "harness"; everything a user reads says
-  "tool".
-- Use the words of [ADR 0009](docs/adr/0009-names-tool-source-model.md) in code, config, help text,
-  errors and docs: tool, source, provider, api, model, upstream id, name, family, credential, route.
+- Providers and models are shared by every harness. A new harness is a module in `src/harness/` that
+  implements `harness::Harness` (install, doctor), its settings in `config::Harnesses`, and a front in
+  the router for the API it speaks. Code and docs say "harness"; "tool" means only a model's tool
+  call ([ADR 0015](docs/adr/0015-harness-not-tool.md)).
+- Use the words of [ADR 0009](docs/adr/0009-names-tool-source-model.md) and [0015](docs/adr/0015-harness-not-tool.md) in code, config, help text,
+  errors and docs: harness, source, provider, api, model, upstream id, name, family, credential, route.
 
 ```
-src/harness/<tool>/   how a tool is pointed at the router (install, doctor), its settings and routing
+src/harness/<harness>/ how a harness is pointed at the router (install, doctor), its settings and routing
 src/translate/        between the APIs: Anthropic Messages <-> OpenAI chat completions and Responses
 src/upstream.rs       what a provider is sent for a request
 src/router.rs         the HTTP server: a front per API, audit log, streaming
@@ -36,7 +36,7 @@ The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev)
 mise run check       # fmt, clippy and the tests that need no network
 mise run extension   # check, test and package the VS Code extension into vscode/mmate.vsix
 mise run band        # test and validate the Claude Code band with `claude plugin test`
-mise run install     # rebuild everything, install mmate, and point every tool at it
+mise run install     # rebuild everything, install mmate, and point every harness at it
 ```
 
 `mise run check` talks to no real provider. The tests that need opencode, a ChatGPT sign-in or a

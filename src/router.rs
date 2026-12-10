@@ -279,7 +279,7 @@ fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
     Some(Guard {
-        classifier: app.cfg().tools.claude.auto_mode.clone()?,
+        classifier: app.cfg().harnesses.claude.auto_mode.clone()?,
         context: entry["classifier_context"].clone(),
         texts: classifier::recent_texts(&parsed["messages"]),
     })
@@ -654,7 +654,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
     let (parts, body) = req.into_parts();
     let cfg = app.cfg();
-    let anthropic_url = format!("{}{}{}", cfg.tools.claude.anthropic, path, query);
+    let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
 
     if !is_model_call {
         let record = Record::new(&app, &parts.method, &path, None);
@@ -1058,9 +1058,9 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let Some(asked) = parsed["model"].as_str().map(str::to_string) else {
         return openai_error(StatusCode::BAD_REQUEST, "the request names no model");
     };
-    // A model Codex chose for itself may stand for one of yours (`tools.codex.models`).
+    // A model Codex chose for itself may stand for one of yours (`harnesses.codex.models`).
     let model = cfg
-        .tools
+        .harnesses
         .codex
         .models
         .get(&asked)

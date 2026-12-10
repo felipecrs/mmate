@@ -1,6 +1,6 @@
-//! The command line itself: what it accepts, what it refuses and with which exit code, what reaches a tool
+//! The command line itself: what it accepts, what it refuses and with which exit code, what reaches a harness
 //! untouched, and what each command says when there is nothing yet. Every run is hermetic: its own state and
-//! config, a private port, no Claude Desktop, and a PATH holding only stand-in tools.
+//! config, a private port, no Claude Desktop, and a PATH holding only stand-in harnesses.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -40,7 +40,7 @@ impl Env {
         std::env::join_paths(dirs).unwrap()
     }
 
-    /// A stand-in tool on this PATH that appends its arguments to `<name>.seen` beside it.
+    /// A stand-in harness on this PATH that appends its arguments to `<name>.seen` beside it.
     fn tool(&self, name: &str) {
         #[cfg(windows)]
         std::fs::write(
@@ -175,7 +175,7 @@ fn every_argument_after_the_tool_reaches_it_untouched() {
         seen.trim_end().ends_with("--config x=y --version"),
         "{seen}"
     );
-    // mmate's own options before the tool point it at the router; the tool's come last.
+    // mmate's own options before the harness point it at the router; the harness's come last.
     assert!(seen.contains("model_providers.mmate.base_url="), "{seen}");
 }
 
@@ -342,7 +342,7 @@ fn a_closed_output_pipe_ends_quietly() {
 #[test]
 fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
     let env = Env::new(&with_model());
-    // No tool is installed and the model needs no key: nothing to fix, so nothing to say.
+    // No harness is installed and the model needs no key: nothing to fix, so nothing to say.
     let quiet = env.run(&["doctor", "--quiet"]);
     assert_eq!(quiet.code(), Some(0), "{quiet}");
     assert!(quiet.out().is_empty(), "{quiet}");

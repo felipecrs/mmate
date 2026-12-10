@@ -1,6 +1,6 @@
 ---
 title: HTTP endpoints
-description: The routes of the router, for the tools it serves and for scripts.
+description: The routes of the router, for the harnesses it serves and for scripts.
 sidebar:
   order: 3
 ---
@@ -16,7 +16,7 @@ The router listens on `127.0.0.1:8789` by default (`listen`). The `/__` routes a
 | `POST /v1/responses` | OpenAI Responses: Codex. |
 
 A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
-model (`claude-…`) goes to Anthropic with the tool's own login; any other unknown model gets a 404
+model (`claude-…`) goes to Anthropic with the harness's own login; any other unknown model gets a 404
 that names the closest model. `/v1/responses` has no pass-through.
 
 ## mmate's routes
@@ -31,4 +31,4 @@ that names the closest model. `/v1/responses` has no pass-through.
 | `POST /__edit` | A next edit prediction for a window of text and the recent edits. |
 | `POST /__refresh` | Read opencode's models and credentials again (`mmate opencode refresh`). |
 
-The router binds to localhost only, and the `/__` routes are for tools on the same machine.
+The router binds to localhost only, and the `/__` routes are for harnesses on the same machine.

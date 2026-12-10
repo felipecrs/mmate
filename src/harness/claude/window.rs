@@ -22,7 +22,7 @@ pub struct ContextLimits {
 /// Claude ids), so the auto-compact window is what actually bounds the session. Both get the same
 /// value.
 pub fn context_limits(cfg: &Config, picked: Option<&str>) -> ContextLimits {
-    let s = &cfg.tools.claude;
+    let s = &cfg.harnesses.claude;
     let window = ["sonnet", "opus"]
         .into_iter()
         .filter_map(|alias| s.delegate(alias).map(String::as_str))
@@ -46,7 +46,7 @@ mod tests {
                                "b": {{ "provider": "p", "id": "x/b", "context": 500000 }},
                                "small": {{ "provider": "p", "id": "x/s", "context": 128000 }},
                                "c": {{ "provider": "p", "id": "x/c" }} }},
-                  "tools": {{ "claude": {claude} }} }}"#
+                  "harnesses": {{ "claude": {claude} }} }}"#
         ))
         .unwrap()
     }

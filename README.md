@@ -1,6 +1,6 @@
 # mmate
 
-Use any model in the coding tools you already use. One local router lets Claude Code, Codex,
+Use any model in the coding harnesses you already use. One local router lets Claude Code, Codex,
 GitHub Copilot CLI and VS Code run on models from an API key, your opencode, your ChatGPT login,
 or any endpoint that speaks the Anthropic or OpenAI API.
 
@@ -8,17 +8,17 @@ or any endpoint that speaks the Anthropic or OpenAI API.
 
 ## The problem
 
-A coding tool is built around the company that makes it. Claude Code talks to Anthropic, Codex to
+A coding harness is built around the company that makes it. Claude Code talks to Anthropic, Codex to
 OpenAI, Copilot to GitHub. The model you would rather use is somewhere else: an API key, a gateway
 at work, the models in your opencode, a ChatGPT plan you pay for.
 
-You can point one tool at one endpoint with a base URL. Then every request goes there, the API has
-to match, a sign-in is not a key, and you do it all again for the next tool. One rate limit ends the
+You can point one harness at one endpoint with a base URL. Then every request goes there, the API has
+to match, a sign-in is not a key, and you do it all again for the next harness. One rate limit ends the
 session.
 
 ## How it works
 
-mmate runs a router on `127.0.0.1` and points your tools at it. A request for one of your models
+mmate runs a router on `127.0.0.1` and points your harnesses at it. A request for one of your models
 goes to that model's provider, translated to the API the provider speaks and sent with its key.
 Claude Code's requests for Claude itself go to Anthropic with your own login, untouched.
 
@@ -32,22 +32,22 @@ flowchart LR
     R -->|"Claude Code asking for Claude"| A["Anthropic,<br/>your login"]
 ```
 
-You define a model once, and every tool lists it as `custom/<name>`. opencode's models are
+You define a model once, and every harness lists it as `custom/<name>`. opencode's models are
 `oc/<provider>/<model>` and the Codex login's are `codex/<model>`. A model can name others to try
 when it is rate limited, so the session carries on. [How it works](https://mmate.felipecrs.com/concepts/how-it-works/)
 has the details.
 
 ## When to use it
 
-Use mmate when a tool does not offer the model you want:
+Use mmate when a harness does not offer the model you want:
 
 - Claude Code, in the CLI or Claude Desktop's Code tab, on another model, with the rest of Claude
   untouched.
 - Codex or Copilot CLI on models that are not OpenAI's or GitHub's.
 - VS Code chat, inline completions and next edit suggestions on a model you choose.
-- The same models, keys and fallbacks in every tool, defined once.
+- The same models, keys and fallbacks in every harness, defined once.
 
-Skip it when one tool and one endpoint that speaks that tool's API is all you need: set the tool's
+Skip it when one harness and one endpoint that speaks that harness's API is all you need: set the harness's
 base URL. Anthropic does not support routing Claude Code to other models through a gateway, so a
 Claude Code update can break mmate. [Why mmate](https://mmate.felipecrs.com/why/) compares the
 options.
@@ -55,13 +55,13 @@ options.
 ## Security
 
 - The router listens on loopback only and refuses any other address.
-- A key goes to the provider it belongs to and nowhere else. A tool's own credentials are never
+- A key goes to the provider it belongs to and nowhere else. A harness's own credentials are never
   passed on to a provider.
-- If mmate cannot start, a tool set up for it stops with the reason, instead of quietly running
+- If mmate cannot start, a harness set up for it stops with the reason, instead of quietly running
   Claude Code on your subscription.
 - Keys you store with `mmate auth add` and the keys of your opencode, while its models are on, are
   kept in mmate's `credentials.json`, a file only you can read. Claude and Codex login tokens are
-  read from those tools' own files each time.
+  read from those harnesses' own files each time.
 - The audit log has the model, status, timings and token counts, never the conversation.
 
 The [security model](https://mmate.felipecrs.com/concepts/security/) has the details.
@@ -78,7 +78,7 @@ Builds for Linux, macOS and Windows, on x86_64 and ARM64. The
 [install page](https://mmate.felipecrs.com/getting-started/install/) has Homebrew, plain downloads
 and Cargo.
 
-Then set up the tools you have. `mmate setup` shows what it will change and asks first:
+Then set up the harnesses you have. `mmate setup` shows what it will change and asks first:
 
 ```sh
 mmate setup
@@ -102,7 +102,7 @@ mmate auth add openrouter
 }
 ```
 
-Check that it answers, then start a tool on it:
+Check that it answers, then start a harness on it:
 
 ```sh
 mmate check
@@ -114,7 +114,7 @@ step, Claude Desktop included.
 
 ## Learn more
 
-- [Documentation](https://mmate.felipecrs.com): the tools, the models, guides and the reference.
+- [Documentation](https://mmate.felipecrs.com): the harnesses, the models, guides and the reference.
   Agents can read it whole at [llms-full.txt](https://mmate.felipecrs.com/llms-full.txt).
 - [Design decisions](docs/adr): why mmate works the way it does, with the evidence.
 - [CONTRIBUTING.md](CONTRIBUTING.md): build, test and release.

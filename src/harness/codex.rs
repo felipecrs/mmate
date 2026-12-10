@@ -63,7 +63,7 @@ pub fn run(rest: Vec<OsString>) -> ! {
         let model = if names_a_model(&rest) {
             None
         } else {
-            cfg.default_for(cfg.tools.codex.model.as_ref())
+            cfg.default_for(cfg.harnesses.codex.model.as_ref())
                 .map(String::from)
         };
         command.args(overrides(&url, model.as_deref()));

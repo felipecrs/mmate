@@ -7,7 +7,7 @@ crash reports, no usage counts.
 
 Only what you would send to the model yourself, to the provider you configured for it:
 
-- the conversation or the editor text a tool sends, to the provider of the model you chose;
+- the conversation or the editor text a harness sends, to the provider of the model you chose;
 - for VS Code inline completions and next edit suggestions, the text around your cursor, the
   open files most like it and your recent edits, to the model you chose for them;
 - a short request per model when you run `mmate check` or `mmate doctor --models`, or press the
@@ -17,7 +17,7 @@ Each provider's own privacy terms apply to what it receives. mmate does not add 
 beyond the headers listed in the
 [security model](https://mmate.felipecrs.com/concepts/security/#what-a-provider-receives).
 
-When you use opencode's models, or the ChatGPT or Claude login, mmate reads those tools' credentials
+When you use opencode's models, or the ChatGPT or Claude login, mmate reads those harnesses' credentials
 on your machine, and copies opencode's keys into its own credentials file while opencode's models
 are on. It sends each only to the provider it belongs to.
 
@@ -33,6 +33,6 @@ None of them goes to the author, and none carries your conversations:
 
 - `mmate install vscode` (and `setup`) downloads `mmate.vsix` from this repository's GitHub
   releases.
-- When the Claude or ChatGPT login is about to expire, mmate renews it the way those tools do: it
+- When the Claude or ChatGPT login is about to expire, mmate renews it the way those harnesses do: it
   runs `claude -p` or `codex exec` once with a one-word prompt, which sends that prompt to Anthropic
   or OpenAI on your login.

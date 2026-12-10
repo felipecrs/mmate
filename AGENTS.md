@@ -14,7 +14,7 @@ build, test and release details for everyone.
 ## Never touch the user's setup
 
 - Run the router on a private port, with `MMATE_STATE` and `MMATE_CONFIG` pointing at a temporary
-  folder, as the tests do. Never kill or replace the router the user's tools are using.
+  folder, as the tests do. Never kill or replace the router the user's harnesses are using.
 - Don't run `mmate setup`, `install`, `uninstall` or `auth` against the user's real folders unless
   asked. `install desktop --binary PATH`, `install plugin --from DIR` and `install vscode --vsix FILE`
   point them at a stand-in.
@@ -34,10 +34,11 @@ build, test and release details for everyone.
   (`mmate.vsix`). No other product name.
 - Use the newest version of every tool and API (VS Code, Rust, bun, the models). The exception is
   opencode v1, which stays supported next to v2.
-- Providers and models are shared by every tool; each tool has its own section under `tools`.
-- One word per concept ([ADR 0009](docs/adr/0009-names-tool-source-model.md)): tool (never
-  harness, client or agent, in anything a user reads), source, provider, api, model, upstream id,
-  name, family, credential, route. In UI text: Choose, Check, Reload models.
+- Providers and models are shared by every harness; each harness has its own section under `harnesses`.
+- One word per concept ([ADR 0009](docs/adr/0009-names-tool-source-model.md), harness renamed by
+  [ADR 0015](docs/adr/0015-harness-not-tool.md)): harness (never tool, client or agent, in anything a
+  user reads; "tool" is only a model's tool call), source, provider, api, model, upstream id, name,
+  family, credential, route. In UI text: Choose, Check, Reload models.
 - The router does what it can for the extension: completions, next edit suggestions and the
   settings plan live in the router, so the extension stays small.
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the

@@ -1,4 +1,4 @@
-//! The tools the router serves (the code calls each a harness). Each brings its own way to be pointed at the router,
+//! The harnesses the router serves. Each brings its own way to be pointed at the router,
 //! its own settings (`tools.<name>` in the config) and its own front API; providers and models
 //! are shared. What `install` can put in place is a `Harness`: Desktop's shim, the band, the VS Code extension
 //! and the PATH shims. Codex and Copilot CLI need nothing installed: `mmate codex` and `mmate copilot` start them.
@@ -55,12 +55,12 @@ pub struct Outcome {
 
 pub trait Harness {
     fn name(&self) -> &'static str;
-    /// Points the tool at the router. `path` is what its path flag names: `--binary` a stand-in Claude
+    /// Points the harness at the router. `path` is what its path flag names: `--binary` a stand-in Claude
     /// Code binary replaced instead of Desktop's; `--from` and `--vsix` only where the band and the
     /// extension come from, still installed into the `claude` and `code` on the PATH.
     fn install(&self, path: Option<&Path>) -> Vec<Outcome>;
     fn uninstall(&self, path: Option<&Path>) -> Vec<Outcome>;
-    /// Everything that can silently stop the tool from reaching the router.
+    /// Everything that can silently stop the harness from reaching the router.
     fn doctor(&self, cfg: Option<&Config>) -> Vec<Check>;
 }
 

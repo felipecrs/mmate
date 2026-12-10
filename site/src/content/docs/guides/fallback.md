@@ -30,6 +30,6 @@ request goes to `custom/other`, then to `custom/local`, and the session carries 
 - A fallback can use another provider, another API, or another source: `"fallback":
   ["oc/anthropic/claude-sonnet-5-5"]`.
 
-`fallback` works for every tool, since it happens in the router. For the Claude Code aliases mapped
-in `tools.claude.models` there is also [`fallbackToClaude`](/tools/claude-code/#safeguards), which
+`fallback` works for every harness, since it happens in the router. For the Claude Code aliases mapped
+in `harnesses.claude.models` there is also [`fallbackToClaude`](/harnesses/claude-code/#safeguards), which
 falls back to your Claude login and so spends your subscription.

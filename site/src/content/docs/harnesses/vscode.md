@@ -61,7 +61,7 @@ fast model for the others.
 
 ```jsonc partial
 {
-  "tools": {
+  "harnesses": {
     "vscode": {
       "roles": { "chat": "custom/big", "implement": "custom/big", "explore": "custom/fast", "search": "custom/fast",
                  "execution": "custom/fast", "completions": "custom/fast", "nextEdit": "custom/fast" }
@@ -108,7 +108,7 @@ The Local harness is deprecated and VS Code will remove it by February 2027
 
 - The Agent Host does not read Copilot CLI's `providers.json`: nothing in VS Code's bundled code
   does. It has BYOK handling of its own (`chat.agentHost.byokModels.enabled`), not the file
-  [Copilot CLI](/tools/copilot-cli/) uses.
+  [Copilot CLI](/harnesses/copilot-cli/) uses.
 - VS Code's BYOK covers chat and utility tasks. Inline suggestions still use GitHub's models, which
   is why mmate's completions and next edit suggestions come from the extension.
 - The Copilot CLI you start in VS Code's terminal is the same program as anywhere else, so

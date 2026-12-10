@@ -172,7 +172,7 @@ async fn a_responses_client_reaches_every_kind_of_model() {
     assert!(body.contains("\"error\""));
 }
 
-/// Codex picks its own model (`tools.codex.models` maps it), and some versions name the conversation
+/// Codex picks its own model (`harnesses.codex.models` maps it), and some versions name the conversation
 /// only in the request body: a provider that routes by session still gets it.
 #[tokio::test]
 async fn a_codex_model_stands_for_yours_and_its_conversation_reaches_the_provider() {
@@ -181,7 +181,7 @@ async fn a_codex_model_stands_for_yours_and_its_conversation_reaches_the_provide
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
               "resp": {{ "api": "responses", "baseUrl": "{}/v1", "sessionHeaders": ["x-opencode-session"] }} }},
               "models": {{ "r": {{ "provider": "resp", "id": "gpt-4o" }} }},
-              "tools": {{ "codex": {{ "models": {{ "gpt-5.5": "custom/r" }} }} }} }}"#,
+              "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "custom/r" }} }} }} }}"#,
         server.base_url()
     );
     let (router, _h) = router::spawn(Config::parse(&text).unwrap()).await.unwrap();

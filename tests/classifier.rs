@@ -69,7 +69,7 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     });
     let cfg = Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-            "tools": {{ "claude": {{ "autoMode": "judge" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }} }} }}"#
+            "harnesses": {{ "claude": {{ "autoMode": "judge" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }} }} }}"#
     ))
     .unwrap();
     let (addr, _h) = router::spawn(cfg).await.unwrap();

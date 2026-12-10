@@ -27,20 +27,20 @@ In a terminal, name it:
 mmate claude --model custom/big
 ```
 
-Without `--model`, `mmate claude` starts on Claude Code's own model, which `tools.claude.models`
-(below) can map to yours; `tools.claude.model` names another to start on. In a
+Without `--model`, `mmate claude` starts on Claude Code's own model, which `harnesses.claude.models`
+(below) can map to yours; `harnesses.claude.model` names another to start on. In a
 running session, `/model custom/big` switches to another of your models, and `/model sonnet` to
 whatever `sonnet` is mapped to (below).
 
 ```jsonc partial
-{ "tools": { "claude": { "model": "custom/big" } } }
+{ "harnesses": { "claude": { "model": "custom/big" } } }
 ```
 
-Claude Desktop's model picker lists Claude models only. `tools.claude.models` maps a Claude model to
+Claude Desktop's model picker lists Claude models only. `harnesses.claude.models` maps a Claude model to
 one of yours, so choosing it in the picker runs your model:
 
 ```jsonc partial
-{ "tools": { "claude": { "models": { "claude-opus-5-5": "custom/big", "haiku": "custom/fast" } } } }
+{ "harnesses": { "claude": { "models": { "claude-opus-5-5": "custom/big", "haiku": "custom/fast" } } } }
 ```
 
 The keys are of two kinds:
@@ -92,7 +92,7 @@ mmate install shims
 ```
 
 It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
-line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real tool without
+line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real harness without
 mmate.
 
 ## Route: mmate, Claude or off
@@ -143,7 +143,7 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
 
 ## Safeguards
 
-- A failing provider is an error. `tools.claude.fallbackToClaude: true` answers a failed alias
+- A failing provider is an error. `harnesses.claude.fallbackToClaude: true` answers a failed alias
   request from Claude instead, which spends your Claude subscription unasked.
 - If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
   the fix. It never runs Claude Code on your subscription behind your back.

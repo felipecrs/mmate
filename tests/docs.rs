@@ -1,7 +1,7 @@
 //! Every full config shown in the README and on the docs site loads.
 //!
 //! A full config is a ```jsonc block that starts with `{` and names `providers`, `models`,
-//! `sources` or `tools`. A fragment that would not load alone (it names a model it does not define)
+//! `sources` or `harnesses`. A fragment that would not load alone (it names a model it does not define)
 //! is tagged ```jsonc partial, and skipped here.
 
 use mmate::config::Config;
@@ -30,7 +30,7 @@ fn configs(text: &str) -> Vec<String> {
             None if fence.trim_end() == "```jsonc" => block = Some(String::new()),
             Some(b) if fence.starts_with("```") => {
                 let full = b.trim_start().starts_with('{')
-                    && ["providers", "models", "sources", "tools"]
+                    && ["providers", "models", "sources", "harnesses"]
                         .iter()
                         .any(|k| b.contains(&format!("\"{k}\"")));
                 if full {
@@ -79,6 +79,6 @@ fn every_full_config_in_the_docs_loads() {
 #[test]
 fn partial_blocks_are_skipped() {
     let page =
-        "```jsonc partial\n{ \"tools\": {} }\n```\n  ```jsonc\n  { \"models\": {} }\n  ```\n";
+        "```jsonc partial\n{ \"harnesses\": {} }\n```\n  ```jsonc\n  { \"models\": {} }\n  ```\n";
     assert_eq!(configs(page), ["  { \"models\": {} }\n"]);
 }

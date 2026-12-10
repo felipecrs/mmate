@@ -11,7 +11,7 @@
       ]
     },
     "defaultModel": {
-      "description": "The model every tool starts on when it is given none; a tool's own `model` wins. Default: the\nfirst of your models (a large one first), else the first model of any source.",
+      "description": "The model every harness starts on when it is given none; a harness's own `model` wins. Default: the\nfirst of your models (a large one first), else the first model of any source.",
       "type": [
         "string",
         "null"
@@ -35,9 +35,9 @@
       "description": "Where models come from besides your own.",
       "$ref": "#/$defs/Sources"
     },
-    "tools": {
-      "description": "What each tool adds on top of the shared models.",
-      "$ref": "#/$defs/Tools"
+    "harnesses": {
+      "description": "What each harness adds on top of the shared models.",
+      "$ref": "#/$defs/Harnesses"
     },
     "listen": {
       "description": "Where the router listens. The shim starts it on demand on the first session and reuses a\nrunning one, so a fixed port, not 0.",
@@ -310,7 +310,7 @@
           "type": "string"
         },
         "name": {
-          "description": "What tools show for the model. Default: the last part of the upstream id.",
+          "description": "What harnesses show for the model. Default: the last part of the upstream id.",
           "type": [
             "string",
             "null"
@@ -500,8 +500,8 @@
       },
       "additionalProperties": false
     },
-    "Tools": {
-      "description": "What each tool adds on top of the shared models.",
+    "Harnesses": {
+      "description": "What each harness adds on top of the shared models.",
       "type": "object",
       "properties": {
         "claude": {

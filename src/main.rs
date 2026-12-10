@@ -35,7 +35,7 @@ const USAGE: u8 = 2;
     name = "mmate",
     version,
     about = "Run Claude Code, Codex, Copilot CLI and VS Code on models from any provider, through a local router",
-    after_help = "Exit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the tool, 127 the tool is not installed.\nRun 'mmate help <command>' for a command's options."
+    after_help = "Exit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the harness, 127 the harness is not installed.\nRun 'mmate help <command>' for a command's options."
 )]
 struct Cli {
     /// The config file to use instead of the default one (MMATE_CONFIG does the same)
@@ -56,7 +56,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Point tools at the router: desktop, plugin (the band), vscode, shims (default: all)
+    /// Point harnesses at the router: desktop, plugin (the band), vscode, shims (default: all)
     Install(InstallArgs),
     /// Undo 'install' (default: all)
     Uninstall(UninstallArgs),
@@ -108,7 +108,7 @@ enum Command {
         )]
         args: Vec<OsString>,
     },
-    /// Make sure the shared router runs and print its address (it stops 10 s after the last tool using it)
+    /// Make sure the shared router runs and print its address (it stops 10 s after the last harness using it)
     Start,
     /// Stop the router this state folder started
     Stop,
@@ -781,7 +781,7 @@ fn stop() -> Result<ExitCode, String> {
     }
     let _ = std::fs::remove_file(pid_file());
     println!(
-        "stopped the router on {host_port} (pid {running}); tools still running start it again when they need it"
+        "stopped the router on {host_port} (pid {running}); harnesses still running start it again when they need it"
     );
     Ok(ExitCode::SUCCESS)
 }
@@ -924,7 +924,7 @@ fn no_models() -> String {
     )
 }
 
-/// The config, its models and their keys: everything `doctor` checks without asking a tool.
+/// The config, its models and their keys: everything `doctor` checks without asking a harness.
 fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
     let cfg = match cfg {
         Ok(c) => c,
@@ -958,7 +958,7 @@ fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
     mmate::upstream::missing_key(provider, p, &auth::env, &auth::stored_key)
 }
 
-/// Everything that can silently stop the setup from working, in one pass. The tools are asked in
+/// Everything that can silently stop the setup from working, in one pass. The harnesses are asked in
 /// parallel, since each check can start a program (`claude plugin list`, `code --list-extensions`).
 fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitCode, String> {
     let loaded = load();
@@ -1032,10 +1032,10 @@ fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitCode, String
     })
 }
 
-/// The models the config points at: the default, each tool's model, Claude Code's mapped models and
+/// The models the config points at: the default, each harness's model, Claude Code's mapped models and
 /// VS Code's roles. What `check` and `doctor --models` ask when no model is named.
 fn pointed_at(cfg: &Config) -> Vec<String> {
-    let t = &cfg.tools;
+    let t = &cfg.harnesses;
     let set: std::collections::BTreeSet<String> = cfg
         .default_for(None)
         .map(String::from)
@@ -1198,7 +1198,7 @@ fn models(json: bool) -> Result<ExitCode, String> {
             .collect();
         println!(
             "{}",
-            json!({ "models": models, "claude": cfg.tools.claude.models })
+            json!({ "models": models, "claude": cfg.harnesses.claude.models })
         );
         return Ok(ExitCode::SUCCESS);
     }
@@ -1221,9 +1221,9 @@ fn models(json: bool) -> Result<ExitCode, String> {
         ]
     }));
     print!("{}", columns(&rows));
-    if !cfg.tools.claude.models.is_empty() {
+    if !cfg.harnesses.claude.models.is_empty() {
         println!("\nClaude Code:");
-        for (from, to) in &cfg.tools.claude.models {
+        for (from, to) in &cfg.harnesses.claude.models {
             println!("  {from} -> {to}");
         }
     }
@@ -1690,7 +1690,7 @@ fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
         ));
     }
     next.push("check your models: mmate check".into());
-    next.push("start a tool on them: mmate claude, mmate codex or mmate copilot".into());
+    next.push("start a harness on them: mmate claude, mmate codex or mmate copilot".into());
     next.extend(path_step());
     println!("\nNext:");
     for (i, step) in next.iter().enumerate() {

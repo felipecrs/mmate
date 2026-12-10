@@ -1,6 +1,6 @@
 ---
 title: Where models come from
-description: The three sources of models in mmate, the name each model gets, and how a tool names a model.
+description: The three sources of models in mmate, the name each model gets, and how a harness names a model.
 sidebar:
   order: 1
 ---
@@ -15,7 +15,7 @@ with the same name never collide.
 | [Codex login](/models/subscriptions/#chatgpt-through-codex) | `codex/<model>` | The models your ChatGPT plan gives the Codex CLI. On when `codex login` has run (`sources.codex`). |
 
 A model's name is what you type wherever a model is named: a `--model` flag, `defaultModel`, a
-`fallback` list, a tool's settings. Your own models also have a short name, the key you gave them,
+`fallback` list, a harness's settings. Your own models also have a short name, the key you gave them,
 so `big` and `custom/big` are one model.
 
 ```sh
@@ -25,14 +25,14 @@ mmate check         # a short request to each model the config points at; --all 
 
 ## The default model
 
-A tool started without a model starts on its own `model` setting (`tools.codex.model`, for
+A harness started without a model starts on its own `model` setting (`harnesses.codex.model`, for
 example), else on `defaultModel`. Claude Code is the exception: it starts on its own model unless
-`tools.claude.model` names one. With neither, mmate takes the first of your own models, a large
+`harnesses.claude.model` names one. With neither, mmate takes the first of your own models, a large
 one before a small one, and only when you have none, the first model of a source.
 
 ## APIs
 
-A provider's `api` says which API it speaks. mmate translates between that and the API the tool
+A provider's `api` says which API it speaks. mmate translates between that and the API the harness
 speaks:
 
 | `api` | The provider takes | Used for |

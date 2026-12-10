@@ -38,7 +38,7 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         };
         // A picker entry, or one of your models by its handle or its bare name.
         if let Some(v) = value {
-            if let Some(handle) = cfg.tools.claude.models.get(v) {
+            if let Some(handle) = cfg.harnesses.claude.models.get(v) {
                 return Some(handle.clone());
             }
             if let Some(handle) = cfg.canonical(v) {
@@ -655,7 +655,7 @@ mod tests {
 
     fn cfg() -> Config {
         Config::parse(r#"{"sources": {"codex": false}, "providers": {"g":{"api":"messages","baseUrl":"http://x"}}, "models": {"glm":{"provider":"g","id":"vendor/glm","context":256000},"flash":{"provider":"g","id":"vendor/flash"}},
-            "tools":{"claude":{"models":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
+            "harnesses": {"claude":{"models":{"claude-haiku-4-5-20251001":"glm","claude-fable-5-1":"flash"}}}}"#)
             .unwrap()
     }
 

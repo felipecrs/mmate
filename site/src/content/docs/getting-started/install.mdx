@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install mmate with mise, a plain download or Cargo on Linux, macOS or Windows, then set up the tools you use.
+description: Install mmate with mise, a plain download or Cargo on Linux, macOS or Windows, then set up the harnesses you use.
 sidebar:
   order: 1
 ---
@@ -13,7 +13,7 @@ mmate is one program, `mmate`. Choose the way that fits you.
 |-----|----------|
 | [mise](#with-mise) | Checks the release's signature before it installs. Updates with `mise upgrade`. |
 | [Homebrew](#with-homebrew) | macOS and Linux. Updates with `brew upgrade`. |
-| [Plain commands](#with-plain-commands) | No tool to adopt first. You see exactly what runs. |
+| [Plain commands](#with-plain-commands) | No harness to adopt first. You see exactly what runs. |
 | [Cargo](#from-source) | Building from source. |
 
 ## With mise
@@ -85,13 +85,13 @@ only the `mmate` program, and `SHA256SUMS` to check them against:
 cargo install --git https://github.com/felipecrs/mmate --locked
 ```
 
-## Then set up your tools
+## Then set up your harnesses
 
 ```sh
 mmate setup
 ```
 
-It shows what it would change, asks, then points the tools it finds at the router and writes a
+It shows what it would change, asks, then points the harnesses it finds at the router and writes a
 config if there is none. Run it again any time: it only adds what is missing.
 [Your first run](/getting-started/first-run/) goes on from there.
 

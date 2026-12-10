@@ -6,13 +6,13 @@ sidebar:
 ---
 
 ```sh
-mmate codex                    # Codex on tools.codex.model, else defaultModel
+mmate codex                    # Codex on harnesses.codex.model, else defaultModel
 mmate codex -m custom/big      # on a model you name
 ```
 
 Everything after `mmate codex` goes to Codex untouched. After `mmate install shims`, typing
-`codex` does the same ([The `claude` CLI](/tools/claude-code/#the-claude-cli) has the details), and
-`MMATE_BYPASS=1 codex` runs the real tool without mmate.
+`codex` does the same ([The `claude` CLI](/harnesses/claude-code/#the-claude-cli) has the details), and
+`MMATE_BYPASS=1 codex` runs the real harness without mmate.
 
 Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets the
 request as it is; any other model's request is translated, and the reply comes back as Responses
@@ -22,7 +22,7 @@ does not have gets a 404, never a pass-through to OpenAI.
 ## Choose a model
 
 ```jsonc partial
-{ "tools": { "codex": { "model": "custom/big" } } }
+{ "harnesses": { "codex": { "model": "custom/big" } } }
 ```
 
 `model` is the model Codex starts on when you pass no `-m`. Without it, `defaultModel` is used
@@ -32,7 +32,7 @@ Codex also asks for models on its own, from its picker. `models` maps such a nam
 as it does for Claude Code:
 
 ```jsonc partial
-{ "tools": { "codex": { "models": { "gpt-5.5": "custom/big" } } } }
+{ "harnesses": { "codex": { "models": { "gpt-5.5": "custom/big" } } } }
 ```
 
 A name that is not listed is looked up as it is.
@@ -40,5 +40,5 @@ A name that is not listed is looked up as it is.
 ## Your ChatGPT plan
 
 When `codex login` has been run, its models are listed as `codex/<model>`, for Codex and every
-other tool ([Credentials and logins](/models/subscriptions/#chatgpt-through-codex)).
+other harness ([Credentials and logins](/models/subscriptions/#chatgpt-through-codex)).
 `"sources": { "codex": false }` turns that off.

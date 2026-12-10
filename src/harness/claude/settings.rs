@@ -168,9 +168,9 @@ mod tests {
     fn claude(settings: &str) -> Result<crate::harness::claude::ClaudeSettings, String> {
         Config::parse(&BASE.replace(
             "\"sources\"",
-            &format!("\"tools\": {{ \"claude\": {settings} }}, \"sources\""),
+            &format!("\"harnesses\": {{ \"claude\": {settings} }}, \"sources\""),
         ))
-        .map(|c| c.tools.claude)
+        .map(|c| c.harnesses.claude)
     }
 
     #[test]
@@ -196,7 +196,7 @@ mod tests {
         assert!(
             claude(r#"{ "models": { "claude-x": "zz" } }"#)
                 .unwrap_err()
-                .starts_with("tools.claude.models.claude-x:")
+                .starts_with("harnesses.claude.models.claude-x:")
         );
     }
 }

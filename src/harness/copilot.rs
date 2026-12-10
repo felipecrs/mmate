@@ -64,7 +64,7 @@ fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
 
 /// Copilot's `providers.json` for the router: one provider speaking the Anthropic API, and a model for each handle.
 fn providers(url: &str, cfg: &Config) -> Value {
-    let family = cfg.tools.copilot.family.as_ref();
+    let family = cfg.harnesses.copilot.family.as_ref();
     json!({
         "providers": [{
             "name": PROVIDER,
@@ -119,7 +119,7 @@ fn select_model(args: &mut Vec<OsString>, cfg: &Config) {
         }
         i += 1;
     }
-    if !named && let Some(handle) = cfg.default_for(cfg.tools.copilot.model.as_ref()) {
+    if !named && let Some(handle) = cfg.default_for(cfg.harnesses.copilot.model.as_ref()) {
         args.splice(
             0..0,
             ["--model".into(), format!("{PROVIDER}/{handle}").into()],
@@ -155,7 +155,7 @@ mod tests {
     fn config(copilot: &str) -> Config {
         Config::parse(&format!(
             // No Codex login, so a machine that has one does not add models.
-            r#"{{ "sources": {{ "codex": false }}, "tools": {{ "copilot": {copilot} }},
+            r#"{{ "sources": {{ "codex": false }}, "harnesses": {{ "copilot": {copilot} }},
                 "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://x" }} }}, "models": {{
                 "m": {{ "provider": "p", "id": "vendor/claude-opus-4-8", "context": 1000, "maxOutput": 50, "vision": false }},
                 "n": {{ "provider": "p", "id": "gpt-5.4", "name": "GPT" }},

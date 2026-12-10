@@ -7,10 +7,10 @@ sidebar:
 
 Claude Code's Auto mode asks a check, which runs on Anthropic's servers, to approve each tool call.
 It cannot run for another endpoint, and no pass-through makes a non-Anthropic upstream review
-anything. With `tools.claude.autoMode` set, mmate answers it from the router instead.
+anything. With `harnesses.claude.autoMode` set, mmate answers it from the router instead.
 
 ```jsonc partial
-{ "tools": { "claude": { "autoMode": "custom/fast" } } }
+{ "harnesses": { "claude": { "autoMode": "custom/fast" } } }
 ```
 
 `autoMode` is a model, or `{ "model": "custom/fast", "rules": "...", "timeoutSeconds": 30 }` with

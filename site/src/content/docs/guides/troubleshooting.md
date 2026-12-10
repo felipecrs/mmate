@@ -12,7 +12,7 @@ mmate doctor
 ```
 
 It checks the config, the router, the shim in each Claude Desktop binary, the band, the extension and
-the shims. Each failing line ends with the command that repairs it, and a tool you do not have is
+the shims. Each failing line ends with the command that repairs it, and a harness you do not have is
 a note, not a failure. `mmate doctor --models` also sends each model a short request.
 `mmate doctor --quiet` is for scripts: silent when the setup works, exit 1 when not.
 
