@@ -489,7 +489,8 @@ mod tests {
         assert_eq!(p.headers["authorization"], "Bearer secret");
         assert!(p.headers.get("x-api-key").is_none());
         assert_eq!(p.body["model"], "v/m");
-        assert_eq!(p.body["reasoning_effort"], "high");
+        // `medium` is one of the model's own levels, so it goes as it is.
+        assert_eq!(p.body["reasoning_effort"], "medium");
         assert_eq!(p.body["max_tokens"], 4096);
         assert!(p.body.get("metadata").is_none());
         assert_eq!(

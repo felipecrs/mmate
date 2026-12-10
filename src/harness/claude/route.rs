@@ -140,8 +140,8 @@ mod tests {
             effort,
             [
                 ("low", "low"),
-                ("medium", "high"),
-                ("high", "medium"),
+                ("medium", "medium"),
+                ("high", "high"),
                 ("xhigh", "max"),
                 ("max", "max")
             ]
