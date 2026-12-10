@@ -17,10 +17,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
 /// Variables this setup relies on: `doctor` looks for them in Claude Code, so a release that drops one is noticed.
-pub const ENV_NAMES: [&str; 5] = [
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+pub const ENV_NAMES: [&str; 2] = [
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
 ];
@@ -229,13 +226,8 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
             .env("ANTHROPIC_BASE_URL", &url)
             .env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
-        // The user's own setting wins.
-        for (alias, id) in super::settings::DELEGATE_IDS {
-            let name = format!("ANTHROPIC_DEFAULT_{}_MODEL", alias.to_uppercase());
-            if cfg.tools.claude.delegate(alias).is_some() && std::env::var_os(&name).is_none() {
-                command.env(name, id);
-            }
-        }
+        // Claude Code keeps its own model names (`sonnet` is the Sonnet it knows): the router decides
+        // from the id each request carries which of them your models answer.
         let picked = launch_model(&rest, &cfg);
         // Claude Code sizes and compacts the session from these: the smallest window among the
         // models it can reach, so a mid-session flip never outgrows the model that answers.

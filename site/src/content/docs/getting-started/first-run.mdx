@@ -65,7 +65,8 @@ import { Steps } from '@astrojs/starlight/components';
    mmate claude --model custom/big
    ```
 
-   With `defaultModel` set, plain `mmate claude`, `mmate codex` and `mmate copilot` start on it.
+   With `defaultModel` set, plain `mmate codex` and `mmate copilot` start on it. `mmate claude`
+   keeps Claude Code's own model, which `tools.claude.models` can map to yours.
    After the shims are on your `PATH`, typing `claude`, `codex` or `copilot` does the same.
    For Claude Desktop's Code tab, map a Claude model in its picker to yours:
    [Choose a model](/tools/claude-code/#choose-a-model).

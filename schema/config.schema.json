@@ -525,7 +525,7 @@
       "type": "object",
       "properties": {
         "model": {
-          "description": "The model `mmate claude` starts on when you pass no `--model`. Default: `defaultModel`.",
+          "description": "The model `mmate claude` starts on when you pass no `--model`. Default: none, Claude Code\nstarts on its own model, which `models` may map to one of yours.",
           "type": [
             "string",
             "null"

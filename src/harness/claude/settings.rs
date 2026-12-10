@@ -8,8 +8,9 @@ fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
 }
 
-/// Model ids Claude Code gets for its `haiku`, `sonnet` and `opus` aliases. The router resolves
-/// them per request, which lets a session switch back to Claude without a restart.
+/// Claude Code's `haiku`, `sonnet` and `opus` aliases, with the ids sessions of an earlier mmate were
+/// given for them (`mmate-sonnet`, still answered). Sessions now keep Claude Code's own ids and the
+/// router matches them by family.
 pub const DELEGATE_IDS: [(&str, &str); 3] = [
     ("haiku", "mmate-haiku"),
     ("sonnet", "mmate-sonnet"),
@@ -112,7 +113,8 @@ impl From<ClassifierSpec> for Classifier {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaudeSettings {
-    /// The model `mmate claude` starts on when you pass no `--model`. Default: `defaultModel`.
+    /// The model `mmate claude` starts on when you pass no `--model`. Default: none, Claude Code
+    /// starts on its own model, which `models` may map to one of yours.
     pub model: Option<String>,
     /// A Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id -> the model that answers
     /// for it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids

@@ -315,9 +315,9 @@ const CLAUDE_SUBCOMMANDS: [&str; 9] = [
     "auth",
 ];
 
-/// The arguments for `mmate claude`. Claude Code starts on Claude unless told otherwise, so a session
-/// given no `--model` starts on `tools.claude.model` (else the default model), unless the route is
-/// `claude`, which asks for Claude.
+/// The arguments for `mmate claude`. A session given no `--model` keeps Claude Code's own choice,
+/// which `tools.claude.models` may map to your models, unless `tools.claude.model` names the model
+/// to start on. The route `claude` asks for Claude.
 pub fn claude_args(
     cfg: &crate::config::Config,
     mode: crate::harness::claude::mode::Mode,
@@ -333,7 +333,7 @@ pub fn claude_args(
     if !named
         && !subcommand
         && mode == crate::harness::claude::mode::Mode::Mmate
-        && let Some(m) = cfg.default_for(cfg.tools.claude.model.as_ref())
+        && let Some(m) = &cfg.tools.claude.model
     {
         args.splice(0..0, ["--model".into(), m.into()]);
     }
@@ -404,5 +404,15 @@ mod tests {
         }
         // The route `claude` asks for Claude.
         assert_eq!(run(Mode::Claude, &["-p", "hi"]), args(&["-p", "hi"]));
+        // Without `tools.claude.model`, not even `defaultModel` is put on the command line.
+        let plain = crate::config::Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } },
+                 "models": { "big": { "provider": "p", "id": "glm-5" } }, "defaultModel": "big" }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            claude_args(&plain, Mode::Mmate, args(&["-p", "hi"])),
+            args(&["-p", "hi"])
+        );
     }
 }

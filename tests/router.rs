@@ -407,7 +407,7 @@ async fn other_models_go_to_anthropic_with_credentials_untouched() {
     call(
         &r,
         "/v1/messages",
-        json!({ "model": "claude-sonnet-5-5", "messages": [] }),
+        json!({ "model": "claude-opus-5-5", "messages": [] }),
     )
     .await
     .text()
@@ -604,7 +604,7 @@ async fn every_model_request_lands_in_the_audit_log_without_secrets() {
     call(
         &r,
         "/v1/messages",
-        json!({ "model": "claude-sonnet-5-5", "messages": [] }),
+        json!({ "model": "claude-opus-5-5", "messages": [] }),
     )
     .await
     .text()
@@ -627,7 +627,7 @@ async fn every_model_request_lands_in_the_audit_log_without_secrets() {
     );
     assert_eq!(
         (lines[1]["model"].as_str(), lines[1]["target"].as_str()),
-        (Some("claude-sonnet-5-5"), Some("anthropic"))
+        (Some("claude-opus-5-5"), Some("anthropic"))
     );
     assert!(!text.contains("SECRET"));
     let _ = std::fs::remove_file(&path);

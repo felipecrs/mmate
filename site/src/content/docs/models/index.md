@@ -26,7 +26,8 @@ mmate check         # a short request to each model the config points at; --all 
 ## The default model
 
 A tool started without a model starts on its own `model` setting (`tools.codex.model`, for
-example), else on `defaultModel`. With neither, mmate takes the first of your own models, a large
+example), else on `defaultModel`. Claude Code is the exception: it starts on its own model unless
+`tools.claude.model` names one. With neither, mmate takes the first of your own models, a large
 one before a small one, and only when you have none, the first model of a source.
 
 ## APIs

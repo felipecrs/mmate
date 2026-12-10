@@ -27,7 +27,7 @@ that tool untouched. `mmate <command> --help` lists a command's options.
 
 | Command | What it does |
 |---------|--------------|
-| `claude [ARGS...]` | Claude Code through the router: the one on the `PATH`, or Desktop's if none. Starts on `tools.claude.model`, else `defaultModel`, when ARGS name no model. |
+| `claude [ARGS...]` | Claude Code through the router: the one on the `PATH`, or Desktop's if none. Starts on Claude Code's own model, or `tools.claude.model`, when ARGS name no model. |
 | `codex [ARGS...]` | Codex through the router, on `tools.codex.model`, else `defaultModel`. |
 | `copilot [ARGS...]` | GitHub Copilot CLI through the router, on `tools.copilot.model`, else `defaultModel`. |
 

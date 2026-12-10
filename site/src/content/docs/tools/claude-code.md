@@ -27,7 +27,8 @@ In a terminal, name it:
 mmate claude --model custom/big
 ```
 
-Without `--model`, `mmate claude` starts on `tools.claude.model`, else on `defaultModel`. In a
+Without `--model`, `mmate claude` starts on Claude Code's own model, which `tools.claude.models`
+(below) can map to yours; `tools.claude.model` names another to start on. In a
 running session, `/model custom/big` switches to another of your models, and `/model sonnet` to
 whatever `sonnet` is mapped to (below).
 
@@ -48,8 +49,10 @@ The keys are of two kinds:
   Choosing Opus 5.5 in Desktop then runs `custom/big`. The session still names the Claude id, and
   the router maps it on each request, so `mmate mode claude` moves it back to Claude without a
   restart.
-- **An alias**, `haiku`, `sonnet` or `opus`: what Claude Code asks for on its own, for subagents,
-  background tasks and `/model sonnet`. Aliases you leave out stay on Claude.
+- **An alias**, `haiku`, `sonnet` or `opus`: every Claude model of that family that has no entry of
+  its own, so a newer Sonnet follows `sonnet`. It covers subagents, background tasks and
+  `/model sonnet`. Aliases you leave out stay on Claude. Claude Code keeps its own model names
+  throughout: it never sees yours, and the band shows where each request went.
 
 `mmate models` lists these mappings in a section of their own.
 

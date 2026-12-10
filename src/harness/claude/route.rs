@@ -40,6 +40,20 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     if s.models.contains_key(model) && mode == Mode::Claude {
         return Route::Native(None);
     }
+    // A Claude model that is not listed by id (a newer Sonnet than the one you mapped) follows its
+    // family: the `haiku`, `sonnet` or `opus` entry of `tools.claude.models`, else Claude as asked.
+    if !s.models.contains_key(model)
+        && model.starts_with("claude-")
+        && let Some((alias, _)) = DELEGATE_IDS.iter().find(|(alias, _)| model.contains(alias))
+    {
+        return match s.delegate(alias).filter(|_| mode != Mode::Claude) {
+            Some(handle) => Route::Tap {
+                handle: handle.clone(),
+                fallback: s.fallback_to_claude.then(|| model.to_string()),
+            },
+            None => Route::Native(None),
+        };
+    }
     let handle = s.models.get(model).map(String::as_str).unwrap_or(model);
     Route::Tap {
         handle: handle.into(),
@@ -111,6 +125,10 @@ mod tests {
         assert_eq!(e("claude-opus-5-5")["via"], "claude");
         assert_eq!(e("mmate-opus")["via"], "claude");
         assert_eq!(e("sonnet")["handle"], "custom/A");
+        // Claude Code's own names: a Sonnet nobody listed by id follows the `sonnet` entry, an Opus
+        // with no entry stays on Claude.
+        assert_eq!(e("claude-sonnet-9-9")["handle"], "custom/A");
+        assert_eq!(e("claude-opus-9-9")["via"], "claude");
         let tap = e("sonnet");
         assert_eq!(tap["context"], 200000);
         assert_eq!(tap["maxOutput"], 64000);
