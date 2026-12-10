@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { effortMap, parseStatus } from './format'
+import { effortMap, health, parseStatus, stripSvg, WIDTHS } from './format'
 
 const CHECK = JSON.stringify([
   { handle: 'LARGE-1', provider: 't.ai', ok: true, status: 200, ms: 661 },
@@ -11,7 +11,7 @@ const CHECK = JSON.stringify([
 const status = (extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     ok: true,
-    mode: 'models',
+    mode: 'mmate',
     windowMinutes: 1440,
     problems: [],
     route: {
@@ -103,7 +103,7 @@ const start = async ($: any, on: any, out: string, url: string | null = 'http://
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   // The session.start hook starts the first refresh without waiting for it; every call
   // it makes settles in microtasks, so a run of ticks is enough without a timer.
-  for (let i = 0; i < 20; i++) await Promise.resolve()
+  for (let i = 0; i < 100; i++) await Promise.resolve()
   return { ran, copied, toasts }
 }
 
@@ -119,7 +119,7 @@ test('parseStatus: a bad run keeps its reason, a missing field reads as empty', 
   expect(bad.rows).toEqual([])
   const s = parseStatus(status({ savedUsd: 0.0347 }))
   expect(s.ok).toBe(true)
-  expect(s.mode).toBe('models')
+  expect(s.mode).toBe('mmate')
   expect(s.route?.handle).toBe('LARGE-1')
   expect(s.savedUsd).toBe(0.0347)
   expect(parseStatus(status()).savedUsd).toBeUndefined()
@@ -140,20 +140,20 @@ test('the band draws the strip on every surface, with the buttons beside it', as
   for (const surface of ['desktop', 'vscode', 'terminal'] as const) {
     const ui = await mount($, surface)
     const buttons = (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
-    expect(buttons).toEqual(['▾ mmate', 'models', 'claude', '⚙ Settings', 'Copy session ID', 'Test models', 'Copy status', 'Refresh'])
+    expect(buttons).toEqual(['▾ mmate', 'mmate', 'Claude', 'Reload models', '⚙ Settings'])
     if (surface === 'desktop') {
       const svg = await ui.find({ type: 'Svg' })
-      expect(String(svg?.props?.source)).toContain('sonnet → LAR…')
+      expect(String(svg?.props?.source)).toContain('sonnet → LARGE-1')
       expect(String(svg?.props?.source)).toContain('medium→high high→medium xhigh→max')
-      expect(String(svg?.props?.alt)).toContain('health ok')
+      expect(String(svg?.props?.alt)).toContain('status ok')
     } else {
       const t = await all(ui)
       expect(t).toContain('sonnet → LARGE-1')
       expect(t).toContain('z-ai/glm-5.3')
       expect(t).toContain('max → high')
       expect(t).toContain('medium→high high→medium xhigh→max')
-      expect(t).toContain('2.3M')
-      expect(t).toContain('41 req · 41% off Claude')
+      expect(t).toContain('2.3M tok')
+      expect(t).toContain('41% of requests off Claude')
       expect(t).toContain('200k')
       expect(t).toContain('52k used · 26%')
       expect(t).toContain('ok')
@@ -181,15 +181,40 @@ test('a session answered by Claude says it is not routed', async ($: any, on: an
   const t = await all(ui)
   expect(t).toContain('sonnet → Claude')
   expect(t).toContain('not routed')
-  expect(t).toContain('0 req · 0% off Claude')
+  expect(t).toContain('0% of requests off Claude')
   await ui.unmount()
 })
 
-test('the first problem shows in the health column', async ($: any, on: any) => {
+test('the first problem shows in the status column', async ($: any, on: any) => {
   await start($, on, status({ ok: false, problems: ['claude: shim missing'] }))
   const ui = await mount($, 'vscode')
   expect(await all(ui)).toContain('claude: shim missing')
   await ui.unmount()
+})
+
+test("with no problem listed, a failing model's last error shows in the status column", () => {
+  const s = parseStatus(
+    status({
+      rows: [
+        { target: 'gw', model: 'm', handle: 'custom/old', requests: 1, failed: 1, p50Ms: 1, lastAgoSec: 900, lastOk: false, lastError: 'HTTP 500' },
+        { target: 'gw', model: 'm', handle: 'custom/big', requests: 3, failed: 1, p50Ms: 1, lastAgoSec: 5, lastOk: false, lastError: 'HTTP 429' },
+        { target: 'gw', model: 'm', handle: 'custom/ok', requests: 3, failed: 0, p50Ms: 1, lastAgoSec: 1, lastOk: true },
+      ],
+    }),
+  )
+  expect(health(s)).toEqual({ ok: false, value: 'custom/big: HTTP 429', images: 'images → FLASH-2' })
+  expect(health(parseStatus(status())).value).toBe('ok')
+})
+
+test('every column of the strip starts inside the 720px drawing, with room for its text', () => {
+  expect(WIDTHS).toHaveLength(6)
+  const cols = ['routing', 'effort', 'speed', 'price', 'context', 'status'].map(key => ({ key, label: key, value: 'v', sub: '' }))
+  const xs = [...stripSvg(cols).matchAll(/<text class="l" x="([\d.]+)"/g)].map(m => Number(m[1]))
+  expect(xs).toHaveLength(6)
+  for (const [i, x] of xs.entries()) {
+    // 60px: a short value ("ok", "200k") and a dozen characters of its sub line.
+    expect((xs[i + 1] ?? 720) - x).toBeGreaterThan(60)
+  }
 })
 
 test('a status without effort map or context still draws', async ($: any, on: any) => {
@@ -202,37 +227,57 @@ test('a status without effort map or context still draws', async ($: any, on: an
   await ui.unmount()
 })
 
-test('without MMATE_URL nothing is drawn', async ($: any, on: any) => {
-  await start($, on, status(), null)
+test('without MMATE_URL a red line says the session is not using mmate, and Repair reinstalls it', async ($: any, on: any) => {
+  const { ran, toasts } = await start($, on, status(), null)
+  expect(ran[0]).toEqual(['/bin/mmate', 'status', '--json'])
   const ui = await mount($)
-  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+  expect(await all(ui)).toContain('This session is not using mmate')
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
+  await ui.press({ key: 'repair' })
+  expect(ran).toContainEqual(['/bin/mmate', 'install', 'desktop'])
+  expect(toasts[0]).toContain('start a new session')
   await ui.unmount()
 })
 
-test('Test models lists each model until the next refresh', async ($: any, on: any) => {
+test('without MMATE_URL nothing is drawn when mmate is off for new sessions', async ($: any, on: any) => {
+  await start($, on, status({ defaultMode: 'off' }), null)
+  const ui = await mount($)
+  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('without MMATE_URL nothing is drawn when mmate does not answer', async ($: any, on: any) => {
+  await start($, on, 'mmate: command not found', null)
+  const ui = await mount($)
+  expect(await ui.find({ type: 'Text' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Check models lists each model until the next refresh', async ($: any, on: any) => {
   await start($, on, status())
   const ui = await mount($, 'vscode')
-  await ui.press({ key: 'test' })
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'check' })
   for (let i = 0; i < 20; i++) await Promise.resolve()
   let t = await all(ui)
   expect(t).toContain('LARGE-1 ok 661ms')
   expect(t).toContain('FLASH-2 FAIL 429')
-  await ui.press({ key: 'refresh' })
+  await ui.press({ key: 'reload' })
   t = await all(ui)
   expect(t).not.toContain('LARGE-1 ok 661ms')
   await ui.unmount()
 })
 
-test('the mode switch runs mmate mode, and the copies reach the clipboard', async ($: any, on: any) => {
+test('the mode switch runs mmate mode, and Copy status reaches the clipboard', async ($: any, on: any) => {
   const { ran, copied, toasts } = await start($, on, status())
   const ui = await mount($, 'desktop')
   await ui.press({ key: 'claude' })
   expect(ran).toContainEqual(['/bin/mmate', 'mode', 'claude', '--session', 'sid'])
-  await ui.press({ key: 'id' })
-  expect(copied).toContain('sid')
+  await ui.press({ key: 'mmate' })
+  expect(ran).toContainEqual(['/bin/mmate', 'mode', 'mmate', '--session', 'sid'])
+  await ui.press({ key: 'settings' })
   await ui.press({ key: 'copy' })
-  expect(copied[1]).toContain('"ok"')
+  expect(copied[0]).toContain('"ok"')
   expect(toasts).toContain('mmate status copied')
   await ui.unmount()
 })
@@ -248,7 +293,7 @@ test('the band folds to one row, remembered for the next session, and unfolds', 
   const ui = await mount($, 'vscode')
   await ui.press({ key: 'toggle' })
   const labels = async () => (await ui.findAll({ type: 'Button' })).map((b: any) => b.props?.label ?? b.text ?? b.label)
-  expect(await labels()).toEqual(['▸ mmate', 'Refresh'])
+  expect(await labels()).toEqual(['▸ mmate', 'Reload models'])
   const t = await all(ui)
   expect(t).toContain('sonnet → LARGE-1')
   expect(t).not.toContain('z-ai/glm-5.3')
@@ -259,25 +304,26 @@ test('the band folds to one row, remembered for the next session, and unfolds', 
   await ui.unmount()
 })
 
-test('Refresh reads opencode again before the status', async ($: any, on: any) => {
+test('Reload models reads opencode again before the status', async ($: any, on: any) => {
   const { ran } = await start($, on, status())
   const ui = await mount($, 'vscode')
   ran.length = 0
-  await ui.press({ key: 'refresh' })
-  expect(ran[0]).toEqual(['/bin/mmate', 'refresh'])
+  await ui.press({ key: 'reload' })
+  expect(ran[0]).toEqual(['/bin/mmate', 'opencode', 'refresh'])
   expect(ran[1]?.slice(0, 3)).toEqual(['/bin/mmate', 'status', '--json'])
   await ui.unmount()
 })
 
 test('Settings sets the default for new sessions and switches opencode on', async ($: any, on: any) => {
-  const { ran } = await start($, on, status({ defaultMode: 'models', opencode: { enabled: false, installed: true } }))
+  const { ran } = await start($, on, status({ defaultMode: 'mmate', opencode: { enabled: false, installed: true } }))
   const ui = await mount($, 'vscode')
-  expect(await all(ui)).not.toContain('New sessions')
+  expect(await all(ui)).not.toContain('Default for new sessions')
   await ui.press({ key: 'settings' })
-  expect(await all(ui)).toContain('New sessions')
+  expect(await all(ui)).toContain('Default for new sessions')
   await ui.press({ key: 'default-off' })
   expect(ran).toContainEqual(['/bin/mmate', 'mode', 'off'])
-  await ui.press({ key: 'opencode' })
+  await ui.press({ key: 'opencode-on' })
   expect(ran).toContainEqual(['/bin/mmate', 'opencode', 'on'])
   await ui.unmount()
 })
+
