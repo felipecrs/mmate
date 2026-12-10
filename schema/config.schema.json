@@ -164,6 +164,13 @@
             "$ref": "#/$defs/Replace"
           }
         },
+        "timeoutSeconds": {
+          "description": "Seconds to wait for the provider's reply to start. After that the request ends as a 504, which\na model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 300
+        },
         "cacheControl": {
           "description": "Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API\n(OpenRouter takes them for Anthropic and Gemini models). Without it they are left out.",
           "type": "boolean",

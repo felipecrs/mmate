@@ -1,0 +1,653 @@
+use super::*;
+
+/// The problems the last `doctor` found, and when: `status` shows them instead of checking again.
+pub(super) fn cache_file() -> PathBuf {
+    state_dir().join("doctor.json")
+}
+
+pub(super) fn read_cache() -> Option<(u64, Vec<String>)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(cache_file()).ok()?).ok()?;
+    let problems = v["problems"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect();
+    Some((v["at"].as_u64()?, problems))
+}
+
+pub(super) fn status(
+    json: bool,
+    minutes: u64,
+    session: Option<String>,
+    model: Option<String>,
+) -> ExitCode {
+    let loaded = load();
+    let mut problems = vec![];
+    if let Err(e) = &loaded {
+        problems.push(format!("config: {e}"));
+    }
+    let cfg = loaded.ok();
+    // Cheap enough to check every time; everything else is what the last `doctor` found.
+    problems.extend(
+        claude::desktop_checks()
+            .into_iter()
+            .filter(|c| c.state == State::Fail)
+            .map(|c| c.text),
+    );
+    let cache = read_cache();
+    for p in cache.iter().flat_map(|(_, p)| p) {
+        if !problems.contains(p) {
+            problems.push(p.clone());
+        }
+    }
+    let path = cfg
+        .as_ref()
+        .and_then(|c| c.audit_path())
+        .unwrap_or_else(default_audit_path);
+    let (now, window) = (router::now_ms(), minutes.saturating_mul(60_000));
+    let log = mmate::usage::recent(&path, now, window);
+    let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
+    let mode = mmate::mode::effective("claude", session.as_deref()).name();
+    let route = cfg
+        .as_ref()
+        .zip(model)
+        .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
+    let delegates: Value = cfg
+        .as_ref()
+        .map(|cfg| {
+            claude::settings::DELEGATE_IDS
+                .iter()
+                .map(|(alias, _)| {
+                    let to = claude::route::explain(cfg, alias, session.as_deref());
+                    (alias.to_string(), to)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        })
+        .unwrap_or_default();
+    mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let saved = mmate::usage::saved(&rows);
+    let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
+    if json {
+        let enabled = cfg
+            .as_ref()
+            .is_some_and(|c| c.sources.opencode.options().is_some());
+        let opencode = json!({ "enabled": enabled, "installed": enabled || launch::on_path("opencode").is_some() });
+        let unrouted: Vec<String> = claude::shim::unrouted()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        // What a session started from this environment gets: MMATE_MODE wins over the saved route,
+        // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        println!("{out}");
+    } else {
+        println!(
+            "mmate: {}   route {mode}   last {minutes} min",
+            if working {
+                "working"
+            } else {
+                "NEEDS ATTENTION"
+            }
+        );
+        for p in &problems {
+            println!("FAIL {p}");
+        }
+        if let Some(r) = &route {
+            println!("{}", mmate::usage::route_line(r));
+        }
+        if saved > 0.0 {
+            println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
+        }
+        if rows.is_empty() {
+            println!("no requests yet");
+        } else {
+            print!("{}", mmate::usage::table(&rows));
+        }
+        match &cache {
+            None => println!("The setup has not been checked yet: run 'mmate doctor'."),
+            Some(_) if !problems.is_empty() => println!("Run 'mmate doctor' for the fix."),
+            Some((at, _)) => println!(
+                "Setup checked {} by 'mmate doctor'.",
+                mmate::usage::ago(router::now_ms().saturating_sub(*at) / 1000)
+            ),
+        }
+    }
+    if working {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// What to say when there are no models yet.
+pub(super) fn no_models() -> String {
+    format!(
+        "no models yet: add one under \"models\" in {} (the file 'mmate setup' writes has an example), or use opencode's with 'mmate opencode on'",
+        default_config_path().display()
+    )
+}
+
+/// The config, its models and their keys: everything `doctor` checks without asking a harness.
+pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
+    let cfg = match cfg {
+        Ok(c) => c,
+        Err(e) => return vec![Check::fail(format!("config: {e}"))],
+    };
+    let mut out = vec![Check::ok(format!(
+        "config {}",
+        default_config_path().display()
+    ))];
+    if cfg.models.is_empty() {
+        out.push(Check::fail(no_models()));
+        return out;
+    }
+    for (name, p) in cfg
+        .providers
+        .iter()
+        .filter(|(n, _)| !n.starts_with("opencode:") && !n.starts_with("codex"))
+    {
+        let used = cfg.models.values().any(|m| &m.provider == name);
+        if let Some(why) = mmate::discover::problem(name, p, used) {
+            out.push(Check::fail(why));
+        }
+    }
+    out.push(Check::ok(match cfg.models.len() {
+        1 => "1 model".to_string(),
+        n => format!("{n} models"),
+    }));
+    let used: std::collections::BTreeSet<&String> =
+        cfg.models.values().map(|m| &m.provider).collect();
+    for name in used {
+        if let Some(why) = missing_key(cfg, name) {
+            out.push(Check::fail(format!("provider {name}: {why}")));
+        }
+    }
+    out
+}
+
+/// Why a provider has no key, as the router would say it. Never renews a login, so it starts no program.
+pub(super) fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
+    let p = cfg.providers.get(provider)?;
+    mmate::upstream::missing_key(provider, p, &auth::env, &auth::stored_key)
+}
+
+/// Everything that can silently stop the setup from working, in one pass. The harnesses are asked in
+/// parallel, since each check can start a program (`claude plugin list`, `code --list-extensions`).
+pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitCode, String> {
+    let loaded = load();
+    let mut checks = config_checks(&loaded);
+    let own = checks.len();
+    let cfg = loaded.ok();
+    let tools: Vec<Check> = std::thread::scope(|s| {
+        let cfg = cfg.as_ref();
+        let asks: Vec<_> = Target::value_variants()
+            .iter()
+            .map(|t| s.spawn(move || harness::named(t.name()).expect("a harness").doctor(cfg)))
+            .collect();
+        let others = [harness::codex::doctor(), harness::copilot::doctor()];
+        asks.into_iter()
+            .flat_map(|a| a.join().unwrap_or_default())
+            .chain(others)
+            .collect()
+    });
+    checks.extend(tools);
+    // `status` checks Desktop's binaries itself, so they stay out of what it reads back.
+    let problems: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.state == State::Fail)
+        .map(|c| c.text.as_str())
+        .collect();
+    let cache = json!({ "at": router::now_ms(), "problems": problems });
+    let _ = std::fs::create_dir_all(state_dir())
+        .and_then(|()| std::fs::write(cache_file(), cache.to_string()));
+    checks.splice(own..own, claude::desktop_checks());
+    let probes = match (&cfg, with_models) {
+        (Some(cfg), true) => {
+            let handles = pointed_at(cfg);
+            probe(cfg.clone(), handles)?
+        }
+        _ => vec![],
+    };
+    let ok =
+        checks.iter().all(|c| c.state != State::Fail) && probes.iter().all(|p| p["ok"] == true);
+    if json {
+        let state = |s: State| match s {
+            State::Ok => "ok",
+            State::Info => "info",
+            State::Fail => "fail",
+        };
+        let lines: Vec<Value> = checks
+            .iter()
+            .map(|c| json!({ "state": state(c.state), "text": c.text }))
+            .collect();
+        println!("{}", json!({ "ok": ok, "checks": lines, "models": probes }));
+    } else {
+        for c in checks.iter().filter(|c| !quiet || c.state == State::Fail) {
+            let prefix = match c.state {
+                State::Ok => "ok  ",
+                State::Info => "--  ",
+                State::Fail => "FAIL",
+            };
+            println!("{prefix} {}", c.text);
+        }
+        print_probes(
+            &probes
+                .iter()
+                .filter(|p| !quiet || p["ok"] != true)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// The models the config points at: the default, each harness's model, Claude Code's mapped models and
+/// VS Code's roles. What `check` and `doctor --models` ask when no model is named.
+pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
+    let t = &cfg.harnesses;
+    let set: std::collections::BTreeSet<String> = cfg
+        .default_for(None)
+        .map(String::from)
+        .into_iter()
+        .chain(
+            [&t.claude.model, &t.codex.model, &t.copilot.model]
+                .into_iter()
+                .flatten()
+                .cloned(),
+        )
+        .chain(t.claude.models.values().cloned())
+        .chain(harness::vscode::roles(cfg).into_values())
+        .filter(|h| cfg.models.contains_key(h))
+        .collect();
+    set.into_iter().collect()
+}
+
+/// The reason in an error reply: the message of the usual error shapes, else the start of the body.
+pub(super) fn reason(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let message = v["error"]["message"]
+        .as_str()
+        .or(v["error"].as_str())
+        .or(v["message"].as_str())
+        .map(String::from)
+        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+    message.trim_start_matches("mmate: ").to_string()
+}
+
+/// Sends a one-token request to each model at once, through a throwaway router with this config.
+pub(super) fn probe(mut cfg: Config, handles: Vec<String>) -> Result<Vec<Value>, String> {
+    cfg.listen.port = 0;
+    cfg.audit_log = Some(String::new());
+    runtime().block_on(async move {
+        let (addr, _server) = router::spawn(cfg.clone())
+            .await
+            .map_err(|e| format!("cannot start a router to check with: {e}"))?;
+        let client = reqwest::Client::new();
+        let asks = handles.into_iter().map(|handle| {
+            let client = client.clone();
+            let provider = cfg.models[&handle].provider.clone();
+            async move {
+                let body = json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
+                let started = std::time::Instant::now();
+                let sent = client
+                    .post(format!("http://{addr}/v1/messages"))
+                    .header("anthropic-version", "2023-06-01")
+                    .header("content-type", "application/json")
+                    .timeout(std::time::Duration::from_secs(120))
+                    .body(body.to_string())
+                    .send()
+                    .await;
+                let (ok, status, error) = match sent {
+                    Ok(r) => {
+                        let status = r.status();
+                        let text = r.text().await.unwrap_or_default();
+                        let error = (!status.is_success()).then(|| format!("{status}: {}", reason(&text)));
+                        (status.is_success(), status.as_u16().to_string(), error)
+                    }
+                    Err(e) => (false, String::new(), Some(e.to_string())),
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                json!({ "handle": handle, "provider": provider, "ok": ok, "status": status, "ms": ms, "error": error })
+            }
+        });
+        Ok(futures_util::future::join_all(asks).await)
+    })
+}
+
+pub(super) fn print_probes(results: &[Value]) {
+    let width = results
+        .iter()
+        .map(|r| r["handle"].as_str().unwrap_or("").len())
+        .max()
+        .unwrap_or(0);
+    for r in results {
+        let handle = r["handle"].as_str().unwrap_or("");
+        if r["ok"] == true {
+            println!("ok   {handle:<width$}  {}ms", r["ms"]);
+        } else {
+            println!(
+                "FAIL {handle:<width$}  {}",
+                r["error"].as_str().unwrap_or("failed")
+            );
+        }
+    }
+}
+
+pub(super) fn check(names: Vec<String>, json: bool, all: bool) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    if cfg.models.is_empty() {
+        if json {
+            println!("[]");
+        } else {
+            println!("{}", no_models());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut unknown = vec![];
+    let handles: Vec<String> = if all {
+        cfg.models.keys().cloned().collect()
+    } else if names.is_empty() {
+        pointed_at(&cfg)
+    } else {
+        let mut handles = vec![];
+        for name in &names {
+            match cfg.canonical(name) {
+                Some(h) if !handles.iter().any(|x| x == h) => handles.push(h.to_string()),
+                Some(_) => {}
+                None => unknown.push(json!({ "handle": name, "provider": null, "ok": false, "status": "", "ms": 0, "error": cfg.no_model(name) })),
+            }
+        }
+        handles
+    };
+    let mut results = probe(cfg.clone(), handles.clone())?;
+    results.extend(unknown);
+    if json {
+        println!("{}", Value::Array(results.clone()));
+    } else {
+        print_probes(&results);
+        print_translation(&cfg, &handles);
+    }
+    Ok(if results.iter().all(|r| r["ok"] == true) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// What the APIs of the checked models do with what Claude Code sends that they cannot take.
+pub(super) fn print_translation(cfg: &Config, handles: &[String]) {
+    let mut shown = std::collections::BTreeSet::new();
+    for h in handles {
+        let Some(r) = cfg.resolve(h) else { continue };
+        let (api, cache) = (r.provider.api, r.provider.cache_control);
+        if !api.translated() || !shown.insert((format!("{api:?}"), cache)) {
+            continue;
+        }
+        println!(
+            "
+On {api:?} providers, what Claude Code sends becomes:"
+        );
+        for (feature, what) in mmate::translate::features(api, cache) {
+            println!("  {feature}: {what}");
+        }
+    }
+}
+
+/// Lines of cells, each column as wide as its widest cell.
+pub(super) fn columns(rows: &[Vec<String>]) -> String {
+    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
+        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+        .collect();
+    rows.iter()
+        .map(|r| {
+            let line: Vec<String> = r
+                .iter()
+                .zip(&widths)
+                .map(|(cell, w)| format!("{cell:<w$}"))
+                .collect();
+            line.join("  ").trim_end().to_string() + "\n"
+        })
+        .collect()
+}
+
+pub(super) fn models(json: bool) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let providers: std::collections::BTreeSet<&String> =
+        cfg.models.values().map(|m| &m.provider).collect();
+    let keys: std::collections::BTreeMap<&String, bool> = providers
+        .into_iter()
+        .map(|p| (p, missing_key(&cfg, p).is_none()))
+        .collect();
+    let key = |m: &mmate::config::Model| if keys[&m.provider] { "ok" } else { "missing" };
+    if json {
+        let models: Vec<Value> = cfg
+            .models
+            .iter()
+            .map(|(h, m)| json!({ "model": h, "name": m.display_name(), "provider": m.provider, "id": m.id, "context": m.context, "key": key(m) }))
+            .collect();
+        println!(
+            "{}",
+            json!({ "models": models, "claude": cfg.harnesses.claude.models })
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cfg.models.is_empty() {
+        println!("{}", no_models());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut rows = vec![
+        ["MODEL", "PROVIDER", "ID", "CONTEXT", "KEY"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    rows.extend(cfg.models.iter().map(|(h, m)| {
+        vec![
+            h.clone(),
+            m.provider.clone(),
+            m.id.clone(),
+            m.context
+                .map_or(format!("~{}", mmate::config::ASSUMED_CONTEXT), |c| {
+                    c.to_string()
+                }),
+            key(m).into(),
+        ]
+    }));
+    print!("{}", columns(&rows));
+    if !cfg.harnesses.claude.models.is_empty() {
+        println!("\nClaude Code:");
+        for (from, to) in &cfg.harnesses.claude.models {
+            println!("  {from} -> {to}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One audit line as a row of the `logs` table.
+pub(super) fn log_row(line: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return line.to_string();
+    };
+    let at = v["at"].as_str().unwrap_or("");
+    format!(
+        "{:<8}  {:>6}  {:>7}  {:<34}  {:<14}  {}",
+        at.get(11..19).unwrap_or(at),
+        v["status"].as_u64().map_or("-".into(), |s| s.to_string()),
+        v["totalMs"]
+            .as_u64()
+            .map_or("-".into(), |m| format!("{m}ms")),
+        v["handle"].as_str().or(v["model"].as_str()).unwrap_or("-"),
+        v["target"].as_str().unwrap_or("-"),
+        v["error"]
+            .as_str()
+            .map(|e| e.chars().take(120).collect::<String>())
+            .unwrap_or_default()
+    )
+    .trim_end()
+    .to_string()
+}
+
+pub(super) fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
+    use std::io::{Read, Seek};
+    let path = load()
+        .ok()
+        .and_then(|c| c.audit_path())
+        .unwrap_or_else(default_audit_path);
+    // Taken first: a line written meanwhile is shown twice rather than missed.
+    let mut read = std::fs::metadata(&path).map_or(0, |m| m.len());
+    let mut seen = 0;
+    let lines = match mmate::usage::tail(&path, |_| {
+        seen += 1;
+        seen >= n
+    }) {
+        Ok(lines) => lines,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !follow {
+                println!("no requests logged yet ({})", path.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            vec![]
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let show = |line: &str| {
+        if json {
+            println!("{line}");
+        } else {
+            println!("{}", log_row(line));
+        }
+    };
+    if !json {
+        println!(
+            "{:<8}  {:>6}  {:>7}  {:<34}  {:<14}  ERROR",
+            "TIME", "STATUS", "TOOK", "MODEL", "PROVIDER"
+        );
+    }
+    // `-n 0` shows none: `tail` always gives the line it stopped at.
+    for line in &lines[lines.len().saturating_sub(n)..] {
+        show(line);
+    }
+    if !follow {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut partial = String::new();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < read {
+            // Started over.
+            read = 0;
+            partial.clear();
+        }
+        let mut more = String::new();
+        if file.seek(std::io::SeekFrom::Start(read)).is_ok()
+            && file.read_to_string(&mut more).is_ok()
+        {
+            read += more.len() as u64;
+            partial += &more;
+            while let Some(end) = partial.find('\n') {
+                let line: String = partial.drain(..=end).collect();
+                show(line.trim_end());
+            }
+        }
+    }
+}
+
+/// `debug on|off|clear|effort`, or where dumps are with no argument. Dumps are a marker file the
+/// router checks on every request, so no restart.
+pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let dir = router::debug_dir(&cfg);
+    let marker = dir.join("debug");
+    let dumps = dir.join("dumps");
+    match command {
+        Some(DebugCommand::On) => {
+            std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&marker, b"\n"))
+                .map_err(|e| format!("{}: {e}", marker.display()))?;
+            println!(
+                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
+                dumps.display()
+            );
+        }
+        Some(DebugCommand::Off) => {
+            let _ = std::fs::remove_file(&marker);
+            println!(
+                "debug off: no more requests are saved; 'mmate debug clear' deletes the ones in {}",
+                dumps.display()
+            );
+        }
+        Some(DebugCommand::Clear) => {
+            match std::fs::remove_dir_all(&dumps) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", dumps.display())),
+            }
+            println!("deleted the saved requests in {}", dumps.display());
+        }
+        Some(DebugCommand::Effort(a)) => return effort(&cfg, a),
+        None => {
+            println!(
+                "debug {}",
+                if marker.exists() {
+                    "on"
+                } else {
+                    "off ('mmate debug on' starts it)"
+                }
+            );
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dumps)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            files.sort();
+            for f in files.iter().rev().take(5) {
+                println!("{}", f.display());
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(super) fn effort(cfg: &Config, a: EffortArgs) -> Result<ExitCode, String> {
+    use mmate::probe;
+    let mut models = vec![];
+    for m in a.models {
+        models.push(
+            cfg.canonical(&m)
+                .ok_or_else(|| cfg.no_model(&m))?
+                .to_string(),
+        );
+    }
+    if models.is_empty() {
+        models = cfg.models.keys().cloned().collect();
+    }
+    let prompt = match (a.prompt_file, a.prompt) {
+        (Some(f), _) => std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?,
+        (None, Some(p)) => p,
+        (None, None) => probe::DEFAULT_PROMPT.to_string(),
+    };
+    let levels = if a.levels.is_empty() {
+        ["-", "off", "low", "medium", "high", "xhigh", "max"]
+            .map(String::from)
+            .to_vec()
+    } else {
+        a.levels
+    };
+    let args = probe::EffortArgs {
+        models,
+        levels,
+        samples: a.samples,
+        parallel: a.parallel,
+        max_tokens: a.max_tokens,
+        prompt,
+    };
+    println!("levels are Claude Code's; `->` is what the model gets; `-` leaves the effort out");
+    runtime().block_on(probe::effort(cfg, args, |row| println!("{}", row.line())))?;
+    Ok(ExitCode::SUCCESS)
+}
