@@ -14,6 +14,8 @@ const status = (extra: Record<string, unknown> = {}) =>
     ok: true,
     mode: 'mmate',
     defaultMode: 'mmate',
+    launchMode: 'mmate',
+    bypass: false,
     opencode: { enabled: false, installed: true },
     windowMinutes: 1440,
     problems: [],
@@ -82,15 +84,23 @@ const bare = status({
   rows: [{ target: 'gw', model: 'mmate-sonnet', handle: 'LARGE-1', requests: 3, failed: 0, p50Ms: 900, lastOk: true }],
 })
 
+// What the binary prints for a command other than status and check (captured from it).
+const ANSWERS: Record<string, { exitCode: number; stdout: string; stderr: string }> = {
+  'opencode refresh': { exitCode: 0, stdout: "opencode's models reloaded (the router has them now)\n", stderr: '' },
+}
+
 // Everything the band reads from `$`, answered as the engine would; `ran` records every process.run.
-const start = async ($: any, on: any, out: string, url: string | null = 'http://x', ran: string[][] = []) => {
+const start = async ($: any, on: any, out: string, url: string | null = 'http://x', ran: string[][] = [], answers = ANSWERS) => {
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('session.id', () => ({ value: 'sid' }))
   on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
   on('env.get', (_: any, e: any) => ({ value: e.name === 'MMATE_BIN' ? '/bin/mmate' : (url ?? undefined) }))
   on('process.run', (_: any, e: any) => {
-    ran.push(e.argv as string[])
-    return { value: { exitCode: 0, stdout: (e.argv as string[]).includes('check') ? CHECK : out, stderr: '' } }
+    const argv = e.argv as string[]
+    ran.push(argv)
+    const answer = answers[argv.slice(1).join(' ')]
+    if (answer) return { value: answer }
+    return { value: { exitCode: 0, stdout: argv.includes('check') ? CHECK : out, stderr: '' } }
   })
   on('session.usage', () => ({
     value: { startedAt: 0, context: { window: 200000, tokens: 52000, percent: 26 }, rateLimits: [] },
@@ -245,7 +255,7 @@ test('a status without effort map or context still draws', async ($: any, on: an
 const UNROUTED = ['C:\\Users\\u\\AppData\\Local\\Claude-Data\\claude_x\\claude-code\\2.1.337\\898e4a1935ae\\claude.exe']
 
 test('without MMATE_URL, with Desktop binaries outside mmate, a red line offers Repair', async ($: any, on: any) => {
-  const { ran, toasts } = await start($, on, status({ ok: false, unrouted: UNROUTED, defaultMode: 'off' }), null)
+  const { ran, toasts } = await start($, on, status({ ok: false, unrouted: UNROUTED }), null)
   expect(ran[0]).toEqual(['/bin/mmate', 'status', '--json'])
   const ui = await mount($)
   expect(await all(ui)).toContain('This session is not using mmate: Claude Desktop updated Claude Code')
@@ -256,20 +266,19 @@ test('without MMATE_URL, with Desktop binaries outside mmate, a red line offers 
   await ui.unmount()
 })
 
-test('without MMATE_URL, while mmate is not off, a red line says how to start through mmate', async ($: any, on: any) => {
-  await start($, on, status(), null)
-  const ui = await mount($)
-  expect(await all(ui)).toContain("This session is not using mmate. Start Claude Code with 'mmate claude'")
-  expect(await ui.find({ type: 'Button' })).toBeUndefined()
-  await ui.unmount()
-})
-
-test('without MMATE_URL nothing is drawn when mmate is off for new sessions and Desktop is routed', async ($: any, on: any) => {
-  await start($, on, status({ defaultMode: 'off' }), null)
-  const ui = await mount($)
-  expect(await ui.find({ type: 'Text' })).toBeUndefined()
-  await ui.unmount()
-})
+// A terminal session started without the shim is the user's choice: the band says nothing.
+for (const [why, extra] of [
+  ['Desktop is routed', {}],
+  ['MMATE_BYPASS is set', { unrouted: UNROUTED, bypass: true }],
+  ['sessions here start with route off', { unrouted: UNROUTED, launchMode: 'off' }],
+] as const) {
+  test(`without MMATE_URL nothing is drawn when ${why}`, async ($: any, on: any) => {
+    await start($, on, status(extra), null)
+    const ui = await mount($)
+    expect(await ui.find({ type: 'Text' })).toBeUndefined()
+    await ui.unmount()
+  })
+}
 
 test('without MMATE_URL nothing is drawn when mmate does not answer', async ($: any, on: any) => {
   await start($, on, 'mmate: command not found', null)
@@ -329,13 +338,14 @@ test('the band folds to one row, remembered for the next session, and unfolds', 
   await ui.unmount()
 })
 
-test('Reload models reads opencode again before the status', async ($: any, on: any) => {
-  const { ran } = await start($, on, status())
+test('Reload models reads opencode again before the status, and says so', async ($: any, on: any) => {
+  const { ran, toasts } = await start($, on, status())
   const ui = await mount($, 'vscode')
   ran.length = 0
   await ui.press({ key: 'reload' })
   expect(ran[0]).toEqual(['/bin/mmate', 'opencode', 'refresh'])
   expect(ran[1]?.slice(0, 3)).toEqual(['/bin/mmate', 'status', '--json'])
+  expect(toasts).toContain("opencode's models reloaded (the router has them now)")
   await ui.unmount()
 })
 
@@ -352,3 +362,14 @@ test('Settings sets the default for new sessions and switches opencode on', asyn
   await ui.unmount()
 })
 
+
+test('the opencode switch reports a failed command instead of success', async ($: any, on: any) => {
+  const failing = { ...ANSWERS, 'opencode on': { exitCode: 1, stdout: '', stderr: 'mmate: cannot read opencode config' } }
+  const { toasts } = await start($, on, status(), 'http://x', [], failing)
+  const ui = await mount($, 'vscode')
+  await ui.press({ key: 'settings' })
+  await ui.press({ key: 'opencode-on' })
+  expect(toasts).toContain('opencode on failed: mmate: cannot read opencode config')
+  expect(toasts).not.toContain("using opencode's models")
+  await ui.unmount()
+})

@@ -29,6 +29,8 @@ export function parseStatus(stdout: string, stderr = ''): Status {
     ok: s.ok === true,
     mode: s.mode === 'claude' || s.mode === 'off' ? s.mode : 'mmate',
     defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'mmate',
+    launchMode: s.launchMode === 'claude' || s.launchMode === 'off' ? s.launchMode : 'mmate',
+    bypass: s.bypass === true,
     unrouted: Array.isArray(s.unrouted) ? s.unrouted.map(p => String(p)) : [],
     opencode:
       s.opencode && typeof s.opencode === 'object'
@@ -44,8 +46,9 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   }
 }
 
-// A session the shim did not start (no MMATE_URL): the band warns when Desktop has binaries without mmate, or
-// when mmate is not off on purpose. null when there is nothing to warn about, or mmate did not answer.
+// A session the shim did not start (no MMATE_URL): the band warns only when Claude Desktop has binaries without
+// mmate and this environment does not skip mmate on purpose (MMATE_BYPASS, MMATE_MODE=off, route off).
+// null when there is nothing to warn about, or mmate did not answer.
 export function unroutedStatus(stdout: string): Status | null {
   try {
     JSON.parse(stdout)
@@ -53,7 +56,7 @@ export function unroutedStatus(stdout: string): Status | null {
     return null
   }
   const s = parseStatus(stdout)
-  return s.unrouted?.length || s.defaultMode !== 'off' ? { ...s, notUsingMmate: true } : null
+  return s.unrouted?.length && !s.bypass && s.launchMode !== 'off' ? { ...s, notUsingMmate: true } : null
 }
 
 // The main loop's row: the newest one that says an effort level.
@@ -157,7 +160,7 @@ const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-ser
 // shortcut: an app theme that differs from the system theme gets the wrong text color; pass the theme in if that bites.
 const STYLE = `.l{fill:#87867f;font:11px ${FONT}}.s{fill:#87867f;font:10px ${FONT}}.v{fill:#1f1e1d;font:600 15px ${FONT}}.d{stroke:#1f1e1d;stroke-opacity:.12}.success{fill:#2e7d32}.error{fill:#c62828}@media (prefers-color-scheme:dark){.v{fill:#ecebe6}.d{stroke:#fff;stroke-opacity:.14}.success{fill:#6abf69}.error{fill:#ef6a5a}}`
 
-// One width per column (routing, effort, speed, price, context, status), each sized to its usual longest text as
+// One width per column (route, effort, speed, price, context, status), each sized to its usual longest text as
 // Chrome draws it in Segoe UI: `sonnet → custom/big` 150px, the effort map `medium→high high→medium xhigh→max` 193px.
 // The desktop scales the image down to a narrower slot, so the columns keep their proportions at any width.
 export const WIDTHS = [165, 205, 100, 120, 90, 122]
