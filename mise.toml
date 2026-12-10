@@ -33,6 +33,11 @@ description = "Check, test and package the VS Code extension into vscode/mmate.v
 dir = "vscode"
 run = ["bun install --frozen-lockfile", "bun run typecheck", "bun run test", "bun run package"]
 
+[tasks.band]
+description = "Test and validate the Claude Code band (the plugin in hooks/), with the Claude Code CLI (no login needed)"
+tools = { claude = "latest" }
+run = ["claude plugin test .", "claude plugin validate ."]
+
 [tasks.install]
 description = "Rebuild everything and install it: the schema, the extension, mmate itself into ~/.cargo/bin, and the harnesses pointed at them (the VS Code extension from the file just built)"
 depends = ["schema", "extension"]

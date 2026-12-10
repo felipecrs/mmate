@@ -91,6 +91,17 @@ jobs:
           name: assets-${{ matrix.target }}
           path: mmate-${{ matrix.target }}.*
 
+  # The Claude Code band, in Claude Code's own test kit (no login needed).
+  band:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install: false # the task installs the Claude Code CLI it needs, not the Rust toolchain
+      - run: mise run band
+
   # The VS Code extension, a release asset: `mmate install vscode` downloads it. Bun builds and tests it.
   extension:
     timeout-minutes: 15
