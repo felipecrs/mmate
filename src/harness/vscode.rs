@@ -208,9 +208,9 @@ const ROLE_SETTINGS: [(&str, &str, &str); 7] = [
     ),
 ];
 
-/// Every setting that points VS Code at the models of `roles`: the model settings, the extension's own (`mmate.completions.model`,
-/// `mmate.nextEdit.model`), and `modelCapabilityOverrides`, which makes each of those models answer as its known family so
-/// Copilot Chat gives it that family's prompts and tools. The overrides name only these models, not every model mmate has.
+/// Every setting that points VS Code at the models of `roles`: the model settings, and `modelCapabilityOverrides`, which
+/// makes each of those models answer as its known family so Copilot Chat gives it that family's prompts and tools. The
+/// overrides name only these models, not every model mmate has.
 pub fn settings(cfg: &Config) -> Vec<Setting> {
     let roles = roles(cfg);
     let mut out = Vec::new();
@@ -230,24 +230,9 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
             value: json!(format!("{} ({VENDOR})", label(handle, model))),
         });
     }
-    for (role, key, text) in [
-        (
-            "completions",
-            "mmate.completions.model",
-            "Inline completions",
-        ),
-        ("nextEdit", "mmate.nextEdit.model", "Next edit suggestions"),
-    ] {
-        if let Some(handle) = roles.get(role) {
-            used.push(handle);
-            out.push(Setting {
-                key,
-                label: text,
-                detail: handle.clone(),
-                value: json!(handle),
-            });
-        }
-    }
+    // `mmate.completions.model` and `mmate.nextEdit.model` stay unset: the extension then asks the
+    // router for the role, so a later change to `tools.vscode.roles` reaches it.
+    used.extend(["completions", "nextEdit"].iter().filter_map(|r| roles.get(*r)));
     used.sort();
     used.dedup();
     let overrides: serde_json::Map<String, Value> = used
@@ -617,8 +602,9 @@ mod tests {
             s["github.copilot.chat.exploreAgent.model"],
             "claude-haiku-4-5-20251001 · custom/quick (mmate)"
         );
-        assert_eq!(s["mmate.completions.model"], "custom/quick");
-        assert_eq!(s["mmate.nextEdit.model"], "custom/quick");
+        // Unset, so the extension follows the router's role when the config changes.
+        assert!(s.get("mmate.completions.model").is_none());
+        assert!(s.get("mmate.nextEdit.model").is_none());
         // Families of the models in use only, not of every model there is.
         let overrides = s["github.copilot.chat.modelCapabilityOverrides"]
             .as_object()

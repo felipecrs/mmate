@@ -45,7 +45,13 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
         printed["github.copilot.chat.askAgent.model"],
         "Big · custom/big (mmate)"
     );
-    assert_eq!(printed["mmate.completions.model"], "custom/quick");
+    // The extension follows the router's role for these, so they are not pinned.
+    assert!(printed.get("mmate.completions.model").is_none());
+    assert!(printed.get("mmate.nextEdit.model").is_none());
+    assert_eq!(
+        printed["github.copilot.chat.modelCapabilityOverrides"]["custom/quick"]["family"],
+        "claude-haiku-4.5"
+    );
     assert_eq!(
         printed["github.copilot.chat.modelCapabilityOverrides"]["custom/big"]["family"],
         "claude-opus-4.8"
