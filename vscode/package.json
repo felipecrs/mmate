@@ -102,7 +102,7 @@
         "mmate.completions.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model for inline completions, such as `custom/quick`. Empty: the one mmate recommends (a small, fast model). `mmate: Choose Completion Model` sets it."
+          "markdownDescription": "The model for inline completions, such as `custom/quick`. Empty: the router's `completions` role (a small, fast model unless you set one), so a later change to the role reaches it. `mmate: Choose Completion Model` sets it."
         },
         "mmate.nextEdit.mode": {
           "type": "string",
@@ -117,12 +117,12 @@
             "mmate's next edit suggestions instead of GitHub Copilot's."
           ],
           "default": "with-copilot",
-          "markdownDescription": "Next edit suggestions: after you change something, the lines you are likely to change next. Needs the completion model picker and thinking option, which `mmate: Choose Models for VS Code` turns on."
+          "markdownDescription": "Next edit suggestions: after you change something, the lines you are likely to change next. They need mmate in `enable-proposed-api` of VS Code's `argv.json` (`mmate install vscode` adds it). Restart VS Code once. Without it, next edit suggestions, VS Code's completion model menu and chat thinking are off; chat and inline completions work."
         },
         "mmate.nextEdit.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model that predicts next edits, such as `custom/quick`. Empty: the one mmate recommends. `mmate: Choose Next Edit Model` sets it."
+          "markdownDescription": "The model that predicts next edits, such as `custom/quick`. Empty: the router's `nextEdit` role, so a later change to the role reaches it. `mmate: Choose Next Edit Model` sets it."
         }
       }
     }

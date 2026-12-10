@@ -16,20 +16,20 @@ that tool untouched. `mmate <command> --help` lists a command's options.
 
 | Command | What it does |
 |---------|--------------|
-| `setup [--yes] [--dry-run]` | Shows its plan (Claude Desktop, the band, the VS Code extension, the launchers, the config), asks, then does it. Writes a config with a commented example model if there is none. Ends with what to do next. Safe to run again. |
-| `install [desktop\|plugin\|vscode\|shims]...` | Point tools at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: launchers named `claude`, `codex` and `copilot`. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
+| `setup [--yes] [--dry-run]` | Shows its plan (Claude Desktop, the band, the VS Code extension, the shims, the config), asks, then does it. Writes a config if there is none, with a commented example model; when opencode is installed, that config turns opencode's models on, so its keys are copied into mmate's credentials file. Ends with what to do next. Safe to run again. |
+| `install [desktop\|plugin\|vscode\|shims]...` | Point tools at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: shims named `claude`, `codex` and `copilot`, then the line that puts them on your `PATH`. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
 | `uninstall [desktop\|plugin\|vscode\|shims]...` | Undo that. |
-| `auth list \| add NAME \| remove NAME \| login console` | Stored credentials. `add` reads the key from the terminal or `--key`; `list` shows names, never keys; `login console` signs in to Anthropic Console and stores the key it creates. |
+| `auth list \| add NAME \| remove NAME \| login console` | Stored credentials. `add` reads the key from the terminal or `--key`; `list` shows each name, its organization and the last four characters of its key; `login console` signs in to Anthropic Console and stores the key it creates. |
 | `opencode on\|off\|status\|refresh` | Use the models and keys of your installed opencode, stop, say whether it is on, or read it again now. |
+| `vscode settings [--json \| --apply [--file PATH]]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments ([VS Code](/tools/vscode/#for-a-dotfiles-repository)). |
 
-## Run a tool
+## Run
 
 | Command | What it does |
 |---------|--------------|
 | `claude [ARGS...]` | Claude Code through the router: the one on the `PATH`, or Desktop's if none. Starts on `tools.claude.model`, else `defaultModel`, when ARGS name no model. |
 | `codex [ARGS...]` | Codex through the router, on `tools.codex.model`, else `defaultModel`. |
 | `copilot [ARGS...]` | GitHub Copilot CLI through the router, on `tools.copilot.model`, else `defaultModel`. |
-| `mode [mmate\|claude\|off] [--session ID] [--clear]` | Show or set Claude Code's route, for everyone or one session. |
 
 ## The router
 
@@ -37,7 +37,7 @@ that tool untouched. `mmate <command> --help` lists a command's options.
 |---------|--------------|
 | `start`, `stop`, `restart` | Start the shared router if it is not running, stop it, or both. |
 | `serve` | Run the router in the foreground. |
-| `vscode settings [--json \| --apply [--file PATH]]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments. |
+| `mode [mmate\|claude\|off] [--session ID] [--clear]` | Show or set Claude Code's route, for everyone or one session. |
 
 ## Inspect
 

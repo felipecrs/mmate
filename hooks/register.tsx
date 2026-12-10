@@ -33,8 +33,8 @@ const bin = async ($: EngineInterface) => (await $.env.get('MMATE_BIN').catch(()
 const run = async ($: EngineInterface, args: string[], timeoutMs = 10_000) => $.process.run([await bin($), ...args], { timeoutMs })
 
 // The band's data, refreshed on session start, every turn's end and every minute.
-// The shim sets MMATE_URL only for sessions that really run through mmate. A session without it is one
-// mmate missed (a Claude Desktop update replaces the shim), unless mmate is off for new sessions on purpose.
+// The shim sets MMATE_URL only for sessions that really run through mmate. A session without it either was
+// started past mmate on purpose (nothing to say) or is Claude Desktop's own binary after an update replaced the shim.
 const refresh = async ($: EngineInterface) => {
   let next: Status | null
   if (await $.env.get('MMATE_URL').catch(() => undefined)) {
@@ -65,7 +65,7 @@ const reloadModels = async ($: EngineInterface) => {
   try {
     const ran = await run($, ['opencode', 'refresh'], 120_000).catch(err => ({ stdout: '', stderr: String(err) }))
     const line = ran.stdout.trim().split(String.fromCharCode(10)).pop()?.trim() ?? ''
-    if (line.includes('refreshed') || line.includes('updated')) $.ui.toast(line)
+    if (line.includes('reloaded')) $.ui.toast(line)
     await refresh($)
   } finally {
     await update($, busy, () => false)
@@ -117,8 +117,6 @@ export const register: Register = on => {
     )
 
     if (s.notUsingMmate) {
-      // Desktop's own binary without the shim is the one case Repair fixes; any other session was started past mmate.
-      const desktop = (s.unrouted?.length ?? 0) > 0
       const repair = async () => {
         const ran = await run($, ['install', 'desktop'], 120_000).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
         $.ui.toast(
@@ -129,13 +127,9 @@ export const register: Register = on => {
       }
       return stack(
         <Box flexDirection="row" alignItems="center" gap={1} width={width}>
-          <Text color="error">
-            {desktop
-              ? 'This session is not using mmate: Claude Desktop updated Claude Code. Repair it, then start a new session.'
-              : "This session is not using mmate. Start Claude Code with 'mmate claude', or run 'mmate install shims'."}
-          </Text>
+          <Text color="error">This session is not using mmate: Claude Desktop updated Claude Code. Repair it, then start a new session.</Text>
           <Box flexGrow={1} />
-          {desktop && <Button key="repair" label="Repair" variant="primary" onPress={repair} />}
+          <Button key="repair" label="Repair" variant="primary" onPress={repair} />
         </Box>,
       )
     }
@@ -160,8 +154,14 @@ export const register: Register = on => {
     const setOpencode = async (enable: boolean) => {
       await update($, busy, () => true)
       try {
-        await run($, ['opencode', enable ? 'on' : 'off'], 120_000).catch(() => {})
-        $.ui.toast(enable ? "using opencode's models" : "opencode's models off")
+        const ran = await run($, ['opencode', enable ? 'on' : 'off'], 120_000).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
+        $.ui.toast(
+          ran.exitCode === 0
+            ? enable
+              ? "using opencode's models"
+              : "opencode's models off"
+            : `opencode ${enable ? 'on' : 'off'} failed: ${(ran.stderr || ran.stdout).trim().slice(0, 200)}`,
+        )
         await refresh($)
       } finally {
         await update($, busy, () => false)
@@ -187,7 +187,7 @@ export const register: Register = on => {
     const diag = health(s)
     const row = effortRow(s.rows)
     const cols: Col[] = [
-      { key: 'routing', label: 'routing', ...routing(s.route, sessionModel) },
+      { key: 'route', label: 'route', ...routing(s.route, sessionModel) },
       { key: 'effort', label: 'effort', value: effortValue(row), sub: effortMap(s.route) },
       { key: 'speed', label: 'speed', ...speedOf(row) },
       { key: 'price', label: 'Claude list price', ...saved(s) },

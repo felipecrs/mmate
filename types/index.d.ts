@@ -39,6 +39,10 @@ export type Status = {
   ok: boolean
   mode: 'mmate' | 'claude' | 'off'
   defaultMode?: 'mmate' | 'claude' | 'off'
+  // The route a session started in this environment would take, after MMATE_MODE and MMATE_BYPASS.
+  launchMode?: 'mmate' | 'claude' | 'off'
+  // MMATE_BYPASS or MMATE_MODE=off is set: mmate is skipped on purpose.
+  bypass?: boolean
   // Claude Desktop's Claude Code binaries that run without mmate (Desktop updated Claude Code and replaced the shim).
   unrouted?: string[]
   // Set by the band, not mmate: this session has no router (no MMATE_URL).

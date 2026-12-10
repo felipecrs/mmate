@@ -26,12 +26,11 @@ export async function fakeRouter() {
       return json({
         roles: { chat: "custom/big", completions: "custom/quick", execution: "custom/quick", explore: "custom/quick", implement: "custom/big", nextEdit: "custom/quick", search: "custom/quick" },
         models,
+        // The extension's own model settings are left out: they would only repeat `roles`.
         settings: [
           { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: big },
           { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "custom/big", value: big },
           { key: "github.copilot.chat.exploreAgent.model", label: "Explore subagent", detail: "custom/quick", value: quick },
-          { key: "mmate.completions.model", label: "Inline completions", detail: "custom/quick", value: "custom/quick" },
-          { key: "mmate.nextEdit.model", label: "Next edit suggestions", detail: "custom/quick", value: "custom/quick" },
           { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "claude-opus-5.5" }, "custom/quick": { family: "claude-haiku-5.5" } } },
         ],
       })

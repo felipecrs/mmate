@@ -16,10 +16,11 @@ import { Steps } from '@astrojs/starlight/components';
    ```
 
    It shows its plan first: the Claude Desktop binaries it would replace with the shim, the Claude
-   Code band, the VS Code extension, the launchers for `claude`, `codex` and `copilot`, and the
+   Code band, the VS Code extension, the shims for `claude`, `codex` and `copilot`, and the
    config file. It asks before it changes anything (`--yes` skips the question, `--dry-run` only
-   shows the plan). It ends with what to do next, the line that puts the launchers on your `PATH`
-   last.
+   shows the plan). It ends with what to do next, the line that puts the shims on your `PATH`
+   last. When opencode is installed, the config it writes turns opencode's models on, and their
+   keys are copied into mmate's credentials file ([opencode](/models/opencode/)).
 
 2. Store the key of your provider. mmate keeps it in its own credentials file, which every tool
    and the router read, wherever they were started from:
@@ -30,10 +31,11 @@ import { Steps } from '@astrojs/starlight/components';
 
 3. Add a model. The config is `config.jsonc`, in `~/.config/mmate/` on Linux and macOS and in
    `%APPDATA%\mmate\` on Windows. `mmate setup` wrote it with a commented example; make it look
-   like this:
+   like this, keeping the `sources` line it wrote (`false` when opencode is not installed):
 
    ```jsonc
    {
+     "sources": { "opencode": true },
      "providers": {
        "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } }
      },
@@ -64,7 +66,7 @@ import { Steps } from '@astrojs/starlight/components';
    ```
 
    With `defaultModel` set, plain `mmate claude`, `mmate codex` and `mmate copilot` start on it.
-   After the launchers are on your `PATH`, typing `claude`, `codex` or `copilot` does the same.
+   After the shims are on your `PATH`, typing `claude`, `codex` or `copilot` does the same.
    For Claude Desktop's Code tab, map a Claude model in its picker to yours:
    [Choose a model](/tools/claude-code/#choose-a-model).
 
@@ -89,6 +91,6 @@ registered with it. Later sessions reuse it, and it leaves ten seconds after the
 
 - `mmate check` names the cause of a failing model.
 - `mmate doctor` checks the setup: the config, the shim in each Claude Desktop binary, the band,
-  the extension and the launchers. Every failing line ends with the command that repairs it.
+  the extension and the shims. Every failing line ends with the command that repairs it.
   `mmate doctor --models` also sends each model a request.
 - [Troubleshooting](/guides/troubleshooting/) lists the common causes.

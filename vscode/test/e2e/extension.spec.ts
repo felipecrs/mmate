@@ -32,8 +32,9 @@ suite("mmate", () => {
 
   test("registers its commands, its provider and its settings", async () => {
     const commands = await vscode.commands.getCommands(true)
-    for (const c of ["mmate.chooseModels", "mmate.useRecommended", "mmate.chooseCompletionModel", "mmate.chooseNextEditModel", "mmate.showLog", "mmate.refresh"]) assert.ok(commands.includes(c), c)
     const contributes = vscode.extensions.getExtension("felipecrs.mmate")!.packageJSON.contributes
+    // Every command the palette shows runs; `mmate.menu` (the status bar's menu) is registered but kept out of the palette.
+    for (const c of [...contributes.commands.map((c: { command: string }) => c.command), "mmate.menu"]) assert.ok(commands.includes(c), c)
     assert.equal(contributes.languageModelChatProviders[0].vendor, "mmate")
   })
 
@@ -114,11 +115,14 @@ suite("mmate", () => {
   })
 
   test("one command points VS Code's settings at the recommended models, and skips what this VS Code does not have", async () => {
+    // A completion model chosen earlier: the recommendation clears it, so the router's model for the job applies again.
+    await vscode.workspace.getConfiguration("mmate.completions").update("model", "custom/big", vscode.ConfigurationTarget.Global)
     // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
     const skipped = (await vscode.commands.executeCommand("mmate.useRecommended")) as string[]
     assert.ok(skipped.includes("github.copilot.chat.askAgent.model"), `${skipped}`)
-    assert.equal(vscode.workspace.getConfiguration("mmate").get("completions.model"), "custom/quick")
-    await vscode.workspace.getConfiguration("mmate").update("completions.model", undefined, vscode.ConfigurationTarget.Global)
+    const inspect = (key: string) => vscode.workspace.getConfiguration("mmate").inspect(key)?.globalValue
+    assert.deepEqual([inspect("completions.model"), inspect("nextEdit.model")], [undefined, undefined])
+    await wait("the router's completion model", () => api.completions.modelInfo.currentModelId === "custom/quick" || undefined)
   })
 
   test("the status bar shows the completion model, and turns yellow after three failed completions", async () => {

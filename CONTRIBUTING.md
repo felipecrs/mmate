@@ -35,6 +35,7 @@ The toolchain and tasks are in `mise.toml`. Install [mise](https://mise.jdx.dev)
 ```sh
 mise run check       # fmt, clippy and the tests that need no network
 mise run extension   # check, test and package the VS Code extension into vscode/mmate.vsix
+mise run band        # test and validate the Claude Code band with `claude plugin test`
 mise run install     # rebuild everything, install mmate, and point every tool at it
 ```
 
@@ -46,6 +47,9 @@ against the opencode installed here. Both send a few small requests.
 
 The extension's tests: `bun run test` for the unit tests, and `bun run test:e2e` inside a VS Code
 host against a fake router (`VSCODE_TEST_EXECUTABLE` names an installed VS Code to use).
+
+The band's tests live in `hooks/register.test.tsx` and run in Claude Code's own test kit:
+`mise run band` installs the Claude Code CLI for the task and runs them. They need no login.
 
 `mise run schema` regenerates `schema/config.schema.json` from the config types. A test fails when
 it is stale, and `tests/docs.rs` loads every full config shown in the README and on the docs site:

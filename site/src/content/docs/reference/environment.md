@@ -20,7 +20,7 @@ The state folder holds:
 | `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. |
 | `opencode-models.json` | The models read from opencode. |
 | `bin` | The path `install` recorded for `mmate`, for tools that cannot find it on the `PATH`. |
-| `shims/` | The launchers made by `mmate install shims`. |
+| `shims/` | The shims made by `mmate install shims`. |
 | `copilot-providers.json` | The providers file `mmate copilot` hands to Copilot CLI. Rewritten on each start. |
 | `mode`, `modes/<session>` | The global and per-session route (`mmate mode`). |
 | `dumps/` | Requests saved by `mmate debug on`. |
@@ -36,8 +36,17 @@ put them.
 |----------|---------|
 | `MMATE_CONFIG` | The config file. Same as `--config`. |
 | `MMATE_STATE` | The state folder. |
-| `MMATE_MODE` | `off` makes a shim leave Claude Code alone, like `mmate mode off`. |
-| `MMATE_BYPASS` | `1` runs the real `claude`, `codex` or `copilot` without mmate. |
+| `MMATE_MODE` | The route for sessions started here: `mmate`, `claude` or `off`. It wins over `mmate mode`. `off` makes every shim run its tool without mmate. |
+| `MMATE_BYPASS` | Any value but empty or `0` runs the real `claude`, `codex` or `copilot` without mmate. |
+| `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real tool, when it is not on the `PATH` or the first one there is the wrong one. |
+| `MMATE_URL` | Where the router sends its own [auto mode](/guides/auto-mode/) classifier requests; without it, the `listen` address. A shim sets it (below). |
+| `MMATE_VSIX` | The `mmate.vsix` that `mmate install vscode` installs, instead of the release's. Same as `--vsix`. |
+| `CODEX_HOME` | Codex's folder (default `~/.codex`): mmate reads the ChatGPT login from `auth.json` and the model list from `models_cache.json` there. |
+| `CLAUDE_CONFIG_DIR` | Claude Code's folder (default `~/.claude`): mmate reads Claude Code's login from `.credentials.json` there. |
+| `SHELL`, `PROMPT` | Which shell to write the `PATH` line for (`setup`, `install shims`, `doctor`). |
+
+Every `${VAR}` in a provider's settings is read from the router's environment
+([Configuration](/reference/configuration/)).
 
 ## Variables mmate sets
 
@@ -45,8 +54,8 @@ For the tool it starts:
 
 | Variable | Meaning |
 |----------|---------|
-| `MMATE_URL` | The router's address. The Claude Code band shows only when it is set. |
-| `MMATE_BIN` | The path of `mmate`, so mods can run it without relying on the `PATH`. |
+| `MMATE_URL` | The router's address, for Claude Code sessions that run through mmate (not with route `off`). The band shows its strip only when it is set; without it, the band stays empty unless Claude Desktop's own Claude Code runs without the shim. |
+| `MMATE_BIN` | The path of `mmate`, for Claude Code, Codex and Copilot CLI, so the band can run it without the `PATH`. Set only once `mmate install` (or `setup`) recorded it in the state folder's `bin`. |
 | `ANTHROPIC_BASE_URL` | The router, for Claude Code. |
 | `COPILOT_PROVIDERS_CONFIG` | The `copilot-providers.json` mmate wrote, for Copilot CLI. |
 | `ANTHROPIC_DEFAULT_{HAIKU,SONNET,OPUS}_MODEL` | `mmate-haiku`, `mmate-sonnet`, `mmate-opus`, for the aliases mapped in `tools.claude.models`. |

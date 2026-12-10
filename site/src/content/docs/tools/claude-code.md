@@ -70,8 +70,11 @@ shim finds or starts the router, registers the session, and starts the original 
   Desktop no longer downloads Claude Code over it
   ([ADR 0011](https://github.com/felipecrs/mmate/blob/master/docs/adr/0011-desktop-payload-records-the-shim.md)).
 - A new Claude Code version arrives in a new folder, without the shim. Sessions then run on Claude
-  without mmate. `mmate doctor` names the binary and says to run `mmate install desktop`, and the
-  band in a session that is not routed says so.
+  without mmate. `mmate doctor` and `mmate status` name the binary and say to run
+  `mmate install desktop`, and the band in such a session says so, with a Repair button. The band
+  can only say it when it can run `mmate`: it tries `MMATE_BIN`, which the shim set and this
+  session lacks, then the `PATH` Claude Desktop started with. When Desktop's `PATH` has no `mmate`,
+  the band stays empty, and `doctor` and `status` are the ones that tell you.
 - `install` is safe to repeat. When a running session still uses an old copy, it is moved aside to
   `.old` and removed once no session runs it: Windows can rename a running program but not replace
   it.
@@ -85,7 +88,7 @@ router. To have plain `claude` do the same:
 mmate install shims
 ```
 
-It writes launchers named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
+It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
 line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real tool without
 mmate.
 
@@ -128,7 +131,12 @@ marketplace with `felipecrs/mmate`, then Add plugin.
 
 It shows the session's route (the model and its provider), the effort level the provider receives,
 the tokens kept off Claude, the speed, the context window and the setup's health. It has the
-session's route switch and a Check button for the models.
+session's route switch, Reload models, and under Settings the route for new sessions, the opencode
+switch, Check models and Copy status.
+
+A session started without mmate on purpose (route `off`, `MMATE_BYPASS`, or plain `claude` without
+the shims) shows no band. It warns only when Claude Desktop's own Claude Code runs without the shim
+([When Desktop updates Claude Code](#when-desktop-updates-claude-code)).
 
 ## Safeguards
 
