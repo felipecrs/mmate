@@ -18,6 +18,13 @@ test("a chat becomes an Anthropic request, tool results and images included", ()
   expect(body.tool_choice).toEqual({ type: "any" })
 })
 
+test("the picked reasoning effort reaches the router, and no pick sends none", () => {
+  const withPick = request("m", [{ role: 1, content: [{ value: "hi" }] }], { modelConfiguration: { reasoningEffort: "high" } })
+  expect(withPick.output_config).toEqual({ effort: "high" })
+  const untouched = request("m", [{ role: 1, content: [{ value: "hi" }] }])
+  expect(untouched.output_config).toBeUndefined()
+})
+
 test("an SSE stream becomes text, thinking and whole tool calls, even in odd chunks", () => {
   const got: Event[] = []
   const feed = stream((e) => got.push(e))

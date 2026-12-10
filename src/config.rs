@@ -210,8 +210,9 @@ pub struct Reasoning {
     /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`
     /// for the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.
     pub param: Option<String>,
-    /// The model's levels, lowest reasoning first. Claude Code's five levels are spread over them
-    /// by position. Empty: Claude Code's level names are sent as they are.
+    /// The model's levels, lowest reasoning first. A level that names one of them is sent as it is;
+    /// Claude Code's other levels are spread over them by position. Empty: Claude Code's level
+    /// names are sent as they are.
     #[serde(default)]
     pub levels: Vec<String>,
     /// Overrides for single Claude Code levels (`{"high": "medium"}`).
@@ -221,16 +222,22 @@ pub struct Reasoning {
 }
 
 impl Reasoning {
-    /// The model's level for one of Claude Code's.
-    pub fn level_for(&self, claude: &str) -> String {
-        if let Some(v) = self.map.get(claude) {
+    /// The model's level for what the caller asked: one of Claude Code's levels, or a level of the
+    /// model's own that VS Code's effort menu picked.
+    pub fn level_for(&self, asked: &str) -> String {
+        if let Some(v) = self.map.get(asked) {
             return v.clone();
         }
-        let Some(pos) = CLAUDE_LEVELS.iter().position(|l| *l == claude) else {
-            return claude.into();
+        // A level the model itself has goes as it is: what the effort menu picked, and a Claude
+        // Code level that names one.
+        if self.levels.iter().any(|l| l == asked) {
+            return asked.into();
+        }
+        let Some(pos) = CLAUDE_LEVELS.iter().position(|l| *l == asked) else {
+            return asked.into();
         };
         if self.levels.is_empty() {
-            return claude.into();
+            return asked.into();
         }
         let top = (self.levels.len() - 1) as f64;
         let idx = (pos as f64 * top / (CLAUDE_LEVELS.len() - 1) as f64).round() as usize;
@@ -969,9 +976,19 @@ mod tests {
             .clone()
             .unwrap();
         let got: Vec<String> = CLAUDE_LEVELS.iter().map(|l| r.level_for(l)).collect();
-        // Four rungs for five levels: low, medium and high land on distinct rungs, xhigh is overridden.
-        assert_eq!(got, ["low", "high", "medium", "max", "max"]);
+        // A level that names one of the model's goes as it is; xhigh is overridden, max lands on max.
+        assert_eq!(got, ["low", "medium", "high", "max", "max"]);
         assert_eq!(r.level_for("unheard-of"), "unheard-of");
+    }
+
+    #[test]
+    fn a_level_of_the_models_own_goes_as_it_is() {
+        // What VS Code's effort menu picks is already one of the model's levels.
+        let r = Config::parse(BASE).unwrap().models["m"]
+            .reasoning
+            .clone()
+            .unwrap();
+        assert_eq!(r.level_for("medium"), "medium");
     }
 
     #[test]

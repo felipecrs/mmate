@@ -17,6 +17,8 @@ export interface ChatOptions {
   /** 2 is `Required`: the model must call a tool. */
   toolMode?: number
   modelOptions?: { [name: string]: unknown }
+  /** What the user picked in the model's effort menu (`reasoningEffort`). */
+  modelConfiguration?: { [name: string]: unknown }
 }
 
 type Block = Record<string, unknown>
@@ -55,11 +57,14 @@ export function request(model: string, messages: readonly ChatMessage[], options
     else out.push({ role, content })
   }
   const tools = (options?.tools ?? []).map((t) => ({ name: t.name, description: t.description ?? "", input_schema: t.inputSchema ?? { type: "object" } }))
+  // The effort the user picked: the router maps it onto the model's own levels (`reasoning.levels`).
+  const effort = options?.modelConfiguration?.reasoningEffort
   return {
     model,
     max_tokens: Number(options?.modelOptions?.max_tokens ?? 8192),
     stream: true,
     messages: out,
+    ...(typeof effort === "string" && effort ? { output_config: { effort } } : {}),
     ...(tools.length ? { tools } : {}),
     ...(tools.length && options?.toolMode === 2 ? { tool_choice: { type: "any" } } : {}),
   }

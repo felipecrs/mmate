@@ -440,7 +440,7 @@
           ]
         },
         "levels": {
-          "description": "The model's levels, lowest reasoning first. Claude Code's five levels are spread over them\nby position. Empty: Claude Code's level names are sent as they are.",
+          "description": "The model's levels, lowest reasoning first. A level that names one of them is sent as it is;\nClaude Code's other levels are spread over them by position. Empty: Claude Code's level\nnames are sent as they are.",
           "type": "array",
           "items": {
             "type": "string"

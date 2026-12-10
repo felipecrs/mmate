@@ -23,6 +23,7 @@
     "onStartupFinished"
   ],
   "enabledApiProposals": [
+    "chatProvider",
     "inlineCompletionsAdditions",
     "languageModelThinkingPart"
   ],

@@ -4,10 +4,10 @@ import type { AddressInfo } from "node:net"
 /** A stand-in for the mmate router, with the endpoints the extension uses. `seen` records what it was asked. */
 export async function fakeRouter() {
   const seen: { path: string; body: any }[] = []
-  // What the real router answers for two custom models (captured from `mmate start`).
+  // What the real router answers for two of your models (captured from `mmate start`).
   const models = [
-    { handle: "custom/big", id: "claude-opus-5-5", name: "Big", label: "Big · custom/big", family: "claude-opus-5.5", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
-    { handle: "custom/quick", id: "claude-haiku-5-5", name: null, label: "claude-haiku-5-5 · custom/quick", family: "claude-haiku-5.5", provider: "gw", context: 100_000, maxOutput: null, vision: false },
+    { handle: "big", id: "claude-opus-5-5", name: "Big", label: "Big · big", family: "claude-opus-5.5", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
+    { handle: "quick", id: "claude-haiku-5-5", name: null, label: "claude-haiku-5-5 · quick", family: "claude-haiku-5.5", provider: "gw", context: 100_000, maxOutput: null, vision: false },
   ]
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -21,17 +21,17 @@ export async function fakeRouter() {
     if (path === "/__register") return void res.writeHead(200) // held open, as the real router does
     if (path === "/__models") return json(models)
     if (path === "/__vscode/plan") {
-      const big = "Big · custom/big (mmate)"
-      const quick = "claude-haiku-5-5 · custom/quick (mmate)"
+      const big = "Big · big (mmate)"
+      const quick = "claude-haiku-5-5 · quick (mmate)"
       return json({
-        roles: { chat: "custom/big", completions: "custom/quick", execution: "custom/quick", explore: "custom/quick", implement: "custom/big", nextEdit: "custom/quick", search: "custom/quick" },
+        roles: { chat: "big", completions: "quick", execution: "quick", explore: "quick", implement: "big", nextEdit: "quick", search: "quick" },
         models,
         // The extension's own model settings are left out: they would only repeat `roles`.
         settings: [
-          { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: big },
-          { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "custom/big", value: big },
-          { key: "github.copilot.chat.exploreAgent.model", label: "Explore subagent", detail: "custom/quick", value: quick },
-          { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "claude-opus-5.5" }, "custom/quick": { family: "claude-haiku-5.5" } } },
+          { key: "chat.defaultModel", label: "Default chat model", detail: "big", value: big },
+          { key: "github.copilot.chat.askAgent.model", label: "Ask agent", detail: "big", value: big },
+          { key: "github.copilot.chat.exploreAgent.model", label: "Explore subagent", detail: "quick", value: quick },
+          { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "big": { family: "claude-opus-5.5" }, "quick": { family: "claude-haiku-5.5" } } },
         ],
       })
     }

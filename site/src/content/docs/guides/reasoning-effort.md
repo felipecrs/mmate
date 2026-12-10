@@ -5,8 +5,9 @@ sidebar:
   order: 2
 ---
 
-Claude Code has five effort levels: `low`, `medium`, `high`, `xhigh` and `max`. Most providers grade
-effort on one API only, and with levels of their own. A model's `reasoning` says how to translate.
+Claude Code has five effort levels: `low`, `medium`, `high`, `xhigh` and `max`, and VS Code's model
+picker shows an effort menu for a model with `reasoning` levels. Most providers grade effort on one
+API only, and with levels of their own. A model's `reasoning` says how to translate.
 
 ```jsonc partial
 "big": { "provider": "openrouter", "id": "z-ai/glm-5",
@@ -15,7 +16,7 @@ effort on one API only, and with levels of their own. A model's `reasoning` says
 
 | Key | Meaning |
 |-----|---------|
-| `levels` | What the model accepts, lowest reasoning first. Claude Code's five are spread over them by position. |
+| `levels` | What the model accepts, lowest reasoning first. A level that names one of them is sent as it is; Claude Code's other levels are spread over them by position. |
 | `map` | Overrides for single levels: `{"high": "medium"}`. |
 | `off` | What switches thinking off: a value for the same parameter, or `{param, value}`. |
 | `param` | A dotted path in the request body. Default `output_config.effort` for the `messages` API, `reasoning_effort` for `chat` and `reasoning.effort` for `responses`. |

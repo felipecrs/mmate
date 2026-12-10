@@ -5,9 +5,13 @@ import type { ModelInfo, Router } from "./mmate.ts"
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
 const ThinkingPart = (vscode as unknown as { LanguageModelThinkingPart?: new (text: string, id?: string, metadata?: Record<string, unknown>) => vscode.LanguageModelResponsePart }).LanguageModelThinkingPart
 
+/** One word of an enum, capitalized for the menu (`low` reads `Low`). */
+const titled = (s: string) => s[0]!.toUpperCase() + s.slice(1)
+
 export function describe(m: ModelInfo): vscode.LanguageModelChatInformation {
   const context = m.context ?? 128_000
   const output = Math.min(m.maxOutput ?? 16_000, Math.floor(context / 2))
+  const levels = m.reasoning?.levels ?? []
   return {
     id: m.handle,
     name: m.label,
@@ -19,6 +23,22 @@ export function describe(m: ModelInfo): vscode.LanguageModelChatInformation {
     maxInputTokens: context - output,
     maxOutputTokens: output,
     capabilities: { toolCalling: true, imageInput: m.vision },
+    // The model's own effort levels in the model picker, and `off` when it can stop thinking: what
+    // VS Code hands back as `modelConfiguration.reasoningEffort` reaches the router, which maps it.
+    ...(levels.length && {
+      configurationSchema: {
+        properties: {
+          reasoningEffort: {
+            type: "string",
+            title: "Reasoning effort",
+            enum: [...levels, ...(m.reasoning!.off ? ["off"] : [])],
+            enumItemLabels: [...levels, ...(m.reasoning!.off ? ["off"] : [])].map(titled),
+            default: levels[Math.floor(levels.length / 2)]!,
+            group: "navigation",
+          },
+        },
+      },
+    }),
   }
 }
 

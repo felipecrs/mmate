@@ -16,7 +16,7 @@ harness itself can do with them.
 | [Fallback models](/guides/fallback/) | Yes | Yes, except on a Responses-API model | Yes | Yes |
 | Native: the harness's own vendor, through the router | Yes: Anthropic with your Claude login | Yes: the ChatGPT plan or the OpenAI API key of `codex login` | Not yet | Not yet |
 | `fallbackToNative` | Yes | Not yet | Not yet | Not yet |
-| Reasoning effort mapped to the model's levels | Yes ([guide](/guides/reasoning-effort/)) | Yes, from Codex's own setting | No | No |
+| Reasoning effort mapped to the model's levels | Yes ([guide](/guides/reasoning-effort/)) | Yes, from Codex's own setting | No | Yes, from the model picker's effort menu |
 | Auto mode check on your model | Yes ([Auto mode](/guides/auto-mode/)) | n/a | n/a | n/a |
 | Context window handled for it | Yes: compaction is set from the models' windows | No | Yes: sent in its providers file | Yes: sent to the model picker |
 | Inline completions, next edit suggestions | n/a | n/a | n/a | Yes |

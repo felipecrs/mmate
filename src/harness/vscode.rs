@@ -158,11 +158,13 @@ pub fn label(handle: &str, m: &Model) -> String {
 /// The vendor id of the language model provider: VS Code writes a model into its settings as `<name> (<vendor>)`.
 pub const VENDOR: &str = "mmate";
 
-/// What the extension needs to describe a model to VS Code.
+/// What the extension needs to describe a model to VS Code: its sizes and looks, and the levels of
+/// its effort menu when it has a `reasoning` setup.
 pub fn describe(handle: &str, m: &Model) -> Value {
     json!({
         "handle": handle, "id": m.id, "name": m.name, "label": label(handle, m), "family": m.family(), "provider": m.provider,
         "context": m.context, "maxOutput": m.max_output, "vision": m.vision,
+        "reasoning": m.reasoning.as_ref().map(|r| json!({ "levels": r.levels, "off": r.off.is_some() })),
     })
 }
 
@@ -558,9 +560,9 @@ mod tests {
         Config::parse(
             r#"{ "sources": { "codex": false }, "harnesses": { "vscode": { "roles": { "chat": "big" } } },
                  "providers": { "gw": { "api": "messages", "baseUrl": "http://x" }, "other": { "api": "messages", "baseUrl": "http://y" } },
-                 "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3" },
+                 "models": { "big": { "provider": "gw", "id": "vendor/claude-opus-4-8", "name": "GLM-5.3", "reasoning": { "levels": ["low", "high"] } },
                              "quick": { "provider": "gw", "id": "claude-haiku-4-5-20251001" },
-                             "twin": { "provider": "other", "id": "vendor/glm", "name": "GLM-5.3" } } }"#,
+                             "twin": { "provider": "other", "id": "vendor/glm", "name": "GLM-5.3", "reasoning": { "off": "none" } } } }"#,
         )
         .unwrap()
     }
@@ -651,6 +653,25 @@ mod tests {
             "https://github.com/felipecrs/mmate/releases/download/v0.3.0/mmate.vsix"
         );
         assert!(vsix_url("0.0.0-development").contains("/latest/download/"));
+    }
+
+    #[test]
+    fn the_models_endpoint_says_the_reasoning_levels() {
+        let c = config();
+        // The levels of the effort menu, and whether thinking can be switched off.
+        assert_eq!(
+            describe("big", &c.models["big"])["reasoning"],
+            json!({ "levels": ["low", "high"], "off": false })
+        );
+        assert_eq!(
+            describe("twin", &c.models["twin"])["reasoning"],
+            json!({ "levels": [], "off": true })
+        );
+        // A model with no reasoning setup has none.
+        assert_eq!(
+            describe("quick", &c.models["quick"])["reasoning"],
+            Value::Null
+        );
     }
 
     #[test]

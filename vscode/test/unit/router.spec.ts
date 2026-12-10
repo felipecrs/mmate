@@ -25,19 +25,21 @@ test.skipIf(!bin)("the plan names a model for every role the extension reads, la
       auditLog: "",
       sources: { codex: false },
       providers: { gw: { api: "messages", baseUrl: "http://127.0.0.1:9" } },
-      models: { big: { provider: "gw", id: "z-ai/glm-5", name: "GLM-5", context: 200000 }, quick: { provider: "gw", id: "gemini-3-flash" } },
+      models: { big: { provider: "gw", id: "z-ai/glm-5", name: "GLM-5", context: 200000, reasoning: { levels: ["low", "high"], off: "none" } }, quick: { provider: "gw", id: "gemini-3-flash" } },
     }),
   )
   Object.assign(process.env, { MMATE_STATE: env.MMATE_STATE, MMATE_CONFIG: env.MMATE_CONFIG })
   const router = new Router({ url: () => undefined, binary: () => bin! })
   try {
     const plan = await router.plan()
-    expect(plan.roles.completions).toBe("custom/quick")
-    expect(plan.roles.nextEdit).toBe("custom/quick")
-    expect(plan.models.map((m) => m.label)).toEqual(["GLM-5 · custom/big", "gemini-3-flash · custom/quick"])
+    expect(plan.roles.completions).toBe("quick")
+    expect(plan.roles.nextEdit).toBe("quick")
+    expect(plan.models.map((m) => m.label)).toEqual(["GLM-5 · big", "gemini-3-flash · quick"])
+    // The effort menu's levels, and whether thinking can be off; none for a model without a reasoning setup.
+    expect(plan.models.map((m) => m.reasoning)).toEqual([{ levels: ["low", "high"], off: true }, null])
     // The extension's own model settings would only repeat the roles: the plan leaves them out.
     expect(plan.settings.find((s) => s.key === "mmate.completions.model")).toBeUndefined()
-    expect(plan.settings.find((s) => s.key === "chat.defaultModel")?.value).toBe("GLM-5 · custom/big (mmate)")
+    expect(plan.settings.find((s) => s.key === "chat.defaultModel")?.value).toBe("GLM-5 · big (mmate)")
   } finally {
     router.dispose()
   }

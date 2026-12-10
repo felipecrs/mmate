@@ -43,15 +43,15 @@ suite("mmate", () => {
       const m = await vscode.lm.selectChatModels({ vendor: "mmate" })
       return m.length === 2 ? m : undefined
     })
-    const big = models.find((m) => m.id === "custom/big")!
+    const big = models.find((m) => m.id === "big")!
     assert.equal(big.family, "claude-opus-5.5")
     // The model is in the name, so two models of one name stay apart in the picker.
-    assert.equal(big.name, "Big · custom/big")
+    assert.equal(big.name, "Big · big")
     assert.equal(big.maxInputTokens, 200_000 - 32_000)
   })
 
   test("a chat request streams text and tool calls back", async () => {
-    const [model] = await vscode.lm.selectChatModels({ vendor: "mmate", id: "custom/big" })
+    const [model] = await vscode.lm.selectChatModels({ vendor: "mmate", id: "big" })
     assert.ok(model)
     const text: string[] = []
     const first = await model.sendRequest([vscode.LanguageModelChatMessage.User("hi")], {}, new vscode.CancellationTokenSource().token)
@@ -67,7 +67,7 @@ suite("mmate", () => {
     for await (const part of second.stream) if (part instanceof vscode.LanguageModelToolCallPart) calls.push(part)
     assert.deepEqual([calls[0]?.name, calls[0]?.input], ["lookup", { q: "x" }])
     const sent = router.seen.filter((s) => s.path === "/v1/messages").at(-1)!.body
-    assert.equal(sent.model, "custom/big")
+    assert.equal(sent.model, "big")
     assert.equal(sent.tools[0].name, "lookup")
   })
 
@@ -116,21 +116,21 @@ suite("mmate", () => {
 
   test("one command points VS Code's settings at the recommended models, and skips what this VS Code does not have", async () => {
     // A completion model chosen earlier: the recommendation clears it, so the router's model for the job applies again.
-    await vscode.workspace.getConfiguration("mmate.completions").update("model", "custom/big", vscode.ConfigurationTarget.Global)
+    await vscode.workspace.getConfiguration("mmate.completions").update("model", "big", vscode.ConfigurationTarget.Global)
     // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
     const skipped = (await vscode.commands.executeCommand("mmate.useRecommended")) as string[]
     assert.ok(skipped.includes("github.copilot.chat.askAgent.model"), `${skipped}`)
     const inspect = (key: string) => vscode.workspace.getConfiguration("mmate").inspect(key)?.globalValue
     assert.deepEqual([inspect("completions.model"), inspect("nextEdit.model")], [undefined, undefined])
-    await wait("the router's completion model", () => api.completions.modelInfo.currentModelId === "custom/quick" || undefined)
+    await wait("the router's completion model", () => api.completions.modelInfo.currentModelId === "quick" || undefined)
   })
 
   test("the status bar shows the completion model, and turns yellow after three failed completions", async () => {
-    await wait("the completion model", () => api.status.text.includes("custom/quick") || undefined)
-    await vscode.workspace.getConfiguration("mmate.completions").update("model", "custom/big", vscode.ConfigurationTarget.Global)
-    await wait("the chosen model", () => api.status.text.includes("custom/big") || undefined)
-    // The setting wins over the router recommendation (custom/quick).
-    assert.equal(api.completions.modelInfo.currentModelId, "custom/big")
+    await wait("the completion model", () => api.status.text.includes("quick") || undefined)
+    await vscode.workspace.getConfiguration("mmate.completions").update("model", "big", vscode.ConfigurationTarget.Global)
+    await wait("the chosen model", () => api.status.text.includes("big") || undefined)
+    // The setting wins over the router recommendation (quick).
+    assert.equal(api.completions.modelInfo.currentModelId, "big")
     const doc = await vscode.workspace.openTextDocument({ language: "typescript", content: "fail me " })
     const ask = () =>
       api.completions.provideInlineCompletionItems(

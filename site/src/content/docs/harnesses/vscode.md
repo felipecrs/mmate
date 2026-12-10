@@ -30,6 +30,10 @@ models of one name never look the same. Each model answers as its family (`claud
 `gpt-5.4`), derived from its upstream id or set with `family`, so Copilot Chat gives it that family's
 prompts and tools.
 
+A model with [reasoning](/guides/reasoning-effort/) levels gets an effort menu in its model picker
+entry: its own levels, and `off` when its `reasoning.off` says how to stop thinking. What you pick
+reaches the provider through the router, mapped like Claude Code's effort levels.
+
 ## Inline completions
 
 Ghost text from an mmate model, next to Copilot's or instead of it. The setting

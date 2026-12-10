@@ -13,6 +13,8 @@ export interface ModelInfo {
   context: number | null
   maxOutput: number | null
   vision: boolean
+  /** The model's `reasoning` setup: the levels of its effort menu, and whether thinking can be off. */
+  reasoning?: { levels: string[]; off: boolean } | null
 }
 
 /** One VS Code setting the router recommends. */
