@@ -3,7 +3,7 @@ import { CompletionProvider, register as registerCompletions } from "./completio
 import { NextEditProvider, register as registerNextEdits } from "./edits.ts"
 import { Health } from "./health.ts"
 import { Router } from "./mmate.ts"
-import { SettingsPanel, apply } from "./panel.ts"
+import { apply, enableProposedApi } from "./apply.ts"
 import { rows } from "./settings.ts"
 import { resolveBinary } from "./state.ts"
 import { ModelProvider } from "./provider.ts"
@@ -30,6 +30,8 @@ export function activate(context: vscode.ExtensionContext): Api {
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
   status.command = "mmate.menu"
   status.name = "mmate"
+  let dashboard: vscode.Terminal | undefined
+  let told = false
   // Why the router's models could not be read, until they can.
   let unreachable: string | undefined
   const health = new Health(
@@ -67,6 +69,13 @@ export function activate(context: vscode.ExtensionContext): Api {
     } catch (e) {
       unreachable = (e as Error).message
       log.error(`Reading the models failed: ${unreachable}`)
+      // No `mmate` to start: say so once, with where to get it.
+      if (/ENOENT|not found|not recognized/i.test(unreachable) && !told) {
+        told = true
+        void vscode.window.showWarningMessage("mmate: the mmate program is not installed, so there are no models yet.", "How to install").then((pick) => {
+          if (pick) void vscode.env.openExternal(vscode.Uri.parse("https://mmate.felipecrs.com/getting-started/"))
+        })
+      }
     }
     showStatus()
     models.refresh()
@@ -83,7 +92,19 @@ export function activate(context: vscode.ExtensionContext): Api {
   const commands: Record<string, (...args: never[]) => unknown> = {
     "mmate.refresh": refresh,
     "mmate.showLog": () => log.show(),
-    "mmate.chooseModels": () => SettingsPanel.show(router, () => void refresh()),
+    // The dashboard is mmate itself, in a terminal in an editor tab: one interface for models, sessions, connections and
+    // health, the same one outside VS Code.
+    "mmate.openDashboard": () => {
+      if (dashboard && dashboard.exitStatus === undefined) return dashboard.show()
+      dashboard = vscode.window.createTerminal({
+        name: "mmate",
+        shellPath: resolveBinary(config().get<string>("binary")),
+        iconPath: new vscode.ThemeIcon("sparkle"),
+        location: { viewColumn: vscode.ViewColumn.Active },
+      })
+      dashboard.show()
+    },
+    "mmate.enableProposedApi": () => enableProposedApi(true),
     "mmate.useRecommended": async (): Promise<string[]> => {
       const p = await router.plan()
       const skipped = await apply(p.roles, rows(p))
@@ -110,7 +131,8 @@ export function activate(context: vscode.ExtensionContext): Api {
         { label: "$(sparkle) Choose Completion Model", detail: completions.modelInfo.currentModelId, command: "mmate.chooseCompletionModel" },
         { label: "$(edit) Choose Next Edit Model", detail: nextEdits.modelHandle, command: "mmate.chooseNextEditModel" },
         { label: off ? "$(play) Turn Inline Completions On" : "$(debug-pause) Turn Inline Completions Off", command: "toggle" },
-        { label: "$(comment-discussion) Choose Models for VS Code", detail: "Chat, its helpers, completions and next edits", command: "mmate.chooseModels" },
+        { label: "$(dashboard) Open Dashboard", detail: "Models, sessions, connections and health", command: "mmate.openDashboard" },
+        { label: "$(comment-discussion) Use Recommended Models", detail: "Chat, its helpers, completions and next edits", command: "mmate.useRecommended" },
         { label: "$(refresh) Reload Models", command: "mmate.refresh" },
         { label: "$(output) Show Log", detail: health.lastError, command: "mmate.showLog" },
       ]

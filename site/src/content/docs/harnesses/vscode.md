@@ -74,11 +74,11 @@ fast model for the others.
 }
 ```
 
-**Choose Models for VS Code** opens a panel with one row per job: each Copilot Chat setting, inline
-completions and next edits, with the model it uses now. Choose another model per row, or set every
-row to the recommendation in one go. **Use Recommended Models** does that last part without the
-panel. The recommendation for completions and next edits is to leave their settings empty, so a
-later change to the roles reaches them.
+**Use Recommended Models** writes the setting for each job, as the router computes it. To look at or
+change the models per job, open the dashboard: **Open Dashboard** runs `mmate` in an editor tab (the
+Models tab sets the default model and the Claude Code slots, `mmate.completions.model` and
+`mmate.nextEdit.model` set the models of the ghost text). The recommendation for completions and next
+edits is to leave their settings empty, so a later change to the roles reaches them.
 
 ### For a dotfiles repository
 
@@ -91,6 +91,15 @@ mmate vscode settings --apply    # write it into settings.json, keeping comments
 `--apply` keeps the comments of your `settings.json` and the other entries of
 `modelCapabilityOverrides`. `--file PATH` writes to another file. The output leaves out
 `mmate.completions.model` and `mmate.nextEdit.model` when they would only repeat the role.
+
+## The Agents window
+
+The extension declares support for VS Code's Agents window (`capabilities.agentsWindow`), so it runs
+there without turning it on by hand. The Agents window lists a language model provider's models when
+`chat.agentHost.byokModels.enabled` is on, which **Use Recommended Models** sets. Its Claude harness
+does not read `ANTHROPIC_BASE_URL` from `~/.claude/settings.json`
+([microsoft/vscode#334169](https://github.com/microsoft/vscode/issues/334169)), so models reach it
+through VS Code's own BYOK path, not by pointing Claude at the router.
 
 ## How the extension runs mmate
 

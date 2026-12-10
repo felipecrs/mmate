@@ -1,7 +1,7 @@
 {
   "name": "mmate",
   "displayName": "mmate",
-  "description": "Your mmate models in VS Code: chat, inline completions, and one place to point VS Code's settings at them.",
+  "description": "Your mmate models in VS Code: chat, inline completions and next edit suggestions, in the editor and the Agents window.",
   "version": "0.0.0-development",
   "publisher": "felipecrs",
   "license": "MIT",
@@ -31,17 +31,27 @@
     "workspace",
     "ui"
   ],
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "mmate.chooseModels",
-        "title": "Choose Models for VS Code",
+        "command": "mmate.openDashboard",
+        "title": "Open Dashboard",
         "category": "mmate"
       },
       {
         "command": "mmate.useRecommended",
         "title": "Use Recommended Models",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.enableProposedApi",
+        "title": "Turn On Next Edit Suggestions",
         "category": "mmate"
       },
       {
@@ -69,7 +79,7 @@
       {
         "vendor": "mmate",
         "displayName": "mmate",
-        "managementCommand": "mmate.chooseModels"
+        "managementCommand": "mmate.openDashboard"
       }
     ],
     "configuration": {

@@ -379,12 +379,13 @@ fn harness_of(headers: &HeaderMap, responses: bool) -> Option<&'static str> {
     // Codex's calls to a Messages model come back through here with a session header of the router's own.
     if agent.contains("codex") {
         Some("codex")
+    } else if agent.starts_with("mmate-vscode") {
+        // The extension names itself: chat, completions and next edit suggestions.
+        Some("vscode")
     } else if headers.contains_key("x-claude-code-session-id") || agent.starts_with("claude-cli") {
         Some("claude")
     } else if agent.contains("copilot") {
         Some("copilot")
-    } else if agent.contains("opencode") {
-        Some("opencode")
     } else {
         None
     }
@@ -1527,6 +1528,10 @@ mod tests {
             ("user-agent", "codex_cli_rs/1"),
         ];
         assert_eq!(harness_of(&with(&translated), false), Some("codex"));
+        assert_eq!(
+            harness_of(&with(&[("user-agent", "mmate-vscode")]), false),
+            Some("vscode")
+        );
         assert_eq!(
             harness_of(&with(&[("user-agent", "copilot/1.0")]), false),
             Some("copilot")

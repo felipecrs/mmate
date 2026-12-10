@@ -1,5 +1,5 @@
 import { applyEdits, modify, parse } from "jsonc-parser"
-import type { ModelInfo, Plan, PlannedSetting } from "./mmate.ts"
+import type { Plan, PlannedSetting } from "./mmate.ts"
 
 export const EXTENSION_ID = "felipecrs.mmate"
 
@@ -29,32 +29,11 @@ export function rows(p: Plan): PlannedSetting[] {
   return [...p.settings, ...missing.map(([key, o]) => ({ key, label: o.label, detail: p.roles[o.role]!, value: p.roles[o.role] }))]
 }
 
-/** What a setting means: an empty own model setting is the router's model for the job. */
-export const effective = (roles: Plan["roles"], key: string, now: unknown): unknown => {
-  const own = OWN[key]
-  return now ?? (own && roles[own.role])
-}
-
 /** What to write for a setting: nothing for an own model setting that would only repeat the router's model, so a later
  *  change to the router's roles reaches it. */
 export const toWrite = (roles: Plan["roles"], s: PlannedSetting): unknown => {
   const own = OWN[s.key]
   return own && s.value === roles[own.role] ? undefined : s.value
-}
-
-/** Whether writing `wanted` would leave the setting as it is: the panel's "recommended" mark. */
-export const isSet = (now: unknown, wanted: unknown): boolean => now !== undefined && JSON.stringify(mergeSetting(now, wanted)) === JSON.stringify(now)
-
-/** Whether a planned setting names one model (its `detail`), so the panel can offer the others in its place. */
-export const choosable = (s: PlannedSetting, models: ModelInfo[]): boolean => typeof s.value === "string" && models.some((m) => m.handle === s.detail)
-
-/** A planned setting's value for another model, in the form the router wrote it: the model itself (`mmate.*`), or its
- *  label in the text VS Code shows (`GLM-5 · big (mmate)`). */
-export function valueFor(s: PlannedSetting, models: ModelInfo[], handle: string): string | undefined {
-  if (s.value === s.detail) return handle
-  const planned = models.find((m) => m.handle === s.detail)
-  const chosen = models.find((m) => m.handle === handle)
-  return planned && chosen && typeof s.value === "string" ? s.value.replace(planned.label, chosen.label) : undefined
 }
 
 /** `argv.json` with the extension added to (or taken out of) `enable-proposed-api`, comments kept. */

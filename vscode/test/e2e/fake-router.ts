@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net"
 
 /** A stand-in for the mmate router, with the endpoints the extension uses. `seen` records what it was asked. */
 export async function fakeRouter() {
-  const seen: { path: string; body: any }[] = []
+  const seen: { path: string; body: any; agent?: string }[] = []
   // What the real router answers for two of your models (captured from `mmate start`).
   const models = [
     { handle: "big", id: "claude-opus-5-5", name: "Big", label: "Big · big", family: "claude-opus-5.5", provider: "gw", context: 200_000, maxOutput: 32_000, vision: true },
@@ -15,7 +15,7 @@ export async function fakeRouter() {
     const text = Buffer.concat(chunks).toString()
     const body = text ? JSON.parse(text) : undefined
     const path = req.url ?? ""
-    seen.push({ path, body })
+    seen.push({ path, body, agent: req.headers["user-agent"] })
     const json = (v: unknown) => (res.writeHead(200, { "content-type": "application/json" }), res.end(JSON.stringify(v)))
     if (path === "/__healthz") return json({ ok: true })
     if (path === "/__register") return void res.writeHead(200) // held open, as the real router does

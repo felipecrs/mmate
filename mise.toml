@@ -19,6 +19,14 @@ run = "cargo test --test opencode -- --ignored --test-threads=1"
 description = "The Claude Code on the PATH, answered by a stand-in model through the router (what the daily canary runs)"
 run = "cargo test --test canary -- --ignored"
 
+[tasks.harnesses]
+description = "Each Claude Code, Codex and Copilot CLI on the PATH, answered by a stand-in model through the router: told apart in the audit log, with the user agent each sends"
+run = "cargo test --test harnesses -- --ignored --nocapture"
+
+[tasks.screenshots]
+description = "Render every tab of the dashboard with demo data to target/screenshots/*.png (needs Chrome, Chromium or Edge)"
+run = "bun scripts/screenshots.ts"
+
 [tasks.check]
 description = "fmt, clippy and the tests that need no network"
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]

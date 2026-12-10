@@ -38,6 +38,21 @@ suite("mmate", () => {
     assert.equal(contributes.languageModelChatProviders[0].vendor, "mmate")
   })
 
+  test("it declares support for the Agents window, and has no webview, view or status bar contribution that window lacks", () => {
+    const manifest = vscode.extensions.getExtension("felipecrs/mmate".replace("/", "."))!.packageJSON
+    assert.equal(manifest.capabilities.agentsWindow.supported, true)
+    for (const point of ["views", "viewsContainers", "viewsWelcome", "statusBarItems", "walkthroughs", "debuggers"]) assert.equal(manifest.contributes[point], undefined, point)
+  })
+
+  test("Open Dashboard runs mmate in a terminal, once", async () => {
+    const named = () => vscode.window.terminals.filter((t) => t.name === "mmate")
+    await vscode.commands.executeCommand("mmate.openDashboard")
+    await wait("the terminal", async () => (named().length === 1 ? true : undefined))
+    await vscode.commands.executeCommand("mmate.openDashboard")
+    assert.equal(named().length, 1, "a second call shows the open dashboard")
+    for (const t of named()) t.dispose()
+  })
+
   test("the router's models appear in the chat model picker, each as its family", async () => {
     const models = await wait("the models", async () => {
       const m = await vscode.lm.selectChatModels({ vendor: "mmate" })
@@ -66,6 +81,8 @@ suite("mmate", () => {
     )
     for await (const part of second.stream) if (part instanceof vscode.LanguageModelToolCallPart) calls.push(part)
     assert.deepEqual([calls[0]?.name, calls[0]?.input], ["lookup", { q: "x" }])
+    // The router tells VS Code's requests from the other harnesses' by this.
+    assert.equal(router.seen.filter((s) => s.path === "/v1/messages").at(-1)!.agent, "mmate-vscode")
     const sent = router.seen.filter((s) => s.path === "/v1/messages").at(-1)!.body
     assert.equal(sent.model, "big")
     assert.equal(sent.tools[0].name, "lookup")
@@ -81,6 +98,7 @@ suite("mmate", () => {
       new vscode.CancellationTokenSource().token,
     )
     assert.equal(items[0]?.insertText, "completed()")
+    assert.equal(router.seen.filter((s) => s.path === "/__complete").at(-1)!.agent, "mmate-vscode")
     const sent = router.seen.filter((s) => s.path === "/__complete").at(-1)!.body
     assert.equal(sent.prefix, "const a = parseConfig(text)\nconst b = ")
     assert.equal(sent.suffix, "\nconst c = 1\n")
@@ -108,6 +126,7 @@ suite("mmate", () => {
     assert.equal(item.isInlineEdit, true)
     assert.equal(item.insertText, "const b = 2\n")
     assert.deepEqual([item.range?.start.line, item.range?.end.line], [1, 2])
+    assert.equal(router.seen.filter((s) => s.path === "/__edit").at(-1)!.agent, "mmate-vscode")
     const sent = router.seen.filter((s) => s.path === "/__edit").at(-1)!.body
     assert.deepEqual(sent.history.at(-1), { path: sent.path, line: 0, before: "let a = 1", after: "const a = 1" })
     assert.equal(sent.window.text.split("\n")[0], "const a = 1")

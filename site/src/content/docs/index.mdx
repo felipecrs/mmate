@@ -20,6 +20,8 @@ hero:
 ---
 
 import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+import { Image } from 'astro:assets';
+import live from '../../assets/screenshots/1-live.png';
 
 Your coding harness talks to one company's models, and the model you want is somewhere else: an API
 key, a gateway at work, the models in your opencode, a ChatGPT plan. mmate is a router on your
@@ -30,6 +32,11 @@ for one of your models goes to that model's provider, in the API it speaks.
 mise use -g packslip:github.com/felipecrs/mmate
 mmate setup
 ```
+
+Then run `mmate`. The dashboard shows which model answers which session in which harness, and is where
+you choose models, connect harnesses and fix what is wrong. [The dashboard](/guides/dashboard/).
+
+<Image src={live} alt="The mmate dashboard: requests, tokens, the models in use and the newest requests." />
 
 <CardGrid>
   <Card title="Claude Code" icon="seti:shell">

@@ -19,11 +19,19 @@ pub enum Tab {
     Sessions,
     Models,
     Log,
+    Setup,
     Health,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Live, Tab::Sessions, Tab::Models, Tab::Log, Tab::Health];
+    pub const ALL: [Tab; 6] = [
+        Tab::Live,
+        Tab::Sessions,
+        Tab::Models,
+        Tab::Log,
+        Tab::Setup,
+        Tab::Health,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -31,6 +39,7 @@ impl Tab {
             Tab::Sessions => "Sessions",
             Tab::Models => "Models",
             Tab::Log => "Log",
+            Tab::Setup => "Setup",
             Tab::Health => "Health",
         }
     }
@@ -47,7 +56,35 @@ pub enum Msg {
     Checked(Vec<Value>),
     Refreshed(Result<String, String>),
     Doctored(Result<Vec<Check>, String>),
+    /// What each connection's own check found.
+    Setup(Vec<(&'static str, Vec<Check>)>),
+    /// What an install, an uninstall or a settings change printed, last line.
+    Changed(Result<String, String>),
 }
+
+/// What the Setup tab connects mmate to: `mmate install <target>`, and what it does.
+pub const CONNECTIONS: [(&str, &str, &str); 4] = [
+    (
+        "desktop",
+        "Claude Desktop",
+        "Replaces Claude Code's binary in Claude Desktop with a shim that sends it to your models.",
+    ),
+    (
+        "plugin",
+        "Claude Code plugin",
+        "Adds the mmate plugin to Claude Code: its band, its /mmate commands and its hooks.",
+    ),
+    (
+        "vscode",
+        "VS Code extension",
+        "Your models in VS Code's chat, inline completions and next edit suggestions, in the editor and the Agents window.",
+    ),
+    (
+        "shims",
+        "Shims on the PATH",
+        "Makes claude, codex and copilot in any terminal go through mmate.",
+    ),
+];
 
 /// What the last one-token request to a model said.
 #[derive(Clone, Debug)]
@@ -71,6 +108,9 @@ pub struct App {
     pub quit: bool,
     pub sel_session: Option<String>,
     pub sel_model: Option<String>,
+    /// What each connection's check found, once the Setup tab has asked.
+    pub setup: BTreeMap<&'static str, Vec<Check>>,
+    pub sel_setup: usize,
     /// The request the log's cursor is on; `None` follows the newest.
     pub sel_log: Option<(u64, u64)>,
     pub log_errors: bool,
@@ -123,6 +163,8 @@ impl App {
             quit: false,
             sel_session: None,
             sel_model: None,
+            setup: BTreeMap::new(),
+            sel_setup: 0,
             sel_log: None,
             log_errors: false,
             log_detail: false,
@@ -251,6 +293,19 @@ impl App {
                     Err(e) => self.say(e, true),
                 }
             }
+            Msg::Setup(found) => {
+                self.busy.remove("setup");
+                self.setup = found.into_iter().collect();
+            }
+            Msg::Changed(r) => {
+                self.busy.remove("change");
+                match r {
+                    Ok(text) => self.say(text, false),
+                    Err(e) => self.say(e, true),
+                }
+                self.setup.clear();
+                self.load_setup();
+            }
             Msg::Doctored(r) => {
                 self.busy.remove("doctor");
                 match r {
@@ -309,7 +364,7 @@ impl App {
             }
             KeyCode::Esc => self.quit = true,
             KeyCode::Char('?') => self.help = true,
-            KeyCode::Char(c @ '1'..='5') => self.tab = Tab::ALL[c as usize - '1' as usize],
+            KeyCode::Char(c @ '1'..='6') => self.tab = Tab::ALL[c as usize - '1' as usize],
             KeyCode::Tab | KeyCode::Right => self.tab = self.tab.at(1),
             KeyCode::BackTab | KeyCode::Left => self.tab = self.tab.at(-1),
             KeyCode::Char('w') => {
@@ -330,8 +385,12 @@ impl App {
                 Tab::Sessions => self.sessions_key(code),
                 Tab::Models => self.models_key(code),
                 Tab::Log => self.log_key(code),
+                Tab::Setup => self.setup_key(code),
                 Tab::Health => self.health_key(code),
             },
+        }
+        if self.tab == Tab::Setup && self.setup.is_empty() {
+            self.load_setup();
         }
     }
 
@@ -362,6 +421,12 @@ impl App {
                 let next = step(&log, |r| (r.at, r.id), &at, delta);
                 // Back on the newest request, the log follows new ones again.
                 self.sel_log = next.filter(|k| Some(*k) != log.first().map(|r| (r.at, r.id)));
+            }
+            Tab::Setup => {
+                self.sel_setup = (self.sel_setup as isize)
+                    .saturating_add(delta)
+                    .clamp(0, CONNECTIONS.len() as isize - 1)
+                    as usize;
             }
             _ => {}
         }
@@ -476,6 +541,55 @@ impl App {
         }
     }
 
+    fn setup_key(&mut self, code: KeyCode) {
+        let target = CONNECTIONS[self.sel_setup].0;
+        let args: Vec<&str> = match code {
+            KeyCode::Char('i') | KeyCode::Enter => vec!["install", target],
+            KeyCode::Char('u') => vec!["uninstall", target],
+            KeyCode::Char('a') if target == "vscode" => vec!["vscode", "settings", "--apply"],
+            KeyCode::Char('r') => {
+                self.setup.clear();
+                return self.load_setup();
+            }
+            _ => return,
+        };
+        if !self.busy.insert("change") {
+            return;
+        }
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Changed(run_self_text(&args)));
+        });
+    }
+
+    /// Asks each connection's own check, which reads files and the PATH and takes a moment.
+    fn load_setup(&mut self) {
+        if !self.busy.insert("setup") {
+            return;
+        }
+        let config = self.snap.config.clone().ok();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let found = CONNECTIONS
+                .iter()
+                .map(|(target, _, _)| {
+                    let checks = mmate::harness::named(target)
+                        .map(|h| h.doctor(config.as_ref()))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|c| Check {
+                            state: c.state,
+                            text: c.text,
+                        })
+                        .collect();
+                    (*target, checks)
+                })
+                .collect();
+            let _ = tx.send(Msg::Setup(found));
+        });
+    }
+
     fn health_key(&mut self, code: KeyCode) {
         if code == KeyCode::Char('r') && self.busy.insert("doctor") {
             let tx = self.tx.clone();
@@ -583,6 +697,29 @@ fn run_self(args: &[&str]) -> Result<Value, String> {
             |l| l.trim_start_matches("mmate: ").to_string(),
         )
     })
+}
+
+/// Runs `mmate <args>` as a hidden child and returns the last line it printed, or why it failed.
+fn run_self_text(args: &[String]) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = mmate::process::hidden(std::process::Command::new(exe))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let last = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(|l| l.trim_start_matches("mmate: ").trim().to_string())
+            .rfind(|l| !l.is_empty())
+    };
+    if out.status.success() {
+        Ok(last(&out.stdout).unwrap_or_else(|| format!("mmate {} done", args.join(" "))))
+    } else {
+        Err(last(&out.stderr)
+            .or_else(|| last(&out.stdout))
+            .unwrap_or_else(|| format!("mmate {} failed", args.join(" "))))
+    }
 }
 
 /// The checks of a full `mmate doctor`.

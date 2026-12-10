@@ -1,6 +1,9 @@
 import type { ChildProcess } from "node:child_process"
 import { run } from "./run.ts"
 
+/** What the router reads as "this request is from VS Code" (the audit log's `harness`). */
+const USER_AGENT = "mmate-vscode"
+
 /** What the router says about one model (`GET /__models`). */
 export interface ModelInfo {
   handle: string
@@ -167,7 +170,7 @@ export class Router {
     await this.ensure()
     const res = await fetch(this.url() + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
       body: JSON.stringify(body),
       signal,
     })
@@ -188,7 +191,7 @@ export class Router {
     await this.ensure()
     const res = await fetch(this.url() + "/v1/messages", {
       method: "POST",
-      headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+      headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "user-agent": USER_AGENT },
       body: JSON.stringify(body),
       signal,
     })

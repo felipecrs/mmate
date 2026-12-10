@@ -257,6 +257,16 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
             value: Value::Object(overrides),
         });
     }
+    // The Agents window lists a language model provider's models only with this on
+    // (https://code.visualstudio.com/docs/agents/run/agents-window-configuration).
+    if !out.is_empty() {
+        out.push(Setting {
+            key: "chat.agentHost.byokModels.enabled",
+            label: "mmate models in the Agents window",
+            detail: String::new(),
+            value: json!(true),
+        });
+    }
     out
 }
 
