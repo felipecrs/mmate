@@ -331,6 +331,8 @@ struct Record {
     /// The file `mmate debug` wrote this request to, while debugging is on.
     dump: Option<String>,
     usage: crate::usage::Tokens,
+    /// Features of the request the provider's API cannot take, which were left out.
+    dropped: Vec<&'static str>,
 }
 
 impl Record {
@@ -355,6 +357,7 @@ impl Record {
             upstream_effort: None,
             dump: None,
             usage: Default::default(),
+            dropped: vec![],
         }
     }
 }
@@ -378,7 +381,7 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64,
             "bytes": self.bytes, "error": self.error,
             "session": self.session, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "dump": self.dump,
+            "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -769,6 +772,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         return error_response(StatusCode::UNAUTHORIZED, &message);
     }
 
+    if !counting {
+        let gaps = crate::translate::gaps(&parsed, r.provider.api, r.provider.cache_control);
+        if let Some(why) = gaps.refused {
+            record.status = 400;
+            record.error = Some(why.clone());
+            return error_response(StatusCode::BAD_REQUEST, &format!("mmate: {why}"));
+        }
+        record.dropped = gaps.dropped;
+    }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;

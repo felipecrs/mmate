@@ -85,6 +85,24 @@ pub fn request(body: &Value, model: &str) -> Value {
                         output = format!("Error: {output}");
                     }
                     input.push(json!({ "type": "function_call_output", "call_id": b["tool_use_id"], "output": output }));
+                    // The output takes text only: its images follow as a user message.
+                    let images: Vec<Value> = b["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| p["type"] == "image")
+                        .filter_map(image)
+                        .collect();
+                    if !images.is_empty() {
+                        if let Some(last) = input.iter_mut().rev().next()
+                            && last["output"] == ""
+                        {
+                            last["output"] = json!("(the result is an image, in the next message)");
+                        }
+                        let mut parts = vec![text_part(false, "Image from the tool result above:")];
+                        parts.extend(images);
+                        input.push(message(false, parts));
+                    }
                 }
                 _ => {}
             }

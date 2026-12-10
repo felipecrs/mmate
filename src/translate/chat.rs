@@ -56,11 +56,52 @@ fn image_url(block: &Value) -> Option<Value> {
     Some(json!({ "type": "image_url", "image_url": { "url": url } }))
 }
 
-/// Chat request for an Anthropic one. Reasoning effort is the caller's to set: its parameter is the model's.
-pub fn request(body: &Value, model: &str) -> Value {
+/// A text part, with Anthropic's cache marker when the provider takes it.
+fn text_part(block: &Value, cache: bool) -> Value {
+    let mut part = json!({ "type": "text", "text": block["text"] });
+    if cache && !block["cache_control"].is_null() {
+        part["cache_control"] = block["cache_control"].clone();
+    }
+    part
+}
+
+/// The images inside a tool result, as chat image parts. The `tool` role takes text only.
+fn result_images(content: &Value) -> Vec<Value> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["type"] == "image")
+        .filter_map(image_url)
+        .collect()
+}
+
+/// The user message that carries the images of tool results, which a `tool` message cannot.
+fn images_message(images: Vec<Value>) -> Value {
+    let mut parts = vec![json!({ "type": "text", "text": "Image from the tool result above:" })];
+    parts.extend(images);
+    json!({ "role": "user", "content": parts })
+}
+
+/// Chat request for an Anthropic one. Reasoning effort is the caller's to set: its parameter is the
+/// model's. `cache` passes Anthropic's `cache_control` markers on, for providers that take them.
+pub fn request(body: &Value, model: &str, cache: bool) -> Value {
     let mut messages: Vec<Value> = vec![];
     let system = text_of(&body["system"]);
-    if !system.is_empty() {
+    if cache
+        && body["system"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|b| !b["cache_control"].is_null()))
+    {
+        let parts: Vec<Value> = body["system"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "text")
+            .map(|b| text_part(b, true))
+            .collect();
+        messages.push(json!({ "role": "system", "content": parts }));
+    } else if !system.is_empty() {
         messages.push(json!({ "role": "system", "content": system }));
     }
     for m in body["messages"].as_array().into_iter().flatten() {
@@ -71,11 +112,14 @@ pub fn request(body: &Value, model: &str) -> Value {
         };
         let (mut tools, mut text, mut parts, mut calls, mut reasoning) =
             (vec![], vec![], vec![], vec![], String::new());
+        let mut result_images_of_message = vec![];
+        let mut cached = false;
         for b in blocks {
             match b["type"].as_str().unwrap_or("") {
                 "text" => {
                     text.push(b["text"].as_str().unwrap_or("").to_string());
-                    parts.push(json!({ "type": "text", "text": b["text"] }));
+                    cached |= cache && !b["cache_control"].is_null();
+                    parts.push(text_part(b, cache));
                 }
                 "image" => parts.extend(image_url(b)),
                 "thinking" => reasoning.push_str(b["thinking"].as_str().unwrap_or("")),
@@ -83,6 +127,13 @@ pub fn request(body: &Value, model: &str) -> Value {
                     "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
                 "tool_result" => {
                     let mut content = text_of(&b["content"]);
+                    let images = result_images(&b["content"]);
+                    if !images.is_empty() {
+                        if content.is_empty() {
+                            content = "(the result is an image, in the next message)".into();
+                        }
+                        result_images_of_message.extend(images);
+                    }
                     if b["is_error"] == true && !content.starts_with("Error") {
                         content = format!("Error: {content}");
                     }
@@ -93,10 +144,13 @@ pub fn request(body: &Value, model: &str) -> Value {
         }
         // Tool results come first: they answer the assistant message just before.
         messages.extend(tools);
+        if !result_images_of_message.is_empty() {
+            messages.push(images_message(result_images_of_message));
+        }
         if text.is_empty() && parts.is_empty() && calls.is_empty() {
             continue;
         }
-        let has_image = parts.iter().any(|p| p["type"] == "image_url");
+        let has_image = parts.iter().any(|p| p["type"] == "image_url") || cached;
         let mut msg = Map::new();
         msg.insert("role".into(), json!(role));
         msg.insert(
@@ -521,7 +575,7 @@ mod tests {
                 { "role": "user", "content": [{ "type": "text", "text": "hi" }, { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA" } }] },
                 { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "s" }, { "type": "text", "text": "ok" }, { "type": "tool_use", "id": "c1", "name": "t", "input": { "a": 1 } }] },
                 { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": [{ "type": "text", "text": "done" }] }, { "type": "text", "text": "next" }] } ] });
-        let r = request(&body, "up/model");
+        let r = request(&body, "up/model", false);
         assert_eq!(r["model"], "up/model");
         assert_eq!(r["stream_options"]["include_usage"], true);
         assert!(r.get("thinking").is_none() && r.get("output_config").is_none());
@@ -545,12 +599,47 @@ mod tests {
     }
 
     #[test]
+    fn cache_markers_travel_only_to_a_provider_that_takes_them() {
+        let body = json!({
+            "system": [{ "type": "text", "text": "be brief", "cache_control": { "type": "ephemeral" } }],
+            "messages": [{ "role": "user", "content": [
+                { "type": "text", "text": "hello", "cache_control": { "type": "ephemeral" } }] }] });
+        let plain = request(&body, "m", false);
+        assert_eq!(plain["messages"][0]["content"], "be brief");
+        assert_eq!(plain["messages"][1]["content"], "hello");
+        let cached = request(&body, "m", true);
+        assert_eq!(
+            cached["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(cached["messages"][1]["content"][0]["text"], "hello");
+        assert_eq!(
+            cached["messages"][1]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+    }
+
+    #[test]
+    fn an_image_in_a_tool_result_follows_it_as_a_user_message() {
+        let body = json!({ "messages": [
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t", "name": "shot", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [
+                { "type": "text", "text": "done" },
+                { "type": "image", "source": { "type": "url", "url": "http://i/x.png" } }] }] }] });
+        let m = request(&body, "m", false)["messages"].clone();
+        assert_eq!(m[1]["role"], "tool");
+        assert_eq!(m[1]["content"], "done");
+        assert_eq!(m[2]["role"], "user");
+        assert_eq!(m[2]["content"][1]["image_url"]["url"], "http://i/x.png");
+    }
+
+    #[test]
     fn more_than_128_tools_all_go_through() {
         let tools: Vec<Value> = (0..200)
             .map(|i| json!({ "name": format!("t{i}"), "input_schema": {} }))
             .collect();
         assert_eq!(
-            request(&json!({ "tools": tools, "messages": [] }), "m")["tools"]
+            request(&json!({ "tools": tools, "messages": [] }), "m", false)["tools"]
                 .as_array()
                 .unwrap()
                 .len(),

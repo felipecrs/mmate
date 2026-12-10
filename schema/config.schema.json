@@ -164,6 +164,11 @@
             "$ref": "#/$defs/Replace"
           }
         },
+        "cacheControl": {
+          "description": "Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API\n(OpenRouter takes them for Anthropic and Gemini models). Without it they are left out.",
+          "type": "boolean",
+          "default": false
+        },
         "discover": {
           "description": "Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every\nfew hours. `false` for a provider with no such endpoint: list its models in `models`.",
           "type": "boolean",

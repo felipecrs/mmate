@@ -12,3 +12,211 @@
 pub mod chat;
 pub mod codex;
 pub mod responses;
+
+use crate::config::Api;
+use serde_json::Value;
+
+/// Content blocks that can be left out of a request to another API: they are the record of something
+/// Anthropic ran on its own side, and the model it goes to never needs them.
+const SKIPPED_BLOCKS: [&str; 6] = [
+    "redacted_thinking",
+    "server_tool_use",
+    "web_search_tool_result",
+    "web_fetch_tool_result",
+    "code_execution_tool_result",
+    "tool_search_tool_result",
+];
+
+/// What the chat and Responses translators carry.
+const CARRIED_BLOCKS: [&str; 5] = ["text", "image", "thinking", "tool_use", "tool_result"];
+
+/// What a request asks for that its target API cannot take.
+#[derive(Debug, Default, PartialEq)]
+pub struct Gaps {
+    /// A feature with no translation yet: the request is refused with this reason.
+    pub refused: Option<String>,
+    /// Features that are left out. They change speed or cost, never the meaning of the request.
+    pub dropped: Vec<&'static str>,
+}
+
+fn blocks_of(body: &Value) -> impl Iterator<Item = &Value> {
+    let system = body["system"].as_array().into_iter().flatten();
+    let messages = body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["content"].as_array().into_iter().flatten());
+    system.chain(messages)
+}
+
+/// Checks an Anthropic request against the API it is being translated to. `cache_markers` says the
+/// provider takes `cache_control` as it is.
+pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
+    let mut out = Gaps::default();
+    if !api.translated() {
+        return out;
+    }
+    let target = if api == Api::Chat {
+        "chat"
+    } else {
+        "responses"
+    };
+    for b in blocks_of(body) {
+        let kind = b["type"].as_str().unwrap_or("");
+        if !kind.is_empty() && !CARRIED_BLOCKS.contains(&kind) && !SKIPPED_BLOCKS.contains(&kind) {
+            out.refused = Some(format!(
+                "a \"{kind}\" block cannot be sent to a `{target}` provider yet; use a model on the `messages` API for this conversation"
+            ));
+            return out;
+        }
+        if kind == "tool_result" {
+            for inner in b["content"].as_array().into_iter().flatten() {
+                let t = inner["type"].as_str().unwrap_or("");
+                if t != "text" && t != "image" {
+                    out.refused = Some(format!(
+                        "a \"{t}\" block inside a tool result cannot be sent to a `{target}` provider yet"
+                    ));
+                    return out;
+                }
+            }
+        }
+    }
+    let has_cache_marker = blocks_of(body).any(|b| !b["cache_control"].is_null())
+        || body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| !t["cache_control"].is_null());
+    if has_cache_marker && !(cache_markers && api == Api::Chat) {
+        out.dropped.push("cache_control");
+    }
+    if body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|t| !t["type"].is_null() && t["type"] != "custom")
+    {
+        out.dropped.push("server tools");
+    }
+    if !body["top_k"].is_null() {
+        out.dropped.push("top_k");
+    }
+    if api == Api::Responses {
+        for field in ["temperature", "top_p", "stop_sequences"] {
+            if !body[field].is_null() {
+                out.dropped.push(match field {
+                    "temperature" => "temperature",
+                    "top_p" => "top_p",
+                    _ => "stop_sequences",
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What each feature becomes on a target API, for `mmate check` and the docs.
+pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static str)> {
+    if !api.translated() {
+        return vec![("everything", "native: the request is sent as it is")];
+    }
+    let mut v = vec![
+        ("text, images, tool calls and results", "native"),
+        (
+            "images inside a tool result",
+            "emulated: sent in a user message after the result",
+        ),
+        (
+            "thinking history",
+            if api == Api::Responses {
+                "native: carried in the thinking block's signature"
+            } else {
+                "emulated: sent as reasoning text, with no signature"
+            },
+        ),
+        (
+            "redacted thinking and Anthropic's server-side results",
+            "left out: they only record work Anthropic did",
+        ),
+        (
+            "documents, search results, other block types",
+            "refused: no translation yet",
+        ),
+        (
+            "server tools (web search and the like)",
+            "dropped, and logged",
+        ),
+        ("top_k", "dropped, and logged"),
+    ];
+    v.push((
+        "cache_control markers",
+        if cache_markers && api == Api::Chat {
+            "native: passed on (cacheControl)"
+        } else {
+            "dropped, and logged (set cacheControl on a provider that takes them)"
+        },
+    ));
+    if api == Api::Responses {
+        v.push(("temperature, top_p, stop_sequences", "dropped, and logged"));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_block_with_no_translation_is_refused_and_one_that_is_only_a_record_is_not() {
+        let doc = json!({ "messages": [{ "role": "user", "content": [{ "type": "document", "source": {} }] }] });
+        assert!(
+            gaps(&doc, Api::Chat, false)
+                .refused
+                .unwrap()
+                .contains("document")
+        );
+        let record = json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "redacted_thinking", "data": "x" }, { "type": "server_tool_use", "id": "1" },
+            { "type": "text", "text": "hi" }] }] });
+        assert_eq!(gaps(&record, Api::Chat, false), Gaps::default());
+        assert_eq!(gaps(&doc, Api::Messages, false), Gaps::default());
+    }
+
+    #[test]
+    fn what_is_left_out_is_named() {
+        let body = json!({ "top_k": 5, "temperature": 0.2,
+            "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral" } }],
+            "tools": [{ "type": "web_search_20250305", "name": "web_search" }, { "name": "ls", "input_schema": {} }],
+            "messages": [] });
+        let g = gaps(&body, Api::Chat, false);
+        assert_eq!(g.dropped, ["cache_control", "server tools", "top_k"]);
+        assert_eq!(
+            gaps(&body, Api::Chat, true).dropped,
+            ["server tools", "top_k"]
+        );
+        assert!(
+            gaps(&body, Api::Responses, true)
+                .dropped
+                .contains(&"temperature")
+        );
+    }
+
+    #[test]
+    fn a_tool_result_may_hold_images_but_not_documents() {
+        let with = |inner: Value| {
+            json!({ "messages": [{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t", "content": [inner] }] }] })
+        };
+        assert!(
+            gaps(&with(json!({ "type": "image" })), Api::Chat, false)
+                .refused
+                .is_none()
+        );
+        assert!(
+            gaps(&with(json!({ "type": "document" })), Api::Chat, false)
+                .refused
+                .is_some()
+        );
+    }
+}

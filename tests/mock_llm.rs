@@ -257,3 +257,61 @@ async fn a_native_codex_session_without_a_codex_login_is_refused() {
     assert!(answer.contains("native mode"), "{answer}");
     assert!(server.requests().is_empty());
 }
+
+fn user_block(model: &str, blocks: Value) -> Value {
+    json!({ "model": model, "max_tokens": 50, "messages": [{ "role": "user", "content": blocks }] })
+}
+
+/// What a translated request cannot carry is refused or left out, never silently: a block with no
+/// translation is a 400 that names it, and tool-result images reach the model in a message after it.
+#[tokio::test]
+async fn a_request_that_cannot_be_translated_is_refused_and_a_tool_result_image_is_carried() {
+    let server = mock().await;
+    let (router, _h) = router::spawn(config(&server.base_url())).await.unwrap();
+    for model in ["c", "r"] {
+        let doc = user_block(
+            model,
+            json!([{ "type": "document", "source": { "type": "text", "media_type": "text/plain", "data": "x" } }]),
+        );
+        let v: Value = serde_json::from_str(&ask(router, doc).await).unwrap();
+        assert_eq!(v["type"], "error", "{model}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("\"document\" block"),
+            "{model}: {v}"
+        );
+    }
+    assert!(
+        server.requests().is_empty(),
+        "a refused request goes nowhere"
+    );
+
+    let call = |model: &str| {
+        json!({ "model": model, "max_tokens": 50, "messages": [
+            { "role": "user", "content": "look" },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "shot", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AAAA" } }] }] }] })
+    };
+    for model in ["c", "r"] {
+        ask(router, call(model)).await;
+    }
+    let seen = server.requests();
+    let chat = seen
+        .iter()
+        .find(|r| r.path == "/v1/chat/completions")
+        .unwrap();
+    let messages = chat.json["messages"].as_array().unwrap();
+    let tool = messages.iter().position(|m| m["role"] == "tool").unwrap();
+    assert_eq!(messages[tool + 1]["role"], "user");
+    assert_eq!(messages[tool + 1]["content"][1]["type"], "image_url");
+    let responses = seen.iter().find(|r| r.path == "/v1/responses").unwrap();
+    let input = responses.json["input"].as_array().unwrap();
+    let out = input
+        .iter()
+        .position(|i| i["type"] == "function_call_output")
+        .unwrap();
+    assert_eq!(input[out + 1]["content"][1]["type"], "input_image");
+}

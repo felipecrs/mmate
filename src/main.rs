@@ -1175,18 +1175,38 @@ fn check(names: Vec<String>, json: bool, all: bool) -> Result<ExitCode, String> 
         }
         handles
     };
-    let mut results = probe(cfg, handles)?;
+    let mut results = probe(cfg.clone(), handles.clone())?;
     results.extend(unknown);
     if json {
         println!("{}", Value::Array(results.clone()));
     } else {
         print_probes(&results);
+        print_translation(&cfg, &handles);
     }
     Ok(if results.iter().all(|r| r["ok"] == true) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// What the APIs of the checked models do with what Claude Code sends that they cannot take.
+fn print_translation(cfg: &Config, handles: &[String]) {
+    let mut shown = std::collections::BTreeSet::new();
+    for h in handles {
+        let Some(r) = cfg.resolve(h) else { continue };
+        let (api, cache) = (r.provider.api, r.provider.cache_control);
+        if !api.translated() || !shown.insert((format!("{api:?}"), cache)) {
+            continue;
+        }
+        println!(
+            "
+On {api:?} providers, what Claude Code sends becomes:"
+        );
+        for (feature, what) in mmate::translate::features(api, cache) {
+            println!("  {feature}: {what}");
+        }
+    }
 }
 
 /// Lines of cells, each column as wide as its widest cell.

@@ -162,6 +162,10 @@ pub struct Provider {
     /// Text replaced in every string of the request body, after the rest is prepared.
     #[serde(default)]
     pub replace: Vec<Replace>,
+    /// Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API
+    /// (OpenRouter takes them for Anthropic and Gemini models). Without it they are left out.
+    #[serde(default)]
+    pub cache_control: bool,
     /// Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every
     /// few hours. `false` for a provider with no such endpoint: list its models in `models`.
     #[serde(default = "yes")]

@@ -379,7 +379,7 @@ pub fn prepare(
             }
             src
         }
-        Api::Chat => crate::translate::chat::request(&src, &m.id),
+        Api::Chat => crate::translate::chat::request(&src, &m.id, p.cache_control),
         Api::Responses => {
             let mut body = crate::translate::responses::request(&src, &m.id);
             // A model with no reasoning setup may refuse the parameter.
