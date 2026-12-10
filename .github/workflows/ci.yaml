@@ -32,6 +32,20 @@ jobs:
       # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
       - run: mise exec -- cargo test --locked
 
+  # The part of the library that is only logic (config, translation, prompts) must keep building for
+  # WebAssembly, which the VS Code extension will run (docs/adr/0020).
+  wasm:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - run: mise exec -- cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown
+
   # One archive per target, named `mmate-<target>.<ext>`, holding the one binary.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'

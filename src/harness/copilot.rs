@@ -8,21 +8,11 @@ use crate::config::{Config, Model, state_dir};
 use crate::harness::claude::shim;
 use crate::harness::vscode::label;
 use crate::launch;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CopilotSettings {
-    /// The model Copilot starts on when you pass none (`--model`). Default: `defaultModel`.
-    pub model: Option<String>,
-    /// The well-known model Copilot configures its agent for (tools, prompts, limits) for every model
-    /// that sets no `family` of its own. Default: each model's family, from its upstream id.
-    pub family: Option<String>,
-}
+pub use crate::options::CopilotSettings;
 
 /// Whether Copilot CLI is installed: it needs nothing else, since `mmate copilot` points it at the router.
 pub fn doctor() -> Check {

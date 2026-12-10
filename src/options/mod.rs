@@ -1,0 +1,35 @@
+//! The small structs the config holds for each harness and for opencode. They are only data, so they are here and not
+//! beside the code that installs and runs each harness, which keeps the config buildable for WebAssembly (ADR 0020).
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+pub mod claude;
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodexSettings {
+    /// The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.
+    pub model: Option<String>,
+    /// A model Codex asks for on its own (its own picker, `-m gpt-5.5`) -> the model that answers
+    /// for it. Names not listed here are looked up as they are.
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CopilotSettings {
+    /// The model Copilot starts on when you pass none (`--model`). Default: `defaultModel`.
+    pub model: Option<String>,
+    /// The well-known model Copilot configures its agent for (tools, prompts, limits) for every model
+    /// that sets no `family` of its own. Default: each model's family, from its upstream id.
+    pub family: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Opencode {
+    /// The opencode executable, when it is not `opencode` on the PATH.
+    pub command: Option<String>,
+}

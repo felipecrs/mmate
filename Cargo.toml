@@ -6,23 +6,31 @@ description = "A local router that lets Claude Code, Codex, GitHub Copilot CLI a
 license = "MIT"
 repository = "https://github.com/felipecrs/mmate"
 
+[features]
+# Everything that talks to the network, starts processes or serves requests: the router, the harness installers, the
+# dashboard. Without it the library is the pure part (config, translation, prompts), which also builds for WebAssembly
+# (ADR 0020).
+default = ["native"]
+native = ["dep:axum", "dep:clap", "dep:futures-util", "dep:getrandom", "dep:ratatui", "dep:reqwest", "dep:tokio", "dep:zstd"]
+
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", optional = true }
 base64 = "0.23.1"
 bytes = "1.12.2"
-clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
-futures-util = "0.3.34"
-getrandom = "0.4.3"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"], optional = true }
+futures-util = { version = "0.3.34", optional = true }
+getrandom = { version = "0.4.3", optional = true }
+http = "1"
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
-ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "underline-color"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["stream", "native-tls"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "underline-color"], optional = true }
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "native-tls"], optional = true }
 schemars = "1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 serde_path_to_error = "0.1.20"
 sha2 = "0.11.3"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util"] }
-zstd = "0.14.5"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util"], optional = true }
+zstd = { version = "0.14.5", optional = true }
 
 # What each platform needs to start the router detached and to hand its listening socket to a
 # successor (src/process.rs).
@@ -39,6 +47,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "mmate"
 path = "src/main.rs"
+required-features = ["native"]
 
 [profile.release]
 opt-level = "s"

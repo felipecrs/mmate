@@ -126,14 +126,7 @@ fn key_of(name: &str, renew: bool) -> Option<String> {
         .filter(|k| !k.is_empty())
 }
 
-/// The credential name that stands for the Claude subscription `claude auth login` signed in.
-pub const CLAUDE_CODE: &str = "claude-code";
-
-/// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
-pub const CODEX: &str = "codex";
-
-/// The credential name that stands for the API key a Codex CLI signed in with (`codex login --with-api-key`).
-pub const CODEX_API_KEY: &str = "codex-api-key";
+pub use crate::config::{CLAUDE_CODE, CODEX, CODEX_API_KEY};
 
 /// Environment lookup for provider settings: the variable, or the account id of the Codex login for
 /// `CODEX_ACCOUNT_ID` (the ChatGPT backend wants it in a header next to the token). The account id

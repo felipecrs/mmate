@@ -301,7 +301,7 @@ impl Model {
     pub fn family(&self) -> String {
         self.family
             .clone()
-            .unwrap_or_else(|| crate::harness::vscode::family_of(&self.id))
+            .unwrap_or_else(|| crate::vscode_plan::family_of(&self.id))
     }
 }
 
@@ -420,7 +420,7 @@ fn default_port() -> u16 {
 #[serde(untagged)]
 pub enum OpencodeSource {
     On(bool),
-    With(crate::opencode::Opencode),
+    With(crate::options::Opencode),
 }
 
 impl Default for OpencodeSource {
@@ -431,7 +431,7 @@ impl Default for OpencodeSource {
 
 impl OpencodeSource {
     /// The options, when opencode's models are on.
-    pub fn options(&self) -> Option<crate::opencode::Opencode> {
+    pub fn options(&self) -> Option<crate::options::Opencode> {
         match self {
             OpencodeSource::On(true) => Some(Default::default()),
             OpencodeSource::On(false) => None,
@@ -468,14 +468,14 @@ impl Default for Sources {
 pub struct Harnesses {
     /// Claude Code, in a terminal and in Claude Desktop.
     #[serde(default)]
-    pub claude: crate::harness::claude::ClaudeSettings,
+    pub claude: crate::options::claude::ClaudeSettings,
     #[serde(default)]
-    pub codex: crate::harness::codex::CodexSettings,
+    pub codex: crate::options::CodexSettings,
     /// GitHub Copilot CLI.
     #[serde(default)]
-    pub copilot: crate::harness::copilot::CopilotSettings,
+    pub copilot: crate::options::CopilotSettings,
     #[serde(default)]
-    pub vscode: crate::harness::vscode::VscodeSettings,
+    pub vscode: crate::vscode_plan::VscodeSettings,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -531,6 +531,15 @@ pub struct Resolved<'a> {
     pub model: &'a Model,
 }
 
+/// The credential name that stands for the Claude subscription `claude auth login` signed in.
+pub const CLAUDE_CODE: &str = "claude-code";
+
+/// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
+pub const CODEX: &str = "codex";
+
+/// The credential name that stands for the API key a Codex CLI signed in with (`codex login --with-api-key`).
+pub const CODEX_API_KEY: &str = "codex-api-key";
+
 /// The user's home folder.
 pub fn home() -> PathBuf {
     #[cfg(unix)]
@@ -541,6 +550,9 @@ pub fn home() -> PathBuf {
     return std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\"));
+    // WebAssembly has no home folder.
+    #[cfg(not(any(unix, windows)))]
+    return PathBuf::from("/");
 }
 
 /// Windows' per-user folder for program data that is not settings (`%LOCALAPPDATA%`).
@@ -660,7 +672,7 @@ impl Config {
                         "providers.{name}.forwardHeaders: cannot include \"{h}\", the client's credentials never go to a provider"
                     ));
                 }
-                if axum::http::HeaderName::try_from(h.as_str()).is_err() {
+                if http::HeaderName::try_from(h.as_str()).is_err() {
                     return Err(format!(
                         "providers.{name}.forwardHeaders: \"{h}\" is not a header name"
                     ));
@@ -668,7 +680,9 @@ impl Config {
             }
         }
         config.add_provider_models()?;
+        #[cfg(feature = "native")]
         crate::opencode::merge(&mut config);
+        #[cfg(feature = "native")]
         crate::chatgpt::merge(&mut config);
         config.add_user_models()?;
         config.check()?;
@@ -679,11 +693,15 @@ impl Config {
     /// then what each provider's `models` sets.
     fn add_provider_models(&mut self) -> Result<(), String> {
         for (name, p) in &self.providers {
+            #[cfg(feature = "native")]
             let mut found = if p.discover {
                 crate::discover::cached(name, p)
             } else {
                 BTreeMap::new()
             };
+            // Without a disk to read, there is no earlier discovery (WebAssembly).
+            #[cfg(not(feature = "native"))]
+            let mut found: BTreeMap<String, Model> = BTreeMap::new();
             for (id, input) in &p.models {
                 if input.provider.is_some() || input.id.is_some() {
                     return Err(format!(
@@ -900,7 +918,7 @@ impl Config {
             return Some(m);
         }
         let own = |h: &&String| Config::is_own(h);
-        let large = |h: &&String| !crate::harness::vscode::is_small(&self.models[*h].id);
+        let large = |h: &&String| !crate::vscode_plan::is_small(&self.models[*h].id);
         let keys = || self.models.keys();
         keys()
             .filter(own)
