@@ -3,7 +3,7 @@
 //! router, with every model of the config, and names it in `COPILOT_PROVIDERS_CONFIG`, so `/model` lists them
 //! and the user's own `~/.copilot/providers.json` is never touched. Without mmate Copilot runs as before.
 
-use super::{Check, Harness, Outcome};
+use super::Check;
 use crate::config::{Config, Model, state_dir};
 use crate::harness::claude::shim;
 use crate::harness::vscode::label;
@@ -12,9 +12,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-
-pub struct Copilot;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -26,49 +24,11 @@ pub struct CopilotSettings {
     pub family: Option<String>,
 }
 
-impl Harness for Copilot {
-    fn name(&self) -> &'static str {
-        "copilot"
-    }
-
-    fn install(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "copilot shim".into(),
-            result: launch::add_shim("copilot").map(|p| format!("shim written ({})", p.display())),
-        }]
-    }
-
-    fn uninstall(&self, _target: Option<&Path>) -> Vec<Outcome> {
-        vec![Outcome {
-            target: "copilot shim".into(),
-            result: launch::remove_shim("copilot"),
-        }]
-    }
-
-    fn doctor(&self, cfg: Option<&Config>) -> Vec<Check> {
-        let real = launch::find_real("copilot");
-        let mut out = vec![Check {
-            ok: real.is_some(),
-            text: match &real {
-                Some(p) => format!("copilot found at {}", p.display()),
-                None => "copilot is not on the PATH (install GitHub Copilot CLI)".into(),
-            },
-        }];
-        out.push(Check {
-            ok: true,
-            text: if launch::shim_wins("copilot") {
-                "typing `copilot` runs it under mmate".into()
-            } else {
-                "`mmate copilot` runs it under mmate (`mmate install copilot` adds a shim for plain `copilot`)".into()
-            },
-        });
-        if let Some(cfg) = cfg {
-            out.push(Check {
-                ok: !cfg.models.is_empty(),
-                text: format!("{} models for Copilot", cfg.models.len()),
-            });
-        }
-        out
+/// Whether Copilot CLI is installed: it needs nothing else, since `mmate copilot` points it at the router.
+pub fn doctor() -> Check {
+    match launch::find_real("copilot") {
+        Some(p) => Check::ok(format!("copilot: {}", p.display())),
+        None => Check::info("GitHub Copilot CLI is not installed (no copilot on the PATH)"),
     }
 }
 

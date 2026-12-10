@@ -1,110 +1,477 @@
-use mmate::config::{Config, default_audit_path, default_config_path};
-use mmate::harness::{self, claude};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use mmate::config::{Config, default_audit_path, default_config_path, state_dir};
+use mmate::harness::{self, Check, State, claude};
 use mmate::{auth, launch, process, router};
+use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "mmate <command> [--config path]
+// A closed pipe (`mmate logs | head -1`) ends the program quietly instead of with a panic.
+macro_rules! println {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        if writeln!(std::io::stdout(), $($t)*).is_err() {
+            std::process::exit(0)
+        }
+    }};
+}
 
-  serve [--on-demand] run the router in the foreground; --on-demand (passed by the shim) exits
-                     with the last session and hands the listener to a new binary on disk
-  status [--json] [--minutes N] [--session ID] [--model ID]
-                     is it working: requests per model over the last N minutes (default 60) and
-                     what a harness needs repaired
-  opencode [on|off|status]
-                     use the models and credentials of your installed opencode (on), or stop (off)
-  up                 make sure the router runs (start it if not) and print its address
-  attach             like `up`, then stay registered with the router until stdin closes (for editors)
-  vscode settings [--json] [--apply] [--file PATH]
-                     the VS Code settings that point it at your models (for dotfiles): print them, or write
-                     them into settings.json, keeping its comments
-  refresh            read opencode's models and credentials now (the router reloads them)
-  setup              first-time setup in one go: a config, opencode's models, the shims of every tool found,
-                     and a check of the result
-  claude [ARGS...]   run Claude Code under mmate (the one on the PATH; Desktop's if none)
-  codex [ARGS...]    run Codex under mmate, on tools.codex.model or the default model
-  copilot [ARGS...]  run GitHub Copilot CLI under mmate, on tools.copilot.model or the default model
-  shim add|remove|list [claude|codex|copilot]
-                     launchers so typing `claude` or `codex` does the same (put the folder first on PATH)
-  models             print the configured models and what each harness maps to them
-  check [HANDLE] [--json]
-                     send a 1-token request to every configured model (or just HANDLE)
-  logs [-n N]        print the last N audit lines (default 20)
-  debug [on|off]     save every request sent to a provider (URL, headers without credentials, whole
-                     body) under the state folder's `dumps/`, and show where the audit line of a
-                     request says its dump is (`dump` in `logs`); no restart needed
-  install [HARNESS] [--target PATH]
-                     point a harness at the router (default: every harness; `claude` replaces
-                     the Claude Code binary Claude Desktop launches with a shim)
-  uninstall [HARNESS] [--target PATH]
-                     undo that
-  mode [mmate|claude|off] [--session ID|--clear]
-                     show or set where the Claude harness's delegate models (haiku, sonnet, opus) run
-  login [--name NAME] [--manual] [--no-browser]
-                     sign in to Anthropic Console with OAuth and store the API key it mints; that
-                     key is for plain API use, not the API credits a Claude plan grants (for those,
-                     make a key on platform.claude.com and run `credentials set`)
-  logout [--name NAME]
-                     forget a stored credential
-  credentials [set] [--name NAME] [--key KEY]
-                     list stored credentials (names and organizations, not the keys), or store one
-                     from a key you already have: --key, or paste it on stdin
-  probe effort [--model HANDLE]... [--level L]... [--samples N] [--parallel N]
-                     [--max-tokens N] [--prompt TEXT|--prompt-file F]
-                     measure how each effort level changes output, straight against the providers
-  doctor             check every harness, the config and every model
-  health             for agent hooks: silent when the setup works, else what to run to repair it";
+macro_rules! print {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        if write!(std::io::stdout(), $($t)*).is_err() {
+            std::process::exit(0)
+        }
+    }};
+}
+
+/// The exit code of a usage error.
+const USAGE: u8 = 2;
+
+#[derive(Parser)]
+#[command(
+    name = "mmate",
+    version,
+    about = "Run Claude Code, Codex, Copilot CLI and VS Code on models from any provider, through a local router",
+    after_help = "Exit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the tool, 127 the tool is not installed.\nRun 'mmate help <command>' for a command's options."
+)]
+struct Cli {
+    /// The config file to use instead of the default one (MMATE_CONFIG does the same)
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Set up everything in one go: a config, Desktop's shim, the band, the VS Code extension and the shims
+    Setup {
+        /// Go ahead without asking
+        #[arg(long)]
+        yes: bool,
+        /// Print the plan and change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Point tools at the router: desktop, plugin (the band), vscode, shims (default: all)
+    Install(InstallArgs),
+    /// Undo 'install' (default: all)
+    Uninstall(UninstallArgs),
+    /// Stored credentials: list, add, remove, or sign in to Anthropic Console
+    Auth {
+        #[command(subcommand)]
+        command: Option<AuthCommand>,
+    },
+    /// Use opencode's models: on, off, status, or refresh (reload them now)
+    Opencode {
+        #[arg(value_enum)]
+        action: Option<OpencodeAction>,
+        /// Print the status as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print or apply the VS Code settings that point it at your models
+    Vscode {
+        #[command(subcommand)]
+        command: VscodeCommand,
+    },
+    /// Run Claude Code under mmate; every argument goes to Claude Code
+    #[command(disable_help_flag = true)]
+    Claude {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
+    /// Run Codex under mmate; every argument goes to Codex
+    #[command(disable_help_flag = true)]
+    Codex {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
+    /// Run GitHub Copilot CLI under mmate; every argument goes to Copilot
+    #[command(disable_help_flag = true)]
+    Copilot {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
+    /// Make sure the shared router runs and print its address (it stops 10 s after the last tool using it)
+    Start,
+    /// Stop the router this state folder started
+    Stop,
+    /// Stop the router, then start it again
+    Restart,
+    /// Run the router in the foreground
+    Serve {
+        /// Exit with the last session, and hand the port to a new binary (what the shim starts)
+        #[arg(long, hide = true)]
+        on_demand: bool,
+        /// The listener a retiring router passes on
+        #[arg(long, hide = true, num_args = 0..=1)]
+        fd: Option<Option<String>>,
+    },
+    /// Show or choose where Claude Code sessions' requests go: mmate (your models), claude, or off
+    Mode {
+        #[arg(value_enum)]
+        route: Option<Route>,
+        /// Only this Claude Code session
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Forget the choice, so the session (or every session) follows the default again
+        #[arg(long, conflicts_with = "route")]
+        clear: bool,
+    },
+    /// Start the router, print its address and stay registered until stdin closes (for editors)
+    #[command(hide = true)]
+    Attach,
+    /// Is it working: requests per model, the route, and the problems the last 'mmate doctor' found
+    Status {
+        #[arg(long)]
+        json: bool,
+        /// The window of requests to count
+        #[arg(long, value_name = "N", default_value_t = 60)]
+        minutes: u64,
+        /// Only this Claude Code session
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
+        /// Also say where this Claude Code model goes
+        #[arg(long, value_name = "MODEL")]
+        model: Option<String>,
+    },
+    /// Check the setup and say how to fix what is wrong
+    Doctor {
+        /// Also send a one-token request to each model the config uses
+        #[arg(long)]
+        models: bool,
+        /// Print nothing when everything is fine; exit 1 otherwise
+        #[arg(long, conflicts_with = "json")]
+        quiet: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List your models, whether their key is there, and what Claude Code maps to them
+    Models {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send a one-token request to models: the ones named, the ones the config uses, or --all
+    Check {
+        #[arg(value_name = "MODEL")]
+        models: Vec<String>,
+        #[arg(long)]
+        json: bool,
+        /// Every model, from every source
+        #[arg(long, conflicts_with = "models")]
+        all: bool,
+    },
+    /// The last requests the router handled
+    Logs {
+        /// How many
+        #[arg(short = 'n', value_name = "N", default_value_t = 20)]
+        n: usize,
+        /// Keep printing new requests as they come
+        #[arg(short = 'f', long)]
+        follow: bool,
+        /// Print the audit lines as they are
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save the requests sent to providers (on), stop (off), delete them (clear), or measure effort levels
+    Debug {
+        #[command(subcommand)]
+        command: Option<DebugCommand>,
+    },
+}
+
+/// How `mmate --help` groups the commands; a test checks every visible command is in it.
+const GROUPS: [(&str, &[&str]); 4] = [
+    (
+        "Set up",
+        &[
+            "setup",
+            "install",
+            "uninstall",
+            "auth",
+            "opencode",
+            "vscode",
+        ],
+    ),
+    ("Run", &["claude", "codex", "copilot"]),
+    ("Router", &["start", "stop", "restart", "serve", "mode"]),
+    (
+        "Inspect",
+        &["status", "doctor", "models", "check", "logs", "debug"],
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Target {
+    Desktop,
+    Plugin,
+    Vscode,
+    Shims,
+}
+
+impl Target {
+    fn name(self) -> &'static str {
+        match self {
+            Target::Desktop => "desktop",
+            Target::Plugin => "plugin",
+            Target::Vscode => "vscode",
+            Target::Shims => "shims",
+        }
+    }
+}
+
+#[derive(Args)]
+struct InstallArgs {
+    #[arg(value_enum, value_name = "TARGET")]
+    targets: Vec<Target>,
+    /// desktop: replace this Claude Code binary instead of the ones in Claude Desktop's folder
+    #[arg(long, value_name = "FILE")]
+    binary: Option<PathBuf>,
+    /// plugin: install the band from this checkout of mmate instead of GitHub
+    #[arg(long, value_name = "DIR")]
+    from: Option<PathBuf>,
+    /// vscode: install this .vsix instead of the release's
+    #[arg(long, value_name = "FILE")]
+    vsix: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct UninstallArgs {
+    #[arg(value_enum, value_name = "TARGET")]
+    targets: Vec<Target>,
+    /// desktop: restore this Claude Code binary instead of the ones in Claude Desktop's folder
+    #[arg(long, value_name = "FILE")]
+    binary: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum AuthCommand {
+    /// The stored credentials (names and organizations, not the keys)
+    List,
+    /// Store a key you already have: --key, or paste it on stdin
+    Add {
+        /// The name a provider uses for it: "auth": { "credential": "NAME" }
+        name: String,
+        /// The key (else it is read from stdin, which keeps it out of your shell history)
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Forget a stored credential
+    Remove {
+        /// The name it was stored under
+        name: String,
+    },
+    /// Sign in to Anthropic Console and store the API key it creates (for plain API use, billed to that account)
+    Login {
+        #[arg(value_enum)]
+        service: Service,
+        /// The credential's name
+        #[arg(long, default_value = auth::DEFAULT_NAME)]
+        name: String,
+        /// Paste the code from the page instead of receiving it on a local port
+        #[arg(long)]
+        manual: bool,
+        /// Print the address instead of opening a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Service {
+    Console,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OpencodeAction {
+    On,
+    Off,
+    Status,
+    Refresh,
+}
+
+#[derive(Subcommand)]
+enum VscodeCommand {
+    /// The settings that point VS Code at your models: printed, or written into settings.json keeping its comments
+    Settings {
+        #[arg(long, conflicts_with = "apply")]
+        json: bool,
+        #[arg(long)]
+        apply: bool,
+        /// The settings.json to write (default: VS Code's and VS Code Insiders')
+        #[arg(long, value_name = "FILE", requires = "apply")]
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Route {
+    Mmate,
+    Claude,
+    Off,
+}
+
+#[derive(Subcommand)]
+enum DebugCommand {
+    /// Save every request sent to a provider (credentials left out) under the state folder's dumps/
+    On,
+    /// Stop saving requests; the saved ones stay until 'mmate debug clear'
+    Off,
+    /// Delete the saved requests
+    Clear,
+    /// Measure how each effort level changes the output, straight against the providers
+    Effort(EffortArgs),
+}
+
+#[derive(Args)]
+struct EffortArgs {
+    #[arg(long = "model", value_name = "MODEL")]
+    models: Vec<String>,
+    /// Claude Code's levels, `off`, or `-` for none (default: all of them)
+    #[arg(long = "level", value_name = "LEVEL")]
+    levels: Vec<String>,
+    #[arg(long, default_value_t = 3)]
+    samples: usize,
+    #[arg(long, default_value_t = 4)]
+    parallel: usize,
+    #[arg(long, default_value_t = 8000)]
+    max_tokens: u64,
+    #[arg(long, value_name = "TEXT")]
+    prompt: Option<String>,
+    #[arg(long, value_name = "FILE", conflicts_with = "prompt")]
+    prompt_file: Option<PathBuf>,
+}
+
+/// The command line, with `mmate --help` grouped the way people look for a command.
+fn cli_command() -> clap::Command {
+    let command = Cli::command().bin_name("mmate");
+    let mut groups = String::new();
+    for (title, names) in GROUPS {
+        groups += &format!("{title}:\n");
+        for name in names {
+            let about = command
+                .find_subcommand(name)
+                .and_then(|c| c.get_about())
+                .map(|a| a.to_string())
+                .unwrap_or_default();
+            groups += &format!("  {name:<10} {about}\n");
+        }
+        groups += "\n";
+    }
+    command.help_template(format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{groups}Options:\n{{options}}{{after-help}}"
+    ))
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // `mmate.exe` on Windows.
-    let is_cli = |name: &std::ffi::OsStr| matches!(name.to_str(), Some("mmate" | "mmate.exe"));
+    // A copy of mmate named `claude` is Desktop's shim: every argument is Claude Code's, except the
+    // router the shim starts from its own file when the recorded binary is gone.
     let installed_as_shim = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_name().map(|n| !is_cli(n)))
+        .and_then(|p| {
+            p.file_name()
+                .map(|n| !matches!(n.to_str(), Some("mmate" | "mmate.exe")))
+        })
         .unwrap_or(false);
-
-    // The shim spawns `serve --on-demand` from its own exe when the recorded binary is gone, so a
-    // subcommand must win over shim mode even when this file is installed as one.
-    let command = args.get(1).and_then(|a| a.to_str());
-    if installed_as_shim
-        && !matches!(
-            command,
-            Some(
-                "serve"
-                    | "status"
-                    | "models"
-                    | "refresh"
-                    | "opencode"
-                    | "claude"
-                    | "up"
-                    | "vscode"
-                    | "attach"
-                    | "codex"
-                    | "setup"
-                    | "copilot"
-                    | "shim"
-                    | "check"
-                    | "logs"
-                    | "debug"
-                    | "install"
-                    | "uninstall"
-                    | "mode"
-                    | "login"
-                    | "logout"
-                    | "credentials"
-                    | "doctor"
-                    | "health"
-                    | "probe"
-                    | "help"
-            )
-        )
-    {
+    let serving = args.get(1).is_some_and(|a| a == "serve")
+        && args.get(2).is_some_and(|a| a == "--on-demand");
+    if installed_as_shim && !serving {
         claude::shim::run(args);
     }
-    cli(&args[1..])
+    let cli = match cli_command()
+        .try_get_matches_from(&args)
+        .and_then(|m| Cli::from_arg_matches(&m))
+    {
+        Ok(cli) => cli,
+        Err(e) => return usage_error(&e, &args),
+    };
+    if let Some(path) = &cli.config {
+        // SAFETY: single-threaded at this point, before any runtime starts.
+        unsafe { std::env::set_var("MMATE_CONFIG", path) };
+    }
+    let Some(command) = cli.command else {
+        let _ = cli_command().print_help();
+        return ExitCode::SUCCESS;
+    };
+    match run(command) {
+        Ok(code) => code,
+        Err(e) => fail(&e),
+    }
+}
+
+/// Prints a parse error as one `mmate: ` line (two with the command's usage), and exits 2; help
+/// and the version are printed as they are.
+fn usage_error(e: &clap::Error, args: &[OsString]) -> ExitCode {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    match e.kind() {
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {
+            let _ = e.print();
+            return ExitCode::SUCCESS;
+        }
+        ErrorKind::InvalidSubcommand => {
+            let name = match e.get(ContextKind::InvalidSubcommand) {
+                Some(ContextValue::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let suggestion = match e.get(ContextKind::SuggestedSubcommand) {
+                Some(ContextValue::String(s)) => format!(" Did you mean \"{s}\"?"),
+                Some(ContextValue::Strings(s)) if !s.is_empty() => {
+                    format!(" Did you mean \"{}\"?", s[s.len() - 1])
+                }
+                _ => String::new(),
+            };
+            // `mmate auth bogus` points at `mmate auth --help`.
+            let top = cli_command();
+            let parent = args
+                .iter()
+                .skip(1)
+                .filter_map(|a| a.to_str())
+                .find(|a| *a != name && top.find_subcommand(a).is_some())
+                .map(|a| format!(" {a}"))
+                .unwrap_or_default();
+            eprintln!("mmate: unknown command \"{name}\".{suggestion} Run 'mmate{parent} --help'.");
+        }
+        _ => {
+            let text = e.render().to_string();
+            let first = text.lines().next().unwrap_or_default();
+            eprintln!("mmate: {}", first.trim_start_matches("error: "));
+            if let Some(usage) = text.lines().find_map(|l| l.strip_prefix("Usage: ")) {
+                eprintln!("mmate: usage: {usage}");
+            }
+        }
+    }
+    ExitCode::from(USAGE)
+}
+
+fn fail(message: &str) -> ExitCode {
+    eprintln!("mmate: {message}");
+    ExitCode::FAILURE
+}
+
+fn usage(message: &str) -> ExitCode {
+    eprintln!("mmate: {message}");
+    ExitCode::from(USAGE)
+}
+
+fn load() -> Result<Config, String> {
+    Config::load(&default_config_path())
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -114,39 +481,90 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
+fn run(command: Command) -> Result<ExitCode, String> {
+    match command {
+        Command::Setup { yes, dry_run } => setup(yes, dry_run),
+        Command::Install(a) => install(&a.targets, a.binary, a.from, a.vsix, true),
+        Command::Uninstall(a) => install(&a.targets, a.binary, None, None, false),
+        Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::List)),
+        Command::Opencode { action, json } => {
+            opencode(action.unwrap_or(OpencodeAction::Status), json)
+        }
+        Command::Vscode {
+            command: VscodeCommand::Settings { json, apply, file },
+        } => vscode_settings(json, apply, file),
+        Command::Claude { args } => run_claude(args),
+        Command::Codex { args } => harness::codex::run(args),
+        Command::Copilot { args } => harness::copilot::run(args),
+        Command::Start => start(),
+        Command::Stop => stop(),
+        Command::Restart => match stop()? {
+            code if code == ExitCode::SUCCESS => start(),
+            code => Ok(code),
+        },
+        Command::Serve { on_demand, .. } => {
+            let _ = process::exe_path();
+            Ok(serve(on_demand))
+        }
+        Command::Mode {
+            route,
+            session,
+            clear,
+        } => mode(route, session, clear),
+        Command::Attach => attach(),
+        Command::Status {
+            json,
+            minutes,
+            session,
+            model,
+        } => Ok(status(json, minutes, session, model)),
+        Command::Doctor {
+            models,
+            quiet,
+            json,
+        } => doctor(models, quiet, json),
+        Command::Models { json } => models(json),
+        Command::Check { models, json, all } => check(models, json, all),
+        Command::Logs { n, follow, json } => logs(n, follow, json),
+        Command::Debug { command } => debug(command),
+    }
+}
+
 /// Runs the router in the foreground. `--on-demand` (what the shim passes) exits once the last
 /// session's registration closes and hands the listening socket to a new binary when this one is
 /// replaced on disk; a successor is started with `--fd` to receive that socket.
-fn serve(args: &[OsString]) -> ExitCode {
-    let on_demand = args.iter().any(|a| a == "--on-demand");
+fn serve(on_demand: bool) -> ExitCode {
     if let Ok(text) = std::fs::read_to_string(default_config_path()) {
         runtime().block_on(mmate::opencode::first_run(&text));
     }
-    let cfg = match Config::load(&default_config_path()) {
+    let cfg = match load() {
         Ok(c) => c,
-        Err(e) => return fail(&format!("cannot load config: {e}")),
+        Err(e) => return fail(&e),
     };
     if on_demand && cfg.listen.port == 0 {
-        return fail("the shared router needs a fixed `listen` port, not 0");
+        return fail("the shared router needs a fixed \"listen\" port, not 0");
     }
+    let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    let args: Vec<OsString> = std::env::args_os().collect();
     runtime().block_on(async move {
         // The listener stays as a plain socket too: axum accepts on one handle and the supervisor
         // hands another to this router's successor. Both must be non-blocking for tokio.
-        let owned = match process::take(args) {
+        let owned = match process::take(&args) {
             Some(Ok(passed)) => passed,
             Some(Err(e)) => return fail(&format!("cannot take the passed listener: {e}")),
             None => match TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)) {
                 Ok(l) => l,
-                // Editors and sessions start a router when none answers, several at once: the one that
-                // binds first serves them all, and the others have nothing to do, which is not a failure.
-                Err(e) if on_demand && e.kind() == std::io::ErrorKind::AddrInUse => {
-                    eprintln!(
-                        "another router already serves {}:{}",
-                        cfg.listen.host, cfg.listen.port
-                    );
-                    return ExitCode::SUCCESS;
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    // Editors and sessions start a router when none answers, several at once: the one that
+                    // binds first serves them all, and the others have nothing to do, which is not a failure.
+                    if on_demand && claude::shim::router_pid(&host_port).is_some() {
+                        return ExitCode::SUCCESS;
+                    }
+                    return fail(&format!(
+                        "{host_port} is in use; a router may already run ('mmate status')"
+                    ));
                 }
-                Err(e) => return fail(&format!("cannot listen: {e}")),
+                Err(e) => return fail(&format!("cannot listen on {host_port}: {e}")),
             },
         };
         let shared = match owned.try_clone() {
@@ -159,6 +577,10 @@ fn serve(args: &[OsString]) -> ExitCode {
             return fail(&format!("cannot prepare the listener: {e}"));
         }
         let listener = tokio::net::TcpListener::from_std(shared).expect("non-blocking listener");
+        // `mmate stop` stops the router recorded here, and only after it has said this pid itself.
+        let pid = std::process::id().to_string();
+        let _ =
+            std::fs::create_dir_all(state_dir()).and_then(|()| std::fs::write(pid_file(), &pid));
         println!(
             "listening on http://{}",
             listener.local_addr().expect("local address")
@@ -196,8 +618,17 @@ fn serve(args: &[OsString]) -> ExitCode {
             _ = served => {}
             _ = drain_limit => {}
         }
+        // A successor has written its own pid by now.
+        if std::fs::read_to_string(pid_file()).is_ok_and(|t| t.trim() == pid) {
+            let _ = std::fs::remove_file(pid_file());
+        }
         ExitCode::SUCCESS
     })
+}
+
+/// The pid of the router this state folder started.
+fn pid_file() -> PathBuf {
+    state_dir().join("router.pid")
 }
 
 /// What an on-demand router watches for: the last session ending, and its own binary being
@@ -262,233 +693,134 @@ async fn supervise(
 
 /// Whether a request to the router's port is answered by a different process than this one.
 async fn answered_by_another(addr: std::net::SocketAddr) -> bool {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let ask = async {
-        let mut stream = tokio::net::TcpStream::connect(addr).await.ok()?;
-        stream
-            .write_all(
-                b"GET /__healthz HTTP/1.1
-host: router
-connection: close
+    let ask = tokio::task::spawn_blocking(move || claude::shim::router_pid(&addr.to_string()));
+    matches!(tokio::time::timeout(std::time::Duration::from_millis(1500), ask).await, Ok(Ok(Some(pid))) if pid != std::process::id())
+}
 
-",
-            )
-            .await
-            .ok()?;
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).await.ok()?;
-        let pid = reply
-            .split("\"pid\":")
-            .nth(1)?
-            .split(|c: char| !c.is_ascii_digit())
-            .next()?;
-        pid.parse::<u32>().ok()
+fn run_claude(args: Vec<OsString>) -> ! {
+    let real = launch::find_real("claude")
+        .or_else(|| claude::shim::find_binaries().pop())
+        .unwrap_or_else(|| {
+            eprintln!("mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)");
+            std::process::exit(127)
+        });
+    if launch::bypassed() {
+        let mut plain = std::process::Command::new(&real);
+        plain.args(&args);
+        claude::shim::supervise(plain, &real)
+    }
+    let rest = match load() {
+        Ok(cfg) => launch::claude_args(&cfg, claude::mode::at_launch(), args),
+        // The shim stops with the reason.
+        Err(_) => args,
     };
-    matches!(tokio::time::timeout(std::time::Duration::from_millis(500), ask).await, Ok(Some(pid)) if pid != std::process::id())
+    claude::shim::launch(real, &"claude".into(), rest)
 }
 
-fn fail(message: &str) -> ExitCode {
-    eprintln!("{message}");
-    ExitCode::FAILURE
+fn start() -> Result<ExitCode, String> {
+    let url = claude::shim::shared_router(&load()?)?;
+    println!("{url}");
+    Ok(ExitCode::SUCCESS)
 }
 
-fn flag(args: &[OsString], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1))
-        .map(|v| v.to_string_lossy().into_owned())
-}
-
-fn cli(args: &[OsString]) -> ExitCode {
-    if let Some(path) = flag(args, "--config") {
-        // SAFETY: single-threaded at this point, before the runtime starts.
-        unsafe { std::env::set_var("MMATE_CONFIG", path) };
+/// Stops the router this state folder started: the one whose pid `serve` recorded, once it has
+/// said that pid itself on the config's port. Any other process is left alone.
+fn stop() -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    let Some(running) = claude::shim::router_pid(&host_port) else {
+        if std::net::TcpStream::connect(&host_port).is_ok() {
+            return Err(claude::shim::port_taken(cfg.listen.port));
+        }
+        println!("no router runs on {host_port}");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let recorded = std::fs::read_to_string(pid_file())
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok());
+    if recorded != Some(running) {
+        return Err(format!(
+            "the router on {host_port} (pid {running}) was not started from this state folder ({}); stop it where it was started",
+            state_dir().display()
+        ));
     }
-    let command = args.first().and_then(|a| a.to_str()).unwrap_or("help");
-    let load = || Config::load(&default_config_path());
+    process::kill(running).map_err(|e| format!("cannot stop pid {running}: {e}"))?;
+    let asked = std::time::Instant::now();
+    while claude::shim::router_pid(&host_port) == Some(running) {
+        if asked.elapsed() > std::time::Duration::from_secs(10) {
+            return Err(format!("pid {running} is still running"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(pid_file());
+    println!(
+        "stopped the router on {host_port} (pid {running}); tools still running start it again when they need it"
+    );
+    Ok(ExitCode::SUCCESS)
+}
 
-    match command {
-        "--version" | "-V" | "version" => {
-            println!("mmate {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        "serve" => {
-            let _ = process::exe_path();
-            serve(&args[1..])
-        }
-        "status" => status(args),
-        "models" => match load() {
-            Ok(cfg) => {
-                for (handle, m) in &cfg.models {
-                    println!(
-                        "{handle}\t{}\t{}\t{}\t{}",
-                        m.provider,
-                        m.id,
-                        m.name.as_deref().unwrap_or(""),
-                        m.context.map(|c| c.to_string()).unwrap_or_default()
-                    );
-                }
-                for (from, to) in &cfg.tools.claude.models {
-                    println!("claude\t{from} -> {to}");
-                }
-                ExitCode::SUCCESS
-            }
-            Err(e) => fail(&e),
-        },
-        "check" => match load() {
-            Ok(cfg) => check(
-                cfg,
-                args.get(1)
-                    .and_then(|a| a.to_str())
-                    .filter(|a| !a.starts_with("--")),
-                args.iter().any(|a| a == "--json"),
-            ),
-            Err(e) => fail(&e),
-        },
-        "claude" => {
-            let real = launch::find_real("claude")
-                .or_else(|| claude::shim::find_binaries().pop())
-                .unwrap_or_else(|| {
-                    eprintln!(
-                        "mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)"
-                    );
-                    std::process::exit(127)
-                });
-            if launch::bypassed() {
-                let mut plain = std::process::Command::new(&real);
-                plain.args(&args[1..]);
-                claude::shim::supervise(plain, &real)
-            }
-            let rest = match load() {
-                Ok(cfg) => launch::claude_args(&cfg, claude::mode::at_launch(), args[1..].to_vec()),
-                // The shim stops with the reason.
-                Err(_) => args[1..].to_vec(),
-            };
-            claude::shim::launch(real, &"claude".into(), rest)
-        }
-        "codex" => harness::codex::run(args[1..].to_vec()),
-        "copilot" => harness::copilot::run(args[1..].to_vec()),
-        "shim" => shim_command(args),
-        // Makes sure the shared router answers, starting it when it does not, and prints its address. The
-        // editor extension asks for exactly this, so what starting means (the config's port, one router when
-        // many ask at once, waiting until it answers) stays in one place.
-        "up" => match load() {
-            Ok(cfg) => match claude::shim::shared_router(&cfg) {
-                Ok(url) => {
-                    println!("{url}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(&e),
-            },
-            Err(e) => fail(&format!("cannot load the config: {e}")),
-        },
-        // For an editor: starts or finds the router, prints its address, and stays registered with it until this
-        // command's input closes, which the editor ending does by itself. The router then drains by its own rule
-        // (no registrations left), and nothing in the editor has to remember to clean up.
-        "attach" => attach(load()),
-        "vscode" => vscode_command(args, load()),
-        "refresh" => refresh(),
-        "opencode" => opencode(args),
-        "mode" => mode(args),
-        "login" => login(args),
-        "logout" => logout(args),
-        "credentials" => credentials(&args[1..]),
-        "setup" => setup(),
-        "doctor" => doctor(),
-        "health" => health(),
-        "probe" => probe(args),
-        "debug" => debug(args),
-        "logs" => logs(flag(args, "-n").and_then(|n| n.parse().ok()).unwrap_or(20)),
-        "install" | "uninstall" => {
-            let name = args
-                .get(1)
-                .and_then(|a| a.to_str())
-                .filter(|a| !a.starts_with("--"));
-            let chosen = match name {
-                Some(n) => match harness::named(n) {
-                    Some(h) => vec![h],
-                    None => {
-                        return fail(&format!(
-                            "unknown harness \"{n}\" (known: {})",
-                            harness::all()
-                                .iter()
-                                .map(|h| h.name())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                    }
-                },
-                None => harness::all(),
-            };
-            let target = flag(args, "--target").map(PathBuf::from);
-            let mut code = ExitCode::SUCCESS;
-            // The editor extension and the shims start this very file, not whatever name the PATH gives it.
-            if command == "install" {
-                let _ = claude::shim::record_bin();
-            }
-            for h in chosen {
-                let outcomes = if command == "install" {
-                    h.install(target.as_deref())
-                } else {
-                    h.uninstall(target.as_deref())
-                };
-                for o in outcomes {
-                    match o.result {
-                        Ok(done) => println!("{} {done}: {}", h.name(), o.target),
-                        Err(e) => {
-                            eprintln!("{} {}: {e}", h.name(), o.target);
-                            code = ExitCode::FAILURE;
-                        }
-                    }
-                }
-            }
-            code
-        }
-        _ => {
-            println!("{USAGE}");
-            ExitCode::SUCCESS
+/// For an editor: starts or finds the router, prints its address, and stays registered with it until this
+/// command's input closes, which the editor ending does by itself. The router then drains by its own rule
+/// (no registrations left), and nothing in the editor has to remember to clean up.
+fn attach() -> Result<ExitCode, String> {
+    use std::io::{Read, Write};
+    let url = claude::shim::shared_router(&load()?)?;
+    println!("{url}");
+    let _ = std::io::stdout().flush();
+    // Keeps this process registered, and starts the router again if it is lost, as a session's shim does.
+    claude::shim::register(url.trim_start_matches("http://"));
+    let mut sink = Vec::new();
+    let _ = std::io::stdin().lock().read_to_end(&mut sink);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The problems the last `doctor` found, and when: `status` shows them instead of checking again.
+fn cache_file() -> PathBuf {
+    state_dir().join("doctor.json")
+}
+
+fn read_cache() -> Option<(u64, Vec<String>)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(cache_file()).ok()?).ok()?;
+    let problems = v["problems"]
+        .as_array()?
+        .iter()
+        .filter_map(|p| p.as_str().map(String::from))
+        .collect();
+    Some((v["at"].as_u64()?, problems))
+}
+
+fn status(json: bool, minutes: u64, session: Option<String>, model: Option<String>) -> ExitCode {
+    let loaded = load();
+    let mut problems = vec![];
+    if let Err(e) = &loaded {
+        problems.push(format!("config: {e}"));
+    }
+    let cfg = loaded.ok();
+    // Cheap enough to check every time; everything else is what the last `doctor` found.
+    problems.extend(
+        claude::desktop_checks()
+            .into_iter()
+            .filter(|c| c.state == State::Fail)
+            .map(|c| c.text),
+    );
+    let cache = read_cache();
+    for p in cache.iter().flat_map(|(_, p)| p) {
+        if !problems.contains(p) {
+            problems.push(p.clone());
         }
     }
-}
-
-/// Whether the config uses opencode's models, and whether opencode is installed to offer it.
-fn opencode_state(cfg: Option<&Config>) -> serde_json::Value {
-    let command = cfg.and_then(mmate::opencode::command);
-    let enabled = command.is_some();
-    let installed = enabled
-        || mmate::opencode::version_of(&command.unwrap_or_else(|| "opencode".into())).is_some();
-    serde_json::json!({ "enabled": enabled, "installed": installed })
-}
-
-fn status(args: &[OsString]) -> ExitCode {
-    let minutes: u64 = flag(args, "--minutes")
-        .and_then(|m| m.parse().ok())
-        .unwrap_or(60);
-    let cfg = Config::load(&default_config_path()).ok();
     let path = cfg
         .as_ref()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
     let log = std::fs::read_to_string(path).unwrap_or_default();
-    let mut rows = mmate::usage::rows(
-        &log,
-        router::now_ms(),
-        minutes * 60_000,
-        flag(args, "--session").as_deref(),
-    );
-    let problems: Vec<String> = local_checks()
-        .1
-        .into_iter()
-        .filter(|(ok, _)| !ok)
-        .map(|(_, text)| text)
-        .collect();
-    let session = flag(args, "--session");
+    let mut rows = mmate::usage::rows(&log, router::now_ms(), minutes * 60_000, session.as_deref());
     let mode = claude::mode::effective(session.as_deref()).name();
     let route = cfg
         .as_ref()
-        .zip(flag(args, "--model"))
+        .zip(model)
         .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
-    let delegates: serde_json::Value = cfg
+    let delegates: Value = cfg
         .as_ref()
         .map(|cfg| {
             claude::settings::DELEGATE_IDS
@@ -504,8 +836,16 @@ fn status(args: &[OsString]) -> ExitCode {
     mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
-    if args.iter().any(|a| a == "--json") {
-        let out = serde_json::json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode_state(cfg.as_ref()), "windowMinutes": minutes, "problems": problems, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+    if json {
+        let enabled = cfg
+            .as_ref()
+            .is_some_and(|c| c.sources.opencode.options().is_some());
+        let opencode = json!({ "enabled": enabled, "installed": enabled || launch::on_path("opencode").is_some() });
+        let unrouted: Vec<String> = claude::shim::unrouted()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": claude::mode::effective(None).name(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -530,6 +870,14 @@ fn status(args: &[OsString]) -> ExitCode {
         } else {
             print!("{}", mmate::usage::table(&rows));
         }
+        match &cache {
+            None => println!("The setup has not been checked yet: run 'mmate doctor'."),
+            Some(_) if !problems.is_empty() => println!("Run 'mmate doctor' for the fix."),
+            Some((at, _)) => println!(
+                "Setup checked {} by 'mmate doctor'.",
+                mmate::usage::ago(router::now_ms().saturating_sub(*at) / 1000)
+            ),
+        }
     }
     if working {
         ExitCode::SUCCESS
@@ -538,241 +886,511 @@ fn status(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// Sends a 1-token request through a throwaway router to every model (or just `only`).
-fn check(mut cfg: Config, only: Option<&str>, json: bool) -> ExitCode {
-    cfg.listen.port = 0;
-    cfg.audit_log = Some(String::new());
-    runtime().block_on(async {
-        let (addr, _server) = match router::spawn(cfg.clone()).await {
-            Ok(s) => s,
-            Err(e) => return fail(&format!("cannot listen: {e}")),
+/// What to say when there are no models yet.
+fn no_models() -> String {
+    format!(
+        "no models yet: add one under \"models\" in {} (the file 'mmate setup' writes has an example), or use opencode's with 'mmate opencode on'",
+        default_config_path().display()
+    )
+}
+
+/// The config, its models and their keys: everything `doctor` checks without asking a tool.
+fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
+    let cfg = match cfg {
+        Ok(c) => c,
+        Err(e) => return vec![Check::fail(format!("config: {e}"))],
+    };
+    let mut out = vec![Check::ok(format!(
+        "config {}",
+        default_config_path().display()
+    ))];
+    if cfg.models.is_empty() {
+        out.push(Check::fail(no_models()));
+        return out;
+    }
+    out.push(Check::ok(format!("{} models", cfg.models.len())));
+    let used: std::collections::BTreeSet<&String> =
+        cfg.models.values().map(|m| &m.provider).collect();
+    for name in used {
+        if let Some(why) = missing_key(cfg, name) {
+            out.push(Check::fail(format!("provider {name}: {why}")));
+        }
+    }
+    out
+}
+
+/// Why a provider has no key, as the router would say it.
+fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
+    let p = cfg.providers.get(provider)?;
+    mmate::upstream::missing_key(provider, p, &auth::env, &auth::api_key)
+}
+
+/// Everything that can silently stop the setup from working, in one pass. The tools are asked in
+/// parallel, since each check can start a program (`claude plugin list`, `code --list-extensions`).
+fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitCode, String> {
+    let loaded = load();
+    let mut checks = config_checks(&loaded);
+    let own = checks.len();
+    let cfg = loaded.ok();
+    let tools: Vec<Check> = std::thread::scope(|s| {
+        let cfg = cfg.as_ref();
+        let asks: Vec<_> = Target::value_variants()
+            .iter()
+            .map(|t| s.spawn(move || harness::named(t.name()).expect("a harness").doctor(cfg)))
+            .collect();
+        let others = [harness::codex::doctor(), harness::copilot::doctor()];
+        asks.into_iter()
+            .flat_map(|a| a.join().unwrap_or_default())
+            .chain(others)
+            .collect()
+    });
+    checks.extend(tools);
+    // `status` checks Desktop's binaries itself, so they stay out of what it reads back.
+    let problems: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.state == State::Fail)
+        .map(|c| c.text.as_str())
+        .collect();
+    let cache = json!({ "at": router::now_ms(), "problems": problems });
+    let _ = std::fs::create_dir_all(state_dir())
+        .and_then(|()| std::fs::write(cache_file(), cache.to_string()));
+    checks.splice(own..own, claude::desktop_checks());
+    let probes = match (&cfg, with_models) {
+        (Some(cfg), true) => {
+            let handles = pointed_at(cfg);
+            probe(cfg.clone(), handles)?
+        }
+        _ => vec![],
+    };
+    let ok =
+        checks.iter().all(|c| c.state != State::Fail) && probes.iter().all(|p| p["ok"] == true);
+    if json {
+        let state = |s: State| match s {
+            State::Ok => "ok",
+            State::Info => "info",
+            State::Fail => "fail",
         };
-        let client = reqwest::Client::new();
-        let mut failed = false;
-        let mut results = vec![];
-        for (handle, m) in cfg.models.iter().filter(|(h, _)| only.is_none_or(|o| o == h.as_str())) {
-            let body = serde_json::json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
-            let started = std::time::Instant::now();
-            let res = client
-                .post(format!("http://{addr}/v1/messages"))
-                .header("anthropic-version", "2023-06-01")
-                .header("content-type", "application/json")
-                .body(body.to_string())
-                .send()
-                .await;
-            let (ok, status) = match res {
-                Ok(r) => (r.status().is_success(), r.status().as_u16().to_string()),
-                Err(e) => (false, e.to_string()),
+        let lines: Vec<Value> = checks
+            .iter()
+            .map(|c| json!({ "state": state(c.state), "text": c.text }))
+            .collect();
+        println!("{}", json!({ "ok": ok, "checks": lines, "models": probes }));
+    } else {
+        for c in checks.iter().filter(|c| !quiet || c.state == State::Fail) {
+            let prefix = match c.state {
+                State::Ok => "ok  ",
+                State::Info => "--  ",
+                State::Fail => "FAIL",
             };
-            let ms = started.elapsed().as_millis() as u64;
-            failed |= !ok;
-            if !json {
-                println!("{} {status} {} {handle} {ms}ms", if ok { "ok  " } else { "FAIL" }, m.provider);
-            }
-            results.push(serde_json::json!({ "handle": handle, "provider": m.provider, "ok": ok, "status": status, "ms": ms }));
+            println!("{prefix} {}", c.text);
         }
-        if only.is_some() && results.is_empty() {
-            return fail("no such model");
-        }
-        if json {
-            println!("{}", serde_json::Value::Array(results));
-        }
-        if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+        print_probes(
+            &probes
+                .iter()
+                .filter(|p| !quiet || p["ok"] != true)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     })
 }
 
-/// `debug [on|off]`: turns request dumps on (a marker file the router checks on every request, so
-/// no restart) or off, and says where they are and what the last audit line for them shows.
-fn debug(args: &[OsString]) -> ExitCode {
-    let cfg = match Config::load(&default_config_path()) {
-        Ok(c) => c,
-        Err(e) => return fail(&e),
-    };
-    let dir = router::debug_dir(&cfg);
-    let marker = dir.join("debug");
-    let dumps = dir.join("dumps");
-    match args.get(1).and_then(|a| a.to_str()) {
-        Some("on") => {
-            if let Err(e) =
-                std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, b"\n"))
-            {
-                return fail(&format!("{}: {e}", marker.display()));
-            }
-            println!(
-                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
-                dumps.display()
-            );
-        }
-        Some("off") => {
-            let _ = std::fs::remove_file(&marker);
-            let _ = std::fs::remove_dir_all(&dumps);
-            println!("debug off: dumps deleted");
-        }
-        Some(other) => return fail(&format!("unknown argument \"{other}\" (use `on` or `off`)")),
-        None => {
-            println!(
-                "debug {}",
-                if marker.exists() {
-                    "on"
-                } else {
-                    "off (`mmate debug on` to start)"
-                }
-            );
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&dumps)
-                .map(|rd| rd.flatten().map(|e| e.path()).collect())
-                .unwrap_or_default();
-            files.sort();
-            for f in files.iter().rev().take(5) {
-                println!("{}", f.display());
-            }
-        }
-    }
-    ExitCode::SUCCESS
+/// The models the config points at: the default, each tool's model, Claude Code's mapped models and
+/// VS Code's roles. What `check` and `doctor --models` ask when no model is named.
+fn pointed_at(cfg: &Config) -> Vec<String> {
+    let t = &cfg.tools;
+    let set: std::collections::BTreeSet<String> = cfg
+        .default_for(None)
+        .map(String::from)
+        .into_iter()
+        .chain(
+            [&t.claude.model, &t.codex.model, &t.copilot.model]
+                .into_iter()
+                .flatten()
+                .cloned(),
+        )
+        .chain(t.claude.models.values().cloned())
+        .chain(harness::vscode::roles(cfg).into_values())
+        .filter(|h| cfg.models.contains_key(h))
+        .collect();
+    set.into_iter().collect()
 }
 
-fn logs(n: usize) -> ExitCode {
-    let path = Config::load(&default_config_path())
+/// The reason in an error reply: the message of the usual error shapes, else the start of the body.
+fn reason(body: &str) -> String {
+    let v: Value = serde_json::from_str(body).unwrap_or_default();
+    let message = v["error"]["message"]
+        .as_str()
+        .or(v["error"].as_str())
+        .or(v["message"].as_str())
+        .map(String::from)
+        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+    message.trim_start_matches("mmate: ").to_string()
+}
+
+/// Sends a one-token request to each model at once, through a throwaway router with this config.
+fn probe(mut cfg: Config, handles: Vec<String>) -> Result<Vec<Value>, String> {
+    cfg.listen.port = 0;
+    cfg.audit_log = Some(String::new());
+    runtime().block_on(async move {
+        let (addr, _server) = router::spawn(cfg.clone())
+            .await
+            .map_err(|e| format!("cannot start a router to check with: {e}"))?;
+        let client = reqwest::Client::new();
+        let asks = handles.into_iter().map(|handle| {
+            let client = client.clone();
+            let provider = cfg.models[&handle].provider.clone();
+            async move {
+                let body = json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
+                let started = std::time::Instant::now();
+                let sent = client
+                    .post(format!("http://{addr}/v1/messages"))
+                    .header("anthropic-version", "2023-06-01")
+                    .header("content-type", "application/json")
+                    .timeout(std::time::Duration::from_secs(120))
+                    .body(body.to_string())
+                    .send()
+                    .await;
+                let (ok, status, error) = match sent {
+                    Ok(r) => {
+                        let status = r.status();
+                        let text = r.text().await.unwrap_or_default();
+                        let error = (!status.is_success()).then(|| format!("{status}: {}", reason(&text)));
+                        (status.is_success(), status.as_u16().to_string(), error)
+                    }
+                    Err(e) => (false, String::new(), Some(e.to_string())),
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                json!({ "handle": handle, "provider": provider, "ok": ok, "status": status, "ms": ms, "error": error })
+            }
+        });
+        Ok(futures_util::future::join_all(asks).await)
+    })
+}
+
+fn print_probes(results: &[Value]) {
+    let width = results
+        .iter()
+        .map(|r| r["handle"].as_str().unwrap_or("").len())
+        .max()
+        .unwrap_or(0);
+    for r in results {
+        let handle = r["handle"].as_str().unwrap_or("");
+        if r["ok"] == true {
+            println!("ok   {handle:<width$}  {}ms", r["ms"]);
+        } else {
+            println!(
+                "FAIL {handle:<width$}  {}",
+                r["error"].as_str().unwrap_or("failed")
+            );
+        }
+    }
+}
+
+fn check(names: Vec<String>, json: bool, all: bool) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    if cfg.models.is_empty() {
+        if json {
+            println!("[]");
+        } else {
+            println!("{}", no_models());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut unknown = vec![];
+    let handles: Vec<String> = if all {
+        cfg.models.keys().cloned().collect()
+    } else if names.is_empty() {
+        pointed_at(&cfg)
+    } else {
+        let mut handles = vec![];
+        for name in &names {
+            match cfg.canonical(name) {
+                Some(h) if !handles.iter().any(|x| x == h) => handles.push(h.to_string()),
+                Some(_) => {}
+                None => unknown.push(json!({ "handle": name, "provider": null, "ok": false, "status": "", "ms": 0, "error": cfg.no_model(name) })),
+            }
+        }
+        handles
+    };
+    let mut results = probe(cfg, handles)?;
+    results.extend(unknown);
+    if json {
+        println!("{}", Value::Array(results.clone()));
+    } else {
+        print_probes(&results);
+    }
+    Ok(if results.iter().all(|r| r["ok"] == true) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// Lines of cells, each column as wide as its widest cell.
+fn columns(rows: &[Vec<String>]) -> String {
+    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
+        .map(|i| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0))
+        .collect();
+    rows.iter()
+        .map(|r| {
+            let line: Vec<String> = r
+                .iter()
+                .zip(&widths)
+                .map(|(cell, w)| format!("{cell:<w$}"))
+                .collect();
+            line.join("  ").trim_end().to_string() + "\n"
+        })
+        .collect()
+}
+
+fn models(json: bool) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let keys: std::collections::BTreeMap<&String, bool> = cfg
+        .models
+        .values()
+        .map(|m| (&m.provider, missing_key(&cfg, &m.provider).is_none()))
+        .collect();
+    let key = |m: &mmate::config::Model| if keys[&m.provider] { "ok" } else { "missing" };
+    if json {
+        let models: Vec<Value> = cfg
+            .models
+            .iter()
+            .map(|(h, m)| json!({ "model": h, "name": m.display_name(), "provider": m.provider, "id": m.id, "context": m.context, "key": key(m) }))
+            .collect();
+        println!(
+            "{}",
+            json!({ "models": models, "claude": cfg.tools.claude.models })
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cfg.models.is_empty() {
+        println!("{}", no_models());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut rows = vec![
+        ["MODEL", "PROVIDER", "ID", "CONTEXT", "KEY"]
+            .map(String::from)
+            .to_vec(),
+    ];
+    rows.extend(cfg.models.iter().map(|(h, m)| {
+        vec![
+            h.clone(),
+            m.provider.clone(),
+            m.id.clone(),
+            m.context.map_or("-".into(), |c| c.to_string()),
+            key(m).into(),
+        ]
+    }));
+    print!("{}", columns(&rows));
+    if !cfg.tools.claude.models.is_empty() {
+        println!("\nClaude Code:");
+        for (from, to) in &cfg.tools.claude.models {
+            println!("  {from} -> {to}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One audit line as a row of the `logs` table.
+fn log_row(line: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return line.to_string();
+    };
+    let at = v["at"].as_str().unwrap_or("");
+    format!(
+        "{:<8}  {:>6}  {:>7}  {:<34}  {:<14}  {}",
+        at.get(11..19).unwrap_or(at),
+        v["status"].as_u64().map_or("-".into(), |s| s.to_string()),
+        v["totalMs"]
+            .as_u64()
+            .map_or("-".into(), |m| format!("{m}ms")),
+        v["handle"].as_str().or(v["model"].as_str()).unwrap_or("-"),
+        v["target"].as_str().unwrap_or("-"),
+        v["error"]
+            .as_str()
+            .map(|e| e.chars().take(120).collect::<String>())
+            .unwrap_or_default()
+    )
+    .trim_end()
+    .to_string()
+}
+
+fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, String> {
+    use std::io::{Read, Seek};
+    let path = load()
         .ok()
         .and_then(|c| c.audit_path())
         .unwrap_or_else(default_audit_path);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let lines: Vec<&str> = text.lines().collect();
-            for line in &lines[lines.len().saturating_sub(n)..] {
-                println!("{line}");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !follow {
+                println!("no requests logged yet ({})", path.display());
+                return Ok(ExitCode::SUCCESS);
             }
-            ExitCode::SUCCESS
+            String::new()
         }
-        Err(e) => fail(&format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let show = |line: &str| {
+        if json {
+            println!("{line}");
+        } else {
+            println!("{}", log_row(line));
+        }
+    };
+    if !json {
+        println!(
+            "{:<8}  {:>6}  {:>7}  {:<34}  {:<14}  ERROR",
+            "TIME", "STATUS", "TOOK", "MODEL", "PROVIDER"
+        );
     }
-}
-
-fn mode(args: &[OsString]) -> ExitCode {
-    use claude::mode::{self, Mode};
-    let session = flag(args, "--session");
-    let word = args
-        .get(1)
-        .and_then(|a| a.to_str())
-        .filter(|a| !a.starts_with("--"));
-    if args.iter().any(|a| a == "--clear") {
-        return match mode::set(None, session.as_deref()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => fail(&e),
+    let lines: Vec<&str> = text.lines().collect();
+    for line in &lines[lines.len().saturating_sub(n)..] {
+        show(line);
+    }
+    if !follow {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut read = text.len() as u64;
+    let mut partial = String::new();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
         };
-    }
-    match word.map(Mode::parse) {
-        Some(Some(m)) => match mode::set(Some(m), session.as_deref()) {
-            Ok(()) => {
-                println!("{}", m.name());
-                ExitCode::SUCCESS
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < read {
+            // Started over.
+            read = 0;
+            partial.clear();
+        }
+        let mut more = String::new();
+        if file.seek(std::io::SeekFrom::Start(read)).is_ok()
+            && file.read_to_string(&mut more).is_ok()
+        {
+            read += more.len() as u64;
+            partial += &more;
+            while let Some(end) = partial.find('\n') {
+                let line: String = partial.drain(..=end).collect();
+                show(line.trim_end());
             }
-            Err(e) => fail(&e),
-        },
-        Some(None) => fail("mode is mmate, claude or off"),
-        None => {
-            println!("{}", mode::effective(session.as_deref()).name());
-            ExitCode::SUCCESS
         }
     }
 }
 
-/// Signs in to Anthropic Console and stores the API key it mints for a provider credential.
-fn login(args: &[OsString]) -> ExitCode {
-    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
-    let manual = args.iter().any(|a| a == "--manual");
-    let open_browser = !args.iter().any(|a| a == "--no-browser");
-    match runtime().block_on(auth::login(&name, manual, open_browser)) {
-        Ok(done) => {
+fn mode(route: Option<Route>, session: Option<String>, clear: bool) -> Result<ExitCode, String> {
+    use claude::mode::{self, Mode};
+    let session = session.as_deref();
+    if clear {
+        mode::set(None, session)?;
+        let global = mode::effective(None).name();
+        match session {
+            Some(s) => println!("cleared session {s}; it follows the global route ({global})"),
+            None => println!("cleared the global route; it is {global}, the default"),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(route) = route else {
+        println!("{}", mode::effective(session).name());
+        return Ok(ExitCode::SUCCESS);
+    };
+    let m = match route {
+        Route::Mmate => Mode::Mmate,
+        Route::Claude => Mode::Claude,
+        Route::Off => Mode::Off,
+    };
+    mode::set(Some(m), session)?;
+    match session {
+        Some(s) => println!("route {} for session {s}", m.name()),
+        None => println!(
+            "route {} for every session (a session with its own route keeps it)",
+            m.name()
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
+    match command {
+        AuthCommand::List => {
+            let list = auth::load()?;
+            if list.is_empty() {
+                println!(
+                    "no credentials stored; 'mmate auth add NAME' stores a key, 'mmate auth login console' signs in to Anthropic Console"
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            let mut rows = vec![["NAME", "ORGANIZATION", "KEY"].map(String::from).to_vec()];
+            rows.extend(list.into_iter().map(|(name, c)| {
+                vec![name, c.organization.unwrap_or_default(), masked(&c.api_key)]
+            }));
+            print!("{}", columns(&rows));
+        }
+        AuthCommand::Add { name, key } => {
+            let key = match key {
+                Some(key) => key,
+                None => {
+                    eprint!("paste the API key for \"{name}\": ");
+                    let _ = std::io::Write::flush(&mut std::io::stderr());
+                    let mut line = String::new();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(0) => return Err("no key on stdin".into()),
+                        Ok(_) => line,
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                return Err("the key is empty".into());
+            }
+            auth::save(&name, auth::from_key(key))?;
+            // What the last `doctor` found about keys is out of date now.
+            let _ = std::fs::remove_file(cache_file());
             println!(
-                "signed in: credential \"{}\"{}",
+                "stored credential \"{name}\" {} in {}",
+                masked(key),
+                auth::path().display()
+            );
+            println!("point a provider at it with \"auth\": {{ \"credential\": \"{name}\" }}");
+        }
+        AuthCommand::Remove { name } => {
+            if !auth::remove(&name)? {
+                return Err(format!(
+                    "no credential named \"{name}\"; 'mmate auth list' shows them"
+                ));
+            }
+            println!("removed credential \"{name}\"");
+        }
+        AuthCommand::Login {
+            service: Service::Console,
+            name,
+            manual,
+            no_browser,
+        } => {
+            let done = runtime().block_on(auth::login(&name, manual, !no_browser))?;
+            let _ = std::fs::remove_file(cache_file());
+            println!(
+                "signed in: credential \"{}\"{} stored in {}",
                 done.name,
                 done.organization
                     .map(|o| format!(" ({o})"))
-                    .unwrap_or_default()
+                    .unwrap_or_default(),
+                auth::path().display()
             );
-            println!("stored in {}", auth::path().display());
             println!(
-                "point a provider at it with \"credential\": \"{}\"",
+                "point a provider at it with \"auth\": {{ \"credential\": \"{}\" }}",
                 done.name
             );
-            ExitCode::SUCCESS
         }
-        Err(e) => fail(&e),
     }
-}
-
-fn logout(args: &[OsString]) -> ExitCode {
-    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
-    match auth::remove(&name) {
-        Ok(true) => {
-            println!("removed credential \"{name}\"");
-            ExitCode::SUCCESS
-        }
-        Ok(false) => fail(&format!("no credential named \"{name}\"")),
-        Err(e) => fail(&e),
-    }
-}
-
-/// Lists stored credentials, or stores one from a key that already exists (the Console issues one
-/// on the API keys page; `mmate login` mints one instead).
-fn credentials(args: &[OsString]) -> ExitCode {
-    match args.first().and_then(|a| a.to_str()) {
-        None => list_credentials(),
-        Some("set") => store_credential(&args[1..]),
-        Some(other) => fail(&format!(
-            "unknown credentials command \"{other}\"; use `mmate credentials` or `mmate credentials set`"
-        )),
-    }
-}
-
-fn store_credential(args: &[OsString]) -> ExitCode {
-    let name = flag(args, "--name").unwrap_or_else(|| auth::DEFAULT_NAME.to_string());
-    let key = match flag(args, "--key") {
-        Some(key) => key,
-        None => {
-            eprint!("paste the API key for \"{name}\": ");
-            let _ = std::io::Write::flush(&mut std::io::stderr());
-            let mut line = String::new();
-            match std::io::stdin().read_line(&mut line) {
-                Ok(0) => return fail("no key on stdin"),
-                Ok(_) => line,
-                Err(e) => return fail(&e.to_string()),
-            }
-        }
-    };
-    let key = key.trim();
-    if key.is_empty() {
-        return fail("the key is empty");
-    }
-    match auth::save(&name, auth::from_key(key)) {
-        Ok(()) => {
-            println!("stored credential \"{name}\" {}", masked(key));
-            println!("stored in {}", auth::path().display());
-            println!("point a provider at it with \"credential\": \"{name}\"");
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(&e),
-    }
-}
-
-fn list_credentials() -> ExitCode {
-    match auth::load() {
-        Ok(list) if list.is_empty() => {
-            println!("no credentials stored; run `mmate login` or `mmate credentials set`");
-            ExitCode::SUCCESS
-        }
-        Ok(list) => {
-            for (name, c) in list {
-                println!(
-                    "{name}\t{}\t{}",
-                    c.organization.unwrap_or_default(),
-                    masked(&c.api_key)
-                );
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => fail(&e),
-    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn masked(key: &str) -> String {
@@ -782,146 +1400,29 @@ fn masked(key: &str) -> String {
     format!("…{}", &key[key.len() - 4..])
 }
 
-/// The config and every harness check, without touching the network.
-fn local_checks() -> (Option<Config>, Vec<(bool, String)>) {
-    let mut out = vec![];
-    let cfg = match Config::load(&default_config_path()) {
-        Ok(c) => {
-            out.push((true, format!("config {}", default_config_path().display())));
-            Some(c)
-        }
-        Err(e) => {
-            out.push((false, format!("config: {e}")));
-            None
-        }
-    };
-    for h in harness::all() {
-        for c in h.doctor(cfg.as_ref()) {
-            out.push((c.ok, format!("{}: {}", h.name(), c.text)));
-        }
-    }
-    if let Some(cfg) = &cfg {
-        for (provider, p) in &cfg.providers {
-            let Some(name) = &p.auth.credential else {
-                continue;
-            };
-            let stored = auth::api_key(name).is_some();
-            out.push((
-                stored,
-                if stored {
-                    format!("config: credential \"{name}\" for provider \"{provider}\" is stored")
-                } else {
-                    format!(
-                        "config: credential \"{name}\" for provider \"{provider}\" is missing: run `mmate login`"
-                    )
-                },
-            ));
-        }
-    }
-    (cfg, out)
-}
-
-/// For agent hooks (a Desktop update drops the shim): prints nothing when the setup works.
-fn health() -> ExitCode {
-    if claude::shim::uninstalled_marker().exists() {
-        return ExitCode::SUCCESS;
-    }
-    let failed: Vec<String> = local_checks()
-        .1
-        .into_iter()
-        .filter(|(ok, _)| !ok)
-        .map(|(_, text)| format!("- {text}"))
-        .collect();
-    if failed.is_empty() {
-        return ExitCode::SUCCESS;
-    }
-    println!(
-        "MMATE NEEDS ATTENTION (live `mmate health`). Apply the fix yourself now, it only rewrites local files: run `mmate install`, then `mmate health` (silent means fixed). Tell Felipe it was done and that Claude Desktop needs a restart, or what failed if the fix did not work.\n{}",
-        failed.join("\n")
-    );
-    ExitCode::FAILURE
-}
-
-/// Everything that can silently stop the setup from working, in one pass.
-fn doctor() -> ExitCode {
-    let (cfg, checks) = local_checks();
-    let mut bad = false;
-    for (ok, text) in checks {
-        bad |= !ok;
-        println!("{} {text}", if ok { "ok  " } else { "FAIL" });
-    }
-    if let Some(cfg) = &cfg
-        && check(cfg.clone(), None, false) != ExitCode::SUCCESS
-    {
-        bad = true;
-    }
-    if bad {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    }
-}
-
-fn flags(args: &[OsString], name: &str) -> Vec<String> {
-    args.iter()
-        .enumerate()
-        .filter(|(_, a)| *a == name)
-        .filter_map(|(i, _)| args.get(i + 1))
-        .map(|v| v.to_string_lossy().into_owned())
-        .collect()
-}
-
-fn attach(cfg: Result<Config, String>) -> ExitCode {
-    use std::io::{Read, Write};
-    let cfg = match cfg {
-        Ok(c) => c,
-        Err(e) => return fail(&format!("cannot load the config: {e}")),
-    };
-    let url = match claude::shim::shared_router(&cfg) {
-        Ok(url) => url,
-        Err(e) => return fail(&e),
-    };
-    println!("{url}");
-    let _ = std::io::stdout().flush();
-    // Keeps this process registered, and starts the router again if it is lost, as a session's shim does.
-    claude::shim::register(url.trim_start_matches("http://"));
-    let mut sink = Vec::new();
-    let _ = std::io::stdin().lock().read_to_end(&mut sink);
-    ExitCode::SUCCESS
-}
-
 /// `mmate vscode settings`: the settings the extension writes, for whoever keeps `settings.json` somewhere else.
-fn vscode_command(args: &[OsString], cfg: Result<Config, String>) -> ExitCode {
+fn vscode_settings(json: bool, apply: bool, file: Option<PathBuf>) -> Result<ExitCode, String> {
     use harness::vscode::{apply_settings, settings, settings_files, settings_json};
-    if args.get(1).and_then(|a| a.to_str()) != Some("settings") {
-        return fail("usage: vscode settings [--json] [--apply] [--file PATH]");
-    }
-    let cfg = match cfg {
-        Ok(c) => c,
-        Err(e) => return fail(&format!("cannot load the config: {e}")),
-    };
+    let cfg = load()?;
     let wanted = settings(&cfg);
     if wanted.is_empty() {
-        return fail("no models, so nothing to recommend: see `mmate models`");
+        return Err(format!("{}, so there is nothing to recommend", no_models()));
     }
-    if args.iter().any(|a| a == "--apply") {
-        let files = flag(args, "--file").map_or_else(settings_files, |f| vec![PathBuf::from(f)]);
+    if apply {
+        let files = file.map_or_else(settings_files, |f| vec![f]);
         if files.is_empty() {
-            return fail("no VS Code settings.json found; name one with --file");
+            return Err("no VS Code settings.json found; name one with --file".into());
         }
         let mut code = ExitCode::SUCCESS;
         for file in files {
             match apply_settings(&file, &wanted) {
                 Ok(n) => println!("{}: {n} settings changed", file.display()),
-                Err(e) => {
-                    eprintln!("{e}");
-                    code = ExitCode::FAILURE;
-                }
+                Err(e) => code = fail(&e),
             }
         }
-        return code;
+        return Ok(code);
     }
-    if args.iter().any(|a| a == "--json") {
+    if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&settings_json(&wanted)).expect("json")
@@ -931,155 +1432,271 @@ fn vscode_command(args: &[OsString], cfg: Result<Config, String>) -> ExitCode {
             println!("{} = {}", s.key, s.value);
         }
     }
-    ExitCode::SUCCESS
+    Ok(ExitCode::SUCCESS)
 }
 
-/// `mmate setup`: everything a new user would do by hand, in the order they would do it, ending in `doctor`.
-/// Safe to run again: it only adds what is missing.
-fn setup() -> ExitCode {
-    let say = |text: &str| {
-        println!(
-            "
-== {text}"
-        )
-    };
-    let path = default_config_path();
-    say("config");
-    if path.exists() {
-        println!("{} exists, left as it is", path.display());
+/// `install` and `uninstall`: each target named (all when none is), with the stand-in its path flag names.
+fn install(
+    targets: &[Target],
+    binary: Option<PathBuf>,
+    from: Option<PathBuf>,
+    vsix: Option<PathBuf>,
+    installing: bool,
+) -> Result<ExitCode, String> {
+    let verb = if installing { "install" } else { "uninstall" };
+    for (flag, path, target) in [
+        ("--binary", &binary, Target::Desktop),
+        ("--from", &from, Target::Plugin),
+        ("--vsix", &vsix, Target::Vscode),
+    ] {
+        if path.is_some() && !targets.contains(&target) {
+            return Ok(usage(&format!(
+                "{flag} is for 'mmate {verb} {}' only: name {} too",
+                target.name(),
+                target.name()
+            )));
+        }
+    }
+    let targets = if targets.is_empty() {
+        Target::value_variants().to_vec()
     } else {
-        let with_opencode = mmate::opencode::version_of("opencode").is_some();
-        let text = format!(
-            "{{
-  \"$schema\": \"https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json\",
-  // Models and credentials of your installed opencode. `mmate opencode off` stops using them.
-  \"sources\": {{ \"opencode\": {} }}
+        targets.to_vec()
+    };
+    // The editor extension and the shims start this very file, not whatever name the PATH gives it.
+    if installing {
+        let _ = claude::shim::record_bin();
+    }
+    // What it found is out of date now.
+    let _ = std::fs::remove_file(cache_file());
+    let mut code = ExitCode::SUCCESS;
+    for t in targets {
+        let path = match t {
+            Target::Desktop => binary.as_deref(),
+            Target::Plugin => from.as_deref(),
+            Target::Vscode => vsix.as_deref(),
+            Target::Shims => None,
+        };
+        let h = harness::named(t.name()).expect("every target is a harness");
+        let outcomes = if installing {
+            h.install(path)
+        } else {
+            h.uninstall(path)
+        };
+        for o in outcomes {
+            match o.result {
+                Ok(done) => println!("{}: {}: {done}", t.name(), o.target),
+                Err(e) => code = fail(&format!("{}: {}: {e}", t.name(), o.target)),
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// The config `setup` writes: opencode's models when it is installed, and one example model to uncomment.
+fn starter_config(with_opencode: bool) -> String {
+    format!(
+        r#"{{
+  "$schema": "https://raw.githubusercontent.com/felipecrs/mmate/master/schema/config.schema.json",
+  // Models and credentials of your installed opencode. 'mmate opencode off' stops using them.
+  "sources": {{ "opencode": {with_opencode} }},
+  // Your own models. To use this example, store OpenRouter's key with 'mmate auth add openrouter',
+  // uncomment the lines below, then run 'mmate check'.
+  // "providers": {{
+  //   "openrouter": {{ "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": {{ "credential": "openrouter" }} }}
+  // }},
+  // "models": {{
+  //   "big": {{ "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000 }}
+  // }},
+  // "defaultModel": "custom/big"
 }}
-",
-            with_opencode
-        );
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&path, text));
-        match written {
-            Ok(()) => println!("wrote {}", path.display()),
-            Err(e) => return fail(&format!("cannot write {}: {e}", path.display())),
-        }
-    }
-    let run = |args: &[&str]| {
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        cli(&args)
-    };
-    say("opencode's models");
-    let _ = run(&["refresh"]);
-    say("tools");
-    let _ = run(&["install"]);
-    say("shims, so typing the tool's name runs it under mmate");
-    let _ = run(&["shim", "add"]);
-    say("check");
-    run(&["doctor"])
+"#
+    )
 }
 
-/// `mmate shim add|remove|list [claude|codex]`: launchers so typing the tool's name runs it under mmate.
-fn shim_command(args: &[OsString]) -> ExitCode {
-    let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("list");
-    let tools: Vec<&str> = match args.get(2).and_then(|a| a.to_str()) {
-        Some(t) => vec![t],
-        None => vec!["claude", "codex", "copilot"],
-    };
-    match word {
-        "add" => {
-            let mut code = ExitCode::SUCCESS;
-            for t in &tools {
-                match launch::add_shim(t) {
-                    Ok(p) => println!("{t}: {}", p.display()),
-                    Err(e) => {
-                        eprintln!("{t}: {e}");
-                        code = ExitCode::FAILURE;
-                    }
-                }
-            }
-            println!(
-                "Put {} ahead of the real tools on your PATH, once.",
-                launch::shim_dir().display()
-            );
-            println!("`MMATE_BYPASS=1 <tool> ...` runs the real tool without mmate.");
-            code
-        }
-        "remove" => {
-            for t in &tools {
-                println!("{t}: {}", launch::remove_shim(t).unwrap_or_else(|e| e));
-            }
-            ExitCode::SUCCESS
-        }
-        "list" => {
-            for t in ["claude", "codex", "copilot"] {
-                let real =
-                    launch::find_real(t).map_or("not found".into(), |p| p.display().to_string());
-                let wins = if launch::shim_wins(t) {
-                    "typing it runs the shim"
-                } else {
-                    "not first on the PATH"
-                };
-                println!("{t}: real {real}; {wins}");
-            }
-            ExitCode::SUCCESS
-        }
-        _ => fail("usage: shim add|remove|list [claude|codex|copilot]"),
-    }
-}
-
-/// `mmate opencode on|off|status`: use opencode's models and credentials, or stop.
-fn opencode(args: &[OsString]) -> ExitCode {
+/// `mmate setup`: what a new user would do by hand, shown first, then done once asked to. Safe to
+/// run again: it only does what is missing.
+fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
+    use std::io::IsTerminal;
     let path = default_config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
-    let word = args.get(1).and_then(|a| a.to_str()).unwrap_or("status");
-    let on = match word {
-        "on" | "enable" => true,
-        "off" | "disable" => false,
-        "status" => {
-            let cfg = Config::load(&path).ok();
-            let enabled = cfg
-                .as_ref()
-                .is_some_and(|c| mmate::opencode::command(c).is_some());
-            let version = mmate::opencode::version_of(
-                &cfg.as_ref()
-                    .and_then(mmate::opencode::command)
-                    .unwrap_or_else(|| "opencode".into()),
-            );
-            println!(
-                "{}",
-                serde_json::json!({ "enabled": enabled, "installed": version.is_some(), "version": version })
-            );
-            return ExitCode::SUCCESS;
-        }
-        _ => return fail("usage: opencode on|off|status"),
-    };
-    match mmate::opencode::set_enabled(&text, on) {
-        Ok(new) => {
-            if new != text
-                && let Err(e) = std::fs::write(&path, new)
-            {
-                return fail(&format!("cannot write {}: {e}", path.display()));
+    let with_opencode = mmate::opencode::version_of("opencode").is_some();
+    let desktop: Vec<PathBuf> = claude::shim::find_binaries()
+        .into_iter()
+        .filter(|b| !claude::shim::routes(b))
+        .collect();
+    let plugin = matches!(harness::plugin::installed(), Some(Ok(false)));
+    let editors: Vec<&str> = harness::vscode::extension_in()
+        .into_iter()
+        .filter(|(_, has)| !has)
+        .map(|(name, _)| name)
+        .collect();
+    let shims = launch::missing_shims();
+
+    let mut plan = vec![];
+    if !path.exists() {
+        plan.push(format!(
+            "write the config {} with an example model{}",
+            path.display(),
+            if with_opencode {
+                ", using opencode's models"
+            } else {
+                ""
             }
-            println!("opencode models {}", if on { "on" } else { "off" });
-            if on { refresh() } else { ExitCode::SUCCESS }
-        }
-        Err(e) => fail(&e),
+        ));
     }
+    for b in &desktop {
+        plan.push(format!(
+            "replace Claude Desktop's Claude Code with the shim: {}",
+            b.display()
+        ));
+    }
+    if plugin {
+        plan.push("install the band (Claude Code plugin) with 'claude plugin install'".into());
+    }
+    if !editors.is_empty() {
+        plan.push(format!(
+            "install the VS Code extension into {}",
+            editors.join(", ")
+        ));
+    }
+    if !shims.is_empty() {
+        plan.push(format!(
+            "write shims for {} in {}",
+            shims.join(", "),
+            launch::shim_dir().display()
+        ));
+    }
+    if plan.is_empty() {
+        println!("Nothing to set up: everything is in place.");
+    } else {
+        println!("mmate setup will:");
+        for step in &plan {
+            println!("  - {step}");
+        }
+        if dry_run {
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !yes {
+            if !std::io::stdin().is_terminal() {
+                return Ok(usage(
+                    "setup asks before it changes anything; run 'mmate setup --yes' to go ahead",
+                ));
+            }
+            print!("Go ahead? [y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            if !matches!(answer.trim(), "y" | "Y" | "yes") {
+                println!("Nothing changed.");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
+
+    let mut code = ExitCode::SUCCESS;
+    if !path.exists() {
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, starter_config(with_opencode)))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        println!("config: {}: written", path.display());
+    }
+    let mut targets = vec![];
+    if !desktop.is_empty() {
+        targets.push(Target::Desktop);
+    }
+    if plugin {
+        targets.push(Target::Plugin);
+    }
+    if !editors.is_empty() {
+        targets.push(Target::Vscode);
+    }
+    if !shims.is_empty() {
+        targets.push(Target::Shims);
+    }
+    if !targets.is_empty() && install(&targets, None, None, None, true)? != ExitCode::SUCCESS {
+        code = ExitCode::FAILURE;
+    }
+    if with_opencode && refresh().is_err() {
+        code = ExitCode::FAILURE;
+    }
+
+    let cfg = load().ok();
+    let mut next = vec![];
+    if cfg.as_ref().is_none_or(|c| c.models.is_empty()) {
+        next.push("store your provider's key: mmate auth add openrouter".to_string());
+        next.push(format!(
+            "add a model: uncomment the example in {}",
+            path.display()
+        ));
+    }
+    next.push("check your models: mmate check".into());
+    next.push("start a tool on them: mmate claude, mmate codex or mmate copilot".into());
+    if launch::shim_dir().is_dir() && !launch::SHIM_TOOLS.into_iter().any(launch::shim_wins) {
+        next.push(format!(
+            "put the shims first on your PATH, so plain `claude` runs under mmate: {}",
+            launch::path_command(&launch::shim_dir())
+        ));
+    }
+    println!("\nNext:");
+    for (i, step) in next.iter().enumerate() {
+        println!("  {}. {step}", i + 1);
+    }
+    Ok(code)
+}
+
+/// `mmate opencode on|off|status|refresh`.
+fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
+    let path = default_config_path();
+    let on = match action {
+        OpencodeAction::On => true,
+        OpencodeAction::Off => false,
+        OpencodeAction::Refresh => return refresh(),
+        OpencodeAction::Status => {
+            let cfg = Config::load(&path).ok();
+            let command = cfg.as_ref().and_then(mmate::opencode::command);
+            let enabled = command.is_some();
+            let version =
+                mmate::opencode::version_of(&command.unwrap_or_else(|| "opencode".into()));
+            if json {
+                println!(
+                    "{}",
+                    json!({ "enabled": enabled, "installed": version.is_some(), "version": version })
+                );
+            } else {
+                println!(
+                    "{}",
+                    match (enabled, version) {
+                        (true, Some(v)) => format!(
+                            "on: the models of opencode {v} are under oc/ ('mmate opencode off' stops using them)"
+                        ),
+                        (true, None) =>
+                            "on, but opencode is not on the PATH, so it adds no models".to_string(),
+                        (false, Some(v)) => format!(
+                            "off: opencode {v} is installed; 'mmate opencode on' uses its models"
+                        ),
+                        (false, None) => "off: opencode is not installed".to_string(),
+                    }
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    let new = mmate::opencode::set_enabled(&text, on)?;
+    let _ = std::fs::remove_file(cache_file());
+    if new != text {
+        std::fs::write(&path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    println!("opencode's models are {}", if on { "on" } else { "off" });
+    if on { refresh() } else { Ok(ExitCode::SUCCESS) }
 }
 
 /// Reads opencode's models and credentials now: through the running router when there is one, so
 /// it reloads its config, else into the model list the next start uses.
-fn refresh() -> ExitCode {
-    let cfg = match Config::load(&default_config_path()) {
-        Ok(c) => c,
-        Err(e) => return fail(&format!("cannot load config: {e}")),
-    };
+fn refresh() -> Result<ExitCode, String> {
+    let cfg = load()?;
     let Some(command) = mmate::opencode::command(&cfg) else {
-        println!("opencode is not enabled in the config (\"sources\": {{ \"opencode\": true }})");
-        return ExitCode::SUCCESS;
+        return Err("opencode is off; 'mmate opencode on' uses its models".into());
     };
     let host = match cfg.listen.host.as_str() {
         "0.0.0.0" | "::" => "127.0.0.1",
@@ -1092,77 +1709,178 @@ fn refresh() -> ExitCode {
             .timeout(std::time::Duration::from_secs(120))
             .send()
             .await;
+        let direct = || async {
+            mmate::opencode::refresh(&command).await?;
+            println!("opencode's models reloaded (a router reads them at its next start)");
+            Ok::<_, String>(ExitCode::SUCCESS)
+        };
         match sent {
             Ok(r) if r.status().is_success() => {
-                println!("opencode models refreshed (router reloaded)");
-                ExitCode::SUCCESS
+                println!("opencode's models reloaded (the router has them now)");
+                Ok(ExitCode::SUCCESS)
             }
             // Nothing is listening, or an older router without the route: update the file directly.
             Ok(r) if r.status().as_u16() != 404 => {
-                fail(&format!("the router answered {}", r.status()))
+                Err(format!("the router answered {}", r.status()))
             }
-            Ok(_) => direct(&command).await,
-            Err(e) if e.is_connect() => direct(&command).await,
-            Err(e) => fail(&e.to_string()),
+            Ok(_) => direct().await,
+            Err(e) if e.is_connect() => direct().await,
+            Err(e) => Err(e.to_string()),
         }
     })
 }
 
-async fn direct(command: &str) -> ExitCode {
-    match mmate::opencode::refresh(command).await {
-        Ok(_) => {
-            println!("opencode models refreshed (a router picks them up at its next start)");
-            ExitCode::SUCCESS
+/// `debug on|off|clear|effort`, or where dumps are with no argument. Dumps are a marker file the
+/// router checks on every request, so no restart.
+fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let dir = router::debug_dir(&cfg);
+    let marker = dir.join("debug");
+    let dumps = dir.join("dumps");
+    match command {
+        Some(DebugCommand::On) => {
+            std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&marker, b"\n"))
+                .map_err(|e| format!("{}: {e}", marker.display()))?;
+            println!(
+                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
+                dumps.display()
+            );
         }
-        Err(e) => fail(&e),
+        Some(DebugCommand::Off) => {
+            let _ = std::fs::remove_file(&marker);
+            println!(
+                "debug off: no more requests are saved; 'mmate debug clear' deletes the ones in {}",
+                dumps.display()
+            );
+        }
+        Some(DebugCommand::Clear) => {
+            match std::fs::remove_dir_all(&dumps) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", dumps.display())),
+            }
+            println!("deleted the saved requests in {}", dumps.display());
+        }
+        Some(DebugCommand::Effort(a)) => return effort(&cfg, a),
+        None => {
+            println!(
+                "debug {}",
+                if marker.exists() {
+                    "on"
+                } else {
+                    "off ('mmate debug on' starts it)"
+                }
+            );
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dumps)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            files.sort();
+            for f in files.iter().rev().take(5) {
+                println!("{}", f.display());
+            }
+        }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
-fn probe(args: &[OsString]) -> ExitCode {
+fn effort(cfg: &Config, a: EffortArgs) -> Result<ExitCode, String> {
     use mmate::probe;
-    if args.get(1).is_none_or(|a| a != "effort") {
-        return fail(
-            "usage: probe effort [--model HANDLE]... [--level L]... [--samples N] [--parallel N] [--max-tokens N] [--prompt TEXT]",
+    let mut models = vec![];
+    for m in a.models {
+        models.push(
+            cfg.canonical(&m)
+                .ok_or_else(|| cfg.no_model(&m))?
+                .to_string(),
         );
     }
-    let cfg = match Config::load(&default_config_path()) {
-        Ok(c) => c,
-        Err(e) => return fail(&format!("cannot load config: {e}")),
+    if models.is_empty() {
+        models = cfg.models.keys().cloned().collect();
+    }
+    let prompt = match (a.prompt_file, a.prompt) {
+        (Some(f), _) => std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?,
+        (None, Some(p)) => p,
+        (None, None) => probe::DEFAULT_PROMPT.to_string(),
     };
-    let models = flags(args, "--model");
-    let models = if models.is_empty() {
-        cfg.models.keys().cloned().collect()
+    let levels = if a.levels.is_empty() {
+        ["-", "off", "low", "medium", "high", "xhigh", "max"]
+            .map(String::from)
+            .to_vec()
     } else {
-        models
+        a.levels
     };
-    let levels = flags(args, "--level");
-    let prompt = flag(args, "--prompt-file")
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .or_else(|| flag(args, "--prompt"))
-        .unwrap_or_else(|| probe::DEFAULT_PROMPT.to_string());
-    let a = probe::EffortArgs {
+    let args = probe::EffortArgs {
         models,
-        levels: if levels.is_empty() {
-            ["-", "off", "low", "medium", "high", "xhigh", "max"]
-                .map(String::from)
-                .to_vec()
-        } else {
-            levels
-        },
-        samples: flag(args, "--samples")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3),
-        parallel: flag(args, "--parallel")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4),
-        max_tokens: flag(args, "--max-tokens")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(8000),
+        levels,
+        samples: a.samples,
+        parallel: a.parallel,
+        max_tokens: a.max_tokens,
         prompt,
     };
     println!("levels are Claude Code's; `->` is what the model gets; `-` leaves the effort out");
-    match runtime().block_on(probe::effort(&cfg, a, |row| println!("{}", row.line()))) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => fail(&e),
+    runtime().block_on(probe::effort(cfg, args, |row| println!("{}", row.line())))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_consistent_and_help_lists_every_command_once() {
+        cli_command().debug_assert();
+        let command = Cli::command();
+        let grouped: Vec<&str> = GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
+        for sub in command.get_subcommands().filter(|c| !c.is_hide_set()) {
+            let name = sub.get_name();
+            assert_eq!(
+                grouped.iter().filter(|g| **g == name).count(),
+                1,
+                "{name} is not in exactly one group of the help"
+            );
+        }
+        for name in &grouped {
+            assert!(command.find_subcommand(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_example_model_of_a_new_config_works_once_uncommented() {
+        // Hermetic: the Codex login of whoever runs the test adds no models.
+        let text = starter_config(false).replace(
+            "\"sources\": { \"opencode\": false },",
+            "\"sources\": { \"opencode\": false, \"codex\": false },",
+        );
+        assert!(Config::parse(&text).is_ok_and(|c| c.models.is_empty()));
+        // The example's lines, not the comments that explain it.
+        let uncommented: String = text
+            .lines()
+            .map(|l| match l.trim_start().strip_prefix("// ") {
+                Some(rest) if rest.starts_with(['"', ' ', '}']) => format!("  {rest}"),
+                _ => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cfg = Config::parse(&uncommented).unwrap_or_else(|e| panic!("{e}\n{uncommented}"));
+        assert_eq!(cfg.default_for(None), Some("custom/big"));
+        assert_eq!(
+            cfg.providers["openrouter"].auth.credential.as_deref(),
+            Some("openrouter")
+        );
+    }
+
+    #[test]
+    fn a_reason_is_the_message_of_the_error_reply() {
+        assert_eq!(
+            reason(
+                r#"{"type":"error","error":{"type":"api_error","message":"mmate: NOPE is not set"}}"#
+            ),
+            "NOPE is not set"
+        );
+        assert_eq!(reason(r#"{"error":"bad key"}"#), "bad key");
+        assert_eq!(reason("Bad Gateway\n"), "Bad Gateway");
     }
 }

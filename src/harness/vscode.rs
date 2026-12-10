@@ -451,8 +451,8 @@ impl Harness for VsCode {
         "vscode"
     }
 
-    /// `target` is a `.vsix` file to install, instead of the release's.
-    fn install(&self, target: Option<&Path>) -> Vec<Outcome> {
+    /// `vsix` is the file to install, instead of the release's.
+    fn install(&self, vsix: Option<&Path>) -> Vec<Outcome> {
         let present: Vec<&str> = EDITORS
             .into_iter()
             .filter(|e| launch::find_real(e).is_some())
@@ -463,8 +463,8 @@ impl Harness for VsCode {
                 result: Err("`code` is not on the PATH".into()),
             }];
         }
-        // A file named with `--target`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
-        let local = target
+        // A file named with `--vsix`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
+        let local = vsix
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
         let file = match local {
@@ -515,43 +515,50 @@ impl Harness for VsCode {
     }
 
     fn doctor(&self, _cfg: Option<&Config>) -> Vec<Check> {
-        let found: Vec<&str> = EDITORS
-            .into_iter()
-            .filter(|e| launch::find_real(e).is_some())
-            .collect();
+        let found = extension_in();
         if found.is_empty() {
-            return vec![Check {
-                ok: true,
-                text: "VS Code is not on the PATH, so there is no extension to check".into(),
-            }];
+            return vec![Check::info(
+                "VS Code is not on the PATH, so there is no extension to check",
+            )];
         }
-        let argv = argv_files().into_iter().filter(|f| f.is_file()).map(|f| {
-            let on = std::fs::read_to_string(&f).is_ok_and(|t| t.contains(EXTENSION));
-            Check {
-                ok: on,
-                text: if on {
-                    format!("{} lets the extension use proposed APIs", f.display())
+        let mut out: Vec<Check> = found
+            .iter()
+            .map(|(name, has)| {
+                if *has {
+                    Check::ok(format!("the mmate extension is installed in {name}"))
                 } else {
-                    format!("{} does not list {EXTENSION} in enable-proposed-api (`mmate install vscode`, then restart VS Code)", f.display())
-                },
-            }
-        });
-        argv.chain(found.into_iter().map(|name| {
+                    Check::info(format!(
+                        "the mmate extension is not installed in {name}; 'mmate install vscode' adds it"
+                    ))
+                }
+            })
+            .collect();
+        // The proposed APIs matter only where the extension runs.
+        if found.iter().any(|(_, has)| *has) {
+            out.extend(argv_files().into_iter().filter(|f| f.is_file()).map(|f| {
+                if std::fs::read_to_string(&f).is_ok_and(|t| t.contains(EXTENSION)) {
+                    Check::ok(format!("{} lets the extension use proposed APIs", f.display()))
+                } else {
+                    Check::fail(format!("{} does not list {EXTENSION} in enable-proposed-api. Fix: run 'mmate install vscode', then restart VS Code", f.display()))
+                }
+            }));
+        }
+        out
+    }
+}
+
+/// Each VS Code command line on the PATH, and whether the extension is installed in it. Asks each
+/// editor (`--list-extensions`), so only `doctor` and `setup` call it.
+pub fn extension_in() -> Vec<(&'static str, bool)> {
+    EDITORS
+        .into_iter()
+        .filter(|e| launch::find_real(e).is_some())
+        .map(|name| {
             let has = editor(name, &["--list-extensions"])
                 .is_ok_and(|t| t.lines().any(|l| l.eq_ignore_ascii_case(EXTENSION)));
-            Check {
-                ok: has,
-                text: if has {
-                    format!("the mmate extension is installed in {name}")
-                } else {
-                    format!(
-                        "the mmate extension is not installed in {name} (`mmate install vscode`)"
-                    )
-                },
-            }
-        }))
+            (name, has)
+        })
         .collect()
-    }
 }
 
 #[cfg(test)]

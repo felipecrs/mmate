@@ -138,9 +138,15 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         if session.is_some_and(|s| r["session"].as_str() != Some(s)) {
             continue;
         }
+        let model = r["model"].as_str().unwrap_or("?");
+        // A short name (`big`) is the same row as the model it stands for (`custom/big`).
+        let model = match r["handle"].as_str() {
+            Some(h) if h.strip_suffix(model).is_some_and(|p| p.ends_with('/')) => h,
+            _ => model,
+        };
         let key = (
             r["target"].as_str().unwrap_or("?").to_string(),
-            r["model"].as_str().unwrap_or("?").to_string(),
+            model.to_string(),
         );
         let ok = r["status"].as_u64().is_some_and(|s| s < 400) && r["error"].is_null();
         let row = by.entry(key).or_default();
@@ -285,7 +291,7 @@ pub fn ago(sec: u64) -> String {
 pub fn table(rows: &[Value]) -> String {
     let mut out = format!(
         "{:<14} {:<34} {:>5} {:>5} {:>7} {:>5} {:>5} {:>5}  {}\n",
-        "TARGET", "MODEL", "REQ", "FAIL", "P50", "READ", "WRITE", "TOK/S", "LAST"
+        "PROVIDER", "MODEL", "REQ", "FAIL", "P50", "READ", "WRITE", "TOK/S", "LAST"
     );
     // Share of the input tokens read from / written to the prompt cache.
     let share = |r: &Value, key: &str| match r["inputTokens"].as_u64().unwrap_or(0) {
@@ -325,6 +331,21 @@ mod tests {
         format!(
             r#"{{"at":"{at}","target":"t","model":"{model}","status":{status},"totalMs":2000,"error":null}}"#
         )
+    }
+
+    #[test]
+    fn a_short_name_shares_the_row_of_its_model() {
+        let at = "2026-12-08T19:59:00.000Z";
+        let with = |model: &str| {
+            format!(
+                r#"{{"at":"{at}","target":"t","model":"{model}","handle":"custom/big","status":200,"totalMs":2000,"error":null}}"#
+            )
+        };
+        let log = [with("big"), with("custom/big"), with("claude-haiku-5-5")].join("\n");
+        let rows = rows(&log, parse_iso(NOW).unwrap(), 3_600_000, None);
+        let models: Vec<&str> = rows.iter().map(|r| r["model"].as_str().unwrap()).collect();
+        assert_eq!(models.len(), 2, "{models:?}");
+        assert!(models.contains(&"custom/big") && models.contains(&"claude-haiku-5-5"));
     }
 
     #[test]
