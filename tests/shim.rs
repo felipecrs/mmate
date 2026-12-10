@@ -236,6 +236,88 @@ fn install_after_desktop_restored_the_original() {
     assert_eq!(code(&setup.launch(args(), true)), 42);
 }
 
+/// Claude Desktop's own markers, as its downloader leaves them: `.verified` holds the manifest's
+/// checksum of the download, `.payload` the size of the binary it unpacked (here the real 2.1.337's).
+const CHECKSUM: &str = "898e4a1935aea454a0c3f14cdf70b359403f554cdd2e3dad66d6a0aa712de375";
+const DESKTOP_SIZE: u64 = 381_035_680;
+
+fn desktop_markers(setup: &Setup) {
+    std::fs::write(setup.dir.join(".verified"), CHECKSUM).unwrap();
+    std::fs::write(
+        setup.dir.join(".payload"),
+        format!("{{\"sha256\":\"22c6\",\"size\":{DESKTOP_SIZE}}}"),
+    )
+    .unwrap();
+}
+
+/// What Claude Desktop 18.57950.1 checks before it launches Claude Code (`binaryExistsForTarget`,
+/// then `isCutShort`, in app.asar): `.verified` must equal the manifest's checksum, and a binary
+/// more than 64 KiB smaller than `.payload` records is "cut short" and downloaded again over it.
+fn desktop_accepts(setup: &Setup) -> bool {
+    let verified = std::fs::read_to_string(setup.dir.join(".verified")).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(setup.dir.join(".payload")).unwrap()).unwrap();
+    let size = std::fs::metadata(&setup.binary).unwrap().len();
+    verified.trim() == CHECKSUM && size + 65536 >= payload["size"].as_u64().unwrap()
+}
+
+/// Desktop's own repair when its check fails: the download lands over the binary and both markers
+/// are written again.
+fn desktop_restores(setup: &Setup) {
+    let fresh = setup.dir.join("claude.download");
+    std::fs::copy(setup.real(), &fresh).unwrap();
+    std::fs::rename(&setup.binary, setup.dir.join("shim.gone")).unwrap();
+    std::fs::rename(&fresh, &setup.binary).unwrap();
+    desktop_markers(setup);
+}
+
+#[test]
+fn desktop_keeps_the_shim_once_installed() {
+    let setup = Setup::new();
+    // The stand-in is far smaller than Desktop's record, as the shim is, so Desktop would reject it.
+    desktop_markers(&setup);
+    assert!(!desktop_accepts(&setup));
+    // Leftovers of earlier installs that nothing runs any more.
+    for aside in [".old", ".old.3", ".real.old"] {
+        std::fs::write(setup.dir.join(format!("{}{aside}", name())), b"x").unwrap();
+    }
+
+    let installed = setup.cli(&["install", "claude"]);
+    assert!(installed.status.success(), "{}", report(&installed));
+    assert!(
+        desktop_accepts(&setup),
+        "Desktop would download the original again"
+    );
+    assert!(mmate::harness::claude::shim::routes(&setup.binary));
+    for aside in [".old", ".old.3", ".real.old"] {
+        assert!(
+            !setup.dir.join(format!("{}{aside}", name())).exists(),
+            "{aside} left behind"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(setup.dir.join(".verified")).unwrap(),
+        CHECKSUM,
+        "Desktop's own marker is left alone"
+    );
+
+    // A Desktop that restores the original anyway (an update of the same version, an older
+    // Desktop): the router sees it in two stats, and the next install routes it again.
+    desktop_restores(&setup);
+    assert!(!mmate::harness::claude::shim::routes(&setup.binary));
+    let again = setup.cli(&["install", "claude"]);
+    assert!(again.status.success(), "{}", report(&again));
+    assert!(desktop_accepts(&setup));
+    assert!(mmate::harness::claude::shim::routes(&setup.binary));
+
+    // Uninstall gives Desktop back its own record of the original.
+    let restored = setup.cli(&["uninstall", "claude"]);
+    assert!(restored.status.success(), "{}", report(&restored));
+    let payload = std::fs::read_to_string(setup.dir.join(".payload")).unwrap();
+    assert!(payload.contains(&DESKTOP_SIZE.to_string()), "{payload}");
+    assert!(!setup.dir.join(".payload.real").exists());
+}
+
 /// Arguments that keep the stand-in original running for a while.
 fn hold_args() -> &'static [&'static str] {
     #[cfg(windows)]
