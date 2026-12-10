@@ -1691,7 +1691,12 @@ fn opencode(action: OpencodeAction, json: bool) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
     };
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".into());
+    // Only a missing file starts empty: one that cannot be read must not be written over.
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
     let new = mmate::opencode::set_enabled(&text, on)?;
     let _ = std::fs::remove_file(cache_file());
     if new != text {

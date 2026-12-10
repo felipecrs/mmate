@@ -494,6 +494,21 @@ fn a_key_with_a_space_or_a_non_ascii_character_is_refused() {
     assert!(env.run(&["auth", "list"]).out().starts_with("no credentials"));
 }
 
+#[test]
+fn opencode_on_never_writes_over_a_config_it_cannot_read() {
+    let env = Env::new("");
+    // A folder where the file should be: it exists, and cannot be read as text.
+    std::fs::create_dir(env.config()).unwrap();
+    let run = env.run(&["opencode", "on"]);
+    assert_eq!(run.code(), Some(1), "{run}");
+    assert!(
+        run.err()
+            .starts_with(&format!("mmate: cannot read {}: ", env.config().display())),
+        "{run}"
+    );
+    assert!(env.config().is_dir());
+}
+
 /// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
 fn stale_codex_login(env: &Env) -> PathBuf {
     use base64::Engine;
