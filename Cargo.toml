@@ -10,6 +10,7 @@ repository = "https://github.com/felipecrs/mmate"
 axum = "0.8.9"
 base64 = "0.23.1"
 bytes = "1.12.2"
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 futures-util = "0.3.34"
 getrandom = "0.4.3"
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }

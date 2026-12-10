@@ -150,36 +150,69 @@ fn claude_starts_with_its_requests_going_to_the_router() {
     assert!(!plain.contains("127.0.0.1"), "{plain}");
 }
 
+/// `install shims` writes a launcher for each tool on the PATH, which runs the tool through mmate, and the real tool
+/// is never the shim itself.
 #[test]
 fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
     let s = Setup::new();
     let state = s.dir.join("state");
-    let out = Command::new(MMATE)
-        .args(["shim", "add", "codex"])
-        .env("MMATE_STATE", &state)
-        .output()
-        .unwrap();
+    let empty = s.dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mmate = |args: &[&str], path: &std::path::Path, codex: bool| {
+        let mut c = Command::new(MMATE);
+        c.args(args)
+            .env("MMATE_STATE", &state)
+            .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+            .env("PATH", path)
+            // No Claude Desktop, no VS Code settings: only the stand-ins.
+            .env("LOCALAPPDATA", &empty)
+            .env("HOME", &empty)
+            .env("USERPROFILE", &empty)
+            .env_remove("MMATE_REAL_CLAUDE")
+            .env_remove("MMATE_REAL_COPILOT")
+            .env_remove("MMATE_REAL_CODEX");
+        if codex {
+            c.env("MMATE_REAL_CODEX", s.tool());
+        }
+        c.output().unwrap()
+    };
+    let out = mmate(&["install", "shims"], &empty, true);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let shims = state.join("shims");
-    assert!(std::fs::read_dir(&shims).unwrap().count() == 1);
+    let written: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().collect();
+    assert_eq!(written.len(), 1, "only codex is installed: {written:?}");
+
     // With only the shim folder on the PATH there is no real tool to find.
-    let list = Command::new(MMATE)
-        .args(["shim", "list"])
+    let doctor = mmate(&["doctor"], &shims, false);
+    let text = String::from_utf8_lossy(&doctor.stdout);
+    assert!(text.contains("--   Codex is not installed"), "{text}");
+
+    // The shim runs `mmate codex`, which runs the real one.
+    let seen = s.dir.join("seen.txt");
+    let ran = Command::new(written[0].path())
+        .args(["exec", "hi"])
+        .env("MMATE_BYPASS", "1")
         .env("MMATE_STATE", &state)
-        .env("PATH", &shims)
+        .env("MMATE_REAL_CODEX", s.tool())
+        .env("SEEN", &seen)
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&list.stdout);
-    assert!(text.contains("codex: real not found"), "{text}");
-    let out = Command::new(MMATE)
-        .args(["shim", "remove", "codex"])
-        .env("MMATE_STATE", &state)
-        .output()
-        .unwrap();
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(&seen)
+            .unwrap()
+            .contains("ARGS exec hi")
+    );
+
+    let out = mmate(&["uninstall", "shims"], &empty, false);
     assert!(out.status.success());
-    assert!(std::fs::read_dir(&shims).unwrap().count() == 0);
+    assert_eq!(std::fs::read_dir(&shims).unwrap().count(), 0);
 }

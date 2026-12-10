@@ -60,7 +60,7 @@ impl Setup {
     fn cli(&self, args: &[&str]) -> Output {
         Command::new(MMATE)
             .args(args)
-            .arg("--target")
+            .arg("--binary")
             .arg(&self.binary)
             .env("MMATE_STATE", &self.state)
             .output()
@@ -121,7 +121,7 @@ fn code(out: &Output) -> i32 {
 fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
     let setup = Setup::new();
 
-    let installed = setup.cli(&["install", "claude"]);
+    let installed = setup.cli(&["install", "desktop"]);
     assert!(installed.status.success(), "{}", report(&installed));
     assert!(String::from_utf8_lossy(&installed.stdout).contains("installed"));
     assert!(
@@ -138,14 +138,19 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
     // `mode off` is the deliberate bypass: the original runs, and its exit code comes back.
     let ran = setup.launch(args(), true);
     assert_eq!(code(&ran), 42);
+    // Every argument is Claude Code's, even the name of one of mmate's own commands.
+    for command in ["doctor", "install", "status"] {
+        let with: Vec<&str> = args().iter().copied().chain([command]).collect();
+        assert_eq!(code(&setup.launch(&with, true)), 42, "{command}");
+    }
 
     // A second install is an update in place, which must also survive the file being the shim.
-    let updated = setup.cli(&["install", "claude"]);
+    let updated = setup.cli(&["install", "desktop"]);
     assert!(updated.status.success(), "{}", report(&updated));
     assert!(String::from_utf8_lossy(&updated.stdout).contains("updated"));
     assert_eq!(code(&setup.launch(args(), true)), 42);
 
-    let restored = setup.cli(&["uninstall", "claude"]);
+    let restored = setup.cli(&["uninstall", "desktop"]);
     assert!(restored.status.success(), "{}", report(&restored));
     assert!(String::from_utf8_lossy(&restored.stdout).contains("restored"));
     assert!(!setup.real().exists());
@@ -160,7 +165,7 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
 #[test]
 fn install_updates_a_shim_that_is_running() {
     let setup = Setup::new();
-    let installed = setup.cli(&["install", "claude"]);
+    let installed = setup.cli(&["install", "desktop"]);
     assert!(installed.status.success(), "{}", report(&installed));
 
     let mut session = Command::new(&setup.binary)
@@ -179,7 +184,7 @@ fn install_updates_a_shim_that_is_running() {
         "the session ended early"
     );
 
-    let updated = setup.cli(&["install", "claude"]);
+    let updated = setup.cli(&["install", "desktop"]);
     let _ = session.kill();
     let _ = session.wait();
     assert!(
@@ -200,7 +205,7 @@ fn install_updates_a_shim_that_is_running() {
 #[test]
 fn install_after_desktop_restored_the_original() {
     let setup = Setup::new();
-    let installed = setup.cli(&["install", "claude"]);
+    let installed = setup.cli(&["install", "desktop"]);
     assert!(installed.status.success(), "{}", report(&installed));
 
     // A session started before the restore keeps running the original kept beside the shim.
@@ -220,7 +225,7 @@ fn install_after_desktop_restored_the_original() {
     std::fs::rename(&setup.binary, setup.dir.join("shim.gone")).unwrap();
     std::fs::copy(setup.real(), &setup.binary).unwrap();
 
-    let again = setup.cli(&["install", "claude"]);
+    let again = setup.cli(&["install", "desktop"]);
     let _ = session.kill();
     let _ = session.wait();
     assert!(again.status.success(), "{}", report(&again));
@@ -231,7 +236,7 @@ fn install_after_desktop_restored_the_original() {
         "the original is kept beside the shim"
     );
 
-    let restored = setup.cli(&["uninstall", "claude"]);
+    let restored = setup.cli(&["uninstall", "desktop"]);
     assert!(restored.status.success(), "{}", report(&restored));
     assert_eq!(code(&setup.launch(args(), true)), 42);
 }
@@ -282,7 +287,7 @@ fn desktop_keeps_the_shim_once_installed() {
         std::fs::write(setup.dir.join(format!("{}{aside}", name())), b"x").unwrap();
     }
 
-    let installed = setup.cli(&["install", "claude"]);
+    let installed = setup.cli(&["install", "desktop"]);
     assert!(installed.status.success(), "{}", report(&installed));
     assert!(
         desktop_accepts(&setup),
@@ -305,13 +310,13 @@ fn desktop_keeps_the_shim_once_installed() {
     // Desktop): the router sees it in two stats, and the next install routes it again.
     desktop_restores(&setup);
     assert!(!mmate::harness::claude::shim::routes(&setup.binary));
-    let again = setup.cli(&["install", "claude"]);
+    let again = setup.cli(&["install", "desktop"]);
     assert!(again.status.success(), "{}", report(&again));
     assert!(desktop_accepts(&setup));
     assert!(mmate::harness::claude::shim::routes(&setup.binary));
 
     // Uninstall gives Desktop back its own record of the original.
-    let restored = setup.cli(&["uninstall", "claude"]);
+    let restored = setup.cli(&["uninstall", "desktop"]);
     assert!(restored.status.success(), "{}", report(&restored));
     let payload = std::fs::read_to_string(setup.dir.join(".payload")).unwrap();
     assert!(payload.contains(&DESKTOP_SIZE.to_string()), "{payload}");

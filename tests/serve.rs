@@ -58,62 +58,119 @@ fn a_second_router_on_a_taken_port_exits_quietly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `mmate up` is what editors call: it starts the router when none answers, prints its address, and does the same
-/// again without starting a second one.
-#[test]
-fn up_starts_the_router_once_and_prints_where_it_is() {
+/// A config on a free private port, in a fresh folder that is also the state folder.
+fn private(name: &str) -> (std::path::PathBuf, u16) {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
-    let dir = std::env::temp_dir().join(format!("mmate-up-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mmate-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
         format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#),
     )
     .unwrap();
-    let up = || {
-        Command::new(MMATE)
-            .arg("up")
-            .env("MMATE_CONFIG", dir.join("config.jsonc"))
-            .env("MMATE_STATE", &dir)
-            .output()
-            .unwrap()
-    };
-    let first = up();
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    (dir, port)
+}
+
+fn mmate(dir: &std::path::Path, state: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(MMATE)
+        .args(args)
+        .env("MMATE_CONFIG", dir.join("config.jsonc"))
+        .env("MMATE_STATE", state)
+        .output()
+        .unwrap()
+}
+
+fn text(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// `mmate start` starts the router when none answers and prints its address, and does the same again without
+/// starting a second one. `mmate stop` stops only the router this state folder started.
+#[test]
+fn start_runs_one_router_and_stop_stops_only_its_own() {
+    let (dir, port) = private("start");
+    let first = mmate(&dir, &dir, &["start"]);
+    assert!(first.status.success(), "{}", text(&first));
     let address = format!("http://127.0.0.1:{port}");
     assert_eq!(String::from_utf8_lossy(&first.stdout).trim(), address);
-    let second = up();
+    let second = mmate(&dir, &dir, &["start"]);
     assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), address);
-    // One router answers, and it is a single process: stop it by the pid it reports.
-    let reply = std::net::TcpStream::connect(("127.0.0.1", port)).and_then(|mut s| {
-        use std::io::{Read, Write};
-        s.write_all(b"GET /__healthz HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")?;
-        let mut text = String::new();
-        s.read_to_string(&mut text)?;
-        Ok(text)
+
+    // The same port, another state folder: not its router to stop.
+    let other = dir.join("other");
+    let refused = mmate(&dir, &other, &["stop"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(
+        text(&refused).starts_with("mmate: the router on 127.0.0.1:"),
+        "{}",
+        text(&refused)
+    );
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+    let stopped = mmate(&dir, &dir, &["stop"]);
+    assert!(stopped.status.success(), "{}", text(&stopped));
+    assert!(text(&stopped).contains("stopped the router"));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    let again = mmate(&dir, &dir, &["stop"]);
+    assert!(again.status.success());
+    assert!(
+        text(&again).contains("no router runs on"),
+        "{}",
+        text(&again)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A port another program holds fails at once, with the setting that fixes it, instead of waiting for a
+/// router that can never bind it.
+#[test]
+fn a_port_held_by_another_program_fails_at_once() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = holder.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in holder.incoming().flatten() {
+            use std::io::{Read, Write};
+            let mut s = s;
+            let mut request = [0u8; 512];
+            let _ = s.read(&mut request);
+            let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
+        }
     });
-    let pid = reply
-        .unwrap()
-        .split("\"pid\":")
-        .nth(1)
-        .and_then(|r| {
-            r.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .map(String::from)
-        })
-        .unwrap();
-    #[cfg(windows)]
-    let _ = Command::new("taskkill").args(["/PID", &pid, "/F"]).output();
-    #[cfg(not(windows))]
-    let _ = Command::new("kill").arg(&pid).output();
+    let dir = std::env::temp_dir().join(format!("mmate-taken-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.jsonc"),
+        format!(r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#),
+    )
+    .unwrap();
+    let asked = Instant::now();
+    let out = mmate(&dir, &dir, &["start"]);
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out).contains(&format!(
+            "port {port} is in use by another program; set \"listen\""
+        )),
+        "{}",
+        text(&out)
+    );
+    let served = mmate(&dir, &dir, &["serve"]);
+    assert_eq!(served.status.code(), Some(1));
+    assert!(
+        text(&served).contains(&format!(
+            "127.0.0.1:{port} is in use; a router may already run"
+        )),
+        "{}",
+        text(&served)
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
