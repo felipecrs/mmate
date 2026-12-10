@@ -43,6 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # TODO: mise.toml now installs the wasm32 target and wasm-bindgen-cli; drop the rustup target and taiki-e wasm-bindgen steps here and in the extension job.
       - run: mise exec -- rustup target add wasm32-unknown-unknown
       - run: mise exec -- rustup component add clippy
       - run: mise exec -- cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown

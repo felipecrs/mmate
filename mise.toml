@@ -1,7 +1,9 @@
 [tools]
 # `mr_boxington` makes the Cargo that mise runs (tasks, `mise exec`, activated shells) go through
 # mbx, which caches compiled work across checkouts. Plain `cargo` outside mise is not wrapped.
-rust = { version = "1.100", mr_boxington = true }
+rust = { version = "1.100", mr_boxington = true, targets = "wasm32-unknown-unknown" }
+# Binds the WebAssembly core to JavaScript: the same version as the `wasm-bindgen` crate in Cargo.lock (vscode/scripts/wasm.ts checks it).
+"cargo:wasm-bindgen-cli" = "0.2.130"
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
 mr-boxington = "2.0.1"
 # The VS Code extension is built, tested and packaged with bun.
