@@ -27,8 +27,9 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   }
   return {
     ok: s.ok === true,
-    mode: s.mode === 'claude' ? 'claude' : 'mmate',
+    mode: s.mode === 'claude' || s.mode === 'off' ? s.mode : 'mmate',
     defaultMode: s.defaultMode === 'claude' || s.defaultMode === 'off' ? s.defaultMode : 'mmate',
+    unrouted: Array.isArray(s.unrouted) ? s.unrouted.map(p => String(p)) : [],
     opencode:
       s.opencode && typeof s.opencode === 'object'
         ? { enabled: s.opencode.enabled === true, installed: s.opencode.installed === true }
@@ -43,8 +44,8 @@ export function parseStatus(stdout: string, stderr = ''): Status {
   }
 }
 
-// A session the shim did not start (no MMATE_URL) but mmate is not off: what the band warns about. null when
-// mmate is off for new sessions, or did not answer (then there is nothing to repair from here).
+// A session the shim did not start (no MMATE_URL): the band warns when Desktop has binaries without mmate, or
+// when mmate is not off on purpose. null when there is nothing to warn about, or mmate did not answer.
 export function unroutedStatus(stdout: string): Status | null {
   try {
     JSON.parse(stdout)
@@ -52,7 +53,7 @@ export function unroutedStatus(stdout: string): Status | null {
     return null
   }
   const s = parseStatus(stdout)
-  return s.defaultMode === 'off' ? null : { ...s, unrouted: true }
+  return s.unrouted?.length || s.defaultMode !== 'off' ? { ...s, notUsingMmate: true } : null
 }
 
 // The main loop's row: the newest one that says an effort level.
@@ -109,7 +110,7 @@ export function saved(s: Status): { value: string; sub: string } {
   const share = all === 0 ? 0 : Math.round((requests / all) * 100)
   return {
     value: s.savedUsd ? `$${s.savedUsd.toFixed(2)} avoided` : `${fmtTokens(tokens)} tok`,
-    sub: `${share}% of requests off Claude`,
+    sub: `${share}% not on Claude`,
   }
 }
 
@@ -144,7 +145,7 @@ export function delegateLine(delegates: Status['delegates']): string {
     .join(' · ')
 }
 
-export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${String(c.status)}`)
+export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
 
 export type Col = { key: string; label: string; value: string; sub: string; tone?: 'success' | 'error' }
 
@@ -156,23 +157,28 @@ const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-ser
 // shortcut: an app theme that differs from the system theme gets the wrong text color; pass the theme in if that bites.
 const STYLE = `.l{fill:#87867f;font:11px ${FONT}}.s{fill:#87867f;font:10px ${FONT}}.v{fill:#1f1e1d;font:600 15px ${FONT}}.d{stroke:#1f1e1d;stroke-opacity:.12}.success{fill:#2e7d32}.error{fill:#c62828}@media (prefers-color-scheme:dark){.v{fill:#ecebe6}.d{stroke:#fff;stroke-opacity:.14}.success{fill:#6abf69}.error{fill:#ef6a5a}}`
 
-// One width per column (routing, effort, speed, price, context, status), scaled to the drawn width.
-export const WIDTHS = [150, 190, 95, 105, 80, 100]
+// One width per column (routing, effort, speed, price, context, status), each sized to its usual longest text as
+// Chrome draws it in Segoe UI: `sonnet → custom/big` 150px, the effort map `medium→high high→medium xhigh→max` 193px.
+// The desktop scales the image down to a narrower slot, so the columns keep their proportions at any width.
+export const WIDTHS = [165, 205, 100, 120, 90, 122]
+// Pixels per character, measured as above with a little slack: 15px semibold values, 10px sub lines.
+const VALUE_PX = 7.6
+const SUB_PX = 5.5
 
 // The strip as one SVG for surfaces that draw it: real 1px dividers and exact columns.
-export function stripSvg(cols: Col[], width = 720): string {
+export function stripSvg(cols: Col[]): string {
   const height = 62
-  const widths = WIDTHS.slice(0, cols.length).map(w => (w * width) / WIDTHS.slice(0, cols.length).reduce((a, b) => a + b, 0))
+  const width = WIDTHS.reduce((a, b) => a + b, 0)
   let x = 0
   let body = `<line class="d" x1="0" y1="0.5" x2="${width}" y2="0.5"/>`
   cols.forEach((c, i) => {
-    const w = widths[i] ?? 0
+    const w = WIDTHS[i] ?? 0
     const left = x + (i === 0 ? 0 : 12)
     if (i > 0) body += `<line class="d" x1="${x}" y1="12" x2="${x}" y2="${height - 2}"/>`
     body += `<text class="l" x="${left}" y="18">${esc(c.label)}</text>`
     // The system font runs wider than its size suggests; without the slack a column's text meets its neighbour's.
-    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / 8.5)))}</text>`
-    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / 6)))}</text>`
+    body += `<text class="v${c.tone ? ` ${c.tone}` : ''}" x="${left}" y="38">${esc(fit(c.value, Math.floor((w - 12) / VALUE_PX)))}</text>`
+    if (c.sub) body += `<text class="s" x="${left}" y="55">${esc(fit(c.sub, Math.floor((w - 12) / SUB_PX)))}</text>`
     x += w
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>${STYLE}</style>${body}</svg>`

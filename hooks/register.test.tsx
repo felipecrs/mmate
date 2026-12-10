@@ -2,9 +2,10 @@ import { expect, test } from 'claude-code/testing'
 
 import { effortMap, health, parseStatus, stripSvg, WIDTHS } from './format'
 
+// The shape `mmate check --json` prints (captured from the binary): a failure carries its reason.
 const CHECK = JSON.stringify([
-  { handle: 'LARGE-1', provider: 't.ai', ok: true, status: 200, ms: 661 },
-  { handle: 'FLASH-2', provider: 't.ai', ok: false, status: 429, ms: 90 },
+  { handle: 'LARGE-1', provider: 't.ai', ok: true, status: '200', ms: 661, error: null },
+  { handle: 'FLASH-2', provider: 't.ai', ok: false, status: '429', ms: 90, error: '429 Too Many Requests: slow down' },
 ])
 
 // The full contract, with the fields a parallel session adds: effort map, context, maxOutput.
@@ -12,8 +13,12 @@ const status = (extra: Record<string, unknown> = {}) =>
   JSON.stringify({
     ok: true,
     mode: 'mmate',
+    defaultMode: 'mmate',
+    opencode: { enabled: false, installed: true },
     windowMinutes: 1440,
     problems: [],
+    checkedAt: 1796864249288,
+    unrouted: [],
     route: {
       model: 'sonnet',
       via: 'mmate',
@@ -153,7 +158,7 @@ test('the band draws the strip on every surface, with the buttons beside it', as
       expect(t).toContain('max → high')
       expect(t).toContain('medium→high high→medium xhigh→max')
       expect(t).toContain('2.3M tok')
-      expect(t).toContain('41% of requests off Claude')
+      expect(t).toContain('41% not on Claude')
       expect(t).toContain('200k')
       expect(t).toContain('52k used · 26%')
       expect(t).toContain('ok')
@@ -181,7 +186,7 @@ test('a session answered by Claude says it is not routed', async ($: any, on: an
   const t = await all(ui)
   expect(t).toContain('sonnet → Claude')
   expect(t).toContain('not routed')
-  expect(t).toContain('0% of requests off Claude')
+  expect(t).toContain('0% not on Claude')
   await ui.unmount()
 })
 
@@ -206,15 +211,24 @@ test("with no problem listed, a failing model's last error shows in the status c
   expect(health(parseStatus(status())).value).toBe('ok')
 })
 
-test('every column of the strip starts inside the 720px drawing, with room for its text', () => {
-  expect(WIDTHS).toHaveLength(6)
-  const cols = ['routing', 'effort', 'speed', 'price', 'context', 'status'].map(key => ({ key, label: key, value: 'v', sub: '' }))
-  const xs = [...stripSvg(cols).matchAll(/<text class="l" x="([\d.]+)"/g)].map(m => Number(m[1]))
-  expect(xs).toHaveLength(6)
-  for (const [i, x] of xs.entries()) {
-    // 60px: a short value ("ok", "200k") and a dozen characters of its sub line.
-    expect((xs[i + 1] ?? 720) - x).toBeGreaterThan(60)
-  }
+test('every column of the strip sits inside the drawing and shows its usual text whole', () => {
+  // The longest text each column usually holds; Chrome draws the widest of them in 150px and 193px (format.ts).
+  const cols = [
+    { key: 'routing', label: 'routing', value: 'sonnet → custom/big', sub: 'z-ai/glm-5.3 · openrouter' },
+    { key: 'effort', label: 'effort', value: 'max → high', sub: 'medium→high high→medium xhigh→max' },
+    { key: 'speed', label: 'speed', value: '123 tok/s', sub: 'first token 1.2s' },
+    { key: 'price', label: 'Claude list price', value: '$12.34 avoided', sub: '41% not on Claude' },
+    { key: 'context', label: 'context', value: '200k', sub: '52k used · 26%' },
+    { key: 'status', label: 'status', value: 'ok', sub: 'images → custom/fast', tone: 'success' as const },
+  ]
+  const svg = stripSvg(cols)
+  const width = Number(/width="(\d+)"/.exec(svg)![1])
+  const xs = [...svg.matchAll(/<text class="l" x="([\d.]+)"/g)].map(m => Number(m[1]))
+  expect(xs).toHaveLength(WIDTHS.length)
+  expect(xs).toHaveLength(cols.length)
+  for (const x of xs) expect(x).toBeLessThan(width)
+  expect(svg).not.toContain('…')
+  for (const c of cols) expect(svg).toContain(c.sub)
 })
 
 test('a status without effort map or context still draws', async ($: any, on: any) => {
@@ -227,11 +241,14 @@ test('a status without effort map or context still draws', async ($: any, on: an
   await ui.unmount()
 })
 
-test('without MMATE_URL a red line says the session is not using mmate, and Repair reinstalls it', async ($: any, on: any) => {
-  const { ran, toasts } = await start($, on, status(), null)
+// `mmate status --json` on a machine where Desktop updated Claude Code (captured from the binary, paths shortened).
+const UNROUTED = ['C:\\Users\\u\\AppData\\Local\\Claude-Data\\claude_x\\claude-code\\2.1.337\\898e4a1935ae\\claude.exe']
+
+test('without MMATE_URL, with Desktop binaries outside mmate, a red line offers Repair', async ($: any, on: any) => {
+  const { ran, toasts } = await start($, on, status({ ok: false, unrouted: UNROUTED, defaultMode: 'off' }), null)
   expect(ran[0]).toEqual(['/bin/mmate', 'status', '--json'])
   const ui = await mount($)
-  expect(await all(ui)).toContain('This session is not using mmate')
+  expect(await all(ui)).toContain('This session is not using mmate: Claude Desktop updated Claude Code')
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
   await ui.press({ key: 'repair' })
   expect(ran).toContainEqual(['/bin/mmate', 'install', 'desktop'])
@@ -239,7 +256,15 @@ test('without MMATE_URL a red line says the session is not using mmate, and Repa
   await ui.unmount()
 })
 
-test('without MMATE_URL nothing is drawn when mmate is off for new sessions', async ($: any, on: any) => {
+test('without MMATE_URL, while mmate is not off, a red line says how to start through mmate', async ($: any, on: any) => {
+  await start($, on, status(), null)
+  const ui = await mount($)
+  expect(await all(ui)).toContain("This session is not using mmate. Start Claude Code with 'mmate claude'")
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('without MMATE_URL nothing is drawn when mmate is off for new sessions and Desktop is routed', async ($: any, on: any) => {
   await start($, on, status({ defaultMode: 'off' }), null)
   const ui = await mount($)
   expect(await ui.find({ type: 'Text' })).toBeUndefined()
@@ -261,7 +286,7 @@ test('Check models lists each model until the next refresh', async ($: any, on: 
   for (let i = 0; i < 20; i++) await Promise.resolve()
   let t = await all(ui)
   expect(t).toContain('LARGE-1 ok 661ms')
-  expect(t).toContain('FLASH-2 FAIL 429')
+  expect(t).toContain('FLASH-2 FAIL 429 Too Many Requests: slow down')
   await ui.press({ key: 'reload' })
   t = await all(ui)
   expect(t).not.toContain('LARGE-1 ok 661ms')

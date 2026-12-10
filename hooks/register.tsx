@@ -116,7 +116,9 @@ export const register: Register = on => {
       />
     )
 
-    if (s.unrouted) {
+    if (s.notUsingMmate) {
+      // Desktop's own binary without the shim is the one case Repair fixes; any other session was started past mmate.
+      const desktop = (s.unrouted?.length ?? 0) > 0
       const repair = async () => {
         const ran = await run($, ['install', 'desktop'], 120_000).catch(err => ({ exitCode: 1, stdout: '', stderr: String(err) }))
         $.ui.toast(
@@ -127,9 +129,13 @@ export const register: Register = on => {
       }
       return stack(
         <Box flexDirection="row" alignItems="center" gap={1} width={width}>
-          <Text color="error">This session is not using mmate. If Claude Desktop updated Claude Code, repair it, then start a new session.</Text>
+          <Text color="error">
+            {desktop
+              ? 'This session is not using mmate: Claude Desktop updated Claude Code. Repair it, then start a new session.'
+              : "This session is not using mmate. Start Claude Code with 'mmate claude', or run 'mmate install shims'."}
+          </Text>
           <Box flexGrow={1} />
-          <Button key="repair" label="Repair" variant="primary" onPress={repair} />
+          {desktop && <Button key="repair" label="Repair" variant="primary" onPress={repair} />}
         </Box>,
       )
     }
@@ -172,7 +178,7 @@ export const register: Register = on => {
       let out: CheckRow[]
       try {
         const ran = await run($, ['check', '--json'], 30_000)
-        out = (JSON.parse(ran.stdout) as CheckRow[]).map(c => ({ handle: String(c.handle), ok: c.ok === true, status: c.status, ms: c.ms }))
+        out = (JSON.parse(ran.stdout) as CheckRow[]).map(c => ({ handle: String(c.handle), ok: c.ok === true, status: c.status, ms: c.ms, error: c.error ?? null }))
       } catch (err) {
         out = [{ handle: 'check', ok: false, status: String(err).slice(0, 60), ms: 0 }]
       }
