@@ -5,21 +5,23 @@ sidebar:
   order: 1
 ---
 
-mmate gets models from three sources. Each puts its prefix on its models' names, so two models
+mmate gets models from three sources. Models a source makes up carry its prefix, so two models
 with the same name never collide.
 
 | Source | Model names | What it is |
 |--------|-------------|------------|
-| [Your models](/models/custom/) | `custom/<name>` | The `providers` and `models` of your config. |
+| [Your providers](/models/custom/) | `provider/<provider>/<id>` | What each provider of your config lists, plus what its `models` add. Your own `models` entries are named as you like, with no prefix. |
 | [opencode](/models/opencode/) | `opencode/<provider>/<model>` | The models and keys of your installed opencode. On with `mmate opencode on` (`sources.opencode`). |
 | [Codex login](/models/subscriptions/#chatgpt-through-codex) | `codex/<model>` | The models your ChatGPT plan gives the Codex CLI. On when `codex login` has run (`sources.codex`). |
 
 A model's name is what you type wherever a model is named: a `--model` flag, `defaultModel`, a
-`fallback` list, a harness's settings. Your own models also have a short name, the key you gave them,
-so `big` and `big` are one model.
+`fallback` list, a harness's settings. A key of your `models` is a name you choose, with no prefix
+and no reserved word, and it may hold a `/`. If it is the name of a model that already exists, it
+changes that model instead of adding one.
 
 ```sh
 mmate models        # every model, with its provider, upstream id, context window and whether its key is there
+mmate refresh       # read opencode and every provider's model list again, now
 mmate check         # a short request to each model the config points at; --all checks every model
 ```
 

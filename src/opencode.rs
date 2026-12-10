@@ -1068,7 +1068,7 @@ mod tests {
             c.providers["opencode:opencode-go:openai"].base_url,
             "http://mine"
         );
-        // Yours is under `custom/`, so opencode's model of the same name is not in its way.
+        // Yours is a plain name, so opencode's model of the same name is not in its way.
         assert_eq!(c.models["claude-a"].id, "mine");
         assert_eq!(c.models["opencode/anthropic/claude-a"].id, "claude-a");
         assert!(c.models.contains_key("opencode/opencode-go/glm"));

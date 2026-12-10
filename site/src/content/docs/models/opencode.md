@@ -21,7 +21,7 @@ Every model of your opencode (v1.x and v2) as `opencode/<provider>/<model>`, wit
 opencode already has, your own models from opencode's config, and a ChatGPT plan you signed in
 with, through the Codex backend.
 
-Every ten minutes, and when you run `mmate opencode refresh` or press Reload models in the band,
+Every ten minutes, and when you run `mmate refresh` or press Reload models in the band,
 the router starts `opencode serve` for a few seconds, reads its models and
 credentials, and stops it. Requests then go straight from mmate to each model's own endpoint:
 

@@ -30,12 +30,8 @@ once, and each harness lists them. [How it works](/concepts/how-it-works/) shows
 
 ## What each harness gets
 
-| | Your models | Subagents and background tasks | Inline completions | Next edit suggestions | Fallback models |
-|-|-|-|-|-|-|
-| [Claude Code](/harnesses/claude-code/) (CLI and Desktop) | Yes | Yes (`harnesses.claude.models`) | n/a | n/a | Yes |
-| [Codex](/harnesses/codex/) | Yes | n/a | n/a | n/a | Yes |
-| [GitHub Copilot CLI](/harnesses/copilot-cli/) | Yes | n/a | n/a | n/a | Yes |
-| [VS Code](/harnesses/vscode/) | Yes, in chat | Copilot Chat's agent roles | Yes | Yes | Yes |
+[What each harness gets](/harnesses/) has the table: your models, model mapping, fallback, native
+route and more, harness by harness.
 
 ## When a harness's own setting is enough
 

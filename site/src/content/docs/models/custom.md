@@ -1,13 +1,13 @@
 ---
-title: Your models
-description: Define a provider and the models on it, with their limits, vision, reasoning levels and fallbacks.
+title: Your providers and models
+description: Define a provider, let mmate discover its models, and set limits, vision, reasoning levels and fallbacks.
 sidebar:
   order: 2
 ---
 
-Your own models need two things in the config: a **provider**, which is one endpoint, the API it
-speaks and where its key comes from, and a **model**, which is one model on a provider. A model
-under `models.big` is the model `big`, and `big` is its short name.
+A **provider** is one endpoint: the API it speaks and where its key comes from. Define one and mmate
+asks it which models it has, so each of them is a model with no further entry. A **model** entry is
+only for what you want to change, or for a model the provider does not list.
 
 ```jsonc
 {
@@ -15,27 +15,53 @@ under `models.big` is the model `big`, and `big` is its short name.
     "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } },
     "ollama": { "api": "chat", "baseUrl": "http://localhost:11434/v1" },
     "gateway": { "api": "messages", "baseUrl": "https://llm.example.com", "auth": { "env": "LLM_KEY" },
-      "headers": { "x-user": "${USER}" } }
+      "discover": false, "headers": { "x-user": "${USER}" },
+      "models": { "vendor/flash": { "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } } } }
   },
   "models": {
     "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000, "maxOutput": 32768,
-      "reasoning": { "levels": ["low", "medium", "high"] }, "fallback": ["fast"] },
-    "small": { "provider": "ollama", "id": "qwen3:8b", "vision": false, "imageModel": "big" },
-    "fast": { "provider": "gateway", "id": "vendor/flash",
-      "reasoning": { "off": { "param": "thinking", "value": { "type": "disabled" } } } }
+      "reasoning": { "levels": ["low", "medium", "high"] }, "fallback": ["provider/gateway/vendor/flash"] }
   }
 }
 ```
 
-Store the OpenRouter key once with `mmate auth add openrouter`. The
+After `mmate refresh`, a key that is the name of a discovered model changes it:
+
+```jsonc partial
+{ "models": { "provider/ollama/qwen3:8b": { "vision": false, "imageModel": "big" } } }
+```
+
+Store the OpenRouter key once with `mmate auth add openrouter`, then run `mmate refresh`. The
 [configuration reference](/reference/configuration/) lists every key.
+
+## Where a model's facts come from
+
+From lowest to highest, each layer overrides the one before:
+
+1. **Discovery.** mmate asks each provider `GET <baseUrl>/models` (`<baseUrl>/v1/models` for the
+   Messages API) at `mmate refresh`, when the router starts and every six hours, and keeps the answer.
+   What it reads depends on the provider: OpenRouter gives the context window, the output limit and
+   whether images are taken; Anthropic gives limits, images and effort levels; most OpenAI-style
+   gateways give only the id. Anything the answer lacks stays unknown, and nothing is refused for
+   lacking it: an unknown context window is assumed to be 128,000 tokens, which `mmate models` shows
+   as `~128000`.
+2. **The provider's `models`.** An entry by upstream id adds to the discovered models and sets what
+   you know. For a provider with no list endpoint, set `"discover": false` and list its models here.
+3. **Your `models`.** A key that is the name of a model (`provider/ollama/qwen3:8b`) changes the
+   fields it sets. A key that is not needs a `provider` and an `id`, and is a model of yours under
+   the name you chose. A key that gives both a `provider` and an `id` replaces the model it names.
+
+If the list cannot be read, the last one is used and `mmate check` shows the error. A provider with
+no list yet and no models says so too. A setting that names a discovered model before its first
+list exists is refused with "run `mmate refresh`".
 
 ## Names
 
-- The key (`big`) becomes `big`. It cannot contain `/`.
+- A provider's model is `provider/<provider>/<id>`, such as `provider/openrouter/z-ai/glm-5`.
+- A key of `models` is the name, whatever you write.
 - `id` is the upstream id: the provider's own name for the model.
-- `name` is what harnesses show, next to the model: `GLM-5 · big`. Without it, the last part of
-  the upstream id is shown.
+- `name` is what harnesses show, next to the model: `GLM-5 · big`. Without it, the name the provider
+  gave, else the last part of the upstream id.
 - `family` is the well-known model this one answers as, which Copilot and VS Code tune their prompts
   and tools for. mmate derives it from the upstream id; set it when that guess is wrong.
 
@@ -64,12 +90,19 @@ details.
 - `drop` names request fields that are never sent (default `safeguards` and `metadata`, which
   carry the working directory, git state and account ids), and `body` is JSON merged over every
   request body. A model's own `drop` and `body` override the provider's.
+- `timeoutSeconds` (default 300) is how long the provider may take to start answering. After that the
+  request ends as a 504, and a `fallback` takes over.
 
 ## Prompt caching and sessions
 
 `sessionHeaders` and `sessionBody` make a request carry the session's id, in the headers and the
 body field (such as `prompt_cache_key`) you name. Use them for gateways that keep one conversation on
 one backend, or cache by a key.
+
+`cacheControl: true` passes Anthropic's `cache_control` markers on to a `chat` provider as content
+parts, for providers that take them (OpenRouter does, for Anthropic and Gemini models). Without it
+the markers are left out, and the audit log says so (`dropped`).
+[Translation](/reference/translation/) lists what else a translated request loses.
 
 ## Counting tokens
 

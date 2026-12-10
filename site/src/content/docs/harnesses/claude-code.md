@@ -47,7 +47,7 @@ The keys are of two kinds:
 
 - **A Claude model id**, such as `claude-opus-5-5`: an entry Desktop's picker already lists.
   Choosing Opus 5.5 in Desktop then runs `big`. The session still names the Claude id, and
-  the router maps it on each request, so `mmate mode claude` moves it back to Claude without a
+  the router maps it on each request, so `mmate mode native` moves it back to Claude without a
   restart.
 - **An alias**, `haiku`, `sonnet` or `opus`: every Claude model of that family that has no entry of
   its own, so a newer Sonnet follows `sonnet`. It covers subagents, background tasks and
@@ -95,19 +95,20 @@ It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own
 line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real harness without
 mmate.
 
-## Route: mmate, Claude or off
+## Mode: on, native or off
 
-`mmate mode` sets where a session's requests go:
+`mmate mode` sets where a session's requests go, for every harness, one harness or one session:
 
-| Route | What happens |
-|-------|--------------|
-| `mmate` | The default. Mapped aliases and Claude ids run on your models. |
-| `claude` | They run on the Claude models they name, on your subscription. Your own models still answer when asked for by name. |
-| `off` | The shim leaves Claude Code alone at launch: no router at all. Also skips mmate for `codex` and `copilot`. |
+| Mode | What happens |
+|------|--------------|
+| `on` | The default. Mapped aliases and Claude ids run on your models. |
+| `native` | They run on the Claude models they name, on your subscription, through the router, so the audit log still sees them. Your own models still answer when asked for by name. |
+| `off` | The shim leaves Claude Code alone at launch: no router at all. |
 
-`mmate mode claude --session ID` sets it for one session, from its next request, and
-`--clear` returns that session to the global route. A session can choose for itself:
-`mmate mode claude --session "$CLAUDE_CODE_SESSION_ID"`. The band has the same switch.
+`mmate mode native --session ID` sets it for one session, from its next request,
+`mmate mode native --harness claude` for every Claude Code session, and `--clear` returns it to the
+default. A session can choose for itself: `mmate mode native --session "$CLAUDE_CODE_SESSION_ID"`.
+The band has the same switch. [Codex](/harnesses/codex/) has a native route too.
 
 Switching mid-session between Claude and another model can fail on thinking-block signatures.
 

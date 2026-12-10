@@ -102,7 +102,7 @@
         "mmate.completions.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model for inline completions, such as `custom/quick`. Empty: the router's `completions` role (a small, fast model unless you set one), so a later change to the role reaches it. `mmate: Choose Completion Model` sets it."
+          "markdownDescription": "The model for inline completions, such as `quick`. Empty: the router's `completions` role (a small, fast model unless you set one), so a later change to the role reaches it. `mmate: Choose Completion Model` sets it."
         },
         "mmate.nextEdit.mode": {
           "type": "string",
@@ -122,7 +122,7 @@
         "mmate.nextEdit.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model that predicts next edits, such as `custom/quick`. Empty: the router's `nextEdit` role, so a later change to the role reaches it. `mmate: Choose Next Edit Model` sets it."
+          "markdownDescription": "The model that predicts next edits, such as `quick`. Empty: the router's `nextEdit` role, so a later change to the role reaches it. `mmate: Choose Next Edit Model` sets it."
         }
       }
     }

@@ -16,8 +16,9 @@ Everything after `mmate codex` goes to Codex untouched. After `mmate install shi
 
 Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets the
 request as it is; any other model's request is translated, and the reply comes back as Responses
-events, thinking included. Codex only reaches the router for mmate's models: a model the router
-does not have gets a 404, never a pass-through to OpenAI.
+events, thinking included. In `on` mode Codex only reaches the router for mmate's models: a model the
+router does not have gets a 404, never a pass-through to OpenAI. [Native](#native-codex-on-its-own-login)
+is the way to use Codex's own models.
 
 ## Choose a model
 
@@ -36,6 +37,23 @@ as it does for Claude Code:
 ```
 
 A name that is not listed is looked up as it is.
+
+## Native: Codex on its own login
+
+```sh
+mmate mode native --harness codex      # every Codex session
+mmate mode native --session ID         # one session
+```
+
+In `native` mode the router sends the model Codex asked for to Codex's own login, through the
+router so the audit log still sees it: to your ChatGPT plan (`codex/<model>`) when you signed in
+with `codex login`, or to the OpenAI API with the key `codex login --with-api-key` stored. Nothing is
+mapped, and a session with no Codex login is refused with a message, never answered by one of your
+models. A new `mmate codex` in this mode adds no `model=`, so Codex starts on the model it would
+have chosen alone. `mmate mode off` skips the router altogether. It takes effect from the next
+request, so a running session can switch.
+
+Not built yet: `fallbackToNative` for Codex (answering a failed model of yours from the ChatGPT plan).
 
 ## Your ChatGPT plan
 

@@ -29,6 +29,6 @@ that names the closest model. `/v1/responses` has no pass-through.
 | `GET /__vscode/plan` | The roles, the models and the VS Code settings that point at them. |
 | `POST /__complete` | An inline completion for the text around a cursor. |
 | `POST /__edit` | A next edit prediction for a window of text and the recent edits. |
-| `POST /__refresh` | Read opencode's models and credentials again (`mmate opencode refresh`). |
+| `POST /__refresh` | Read opencode and every provider again (`mmate refresh`). |
 
 The router binds to localhost only, and the `/__` routes are for harnesses on the same machine.

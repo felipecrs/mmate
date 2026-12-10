@@ -46,8 +46,10 @@ import { Steps } from '@astrojs/starlight/components';
    }
    ```
 
-   `big` becomes the model `big`. Every harness lists it under that name, and `big` alone works
-   too. [Your models](/models/custom/) has every option.
+   `big` is the name you gave that model, and every harness lists it as `big`. mmate also asks
+   OpenRouter which models it has (`mmate refresh` does it now), so each of them is there as
+   `provider/openrouter/<id>` with no entry at all. [Your providers and models](/models/custom/)
+   has every option.
 
 4. Check that it answers:
 

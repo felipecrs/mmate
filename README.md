@@ -32,7 +32,8 @@ flowchart LR
     R -->|"Claude Code asking for Claude"| A["Anthropic,<br/>your login"]
 ```
 
-You define a model once, and every harness lists it as `custom/<name>`. opencode's models are
+You define a provider once and mmate asks it which models it has: every harness lists them as
+`provider/<provider>/<id>`, and the names you give your own models are yours. opencode's models are
 `opencode/<provider>/<model>` and the Codex login's are `codex/<model>`. A model can name others to try
 when it is rate limited, so the session carries on. [How it works](https://mmate.felipecrs.com/concepts/how-it-works/)
 has the details.
@@ -102,9 +103,10 @@ mmate auth add openrouter
 }
 ```
 
-Check that it answers, then start a harness on it:
+Read the provider's model list, check that it answers, then start a harness on it:
 
 ```sh
+mmate refresh
 mmate check
 mmate claude --model big
 ```

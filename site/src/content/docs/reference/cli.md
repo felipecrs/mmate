@@ -37,7 +37,8 @@ that harness untouched. `mmate <command> --help` lists a command's options.
 |---------|--------------|
 | `start`, `stop`, `restart` | Start the shared router if it is not running, stop it, or both. |
 | `serve` | Run the router in the foreground. |
-| `mode [mmate\|claude\|off] [--session ID] [--clear]` | Show or set Claude Code's route, for everyone or one session. |
+| `mode [on\|native\|off] [--harness NAME] [--session ID] [--clear]` | Show or set where requests go: `on` (your models), `native` (the harness's own vendor, through the router) or `off` (no router). For every harness, one harness or one session. |
+| `refresh [--json]` | Read opencode and every provider's model list again, now. Through the running router when there is one; otherwise into the files the next start uses. |
 
 ## Inspect
 

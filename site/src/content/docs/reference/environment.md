@@ -22,7 +22,8 @@ The state folder holds:
 | `bin` | The path `install` recorded for `mmate`, for harnesses that cannot find it on the `PATH`. |
 | `shims/` | The shims made by `mmate install shims`. |
 | `copilot-providers.json` | The providers file `mmate copilot` hands to Copilot CLI. Rewritten on each start. |
-| `mode`, `modes/<session>` | The global and per-session route (`mmate mode`). |
+| `mode`, `mode.<harness>`, `modes/<session>` | The global, per-harness and per-session mode (`mmate mode`). Session files untouched for 30 days are deleted when the router starts. |
+| `provider-models.json` | What each provider's model list said at the last `mmate refresh`. |
 | `dumps/` | Requests saved by `mmate debug on`. |
 | `uninstalled` | Set by `uninstall` and cleared by `install`: the setup is deliberately not in place. |
 
@@ -37,7 +38,7 @@ program.
 |----------|---------|
 | `MMATE_CONFIG` | The config file. Same as `--config`. |
 | `MMATE_STATE` | The state folder. |
-| `MMATE_MODE` | The route for sessions started here: `mmate`, `claude` or `off`. It wins over `mmate mode`. `off` makes every shim run its harness without mmate. |
+| `MMATE_MODE` | The mode for sessions started here: `on`, `native` or `off`. It wins over `mmate mode`. `off` makes every shim run its harness without mmate. |
 | `MMATE_BYPASS` | Any value but empty or `0` runs the real `claude`, `codex` or `copilot` without mmate. |
 | `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real harness, when it is not on the `PATH` or the first one there is the wrong one. |
 | `MMATE_URL` | Where the router sends its own [auto mode](/guides/auto-mode/) classifier requests; without it, the `listen` address. A shim sets it (below). |

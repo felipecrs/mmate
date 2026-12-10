@@ -24,9 +24,9 @@ description = "fmt, clippy and the tests that need no network"
 run = ["cargo fmt --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
 
 [tasks.schema]
-description = "Regenerate schema/config.schema.json from the config types"
+description = "Regenerate schema/config.schema.json and the key tables of the configuration reference from the config types"
 env = { UPDATE_SCHEMA = "1" }
-run = "cargo test --test schema"
+run = "cargo test --test schema --test reference"
 
 [tasks.fresh]
 description = "Locked crates younger than 3 days (supply chain proxies hide them); `mise run fresh -- --fix` steps them back"

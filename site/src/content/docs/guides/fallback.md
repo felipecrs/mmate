@@ -21,8 +21,10 @@ A rate limit stops a turn. A model can name others to try:
 }
 ```
 
-When `big` answers 429 (rate limited), 402 (out of quota) or a 5xx, or cannot be reached, the same
-request goes to `other`, then to `local`, and the session carries on without a pause.
+When `big` answers 429 (rate limited), 402 (out of quota) or a 5xx, cannot be reached, or does not
+start to answer within its provider's `timeoutSeconds` (default 300), the same request goes to
+`other`, then to `local`, and the session carries on without a pause. A failure after the reply has
+started cannot fall back: the client has already seen part of it.
 
 - A 400 is the request's fault and is returned as it is.
 - The reply's `x-mmate-model` header names the model that answered.
@@ -30,6 +32,7 @@ request goes to `other`, then to `local`, and the session carries on without a p
 - A fallback can use another provider, another API, or another source: `"fallback":
   ["opencode/anthropic/claude-sonnet-5-5"]`.
 
-`fallback` works for every harness, since it happens in the router. For the Claude Code aliases mapped
+`fallback` works for every harness, since it happens in the router. The one exception is Codex on a
+model whose provider speaks the Responses API: that request is forwarded as it is, with no chain. For the Claude Code aliases mapped
 in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
 falls back to your Claude login and so spends your subscription.

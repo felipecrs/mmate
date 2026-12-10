@@ -43,9 +43,16 @@ build, test and release details for everyone.
   settings plan live in the router, so the extension stays small.
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the
   user's subscription quietly.
-- Config: a source's models carry its prefix (`oc/`, `codex/`, `custom/`); the bare name of a
-  custom model is its short name. An unknown key is refused, and every setting that names a model
-  must name one that exists. No migrations are owed before 1.0.
+- Config: a provider's models are `provider/<provider>/<id>`, opencode's `opencode/<provider>/<model>`,
+  the Codex login's `codex/<model>`; a key of `models` is the user's own name, free-form, and one
+  that matches an existing handle overrides it ([ADR 0016](docs/adr/0016-provider-models-and-discovery.md)).
+  An unknown key is refused, and every setting that names a model must name one that exists. No
+  migrations are owed before 1.0.
+- Nothing a request carries is dropped silently: it is carried, emulated, refused, or dropped and
+  logged ([ADR 0018](docs/adr/0018-translation-never-drops-silently.md)). Modes are `on`, `native`,
+  `off`, for every harness ([ADR 0017](docs/adr/0017-modes-are-for-every-harness.md)).
+- After a change to a config type or its doc comment, run `mise run schema`: it also rewrites the key
+  tables of the configuration reference.
 - A decision a later contributor would question gets an ADR in `docs/adr/`, with its evidence.
 
 ## Docs

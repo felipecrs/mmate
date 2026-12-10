@@ -47,48 +47,62 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 |-----|---------|
 | `defaultModel` | The model every harness starts on when it is given none; a harness's own `model` wins. Default: the first of your models, a large one before a small one, else the first model of any source. |
 | `providers` | Your providers, by name. |
-| `models` | Your models, by short name: `big` is the model `big`. |
+| `models` | Changes to models and models of your own, by name. A key that is the name of a model (`provider/openrouter/z-ai/glm-5`) changes the fields it sets; any other key is a model of yours under that name and needs a `provider` and an `id`. A key that gives both replaces the model it names. |
 | `sources` | Where other models come from: `opencode` and `codex`. |
-| `tools` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
+| `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
 
 ## `providers.<name>`
 
+<!-- generated: Provider auth -->
 | Key | Meaning |
 |-----|---------|
-| `api` | `messages` (`<baseUrl>/v1/messages`), `chat` (`<baseUrl>/chat/completions`, translated) or `responses` (`<baseUrl>/responses`, always streamed, translated). |
-| `baseUrl` | For `messages`: the host root (`https://api.anthropic.com`). For the others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). |
-| `auth.credential` | The name of a stored credential ([Credentials and logins](/models/subscriptions/)). |
-| `auth.env` | An environment variable of the router's process holding the key. Wins over `credential` while it is set. A router that Claude Desktop or VS Code started does not see your shell's variables. |
-| `auth.header` | The header carrying the key. Default `x-api-key` for `messages`, `authorization` (as a bearer token) for the others. |
-| `headers` | Extra headers. A string is sent as is (`${VAR}` comes from the environment). `null` drops that header from the request. An object edits the harness's comma-separated list: `{ "remove": ["oauth-*"], "add": ["some-beta"] }`. |
-| `forwardHeaders` | Headers of the harness's request passed on to this provider. Nothing else of the harness's is, and never its credentials. Default `["content-type"]`. |
-| `sessionHeaders`, `sessionBody` | Header names that carry the session's id, and the body field (`prompt_cache_key`) set to it. |
-| `initiatorHeader`, `visionHeader` | Headers that say who started the request (GitHub Copilot's `x-initiator`) and that it carries an image (`Copilot-Vision-Request`). |
-| `compress` | `"zstd"` compresses request bodies. The ChatGPT backend refuses large ones uncompressed. |
-| `systemPrefix` | For `messages`: text the first system block must start with. A Claude login token is only accepted for requests that say they come from Claude Code. |
-| `countTokens` | `auto` asks the provider and counts locally when that fails, `local` never asks, `provider` relays the provider's answer. `chat` and `responses` providers are always counted locally. |
-| `drop`, `body` | Request fields never sent (default `safeguards` and `metadata`), and JSON merged over every request body. |
-| `replace` | `{ "path", "find", "with" }` entries: text replaced in the strings of the request body, after the rest is prepared. |
+| `api` | The API the provider speaks. |
+| `baseUrl` | Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). |
+| `auth.env` | Environment variable holding the key, read from the router's environment: a router that Claude Desktop or an editor started does not see your shell's variables. Prefer `credential`. |
+| `auth.credential` | Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder. |
+| `auth.header` | Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer token) for the others. |
+| `headers` | Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment). `null` drops the header from the request instead (for a gateway that rejects one the client sends). An object edits the comma-separated list in the header the client sent, with no need to list it in `forwardHeaders`, for example `{ "remove": ["oauth-*"] }` on `anthropic-beta`. |
+| `forwardHeaders` | Headers of the client's request passed on to this provider. Nothing else of the client's is, and never its credentials (`authorization`, `x-api-key`, `cookie`). |
+| `sessionHeaders` | Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the provider, for gateways that keep one conversation on one backend so its prompt cache hits. |
+| `sessionBody` | Field of the request body set to the session's id (`prompt_cache_key`, for providers that cache by a key). |
+| `initiatorHeader` | Header that says who started the request, for providers that bill by it (GitHub Copilot's `x-initiator`): `agent` when the last message is not the user's own words (a tool result), else `user`. |
+| `visionHeader` | Header set to `true` on a request that carries an image (Copilot's `Copilot-Vision-Request`). |
+| `compress` | Compress request bodies (`"zstd"`). The ChatGPT backend refuses large bodies uncompressed. |
+| `systemPrefix` | Messages API: text the first system block must start with. A subscription token (OAuth) is only accepted for requests that say they come from Claude Code; a request that already starts with it is left as it is. |
+| `countTokens` | How Claude Code's token counts are answered. |
+| `drop` | Request fields never sent to this provider. |
+| `body` | Merged over every request body for this provider (provider quirks). |
+| `replace` | Text replaced in every string of the request body, after the rest is prepared. |
+| `timeoutSeconds` | Seconds to wait for the provider's reply to start. After that the request ends as a 504, which a model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more. |
+| `cacheControl` | Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API (OpenRouter takes them for Anthropic and Gemini models). Without it they are left out. |
+| `discover` | Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every few hours. `false` for a provider with no such endpoint: list its models in `models`. |
+| `models` | Models of this provider by upstream id, as `provider/<provider>/<id>`. They add to the discovered ones, and what they set wins over what discovery found. |
+<!-- /generated -->
 
 ## `models.<name>`
 
-The name cannot contain `/`.
+The name is yours, with no prefix. A name that is the handle of an existing model changes it; any
+other name is a new model and needs `provider` and `id`.
 
+<!-- generated: ModelInput -->
 | Key | Meaning |
 |-----|---------|
-| `provider` | The key of an entry in `providers`. |
+| `provider` | Key of an entry in `providers`. With `id`, this entry is a model of its own. |
 | `id` | The upstream id: the provider's own name for the model. |
-| `name` | What harnesses show: `GLM-5 · big`. Default: the last part of the upstream id. |
-| `family` | The well-known model this one answers as, for Copilot and VS Code. Default: derived from the upstream id. |
-| `context` | The context window in tokens. |
-| `maxOutput`, `maxTokensParam` | The largest `max_tokens` the provider accepts (requests are lowered to it), and the field's name when it is not `max_tokens`. |
-| `vision` | `false` replaces images with a text note. Default `true`. |
-| `imageModel` | With `vision: false`: the model that answers a request whose latest message carries an image. |
-| `fallback` | Models to try, in order, after a 429, a 402, a 5xx or a connection failure. [Fallback models](/guides/fallback/). |
-| `reasoning` | `levels`, `map`, `off`, `param`. [Reasoning effort](/guides/reasoning-effort/). |
-| `drop`, `body` | Replace the provider's `drop`, merge over its `body`. |
+| `name` | What harnesses show for the model. Default: the last part of the upstream id. |
+| `family` | The well-known model this one answers as, which Copilot and VS Code tune their prompts and tools for (`claude-sonnet-4.6`, `gpt-5.4`). Default: derived from the upstream id. |
+| `context` | Context window in tokens. The shim hands it to Claude Code. Default: what the provider's model list says, else 128000 (shown as assumed by `mmate check`). |
+| `maxOutput` | The largest `max_tokens` the provider accepts: bigger requests are lowered to it. |
+| `vision` | `false` replaces images with a text note instead of failing. |
+| `imageModel` | The model that takes over a request whose last message carries an image, when this one has `vision: false`. Without it the image is replaced by a text note. |
+| `fallback` | Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or cannot be reached: the request goes on to the next one and the session carries on. |
+| `reasoning` |  |
+| `maxTokensParam` | Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`). |
+| `drop` | Replaces the provider's `drop` for this model. |
+| `body` | Merged over the provider's `body`. |
+<!-- /generated -->
 
 ## `sources`
 
@@ -97,7 +111,7 @@ The name cannot contain `/`.
 | `opencode` | `true` adds opencode's models as `opencode/<provider>/<model>`. `{ "command": "/path/to/opencode" }` also turns it on, for an opencode that is not on the `PATH`. Default `false`. [opencode's models](/models/opencode/). |
 | `codex` | The models of your Codex login as `codex/<model>`, when `codex login` has run. Default `true`. |
 
-## `tools`
+## `harnesses`
 
 | Key | Meaning |
 |-----|---------|
