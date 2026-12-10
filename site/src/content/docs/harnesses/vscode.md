@@ -101,6 +101,29 @@ does not read `ANTHROPIC_BASE_URL` from `~/.claude/settings.json`
 ([microsoft/vscode#334169](https://github.com/microsoft/vscode/issues/334169)), so models reach it
 through VS Code's own BYOK path, not by pointing Claude at the router.
 
+## With no router, and in the browser
+
+The extension works without the mmate program. Its core is the same Rust code the router runs, built for
+WebAssembly: it reads the providers and models from the setting `mmate.config` (the format of
+`config.jsonc`, comments allowed), builds the request for a model's API, and sends it with `fetch`. It also
+runs in VS Code for the Web (vscode.dev, github.dev), where no process can run.
+
+```jsonc partial
+// settings.json
+"mmate.config": "{ \"providers\": { \"openrouter\": { \"api\": \"chat\", \"baseUrl\": \"https://openrouter.ai/api/v1\", \"auth\": { \"env\": \"OPENROUTER_API_KEY\" } } }, \"models\": { \"big\": { \"provider\": \"openrouter\", \"id\": \"z-ai/glm-5\" } } }"
+```
+
+**Store a Provider's Key** keeps each key in VS Code's secret storage (on the desktop the environment
+works too), and **Edit Models and Providers** opens the setting. `mmate.mode` picks the source:
+`auto` (the default) uses the mmate router when one answers or can be started and the core when not,
+`router` only the router, `standalone` only the core.
+
+The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
+provider's model list, and the dashboard's view of every request. In a browser the page itself calls the
+provider, so only providers that allow cross-origin requests work there (OpenAI-style APIs and
+OpenRouter do; Anthropic does with the `anthropic-dangerous-direct-browser-access` header the
+extension adds). Requests that do not go through the router do not show in the dashboard.
+
 ## How the extension runs mmate
 
 The extension holds one `mmate attach` command open while VS Code runs. mmate starts or finds the

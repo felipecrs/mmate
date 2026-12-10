@@ -163,4 +163,31 @@ suite("mmate", () => {
     assert.match(String(api.status.tooltip), /NOPE_KEY is not set/)
     await vscode.workspace.getConfiguration("mmate.completions").update("model", undefined, vscode.ConfigurationTarget.Global)
   })
+
+  test("without a router the extension reaches the models itself, from mmate.config, through the WebAssembly core", async () => {
+    const settings = vscode.workspace.getConfiguration("mmate")
+    const global = vscode.ConfigurationTarget.Global
+    // A provider that speaks the Anthropic API is the fake router, which answers /v1/messages.
+    const config = { sources: { codex: false, opencode: false }, providers: { fake: { api: "messages", baseUrl: router.url } }, models: { solo: { provider: "fake", id: "claude-solo", context: 100000 } } }
+    await settings.update("mode", "standalone", global)
+    await settings.update("config", JSON.stringify(config), global)
+    try {
+      const models = await wait("the model of mmate.config", async () => {
+        const m = await vscode.lm.selectChatModels({ vendor: "mmate" })
+        return m.length === 1 && m[0]!.id === "solo" ? m : undefined
+      })
+      assert.equal(api.backend.using, "standalone")
+      const reply = await models[0]!.sendRequest([vscode.LanguageModelChatMessage.User("hi")], {}, new vscode.CancellationTokenSource().token)
+      const text: string[] = []
+      for await (const part of reply.stream) if (part instanceof vscode.LanguageModelTextPart) text.push(part.value)
+      assert.equal(text.join(""), "hello from mmate")
+      // What went to the provider is what the core built: the model's own id.
+      assert.equal(router.seen.at(-1)!.body.model, "claude-solo")
+    } finally {
+      await settings.update("mode", undefined, global)
+      await settings.update("config", undefined, global)
+      api.core.reload()
+      api.backend.reset()
+    }
+  })
 })

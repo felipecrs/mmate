@@ -5,7 +5,6 @@
   "version": "0.0.0-development",
   "publisher": "felipecrs",
   "license": "MIT",
-  "type": "module",
   "private": true,
   "repository": {
     "type": "git",
@@ -73,6 +72,16 @@
         "command": "mmate.showLog",
         "title": "Show Log",
         "category": "mmate"
+      },
+      {
+        "command": "mmate.setKey",
+        "title": "Store a Provider's Key",
+        "category": "mmate"
+      },
+      {
+        "command": "mmate.openConfig",
+        "title": "Edit Models and Providers",
+        "category": "mmate"
       }
     ],
     "languageModelChatProviders": [
@@ -134,16 +143,50 @@
           "type": "string",
           "default": "",
           "markdownDescription": "The model that predicts next edits, such as `quick`. Empty: the router's `nextEdit` role, so a later change to the role reaches it. `mmate: Choose Next Edit Model` sets it."
+        },
+        "mmate.mode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "router",
+            "standalone"
+          ],
+          "enumDescriptions": [
+            "The mmate router when one answers or can be started, else the models in mmate.config.",
+            "Only the mmate router.",
+            "Only the models in mmate.config, reached directly: no router, no process. The only way in VS Code for the Web."
+          ],
+          "default": "auto",
+          "markdownDescription": "Where the models come from."
+        },
+        "mmate.config": {
+          "type": "string",
+          "default": "",
+          "editPresentation": "multilineText",
+          "markdownDescription": "Providers and models, in the format of mmate's `config.jsonc` (comments allowed), for when the extension reaches them itself: without the router, and in VS Code for the Web. Empty: the file `~/.config/mmate/config.jsonc` where there is one. Keys are stored with **mmate: Store a Provider's Key**."
         }
       }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "mmate.openDashboard",
+          "when": "!isWeb"
+        },
+        {
+          "command": "mmate.enableProposedApi",
+          "when": "!isWeb"
+        }
+      ]
     }
   },
   "scripts": {
-    "typecheck": "tsc -p . --noEmit",
-    "test": "bun test test/unit",
+    "typecheck": "bun scripts/wasm.ts && tsc -p . --noEmit",
+    "test": "bun scripts/wasm.ts && bun test test/unit",
     "build": "bun scripts/build.ts",
     "test:e2e": "bun run build && vscode-test",
-    "package": "bun scripts/package.ts"
+    "package": "bun scripts/package.ts",
+    "test:web": "bun scripts/web-test.ts"
   },
   "dependencies": {
     "nano-spawn": "^3.0.0",
@@ -161,5 +204,6 @@
   },
   "trustedDependencies": [
     "@vscode/vsce-sign"
-  ]
+  ],
+  "browser": "./out/web.js"
 }

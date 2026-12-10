@@ -1,6 +1,6 @@
 # ADR 0020: The dashboard is the interface, and the VS Code extension moves to WebAssembly
 
-Status: accepted (2026-12-10). Stage 1 is built; stage 2 is under way.
+Status: accepted (2026-12-10). Both stages are built.
 
 ## Context
 
@@ -71,9 +71,16 @@ other new place a model can be used, was not covered.
   move into a core that builds for native and for WebAssembly without tokio, axum, reqwest or the
   filesystem; the native crate depends on it. `config.rs` is tangled with harness and opencode code, so
   that is the bulk of stage 2.
-- **Stage 1 (this change):** the Setup tab, the thin extension (no panel, Open Dashboard, Agents window
-  declared, BYOK setting), the documentation. The extension still starts `mmate` and reads its router.
-- **Stage 2:** the core crate, the WebAssembly build in CI, the extension on it, `@vscode/test-web` in
-  the extension's tests.
+- **Stage 1:** the Setup tab, the thin extension (no panel, Open Dashboard, Agents window declared, BYOK
+  setting), the documentation.
+- **Stage 2:** the library builds without its `native` feature for `wasm32-unknown-unknown` (CI keeps it so);
+  `mmate-wasm` exposes it as JSON in, JSON out; the extension has a `CoreBackend` next to the router and
+  picks one (`mmate.mode`); one VSIX has a desktop bundle and a `browser` bundle (both CommonJS, because the
+  web host refuses a package of type `module`). The 538 KB module is not yet through `wasm-opt`.
+- **Measured:** the extension's tests run in real VS Code on the desktop (router and standalone) and in a
+  web extension host (`--extensionDevelopmentKind=web`: no `process`, the core loaded from the VSIX, a CORS
+  preflight and a request with the browser header, a streamed reply through the core).
+- **Not done:** `@vscode/test-web` in a real browser (vscode.dev) and the router's discovery cache and
+  opencode models as inputs of the core, which would let the core serve what the router does.
 - **Not decided here:** a Marketplace listing, which makes "install the extension and it works" real
   for people who have never heard of mmate.

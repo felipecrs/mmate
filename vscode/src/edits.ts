@@ -1,7 +1,7 @@
 import * as vscode from "vscode"
 import { History, lineChange } from "./history.ts"
 import type { Health } from "./health.ts"
-import type { ModelInfo, PredictedEdit, Router } from "./mmate.ts"
+import type { Backend, ModelInfo, PredictedEdit } from "./mmate.ts"
 
 const config = () => vscode.workspace.getConfiguration("mmate")
 const NOISE = new Set(["output", "git", "vscode-scm", "comment", "debug", "vscode-chat-code-block"])
@@ -50,7 +50,7 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
   modelHandle: string | undefined
 
   constructor(
-    readonly router: Router,
+    readonly router: Backend,
     readonly health: Health,
   ) {}
 

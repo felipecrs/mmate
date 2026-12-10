@@ -14,16 +14,20 @@ Commands: `Open Dashboard`, `Use Recommended Models`, `Turn On Next Edit Suggest
 
 `mmate install vscode` installs it and adds it to `enable-proposed-api` in VS Code's `argv.json`. Restart VS Code once. Without it, next edit suggestions, VS Code's completion model menu and chat thinking are off; chat and inline completions work.
 
-It needs the `mmate` program (`mmate.binary`; empty: `mmate` from the PATH, else the file `mmate install` recorded): it starts the router when none runs.
+With the `mmate` program (`mmate.binary`; empty: `mmate` from the PATH, else the file `mmate install` recorded) it starts the router when none runs. Without it, and in VS Code for the Web, the extension reaches the models itself: its core is Rust built for WebAssembly, and it reads providers and models from the setting `mmate.config` (`mmate.mode` chooses: `auto`, `router`, `standalone`). `mmate: Store a Provider's Key` keeps a key in VS Code's secret storage.
 
 ## Develop
 
 Bun for packages, tests and the bundle; nano-spawn for every process (always with `windowsHide`).
 
+The core needs the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` at the version `Cargo.lock` has
+(`cargo install wasm-bindgen-cli --locked --version 0.2.130`); `bun scripts/wasm.ts` builds it into `wasm/`.
+
 ```sh
 bun install
 bun run typecheck
-bun test                # unit tests; MMATE_BIN=../target/debug/mmate also runs one against a real router
+bun run test            # unit tests, with the real WebAssembly core; MMATE_BIN=../target/debug/mmate also runs one against a real router
 bun run test:e2e        # inside a VS Code host, against a fake router; set VSCODE_TEST_EXECUTABLE to use an installed VS Code
-bun run package         # out/ and a .vsix
+bun run test:web        # inside a web extension host (a browser worker, no Node), against a provider it serves
+bun run package         # out/ and one .vsix for the desktop and the web
 ```

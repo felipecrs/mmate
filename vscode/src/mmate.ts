@@ -71,6 +71,18 @@ export interface EditRequest {
   neighbors: { path: string; text: string }[]
 }
 
+/** What the extension needs from whatever serves the models: the router (full-featured, a process) or the core
+ *  (WebAssembly, works alone and in the browser). */
+export interface Backend {
+  models(): Promise<ModelInfo[]>
+  plan(): Promise<Plan>
+  complete(request: CompletionRequest, signal: AbortSignal): Promise<Completion>
+  edit(request: EditRequest, signal: AbortSignal): Promise<{ edits: PredictedEdit[]; model: string }>
+  /** A chat request in the Anthropic API; the body is an SSE stream. */
+  messages(body: unknown, signal: AbortSignal): Promise<Response>
+  dispose(): void
+}
+
 export interface Settings {
   /** The router's address when the user set one; otherwise mmate says where it is. */
   url: () => string | undefined
@@ -80,7 +92,7 @@ export interface Settings {
 /** The router: a shared process mmate starts on demand. The extension holds one `mmate attach` command open for as
  *  long as the editor runs: mmate starts or finds the router, tells us where it is, and keeps this editor registered with
  *  it until the command's input closes, which VS Code ending does by itself. */
-export class Router {
+export class Router implements Backend {
   #attached?: Promise<void>
   #child?: ChildProcess
   #discovered?: string

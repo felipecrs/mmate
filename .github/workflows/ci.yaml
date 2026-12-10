@@ -117,32 +117,38 @@ jobs:
           install: false # the task installs the Claude Code CLI it needs, not the Rust toolchain
       - run: mise run band
 
-  # The VS Code extension, a release asset: `mmate install vscode` downloads it. Bun builds and tests it.
+  # The VS Code extension, a release asset: `mmate install vscode` downloads it. One package for the desktop and the web: its
+  # core is Rust built for WebAssembly (docs/adr/0020). Bun builds and tests it.
   extension:
-    timeout-minutes: 15
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: vscode
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      # The Rust toolchain, for the WebAssembly core, and the tool that binds it to JavaScript at the version Cargo.lock has.
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- rustup target add wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
         with:
-          bun-version: latest
+          tool: wasm-bindgen@0.2.130
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run test
+      - run: mise exec -- bun install --frozen-lockfile
+      - run: mise exec -- bun run typecheck
+      - run: mise exec -- bun run test
       # Inside a real VS Code host (a virtual display on Linux), against a fake router.
-      - run: xvfb-run -a bun run test:e2e
+      - run: xvfb-run -a mise exec -- bun run test:e2e
+      # In a web extension host: a browser worker with no Node, which is what VS Code for the Web runs.
+      - run: xvfb-run -a mise exec -- bun run test:web
       - name: Package
         run: |
           version="0.0.0-development"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           npm version --no-git-tag-version --allow-same-version "$version"
-          bun run package
+          mise exec -- bun run package
           mv mmate.vsix "$GITHUB_WORKSPACE/mmate.vsix"
       - uses: actions/upload-artifact@v7
         with:

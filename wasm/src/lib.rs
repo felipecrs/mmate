@@ -70,6 +70,18 @@ impl Core {
         .to_string()
     }
 
+    /// The keys the providers ask for, `[{ name, provider }]`: a variable (`auth.env`) or a credential name, whichever the
+    /// provider has, so the host can ask for each one and keep it in its secret storage.
+    pub fn keys(&self) -> String {
+        let mut out: Vec<Value> = vec![];
+        for (provider, p) in &self.config.providers {
+            if let Some(name) = p.auth.env.as_ref().or(p.auth.credential.as_ref()) {
+                out.push(json!({ "name": name, "provider": provider }));
+            }
+        }
+        Value::Array(out).to_string()
+    }
+
     /// Why a model has no key (and what to do), `undefined` when it has one or needs none.
     #[wasm_bindgen(js_name = missingKey)]
     pub fn missing_key(&self, handle: &str) -> Option<String> {
