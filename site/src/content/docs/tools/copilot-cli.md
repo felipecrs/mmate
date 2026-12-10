@@ -43,5 +43,5 @@ overrides that guess, and `tools.copilot.family` sets one family for every model
 While Copilot runs under mmate, the models of your own `~/.copilot/providers.json` are not loaded,
 because Copilot reads one file. `MMATE_BYPASS=1 copilot` runs it with them.
 
-Copilot CLI sessions that VS Code starts in its terminal go through the same launcher. VS Code's own
+Copilot CLI sessions that VS Code starts in its terminal go through the same shim. VS Code's own
 chat does not: see [VS Code](/tools/vscode/#agent-harnesses).

@@ -47,7 +47,7 @@ the router.
 ## The shim
 
 The same program is the shim. For Claude Desktop, `mmate install desktop` replaces the Claude Code
-binary Desktop launches with a copy of mmate and keeps the original beside it. The launchers that
+binary Desktop launches with a copy of mmate and keeps the original beside it. The shims that
 `mmate install shims` writes for `claude`, `codex` and `copilot` do the same job on your `PATH`.
 When a session starts, the shim:
 
