@@ -120,6 +120,9 @@ fn code(out: &Output) -> i32 {
 #[test]
 fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
     let setup = Setup::new();
+    // What the state folder says about Desktop's own binaries, which a stand-in must not change.
+    let marker = setup.state.join("uninstalled");
+    std::fs::write(&marker, "\n").unwrap();
 
     let installed = setup.cli(&["install", "desktop"]);
     assert!(installed.status.success(), "{}", report(&installed));
@@ -128,6 +131,9 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
         setup.real().is_file(),
         "the original is kept beside the shim"
     );
+    assert!(marker.is_file(), "the uninstall marker is left alone");
+    assert!(!setup.state.join("bin").exists(), "no binary is recorded");
+    std::fs::remove_file(&marker).unwrap();
 
     // With no config the shim refuses to start Claude Code, rather than quietly running the
     // subscription: 78 is the documented code for that.
@@ -154,6 +160,7 @@ fn install_replaces_the_harness_binary_and_uninstall_restores_it() {
     assert!(restored.status.success(), "{}", report(&restored));
     assert!(String::from_utf8_lossy(&restored.stdout).contains("restored"));
     assert!(!setup.real().exists());
+    assert!(!marker.exists(), "no uninstall marker for a stand-in");
     assert_eq!(code(&setup.launch(args(), true)), 42);
     assert!(
         !setup.real().exists(),
