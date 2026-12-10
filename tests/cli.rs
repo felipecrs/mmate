@@ -74,6 +74,10 @@ impl Env {
             "MMATE_REAL_CLAUDE",
             "MMATE_REAL_CODEX",
             "MMATE_REAL_COPILOT",
+            "MMATE_REAL_OPENCODE",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "APPDATA",
             "MMATE_VSIX",
             "MMATE_MODE",
             "MMATE_BYPASS",
@@ -139,7 +143,13 @@ fn with_model() -> String {
     )
 }
 
-const EMPTY: &str = r#"{ "sources": { "codex": false }, "auditLog": "" }"#;
+/// A config with no models, on a private port.
+fn empty() -> String {
+    format!(
+        r#"{{ "listen": {{ "port": {} }}, "sources": {{ "codex": false }}, "auditLog": "" }}"#,
+        free_port()
+    )
+}
 
 #[test]
 fn every_argument_after_the_tool_reaches_it_untouched() {
@@ -158,7 +168,7 @@ fn every_argument_after_the_tool_reaches_it_untouched() {
 
 #[test]
 fn an_unknown_command_is_a_usage_error() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let run = env.run(&["xyzzy"]);
     assert_eq!(run.code(), Some(2));
     assert_eq!(
@@ -177,7 +187,7 @@ fn an_unknown_command_is_a_usage_error() {
 
 #[test]
 fn help_is_grouped_and_every_command_has_its_own() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let help = env.run(&["--help"]);
     assert_eq!(help.code(), Some(0));
     for group in ["Set up:", "Run:", "Router:", "Inspect:", "Exit codes:"] {
@@ -195,7 +205,7 @@ fn help_is_grouped_and_every_command_has_its_own() {
 
 #[test]
 fn the_config_flag_comes_before_the_command() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     let other = env.dir.join("other.jsonc");
     std::fs::write(&other, with_model()).unwrap();
     let run = env.run(&["--config", other.to_str().unwrap(), "models"]);
@@ -265,7 +275,7 @@ fn a_short_name_is_checked_and_a_failure_says_why() {
 
 #[test]
 fn empty_states_say_what_to_do() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     for args in [&["models"][..], &["check"]] {
         let run = env.run(args);
         assert_eq!(run.code(), Some(0), "{run}");
@@ -327,7 +337,7 @@ fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(status.out().contains("checked"), "{status}");
 
-    std::fs::write(env.config(), EMPTY).unwrap();
+    std::fs::write(env.config(), empty()).unwrap();
     let doctor = env.run(&["doctor"]);
     assert_eq!(doctor.code(), Some(1));
     assert!(
@@ -366,7 +376,7 @@ fn desktop_binary(home: &Path) -> PathBuf {
 
 #[test]
 fn path_flags_install_only_into_the_stand_ins() {
-    let env = Env::new(EMPTY);
+    let env = Env::new(&empty());
     env.tool("claude");
     env.tool("code");
     let home = env.dir.join("home");
@@ -453,4 +463,44 @@ fn setup_shows_its_plan_and_asks_first() {
     // A second run finds nothing to do.
     let again = env.run(&["setup", "--yes"]);
     assert!(again.out().starts_with("Nothing to set up"), "{again}");
+}
+
+/// A Codex login whose token has expired, in a `CODEX_HOME` of the environment's own.
+fn stale_codex_login(env: &Env) -> PathBuf {
+    use base64::Engine;
+    let codex = env.dir.join("codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"exp":1000}"#);
+    std::fs::write(
+        codex.join("auth.json"),
+        format!(r#"{{ "tokens": {{ "access_token": "h.{claims}.s", "account_id": "acct" }} }}"#),
+    )
+    .unwrap();
+    codex
+}
+
+#[test]
+fn listing_models_never_renews_a_login_and_a_request_renews_it_once() {
+    // Two models on a provider that sends the Codex login, to a port nothing listens on.
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "p": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }},
+                                  "headers": {{ "chatgpt-account-id": "${{CODEX_ACCOUNT_ID}}" }} }} }},
+             "models": {{ "a": {{ "provider": "p", "id": "a" }}, "b": {{ "provider": "p", "id": "b" }} }} }}"#,
+        free_port()
+    ));
+    let codex = stale_codex_login(&env);
+    env.tool("codex");
+    let renewals = || env.seen("codex").lines().count();
+    let run = |args: &[&str]| Run(env.command(args).env("CODEX_HOME", &codex).output().unwrap());
+
+    let models = run(&["models"]);
+    assert_eq!(models.code(), Some(0), "{models}");
+    assert!(!models.out().contains("missing"), "{models}");
+    let doctor = run(&["doctor"]);
+    assert!(!doctor.out().contains("provider p"), "{doctor}");
+    assert_eq!(renewals(), 0, "models and doctor only look at the token");
+
+    run(&["check", "custom/a"]);
+    assert_eq!(renewals(), 1, "one request renews the login once");
 }

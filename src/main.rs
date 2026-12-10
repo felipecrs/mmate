@@ -919,10 +919,10 @@ fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
     out
 }
 
-/// Why a provider has no key, as the router would say it.
+/// Why a provider has no key, as the router would say it. Never renews a login, so it starts no program.
 fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
     let p = cfg.providers.get(provider)?;
-    mmate::upstream::missing_key(provider, p, &auth::env, &auth::api_key)
+    mmate::upstream::missing_key(provider, p, &auth::env, &auth::stored_key)
 }
 
 /// Everything that can silently stop the setup from working, in one pass. The tools are asked in
@@ -1150,10 +1150,11 @@ fn columns(rows: &[Vec<String>]) -> String {
 
 fn models(json: bool) -> Result<ExitCode, String> {
     let cfg = load()?;
-    let keys: std::collections::BTreeMap<&String, bool> = cfg
-        .models
-        .values()
-        .map(|m| (&m.provider, missing_key(&cfg, &m.provider).is_none()))
+    let providers: std::collections::BTreeSet<&String> =
+        cfg.models.values().map(|m| &m.provider).collect();
+    let keys: std::collections::BTreeMap<&String, bool> = providers
+        .into_iter()
+        .map(|p| (p, missing_key(&cfg, p).is_none()))
         .collect();
     let key = |m: &mmate::config::Model| if keys[&m.provider] { "ok" } else { "missing" };
     if json {
