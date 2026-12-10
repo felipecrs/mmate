@@ -35,7 +35,8 @@ test.skipIf(!bin)("the plan names a model for every role the extension reads, la
     expect(plan.roles.completions).toBe("custom/quick")
     expect(plan.roles.nextEdit).toBe("custom/quick")
     expect(plan.models.map((m) => m.label)).toEqual(["GLM-5 · custom/big", "gemini-3-flash · custom/quick"])
-    expect(plan.settings.find((s) => s.key === "mmate.completions.model")?.value).toBe("custom/quick")
+    // The extension's own model settings would only repeat the roles: the plan leaves them out.
+    expect(plan.settings.find((s) => s.key === "mmate.completions.model")).toBeUndefined()
     expect(plan.settings.find((s) => s.key === "chat.defaultModel")?.value).toBe("GLM-5 · custom/big (mmate)")
   } finally {
     router.dispose()

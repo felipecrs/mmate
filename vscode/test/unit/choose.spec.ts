@@ -1,9 +1,10 @@
 import { expect, mock, test } from "bun:test"
 import { Health } from "../../src/health.ts"
 import type { Plan } from "../../src/mmate.ts"
-import { choosable, isSet, valueFor } from "../../src/settings.ts"
+import { choosable, effective, isSet, rows, toWrite, valueFor } from "../../src/settings.ts"
 
 // `GET /__vscode/plan` as the router answers it (captured from `mmate start` with two custom models), trimmed to the rows used here.
+// The extension's own model settings are not in it: they would only repeat `roles`.
 const PLAN: Plan = {
   roles: { chat: "custom/big", completions: "custom/quick", nextEdit: "custom/quick" },
   models: [
@@ -12,11 +13,26 @@ const PLAN: Plan = {
   ],
   settings: [
     { key: "chat.defaultModel", label: "Default chat model", detail: "custom/big", value: "GLM-5 · custom/big (mmate)" },
-    { key: "mmate.completions.model", label: "Inline completions", detail: "custom/quick", value: "custom/quick" },
     { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "glm-5" } } },
   ],
 }
-const [chat, completion, families] = PLAN.settings as [Plan["settings"][0], Plan["settings"][0], Plan["settings"][0]]
+const [chat, families, completion, nextEdit] = rows(PLAN) as [Plan["settings"][0], Plan["settings"][0], Plan["settings"][0], Plan["settings"][0]]
+
+test("the panel lists the completion and next edit models the plan left out, and writes nothing for the router's model", () => {
+  expect([completion, nextEdit].map((s) => [s.key, s.detail])).toEqual([
+    ["mmate.completions.model", "custom/quick"],
+    ["mmate.nextEdit.model", "custom/quick"],
+  ])
+  // An older router that still sends the row: it is not doubled.
+  expect(rows({ ...PLAN, settings: [...PLAN.settings, completion] }).filter((s) => s.key === completion.key)).toHaveLength(1)
+  expect(toWrite(PLAN.roles, completion)).toBeUndefined()
+  expect(toWrite(PLAN.roles, { ...completion, value: "custom/big" })).toBe("custom/big")
+  expect(toWrite(PLAN.roles, chat)).toBe(chat.value)
+  // Empty means the router's model, so it reads as recommended; a chosen model does not.
+  expect(isSet(effective(PLAN.roles, completion.key, undefined), completion.value)).toBe(true)
+  expect(isSet(effective(PLAN.roles, completion.key, "custom/big"), completion.value)).toBe(false)
+  expect(effective(PLAN.roles, chat.key, undefined)).toBeUndefined()
+})
 
 test("another model's value keeps the form the router wrote: a label for chat, the model for mmate's own settings", () => {
   expect(valueFor(chat, PLAN.models, "custom/quick")).toBe("gemini-3-flash · custom/quick (mmate)")

@@ -3,7 +3,8 @@ import { CompletionProvider, register as registerCompletions } from "./completio
 import { NextEditProvider, register as registerNextEdits } from "./edits.ts"
 import { Health } from "./health.ts"
 import { Router } from "./mmate.ts"
-import { SettingsPanel, apply, plan } from "./panel.ts"
+import { SettingsPanel, apply } from "./panel.ts"
+import { rows } from "./settings.ts"
 import { resolveBinary } from "./state.ts"
 import { ModelProvider } from "./provider.ts"
 
@@ -39,13 +40,20 @@ export function activate(context: vscode.ExtensionContext): Api {
   const completions = new CompletionProvider(router, health)
   const nextEdits = new NextEditProvider(router, health)
 
-  // The completion model, "mmate off" when completions are off, a yellow warning when the router or the requests fail.
+  // The completion model; "mmate completions off" while next edits still run, "mmate off" when both are off; a yellow
+  // warning when the router or the requests fail.
   const showStatus = () => {
     const problem = unreachable ?? (health.failing ? health.lastError : undefined)
     const off = config().get<string>("completions.mode") === "off"
+    const editsOff = config().get<string>("nextEdit.mode") === "off"
     const model = completions.modelInfo.currentModelId
-    status.text = problem ? "$(warning) mmate" : off ? "$(sparkle) mmate off" : `$(sparkle) ${model || "mmate"}`
-    status.tooltip = `${problem ?? (off ? "Inline completions are off." : `Inline completions from ${model}.`)} Click for options.`
+    status.text = problem ? "$(warning) mmate" : off ? `$(sparkle) mmate ${editsOff ? "off" : "completions off"}` : `$(sparkle) ${model || "mmate"}`
+    const what = off
+      ? editsOff
+        ? "Inline completions and next edit suggestions are off."
+        : "Inline completions are off; next edit suggestions run."
+      : `Inline completions from ${model}.`
+    status.tooltip = `${problem ?? what} Click for options.`
     status.backgroundColor = problem ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined
     status.show()
   }
@@ -77,7 +85,8 @@ export function activate(context: vscode.ExtensionContext): Api {
     "mmate.showLog": () => log.show(),
     "mmate.chooseModels": () => SettingsPanel.show(router, () => void refresh()),
     "mmate.useRecommended": async (): Promise<string[]> => {
-      const skipped = await apply(await plan(router))
+      const p = await router.plan()
+      const skipped = await apply(p.roles, rows(p))
       void vscode.window.showInformationMessage(
         skipped.length
           ? `mmate: set what VS Code knows; ${skipped.length} settings are not available here (is GitHub Copilot Chat installed?).`

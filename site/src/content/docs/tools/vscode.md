@@ -14,8 +14,13 @@ mmate install vscode
 
 This downloads the `mmate.vsix` of your mmate's version, installs it in `code` and
 `code-insiders`, and lists it in `enable-proposed-api` of VS Code's `argv.json`. Restart VS Code
-once. Without the proposed APIs everything but next edit suggestions works. `--vsix FILE` installs a
-file you already have.
+once. Without it, next edit suggestions, VS Code's completion model menu and chat thinking are off;
+chat and inline completions work. `--vsix FILE` installs a file you already have.
+
+The extension's commands are in the command palette under `mmate:`. The status bar item shows the
+completion model (`mmate completions off` when inline completions are off and next edits still run,
+`mmate off` when both are off) and turns yellow when the router cannot be reached or three
+completions or next edits in a row failed. Click it for a menu of the commands below.
 
 ## Chat
 
@@ -35,7 +40,8 @@ most like it, builds the prompt, trims the answer to what belongs at the cursor 
 extension only sends the context and shows the result.
 
 The model is the `completions` role (below). Without one, mmate chooses a small, fast model (a
-haiku, mini or flash). The setting `mmate.completions.model` sets it for one VS Code.
+haiku, mini or flash). **Choose Completion Model** sets `mmate.completions.model`, which wins over the
+role in this VS Code; empty, the extension follows the role.
 
 ## Next edit suggestions
 
@@ -43,7 +49,8 @@ After you change something, the lines you are likely to change next: finish the 
 down, or update a use of what you renamed. They show as VS Code's inline edits
 (`mmate.nextEdit.mode`, same values as above). The extension tracks your recent edits, and
 `POST /__edit` has a model rewrite the window and works out the lines that changed. The model is the
-`nextEdit` role, or the setting `mmate.nextEdit.model`. This needs the proposed APIs.
+`nextEdit` role; **Choose Next Edit Model** sets `mmate.nextEdit.model`, which wins over it. Next edit
+suggestions need mmate in `argv.json` (see the top of this page).
 
 ## Roles
 
@@ -63,8 +70,11 @@ fast model for the others.
 }
 ```
 
-The extension's settings panel shows what each Copilot Chat setting should point at and sets them
-all in one go (the command `mmate.useRecommended`).
+**Choose Models for VS Code** opens a panel with one row per job: each Copilot Chat setting, inline
+completions and next edits, with the model it uses now. Choose another model per row, or set every
+row to the recommendation in one go. **Use Recommended Models** does that last part without the
+panel. The recommendation for completions and next edits is to leave their settings empty, so a
+later change to the roles reaches them.
 
 ### For a dotfiles repository
 
@@ -75,7 +85,8 @@ mmate vscode settings --apply    # write it into settings.json, keeping comments
 ```
 
 `--apply` keeps the comments of your `settings.json` and the other entries of
-`modelCapabilityOverrides`. `--file PATH` writes to another file.
+`modelCapabilityOverrides`. `--file PATH` writes to another file. The output leaves out
+`mmate.completions.model` and `mmate.nextEdit.model` when they would only repeat the role.
 
 ## How the extension runs mmate
 
@@ -84,8 +95,9 @@ router, prints its address and stays registered with it until the command's inpu
 VS Code ending does by itself, so the router leaves on its own.
 
 `mmate` is found on the `PATH`, or by the path `mmate install` recorded when the `PATH` only has a
-version manager's shim. The setting `mmate.binary` names it by hand. The command `mmate.showLog`
-opens the extension's log.
+version manager's shim. The setting `mmate.binary` names it by hand. **Show Log** opens the
+extension's log, with every failed completion and next edit, and **Reload Models** reads the router's
+models again.
 
 ## Agent harnesses
 
