@@ -519,10 +519,21 @@ fn a_renamed_copy_is_still_mmate() {
         "mmate (1)"
     });
     std::fs::copy(MMATE, &copy).unwrap();
-    let run = Run(env
-        .command_of(&copy, &["status", "--json"])
-        .output()
-        .unwrap());
+    // Linux refuses to run a file another thread's fork still holds open for writing ("Text file busy"), which a
+    // test that copies a program and runs it at once meets now and then: try again.
+    let output = (0..20)
+        .find_map(
+            |_| match env.command_of(&copy, &["status", "--json"]).output() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    None
+                }
+                other => Some(other),
+            },
+        )
+        .expect("the copy stayed busy")
+        .unwrap();
+    let run = Run(output);
     assert!(run.out().starts_with('{'), "{run}");
     assert!(!run.err().contains("cannot start"), "{run}");
 }
