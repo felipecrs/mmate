@@ -1,26 +1,26 @@
 # mmate
 
 Use any model in the coding tools you already use. One local router lets Claude Code, Codex,
-GitHub Copilot CLI and VS Code run on models from opencode, your ChatGPT or Claude login, API keys,
-or any Anthropic- or OpenAI-compatible endpoint.
+GitHub Copilot CLI and VS Code run on models from an API key, your opencode, your ChatGPT login,
+or any endpoint that speaks the Anthropic or OpenAI API.
 
-**[Documentation](https://mmate.felipecrs.com)** · [Install](#install) · [Security model](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+**[Documentation](https://mmate.felipecrs.com)** · [Install](#install) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## The problem
 
-A coding tool is built around the provider that makes it. Claude Code talks to Anthropic, Codex to
-OpenAI, Copilot to GitHub. The model you would rather use is somewhere else: a ChatGPT plan you
-pay for, an API key, the models in your opencode, a gateway at work.
+A coding tool is built around the company that makes it. Claude Code talks to Anthropic, Codex to
+OpenAI, Copilot to GitHub. The model you would rather use is somewhere else: an API key, a gateway
+at work, the models in your opencode, a ChatGPT plan you pay for.
 
-You can point one tool at one endpoint with a base URL, but then every request goes there, the
-wire format has to match, and a sign-in is not a key. Then you do it again for the next tool, and
-a rate limit from one provider ends the session.
+You can point one tool at one endpoint with a base URL. Then every request goes there, the API has
+to match, a sign-in is not a key, and you do it all again for the next tool. One rate limit ends the
+session.
 
 ## How it works
 
-mmate runs a router on `127.0.0.1` and points your tools at it. A request for a model you
-configured goes to that model's own endpoint, translated to the format it speaks and sent with the
-key it needs. Every other request goes where it always went, with your login untouched.
+mmate runs a router on `127.0.0.1` and points your tools at it. A request for one of your models
+goes to that model's provider, translated to the API the provider speaks and sent with its key.
+Claude Code's requests for Claude itself go to Anthropic with your own login, untouched.
 
 ```mermaid
 flowchart LR
@@ -28,91 +28,76 @@ flowchart LR
     CX["Codex"] --> R
     CP["Copilot CLI"] --> R
     VS["VS Code"] --> R
-    R["mmate router<br/>127.0.0.1"] -->|"your model"| P["Its provider,<br/>in its own format"]
-    R -->|"anything else"| A["Anthropic or OpenAI,<br/>unchanged"]
+    R["mmate router<br/>127.0.0.1"] -->|"your model"| P["Its provider,<br/>in its own API"]
+    R -->|"Claude Code asking for Claude"| A["Anthropic,<br/>your login"]
 ```
 
-- Models come from three places, each with its own handle prefix: your opencode (`oc/<provider>/<model>`),
-  the Codex login (`codex/<model>`) and your own config (`custom/<name>`).
-- A model can name others to try when it answers 429, 402 or a 5xx, so a rate limit does not stop
-  the session.
-- The router starts when the first session needs it, is shared by every tool, and leaves ten seconds
-  after the last one ends. Replacing the program while it runs causes no restart.
+You define a model once, and every tool lists it as `custom/<name>`. opencode's models are
+`oc/<provider>/<model>` and the Codex login's are `codex/<model>`. A model can name others to try
+when it is rate limited, so the session carries on. [How it works](https://mmate.felipecrs.com/concepts/how-it-works/)
+has the details.
 
 ## When to use it
 
-Use mmate when you want a model your tool does not offer:
+Use mmate when a tool does not offer the model you want:
 
-- Claude Code, in Claude Desktop's Code tab or the CLI, on another model, with the rest of Claude
+- Claude Code, in the CLI or Claude Desktop's Code tab, on another model, with the rest of Claude
   untouched.
 - Codex or Copilot CLI on models that are not OpenAI's or GitHub's.
-- VS Code chat, inline completions and next edit suggestions on a model of your choice.
-- A ChatGPT or Claude plan as the credential for a tool that wants a key.
+- VS Code chat, inline completions and next edit suggestions on a model you choose.
 - The same models, keys and fallbacks in every tool, defined once.
 
-Anthropic does not support routing Claude Code to non-Claude models through a gateway. mmate does
-it anyway, so a Claude Code update can break it. Skip it when one tool and one endpoint that speaks its format is all you need: set that tool's base
-URL. [Why mmate](https://mmate.felipecrs.com/why/) says when each fits, and
-[Alternatives](https://mmate.felipecrs.com/why/alternatives/) compares it with other ways.
-
-## What each tool gets
-
-| | Models in the picker | Subagents and background tasks | Inline completions | Next edit suggestions | Fallback models |
-|-|-|-|-|-|-|
-| Claude Code (Desktop and CLI) | Yes | Yes (`delegate`) | n/a | n/a | Yes |
-| Codex | Yes | n/a | n/a | n/a | Yes |
-| GitHub Copilot CLI | Yes | n/a | n/a | n/a | Yes |
-| VS Code | Yes, in chat | Copilot Chat's agent roles | Yes | Yes | Yes |
+Skip it when one tool and one endpoint that speaks that tool's API is all you need: set the tool's
+base URL. Anthropic does not support routing Claude Code to other models through a gateway, so a
+Claude Code update can break mmate. [Why mmate](https://mmate.felipecrs.com/why/) compares the
+options.
 
 ## Security
 
-- The router listens on `127.0.0.1` only. A key is sent to the provider it belongs to and to no one
-  else, and a client's own credentials are never passed on.
-- If the config cannot be loaded or the router cannot start, a shim exits with the reason instead of
-  quietly running Claude Code on your subscription.
-- mmate keeps only keys you store with `mmate login` or `mmate credentials set`, in a file only you
-  can read. Subscription tokens are read from the tool's own file each time.
+- The router listens on loopback only and refuses any other address.
+- A key goes to the provider it belongs to and nowhere else. A tool's own credentials are never
+  passed on to a provider.
+- If mmate cannot start, a tool set up for it stops with the reason, instead of quietly running
+  Claude Code on your subscription.
+- Keys you store with `mmate auth add` and the keys of your opencode, while its models are on, are
+  kept in mmate's `credentials.json`, a file only you can read. Claude and Codex login tokens are
+  read from those tools' own files each time.
 - The audit log has the model, status, timings and token counts, never the conversation.
 
-[SECURITY.md](SECURITY.md) has the full model.
+The [security model](https://mmate.felipecrs.com/concepts/security/) has the details.
 
 ## Install
 
-With [mise](https://mise.jdx.dev) (2026.9.16 or later), which checks the release's signature before it
-installs:
+With [mise](https://mise.jdx.dev) (2026.9.16 or later), which checks the release's signature:
 
 ```sh
 mise use -g packslip:github.com/felipecrs/mmate
 ```
 
-Builds for Linux, macOS and Windows, on x86_64 and ARM64. No mise? The
-[install page](https://mmate.felipecrs.com/getting-started/install/) has Homebrew, plain download
-commands and the Cargo build.
+Builds for Linux, macOS and Windows, on x86_64 and ARM64. The
+[install page](https://mmate.felipecrs.com/getting-started/install/) has Homebrew, plain downloads
+and Cargo.
 
-Then set up every tool it finds:
+Then set up the tools you have. `mmate setup` shows what it will change and asks first:
 
 ```sh
 mmate setup
 ```
 
-It writes a config if there is none, reads opencode's models when opencode is installed, points the
-tools at the router, and ends with `mmate doctor`. Run it again any time: it only adds what is
-missing.
+Store a key, and add a model to the config it wrote (`~/.config/mmate/config.jsonc`, or
+`%APPDATA%\mmate\config.jsonc` on Windows):
 
-## Try it
-
-Add a model to `config.jsonc` (`%APPDATA%\mmate\config.jsonc` on Windows,
-`~/.config/mmate/config.jsonc` elsewhere):
+```sh
+mmate auth add openrouter
+```
 
 ```jsonc
 {
-  "custom": {
-    "providers": {
-      "openrouter": { "format": "openai", "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY" }
-    },
-    "models": {
-      "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000 }
-    }
+  "providers": {
+    "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } }
+  },
+  "models": {
+    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000 }
   }
 }
 ```
@@ -121,8 +106,11 @@ Check that it answers, then start a tool on it:
 
 ```sh
 mmate check
-mmate claude
+mmate claude --model custom/big
 ```
+
+[Your first run](https://mmate.felipecrs.com/getting-started/first-run/) goes through it step by
+step, Claude Desktop included.
 
 ## Learn more
 

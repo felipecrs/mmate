@@ -8,7 +8,7 @@ sidebar:
 Claude Code has five effort levels: `low`, `medium`, `high`, `xhigh` and `max`. Most providers grade
 effort on one API only, and with levels of their own. A model's `reasoning` says how to translate.
 
-```jsonc
+```jsonc partial
 "big": { "provider": "openrouter", "id": "z-ai/glm-5",
   "reasoning": { "levels": ["low", "medium", "high"] } }
 ```
@@ -18,12 +18,12 @@ effort on one API only, and with levels of their own. A model's `reasoning` says
 | `levels` | What the model accepts, lowest reasoning first. Claude Code's five are spread over them by position. |
 | `map` | Overrides for single levels: `{"high": "medium"}`. |
 | `off` | What switches thinking off: a value for the same parameter, or `{param, value}`. |
-| `param` | A dotted path in the request body. Default `reasoning_effort` for `openai`, `output_config.effort` for `anthropic`. |
+| `param` | A dotted path in the request body. Default `output_config.effort` for the `messages` API, `reasoning_effort` for `chat` and `reasoning.effort` for `responses`. |
 
 With no `levels` and no `map`, Claude Code's names are sent as they are. With no `off`, a request
 that asks for no thinking simply leaves the level out.
 
-## For `openai` providers
+## For `chat` providers
 
 The router translates Claude Code's requests to chat completions (system blocks, text, images, tool
 use and results, thinking history, and streaming with usage that follows `finish_reason`) and the
@@ -37,10 +37,10 @@ next turn.
 ## Measure it
 
 ```sh
-mmate probe effort --model custom/big --level low --level high --samples 3
+mmate debug effort --model custom/big --level low --level high --samples 3
 ```
 
 sends the same task at each level, as Claude Code would (so `->` shows what the model got),
 straight to the providers, and prints the median output and reasoning per cell. `-` means the
-field was left out. 429s are retried. The probe reads your config, so nothing about a provider
+field was left out. 429s are retried. It reads your config, so nothing about a provider
 lives in this repository.

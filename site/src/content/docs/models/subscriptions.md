@@ -1,41 +1,58 @@
 ---
-title: Subscriptions and keys
-description: Use a ChatGPT or Claude sign-in as a credential, store an API key, and let mmate renew the tokens.
+title: Credentials and logins
+description: Store an API key, use a ChatGPT or Claude login as a credential, and let mmate renew the tokens.
 sidebar:
   order: 3
 ---
 
-A provider's `credential` names a key that mmate holds or reads for you. Four kinds exist.
+A provider's `auth.credential` names a key that mmate keeps or reads for you:
 
 | `credential` | Where it comes from |
 |--------------|---------------------|
+| any name you choose | A key you stored with `mmate auth add NAME`. |
 | `claude-code` | The token of your own `claude auth login`, read each time. |
-| `codex` | The ChatGPT sign-in of the Codex CLI, from `~/.codex/auth.json`. |
-| `claude-console` | The API key `mmate login` minted at Anthropic Console. |
-| any other name | A key you stored with `mmate credentials set --name NAME`. |
+| `codex` | The ChatGPT login of the Codex CLI, from `~/.codex/auth.json`, read each time. |
+| `claude-console` | The API key `mmate auth login console` had Anthropic Console create. |
+| `opencode:<provider>` | A key copied from opencode while `sources.opencode` is on. |
 
-An environment variable also works (`apiKeyEnv`), and wins over a stored credential when set.
+`auth.env` names an environment variable instead. It is read from the router's environment, and wins
+over a stored credential while it is set.
+
+## Store an API key
+
+```sh
+mmate auth add openrouter
+```
+
+It reads the key from your terminal, or from `--key`. Then name it in a provider with
+`"auth": { "credential": "openrouter" }`. `mmate auth list` shows what is stored (names, never the
+keys), and `mmate auth remove NAME` deletes one. They live in `credentials.json` in
+[the state folder](/reference/environment/#files).
 
 ## ChatGPT, through Codex
 
 Run `codex login`, and the models of your ChatGPT plan are listed as `codex/<model>` with no
-config at all. `harnesses.codex.login: false` turns that off. Request bodies go zstd-compressed,
-which the backend needs for large conversations. Claude Code on these models answers, runs tools
-and hits the prompt cache.
+config at all. `"sources": { "codex": false }` turns that off. Request bodies are sent
+zstd-compressed, which the backend needs for long conversations. Claude Code on these models
+answers, runs tools and hits the prompt cache.
 
 To define the provider yourself:
 
 ```jsonc
-{ "custom": { "providers": { "chatgpt": {
-  "format": "responses",
-  "baseUrl": "https://chatgpt.com/backend-api/codex",
-  "credential": "codex",
-  "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
-  "drop": ["max_output_tokens"],
-  "sessionBody": "prompt_cache_key",
-  "sessionHeaders": ["session-id"],
-  "compress": "zstd"
-} } } }
+{
+  "providers": {
+    "chatgpt": {
+      "api": "responses",
+      "baseUrl": "https://chatgpt.com/backend-api/codex",
+      "auth": { "credential": "codex" },
+      "headers": { "originator": "codex_cli_rs", "chatgpt-account-id": "${CODEX_ACCOUNT_ID}" },
+      "drop": ["max_output_tokens"],
+      "sessionBody": "prompt_cache_key",
+      "sessionHeaders": ["session-id"],
+      "compress": "zstd"
+    }
+  }
+}
 ```
 
 mmate reads the token from `~/.codex/auth.json` each time, and renews it by running `codex`.
@@ -43,34 +60,24 @@ mmate reads the token from `~/.codex/auth.json` each time, and renews it by runn
 
 ## A Claude plan
 
-`claude-code` reads the token of your own `claude auth login`, sends the OAuth beta and the system
-line Anthropic asks of it, and so lets a Claude plan answer for a model you route to it. When the
+`claude-code` reads the token of your own `claude auth login`, and sends the beta header and the
+system line Anthropic asks of it, so a Claude plan can answer for a model you route to it. When the
 token has expired, mmate runs `claude -p` once so that Claude Code renews it. opencode's Claude
 Agent models use this credential.
 
 ```jsonc
-{ "custom": { "providers": { "claude": {
-  "format": "anthropic",
-  "baseUrl": "https://api.anthropic.com",
-  "credential": "claude-code"
-} } } }
+{
+  "providers": {
+    "claude": { "api": "messages", "baseUrl": "https://api.anthropic.com", "auth": { "credential": "claude-code" } }
+  }
+}
 ```
 
 ## An Anthropic API key
 
-Create a key at [platform.claude.com](https://platform.claude.com) and store it:
+Create a key at [platform.claude.com](https://platform.claude.com) and store it with
+`mmate auth add anthropic`.
 
-```sh
-mmate credentials set --name anthropic
-```
-
-Paste the key on stdin, or pass `--key`. Then name it in a provider with `"credential":
-"anthropic"`. `mmate credentials` lists what is stored (names and organizations, never the keys),
-and `mmate logout --name NAME` forgets one.
-
-`mmate login` signs in to Anthropic Console with OAuth and PKCE and stores the API key the Console
-mints, as `claude-console`. That key belongs to a workspace of its own: it is for plain API use and
-cannot spend the API credits a Claude plan grants. For those, create a key on platform.claude.com
-and use `credentials set`.
-
-Stored credentials live in `credentials.json` in [the state folder](/reference/environment/).
+`mmate auth login console` signs in to Anthropic Console in the browser and stores the API key the
+Console creates, as `claude-console` (`--name` chooses another name). That key belongs to a
+workspace of its own: it is for plain API use and cannot spend the API credits a Claude plan grants.

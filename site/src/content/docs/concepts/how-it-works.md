@@ -5,8 +5,8 @@ sidebar:
   order: 1
 ---
 
-mmate is one program that does three jobs: the command line, the shim a tool launches, and the
-router.
+mmate is one program that does three jobs: the command line, the shim a tool is launched through,
+and the router.
 
 ```mermaid
 flowchart LR
@@ -21,72 +21,60 @@ flowchart LR
     CP --> R
     VS --> R
     R["router<br/>127.0.0.1:8789"]
-    R -->|"model in config"| P["Provider<br/>own format and key"]
-    R -->|"anything else"| A["Anthropic or OpenAI<br/>client's own login"]
+    R -->|"one of your models"| P["Its provider<br/>in its API, with its key"]
+    R -->|"Claude Code asking for Claude"| A["Anthropic<br/>your own login"]
 ```
 
 ## The router
 
-The router is an HTTP server on `127.0.0.1`. It has a front for each API a tool speaks (Anthropic
-Messages, OpenAI Responses) and a few routes of its own ([HTTP endpoints](/reference/endpoints/)).
-For each request it:
+The router is an HTTP server on `127.0.0.1`. It answers the APIs the tools speak (Anthropic
+Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few routes of its own
+([HTTP endpoints](/reference/endpoints/)). For each request it:
 
-1. finds the model: a handle, an alias, or a Claude id that a `picker` or `delegate` entry maps to
-   a handle;
+1. finds the model: a model name such as `custom/big`, a short name such as `big`, or a Claude
+   name that `tools.claude.models` maps to one of your models;
 2. applies the model's settings: the output limit, vision, the reasoning level, dropped fields;
-3. translates the request to the provider's wire format and sends it with the provider's key, its
-   headers and its user agent;
+3. translates the request to the provider's API and sends it with the provider's key and headers;
 4. translates the reply back, streaming as it arrives, and writes one audit line;
 5. on a 429, a 402, a 5xx or a failed connection, tries the model's `fallback` list.
 
-A request for a model that is not in your config goes to Anthropic unchanged, with the client's own
-login. mmate stores no credentials of that login.
+A model the router does not have is not sent anywhere else, with one exception: Claude Code's
+requests for a Claude model (`claude-…`) go to Anthropic unchanged, with your own Claude login.
+Any other unknown name is answered with a 404 that names the closest model, so a typo never ends up
+on your subscription. Codex and Copilot CLI have no such pass-through: their own models never reach
+the router.
 
 ## The shim
 
-The same binary is the shim. For Claude Desktop, `install` replaces the Claude Code binary Desktop
-launches with a copy of mmate, and keeps the original beside it. When Desktop starts a session, the
-shim:
+The same program is the shim. For Claude Desktop, `mmate install desktop` replaces the Claude Code
+binary Desktop launches with a copy of mmate and keeps the original beside it. The launchers that
+`mmate install shims` writes for `claude`, `codex` and `copilot` do the same job on your `PATH`.
+When a session starts, the shim:
 
 1. finds the router, or starts one;
 2. registers the session with it, and holds that connection open;
-3. starts the original with the router's address and the context window the session should use;
-4. passes signals on, and exits with the original's status.
+3. starts the real tool pointed at the router, on the model you chose, with the context window the
+   session should use;
+4. passes signals on, and exits with the tool's status.
 
-If the config cannot be loaded or the router cannot start, it exits 78 with the reason. For
-`codex` and `copilot`, `mmate shim add` makes a launcher with the tool's own name that does the same.
+If the config cannot be loaded or the router cannot start, it exits 78 with the reason. It never
+runs Claude Code on your subscription behind your back.
 
 ## One router, many sessions
 
-The first session starts a shared router (`serve --on-demand`), detached. Later sessions reuse it.
-Each session holds one registration connection, and the router exits ten seconds after the last one
-closes. A session that crashes unregisters itself, because the kernel closes its socket. If the
-router is lost mid-session, the next shim starts another.
+The first session starts a shared router in the background. Later sessions reuse it. Each session
+holds one registration connection, and the router exits ten seconds after the last one closes. A
+session that crashes unregisters itself, because the system closes its socket. If the router is lost
+mid-session, the next shim starts another. `mmate start`, `stop` and `restart` handle it by hand.
 
 ## Replacing the program while it runs
 
 A new `mmate` on disk takes over the same port within two seconds. The running router notices the
-new file, starts it with the listening socket handed over, and exits once the successor answers, so
-no session restarts and no request is refused. Edits to the config file are picked up the same
-way, within a couple of seconds.
+new file, starts it with the listening socket handed over, and exits once the new one answers, so
+no session restarts and no request is refused. Edits to the config are picked up the same way.
 
 ## The VS Code side
 
 VS Code has no shim. The extension runs `mmate attach`, which starts or finds the router, prints
-its address and stays registered until VS Code closes its input. The router does the heavy parts of
+its address and stays registered until VS Code closes. The router does the heavy parts of
 completions and next edit suggestions, so the extension stays small ([VS Code](/tools/vscode/)).
-
-## Harnesses
-
-A harness is a coding tool pointed at the router. Providers and models are shared by every harness,
-and each has its own section under `harnesses` in the config.
-
-```
-src/harness/<name>/   how the harness is pointed at the router (install, doctor), its settings and routing
-src/translate/        wire formats: Anthropic Messages <-> OpenAI chat completions and Responses
-src/upstream.rs       what a provider is sent for a request (shared by the router and `probe`)
-src/router.rs         the HTTP server: a front per harness API, audit log, streaming
-```
-
-Adding one means a module that implements `harness::Harness`, its settings type in
-`config::Harnesses`, and a front in the router for the API it speaks.

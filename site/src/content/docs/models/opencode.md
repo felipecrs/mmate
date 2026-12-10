@@ -2,7 +2,7 @@
 title: opencode's models
 description: Use the models and credentials of your installed opencode in every tool mmate serves, with no setup of their own.
 sidebar:
-  order: 2
+  order: 4
 ---
 
 If you use [opencode](https://opencode.ai), you already told it where your models are and which
@@ -12,9 +12,8 @@ keys to use. mmate reads that.
 mmate opencode on
 ```
 
-Or press Settings, then "opencode's models" in the Claude Code band. `mmate opencode off` undoes
-it, and only edits the `"opencode"` key of your config. `mmate opencode status` says whether it is
-on.
+This sets `sources.opencode` in your config, and the band in Claude Code has the same switch.
+`mmate opencode off` undoes it, and only edits that key. `mmate opencode status` says whether it is on.
 
 ## What you get
 
@@ -22,22 +21,25 @@ Every model of your opencode (v1.x and v2) as `oc/<provider>/<model>`, with the 
 opencode already has, your own models from opencode's config, and a ChatGPT plan you signed in
 with, through the Codex backend.
 
-Every ten minutes, and when you press Refresh in the band, run `mmate refresh` or `POST
-/__refresh`, the router starts `opencode serve` for a few seconds, reads its models and
+Every ten minutes, and when you run `mmate opencode refresh` or press Reload models in the band,
+the router starts `opencode serve` for a few seconds, reads its models and
 credentials, and stops it. Requests then go straight from mmate to each model's own endpoint:
 
-- Anthropic Messages as it is, with no conversion;
+- the Anthropic Messages API as it is, with no translation;
 - OpenAI chat completions and OpenAI Responses, translated;
 - the user agent (`opencode/<version>`), session headers and cache key that opencode itself sends.
   Providers you define yourself keep mmate's user agent.
 
-opencode's keys are copied into mmate's credential store as `opencode:<provider>`. With opencode
-v2, an OAuth token about to end is renewed by asking opencode for a one-token answer.
+While `sources.opencode` is on, opencode's keys are copied into mmate's `credentials.json` as
+`opencode:<provider>`, so the router can send them without opencode running. Turning opencode off
+stops the copying but leaves what was copied: `mmate auth list` shows it and `mmate auth remove`
+deletes it. With opencode v2, an OAuth token about to end is renewed by asking opencode for a short
+answer.
 
 When `opencode` is not on the `PATH`, name it:
 
 ```jsonc
-{ "opencode": { "command": "/path/to/opencode" } }
+{ "sources": { "opencode": { "command": "/path/to/opencode" } } }
 ```
 
 ## What of opencode's plugins is reproduced

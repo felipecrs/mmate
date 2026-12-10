@@ -6,53 +6,50 @@ sidebar:
 ---
 
 ```
-mmate <command> [--config path]
+mmate [--config PATH] <command> [args]
 ```
+
+`--config` goes before the command. Everything after `claude`, `codex` or `copilot` is passed to
+that tool untouched. `mmate <command> --help` lists a command's options.
 
 ## Set up
 
 | Command | What it does |
 |---------|--------------|
-| `setup` | First-time setup in one go: a config, opencode's models, the shims of every tool found, and a check of the result. Safe to run again. |
-| `install [HARNESS] [--target PATH]` | Point a harness at the router. With no name, every one: `claude`, `codex`, `copilot`, `plugin`, `vscode`. `claude` replaces the Claude Code binary Desktop launches with a shim. |
-| `uninstall [HARNESS] [--target PATH]` | Undo that. |
-| `shim add\|remove\|list [claude\|codex\|copilot]` | Launchers so that typing `claude`, `codex` or `copilot` runs it under mmate. Put the folder it prints first on the `PATH`. |
-| `opencode [on\|off\|status]` | Use the models and credentials of your installed opencode, or stop. |
-| `login [--name NAME] [--manual] [--no-browser]` | Sign in to Anthropic Console with OAuth and store the API key it mints. |
-| `logout [--name NAME]` | Forget a stored credential. |
-| `credentials [set] [--name NAME] [--key KEY]` | List stored credentials (names and organizations, not the keys), or store one from a key you already have: `--key`, or paste it on stdin. |
+| `setup [--yes] [--dry-run]` | Shows its plan (Claude Desktop, the band, the VS Code extension, the launchers, the config), asks, then does it. Writes a config with a commented example model if there is none. Ends with what to do next. Safe to run again. |
+| `install [desktop\|plugin\|vscode\|shims]...` | Point tools at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: launchers named `claude`, `codex` and `copilot`. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
+| `uninstall [desktop\|plugin\|vscode\|shims]...` | Undo that. |
+| `auth list \| add NAME \| remove NAME \| login console` | Stored credentials. `add` reads the key from the terminal or `--key`; `list` shows names, never keys; `login console` signs in to Anthropic Console and stores the key it creates. |
+| `opencode on\|off\|status\|refresh` | Use the models and keys of your installed opencode, stop, say whether it is on, or read it again now. |
 
 ## Run a tool
 
 | Command | What it does |
 |---------|--------------|
-| `claude [ARGS...]` | Run Claude Code under mmate: the one on the `PATH`, or Desktop's if none. |
-| `codex [ARGS...]` | Run Codex under mmate, on `harnesses.codex.model` or the first model. |
-| `copilot [ARGS...]` | Run GitHub Copilot CLI under mmate, on `harnesses.copilot.model` or the first model. |
-| `mode [models\|claude\|off] [--session ID \| --clear]` | Show or set where Claude Code's delegate models run. |
+| `claude [ARGS...]` | Claude Code through the router: the one on the `PATH`, or Desktop's if none. Starts on `tools.claude.model`, else `defaultModel`, when ARGS name no model. |
+| `codex [ARGS...]` | Codex through the router, on `tools.codex.model`, else `defaultModel`. |
+| `copilot [ARGS...]` | GitHub Copilot CLI through the router, on `tools.copilot.model`, else `defaultModel`. |
+| `mode [mmate\|claude\|off] [--session ID] [--clear]` | Show or set Claude Code's route, for everyone or one session. |
 
 ## The router
 
 | Command | What it does |
 |---------|--------------|
-| `serve [--on-demand]` | Run the router in the foreground. `--on-demand`, which the shim passes, exits with the last session and hands the listener to a new binary on disk. |
-| `up` | Make sure the router runs, starting it if not, and print its address. |
-| `attach` | Like `up`, then stay registered until stdin closes. For editors. |
-| `refresh` | Read opencode's models and credentials now. |
-| `vscode settings [--json] [--apply] [--file PATH]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments. |
+| `start`, `stop`, `restart` | Start the shared router if it is not running, stop it, or both. |
+| `serve` | Run the router in the foreground. |
+| `vscode settings [--json \| --apply [--file PATH]]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments. |
 
-## Look and check
+## Inspect
 
 | Command | What it does |
 |---------|--------------|
-| `models` | The configured models, and what each tool maps to them. |
-| `check [HANDLE] [--json]` | A one-token request to every model, or just `HANDLE`, with its latency. |
-| `status [--json] [--minutes N] [--session ID] [--model ID]` | Requests per model over the last N minutes (default 60), with tokens per second, and what needs repair. |
-| `logs [-n N]` | The last N audit lines (default 20). |
-| `debug [on\|off]` | Save every request sent to a provider under `dumps/` in the state folder. |
-| `doctor` | Check every tool, the config and every model. |
-| `health` | For agent hooks: silent when the setup works, otherwise what to run to repair it. |
-| `probe effort [--model HANDLE]... [--level L]... [--samples N] [--parallel N] [--max-tokens N] [--prompt TEXT\|--prompt-file F]` | Measure how each effort level changes output, straight against the providers. |
+| `models [--json]` | Every model: its provider, upstream id, context window and whether its key is there. Then the Claude Code mappings. |
+| `check [MODEL]... [--all] [--json]` | A short request to each model the config points at, or to the models named (short names work), with the latency or the reason it failed. `--all` checks every model. |
+| `status [--json] [--minutes N] [--session ID] [--model ID]` | Requests per model over the last N minutes (default 60), with tokens per second, the route, and the problems the last `doctor` found. |
+| `doctor [--models] [--quiet] [--json]` | Check the setup and say how to repair each problem. `--models` also checks each model; `--quiet` prints nothing when all is well. |
+| `logs [-n N] [-f] [--json]` | The last N requests (default 20), as a table or as JSON lines. `-f` follows. |
+| `debug on\|off\|clear` | Save every request sent to a provider under `dumps/` in the state folder, stop saving, or delete the dumps. |
+| `debug effort` | Measure how each effort level changes a model's output ([Reasoning effort](/guides/reasoning-effort/#measure-it)). |
 
 `mmate --version` prints the version.
 
@@ -61,7 +58,8 @@ mmate <command> [--config path]
 | Code | Meaning |
 |------|---------|
 | 0 | Done. |
-| 1 | The command failed. The message says why. |
+| 1 | The command failed, or `status`, `doctor` or `check` found a problem. The message says why. |
+| 2 | The command line is wrong: an unknown command or option. |
 | 78 | A shim could not start the tool under mmate: the config does not load or the router cannot start. |
 | 127 | A shim could not start the tool at all (the original is missing). |
 

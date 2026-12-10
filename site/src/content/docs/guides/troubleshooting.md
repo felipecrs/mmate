@@ -11,25 +11,26 @@ Start with the check:
 mmate doctor
 ```
 
-It checks every tool, the config and every model, and says what to run to repair what it finds.
-`mmate health` is the same for a script or an agent hook: silent when the setup works, and the repair
-when not.
+It checks the config, the router, the shim in each Claude Desktop binary, the band, the extension and
+the launchers. Each failing line ends with the command that repairs it, and a tool you do not have is
+a note, not a failure. `mmate doctor --models` also sends each model a short request.
+`mmate doctor --quiet` is for scripts: silent when the setup works, exit 1 when not.
 
 ## What is it doing
 
 ```sh
-mmate status            # requests per model over the last hour, and what needs repair
+mmate status            # requests per model over the last hour, the route, and what the last doctor found
 mmate status --minutes 10 --model custom/big
-mmate logs -n 50        # the last audit lines
-mmate check             # a one-token request to every model, with latency
+mmate logs -n 50        # the last requests
+mmate check             # a short request to each model the config points at, with the reason for a failure
 ```
 
-`mmate status` has a TOK/S column: the median tokens per second while the model writes, after the
-first token. The Claude Code band has a speed column with that number and the wait for the first
-token.
+`mmate status` is quick: it asks the router and does not check the setup again. It has a TOK/S
+column: the median tokens per second while the model writes, after the first token. The band in
+Claude Code shows that number and the wait for the first token.
 
 The audit log is JSON lines, one per model request, at `audit.jsonl` in [the state
-folder](/reference/environment/). `"auditLog": ""` turns it off.
+folder](/reference/environment/#files). `"auditLog": ""` turns it off.
 
 ## A provider rejects the request
 
@@ -40,16 +41,21 @@ mmate logs
 ```
 
 The audit line of that request has a `dump` path: a file with the URL, the headers without
-credentials and the whole body sent to the provider. The conversation is in it, so `mmate debug
-off` deletes the dumps. The last 30 are kept, and no restart is needed.
+credentials and the whole body sent to the provider. The conversation is in it. `mmate debug off`
+stops saving dumps, and `mmate debug clear` deletes them. The last 30 are kept, and no restart is
+needed.
 
 ## Common causes
 
 | What you see | Cause and fix |
 |--------------|---------------|
 | The shim exits 78 | The config does not load or the router cannot start. The message says why and what to run. |
-| Claude Desktop runs without mmate after an update | Desktop unpacked a new Claude Code. Run `mmate install claude`. |
+| `no config at <path>` | Run `mmate setup`, or point `--config` or `MMATE_CONFIG` at your file. |
+| A model fails with 401, or the key "is not set" | The key comes from `auth.env`, and the router was started without that variable (Claude Desktop and VS Code do not pass your shell's). Store it with `mmate auth add NAME` and use `"auth": { "credential": "NAME" }`. |
+| `no model "x"; did you mean custom/y?` | A typo in a `--model`, `/model` or setting. `mmate models` lists the names. |
+| A Claude Desktop session runs without mmate | Desktop downloaded a new Claude Code. Run `mmate install desktop`, then start a new session. |
 | `mmate install` says another program holds the file | Close Claude Desktop, or wait for your antivirus, and run it again. |
-| A model is missing | `mmate refresh` rereads opencode. `mmate models` lists what the router has. |
-| A config edit has no effect | A file that does not parse is ignored and the previous config keeps serving. `mmate doctor` shows the error. `listen` and `auditLog` are read once, at start. |
+| The port is in use by another program | Set `"listen": { "port": N }` in the config. |
+| An opencode model is missing | `mmate opencode refresh` reads opencode again. `mmate models` lists what the router has. |
+| A config edit has no effect | A file that does not load is ignored and the previous config keeps serving; `mmate doctor` shows the error. `listen` and `auditLog` are read at start: `mmate restart`. |
 | A model answers wrongly after a switch from Claude | Switching mid-session can fail on thinking-block signatures. Start a new session. |
