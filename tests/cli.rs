@@ -45,7 +45,7 @@ impl Env {
             let path = self.dir.join("bin").join(name);
             std::fs::write(
                 &path,
-                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/$(basename \"$0\").seen\"\n",
+                "#!/bin/sh\necho \"$@\" >> \"$0.seen\"\n", // the PATH of these tests has no dirname or basename
             )
             .unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();

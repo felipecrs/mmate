@@ -156,7 +156,14 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     std::fs::rename(&exe, &old).unwrap();
     let fresh = put(&setup.dir, std::fs::read(BUILT).unwrap());
     assert_eq!(fresh, exe);
-    let file = std::fs::OpenOptions::new().write(true).open(&exe).unwrap();
+    // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
+    // a sharing violation.
+    let mut file = None;
+    within(Duration::from_secs(10), "the new binary opening", || {
+        file = std::fs::OpenOptions::new().write(true).open(&exe).ok();
+        file.is_some()
+    });
+    let file = file.unwrap();
     // A copy keeps its source's modification time, which is the one the router started with.
     file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
         .unwrap();
