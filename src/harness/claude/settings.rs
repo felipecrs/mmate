@@ -121,14 +121,14 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
-    /// The Claude models the aliases mean in `claude` mode, and when `fallbackToClaude` applies.
+    /// The Claude models the aliases mean on the `claude` route, and when `fallbackToClaude` applies.
     #[serde(default)]
     pub native: ClaudeIds,
     /// A request for an alias fails when its provider does. `true`: answer from Claude instead
     /// (spends the Claude subscription unasked).
     #[serde(default)]
     pub fallback_to_claude: bool,
-    /// Where requests for Claude models go, with the client's own login.
+    /// Where requests for Claude models go, with your Claude login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
 }

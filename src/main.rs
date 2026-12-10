@@ -139,6 +139,7 @@ enum Command {
     Attach,
     /// Is it working: requests per model, the route, and the problems the last 'mmate doctor' found
     Status {
+        /// Print it as JSON (what the band reads)
         #[arg(long)]
         json: bool,
         /// The window of requests to count
@@ -159,11 +160,13 @@ enum Command {
         /// Print nothing when everything is fine; exit 1 otherwise
         #[arg(long, conflicts_with = "json")]
         quiet: bool,
+        /// Print the checks as JSON
         #[arg(long)]
         json: bool,
     },
     /// List your models, whether their key is there, and what Claude Code maps to them
     Models {
+        /// Print them as JSON
         #[arg(long)]
         json: bool,
     },
@@ -171,6 +174,7 @@ enum Command {
     Check {
         #[arg(value_name = "MODEL")]
         models: Vec<String>,
+        /// Print the results as JSON
         #[arg(long)]
         json: bool,
         /// Every model, from every source
@@ -310,8 +314,10 @@ enum OpencodeAction {
 enum VscodeCommand {
     /// The settings that point VS Code at your models: printed, or written into settings.json keeping its comments
     Settings {
+        /// Print them as one JSON object, to merge into a settings.json
         #[arg(long, conflicts_with = "apply")]
         json: bool,
+        /// Write them into VS Code's settings.json, keeping its comments
         #[arg(long)]
         apply: bool,
         /// The settings.json to write (default: VS Code's and VS Code Insiders')
@@ -341,19 +347,25 @@ enum DebugCommand {
 
 #[derive(Args)]
 struct EffortArgs {
+    /// A model to measure (default: all of yours)
     #[arg(long = "model", value_name = "MODEL")]
     models: Vec<String>,
     /// Claude Code's levels, `off`, or `-` for none (default: all of them)
     #[arg(long = "level", value_name = "LEVEL")]
     levels: Vec<String>,
+    /// Requests per model and level
     #[arg(long, default_value_t = 3)]
     samples: usize,
+    /// Requests at once
     #[arg(long, default_value_t = 4)]
     parallel: usize,
+    /// The max_tokens of each request
     #[arg(long, default_value_t = 8000)]
     max_tokens: u64,
+    /// The question to ask (default: a small counting puzzle)
     #[arg(long, value_name = "TEXT")]
     prompt: Option<String>,
+    /// Read the question from a file
     #[arg(long, value_name = "FILE", conflicts_with = "prompt")]
     prompt_file: Option<PathBuf>,
 }
