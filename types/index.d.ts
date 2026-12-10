@@ -37,8 +37,10 @@ export type Totals = { requests: number; inputTokens: number; outputTokens: numb
 
 export type Status = {
   ok: boolean
-  mode: 'models' | 'claude'
-  defaultMode?: 'models' | 'claude' | 'off'
+  mode: 'mmate' | 'claude'
+  defaultMode?: 'mmate' | 'claude' | 'off'
+  // Set by the band, not mmate: this session runs without the router although mmate is not off.
+  unrouted?: boolean
   opencode?: { enabled: boolean; installed: boolean }
   windowMinutes: number
   problems: string[]
