@@ -722,23 +722,21 @@ fn cache_usable() -> bool {
         })
 }
 
-/// For a first start: when the config asks for opencode and there is no usable model list yet, get
-/// one before the config is loaded, so models the config names (`tools.claude.models`, ...) exist.
-pub async fn first_run(config_text: &str) {
-    let Ok(root) = jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default())
-    else {
-        return;
-    };
+/// The opencode command to read before the config is loaded: the config asks for opencode and there
+/// is no usable model list (a first start, or one an older mmate wrote), so models the config names
+/// (`tools.claude.models`, `tools.vscode.roles`, ...) would not exist.
+pub fn list_wanted(config_text: &str) -> Option<String> {
+    let root =
+        jsonc_parser::parse_to_serde_value::<Value>(config_text, &Default::default()).ok()?;
     let setting = &root["sources"]["opencode"];
     if !(setting == true || setting.is_object()) || cache_usable() {
-        return;
+        return None;
     }
-    let command = setting["command"]
-        .as_str()
-        .map_or_else(|| crate::launch::resolve("opencode"), str::to_string);
-    if let Err(e) = refresh(&command).await {
-        eprintln!("mmate: opencode models: {e}");
-    }
+    Some(
+        setting["command"]
+            .as_str()
+            .map_or_else(|| crate::launch::resolve("opencode"), str::to_string),
+    )
 }
 
 /// Reads opencode now, and reloads the config when the model list changed. The loop below and the
@@ -816,7 +814,10 @@ fn merge_list(config: &mut Config, built: &Value) {
         }
     }
     for (handle, m) in built["models"].as_object().into_iter().flatten() {
-        if let Ok(m) = serde_json::from_value::<Model>(m.clone()) {
+        // A list another mmate wrote may hold providers this one cannot read: its models go with them.
+        if let Ok(m) = serde_json::from_value::<Model>(m.clone())
+            && config.providers.contains_key(&m.provider)
+        {
             config.models.entry(handle.clone()).or_insert(m);
         }
     }
@@ -1061,6 +1062,18 @@ mod tests {
         assert_eq!(c.models["custom/claude-a"].id, "mine");
         assert_eq!(c.models["oc/anthropic/claude-a"].id, "claude-a");
         assert!(c.models.contains_key("oc/opencode-go/glm"));
+    }
+
+    #[test]
+    fn a_list_an_older_mmate_wrote_adds_no_model_without_its_provider() {
+        let mut c = config(r#"{ "sources": { "codex": false } }"#);
+        // The old shape: `format`, not `api`.
+        let old = json!({
+            "providers": { "oc:anthropic:anthropic": { "format": "anthropic", "baseUrl": "https://api.anthropic.com" } },
+            "models": { "oc/anthropic/claude-a": { "provider": "oc:anthropic:anthropic", "id": "claude-a" } },
+        });
+        merge_list(&mut c, &old);
+        assert!(c.models.is_empty() && c.providers.is_empty());
     }
 
     fn v1_providers() -> Vec<Value> {

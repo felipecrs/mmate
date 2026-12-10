@@ -483,7 +483,17 @@ fn usage(message: &str) -> ExitCode {
 }
 
 fn load() -> Result<Config, String> {
-    Config::load(&default_config_path())
+    let path = default_config_path();
+    // opencode's model list comes first when there is none yet or an older mmate wrote it: the
+    // config names those models, and no command could run (not even `start`) without them.
+    if let Some(command) = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| mmate::opencode::list_wanted(&text))
+        && let Err(e) = runtime().block_on(mmate::opencode::refresh(&command))
+    {
+        eprintln!("mmate: opencode models: {e}");
+    }
+    Config::load(&path)
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -554,9 +564,6 @@ fn run(command: Command) -> Result<ExitCode, String> {
 /// session's registration closes and hands the listening socket to a new binary when this one is
 /// replaced on disk; a successor is started with `--fd` to receive that socket.
 fn serve(on_demand: bool) -> ExitCode {
-    if let Ok(text) = std::fs::read_to_string(default_config_path()) {
-        runtime().block_on(mmate::opencode::first_run(&text));
-    }
     let cfg = match load() {
         Ok(c) => c,
         Err(e) => return fail(&e),
