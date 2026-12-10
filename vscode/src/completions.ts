@@ -1,11 +1,12 @@
 import * as vscode from "vscode"
 import { neighbors, wantsBlock } from "./context.ts"
+import type { Health } from "./health.ts"
 import type { ModelInfo, Router } from "./mmate.ts"
 
 /** Documents that are not files of the user's: logs, git's copies of files, the debug console. */
 const NOISE = new Set(["output", "git", "vscode-scm", "comment", "debug", "vscode-chat-code-block"])
 
-type Mode = "off" | "alongside" | "replace-copilot"
+type Mode = "off" | "with-copilot" | "instead-of-copilot"
 
 const config = () => vscode.workspace.getConfiguration("mmate")
 const sleep = (ms: number, token: vscode.CancellationToken) =>
@@ -22,10 +23,14 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
   readonly onDidChangeModelInfo = this.#modelChanged.event
   modelInfo: { models: { id: string; name: string }[]; currentModelId: string } = { models: [], currentModelId: "" }
 
-  constructor(readonly router: Router) {}
+  constructor(
+    readonly router: Router,
+    readonly health: Health,
+  ) {}
 
+  /** The models to offer, and the one in use: the setting, else the one the router recommends. */
   setModels(models: ModelInfo[], plan: string | undefined) {
-    const chosen = config().get<string>("model") || plan || models[0]?.handle || ""
+    const chosen = config().get<string>("completions.model") || plan || models[0]?.handle || ""
     this.modelInfo = { models: models.map((m) => ({ id: m.handle, name: m.label })), currentModelId: chosen }
     this.#modelChanged.fire()
   }
@@ -44,7 +49,8 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
   ): Promise<vscode.InlineCompletionItem[]> {
     // The suggest widget has its own selection to complete; ghost text over it would fight it.
     if (context.selectedCompletionInfo || document.uri.scheme === "output") return []
-    await sleep(config().get<number>("completions.debounceMs") ?? 120, token)
+    // Wait for a pause in typing.
+    await sleep(120, token)
     if (token.isCancellationRequested) return []
 
     const start = new vscode.Position(Math.max(0, position.line - 300), 0)
@@ -72,9 +78,11 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
         },
         abort.signal,
       )
-    } catch {
+    } catch (e) {
+      if (!token.isCancellationRequested) this.health.fail("Inline completion", e)
       return []
     }
+    this.health.ok()
     if (token.isCancellationRequested || !done.text) return []
     return [new vscode.InlineCompletionItem(done.text, new vscode.Range(position, position))]
   }
@@ -85,13 +93,13 @@ export function register(router: Router, provider: CompletionProvider): vscode.D
   const apply = () => {
     registration?.dispose()
     registration = undefined
-    const mode = config().get<Mode>("completions.mode") ?? "alongside"
+    const mode = config().get<Mode>("completions.mode") ?? "with-copilot"
     if (mode === "off") return
     const metadata = {
       displayName: "mmate",
       groupId: "mmate",
       debounceDelayMs: 0,
-      ...(mode === "replace-copilot" ? { excludes: ["github.copilot", "github.copilot-chat", "completions", "nes"] } : {}),
+      ...(mode === "instead-of-copilot" ? { excludes: ["github.copilot", "github.copilot-chat", "completions", "nes"] } : {}),
     }
     const register = vscode.languages.registerInlineCompletionItemProvider as (s: vscode.DocumentSelector, p: vscode.InlineCompletionItemProvider, m?: object) => vscode.Disposable
     try {

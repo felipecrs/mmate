@@ -32,7 +32,7 @@ suite("mmate", () => {
 
   test("registers its commands, its provider and its settings", async () => {
     const commands = await vscode.commands.getCommands(true)
-    for (const c of ["mmate.settings", "mmate.refresh", "mmate.applyRecommended", "mmate.pickCompletionModel"]) assert.ok(commands.includes(c), c)
+    for (const c of ["mmate.chooseModels", "mmate.useRecommended", "mmate.chooseCompletionModel", "mmate.chooseNextEditModel", "mmate.showLog", "mmate.refresh"]) assert.ok(commands.includes(c), c)
     const contributes = vscode.extensions.getExtension("felipecrs.mmate")!.packageJSON.contributes
     assert.equal(contributes.languageModelChatProviders[0].vendor, "mmate")
   })
@@ -43,9 +43,9 @@ suite("mmate", () => {
       return m.length === 2 ? m : undefined
     })
     const big = models.find((m) => m.id === "custom/big")!
-    assert.equal(big.family, "claude-opus-4.8")
-    // The provider is in the name, so two models of one name stay apart in the picker.
-    assert.equal(big.name, "Big (gw)")
+    assert.equal(big.family, "claude-opus-5.5")
+    // The model is in the name, so two models of one name stay apart in the picker.
+    assert.equal(big.name, "Big · custom/big")
     assert.equal(big.maxInputTokens, 200_000 - 32_000)
   })
 
@@ -71,7 +71,6 @@ suite("mmate", () => {
   })
 
   test("an inline completion asks the router with the text around the cursor and the open files like it", async () => {
-    await vscode.workspace.getConfiguration("mmate").update("completions.debounceMs", 0, vscode.ConfigurationTarget.Global)
     await vscode.workspace.openTextDocument({ language: "typescript", content: "export function completed() { return parseConfig(text) }" })
     const doc = await vscode.workspace.openTextDocument({ language: "typescript", content: "const a = parseConfig(text)\nconst b = \nconst c = 1\n" })
     const items = await api.completions.provideInlineCompletionItems(
@@ -99,7 +98,6 @@ suite("mmate", () => {
         { triggerKind: vscode.InlineCompletionTriggerKind.Automatic, selectedCompletionInfo: undefined } as vscode.InlineCompletionContext,
         new vscode.CancellationTokenSource().token,
       )
-    await vscode.workspace.getConfiguration("mmate").update("nextEdit.debounceMs", 0, vscode.ConfigurationTarget.Global)
     // The user turns `let` into `const` on the first line.
     const edit = new vscode.WorkspaceEdit()
     edit.replace(doc.uri, new vscode.Range(0, 0, 0, 3), "const")
@@ -113,14 +111,33 @@ suite("mmate", () => {
     assert.deepEqual(sent.history.at(-1), { path: sent.path, line: 0, before: "let a = 1", after: "const a = 1" })
     assert.equal(sent.window.text.split("\n")[0], "const a = 1")
     assert.deepEqual(sent.cursor, { line: 0, character: 9 })
-    await vscode.workspace.getConfiguration("mmate").update("nextEdit.debounceMs", undefined, vscode.ConfigurationTarget.Global)
   })
 
   test("one command points VS Code's settings at the recommended models, and skips what this VS Code does not have", async () => {
     // No Copilot Chat takes part in these tests, so its settings are not registered: they are skipped, not an error.
-    const skipped = (await vscode.commands.executeCommand("mmate.applyRecommended")) as string[]
+    const skipped = (await vscode.commands.executeCommand("mmate.useRecommended")) as string[]
     assert.ok(skipped.includes("github.copilot.chat.askAgent.model"), `${skipped}`)
     assert.equal(vscode.workspace.getConfiguration("mmate").get("completions.model"), "custom/quick")
     await vscode.workspace.getConfiguration("mmate").update("completions.model", undefined, vscode.ConfigurationTarget.Global)
+  })
+
+  test("the status bar shows the completion model, and turns yellow after three failed completions", async () => {
+    await wait("the completion model", () => api.status.text.includes("custom/quick") || undefined)
+    await vscode.workspace.getConfiguration("mmate.completions").update("model", "custom/big", vscode.ConfigurationTarget.Global)
+    await wait("the chosen model", () => api.status.text.includes("custom/big") || undefined)
+    // The setting wins over the router recommendation (custom/quick).
+    assert.equal(api.completions.modelInfo.currentModelId, "custom/big")
+    const doc = await vscode.workspace.openTextDocument({ language: "typescript", content: "fail me " })
+    const ask = () =>
+      api.completions.provideInlineCompletionItems(
+        doc,
+        new vscode.Position(0, 8),
+        { triggerKind: vscode.InlineCompletionTriggerKind.Automatic, selectedCompletionInfo: undefined } as vscode.InlineCompletionContext,
+        new vscode.CancellationTokenSource().token,
+      )
+    for (let i = 0; i < 3; i++) assert.deepEqual(await ask(), [])
+    assert.ok(api.status.backgroundColor, "the status bar is not yellow")
+    assert.match(String(api.status.tooltip), /NOPE_KEY is not set/)
+    await vscode.workspace.getConfiguration("mmate.completions").update("model", undefined, vscode.ConfigurationTarget.Global)
   })
 })

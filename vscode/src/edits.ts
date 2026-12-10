@@ -1,5 +1,6 @@
 import * as vscode from "vscode"
 import { History, lineChange } from "./history.ts"
+import type { Health } from "./health.ts"
 import type { ModelInfo, PredictedEdit, Router } from "./mmate.ts"
 
 const config = () => vscode.workspace.getConfiguration("mmate")
@@ -48,7 +49,10 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
   readonly #snapshots = new Map<string, string>()
   modelHandle: string | undefined
 
-  constructor(readonly router: Router) {}
+  constructor(
+    readonly router: Router,
+    readonly health: Health,
+  ) {}
 
   setModels(_models: ModelInfo[], plan: string | undefined) {
     this.modelHandle = config().get<string>("nextEdit.model") || plan
@@ -87,7 +91,8 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
   ): Promise<vscode.InlineCompletionItem[]> {
     // Only after the user changed something: a suggestion with nothing to go on is a guess that costs a request.
     if (this.history.size === 0 || context.selectedCompletionInfo || NOISE.has(document.uri.scheme)) return []
-    await sleep(config().get<number>("nextEdit.debounceMs") ?? 250, token)
+    // Wait for a pause in typing.
+    await sleep(250, token)
     if (token.isCancellationRequested) return []
 
     const startLine = Math.max(0, position.line - ABOVE)
@@ -109,9 +114,11 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
         },
         abort.signal,
       )
-    } catch {
+    } catch (e) {
+      if (!token.isCancellationRequested) this.health.fail("Next edit suggestion", e)
       return []
     }
+    this.health.ok()
     if (token.isCancellationRequested) return []
     const item = answer.edits[0] && toItem(document, answer.edits[0])
     if (!item) return []
@@ -125,13 +132,13 @@ export function register(provider: NextEditProvider): vscode.Disposable {
   const apply = () => {
     registration?.dispose()
     registration = undefined
-    const mode = config().get<string>("nextEdit.mode") ?? "alongside"
+    const mode = config().get<string>("nextEdit.mode") ?? "with-copilot"
     if (mode === "off" || !supported()) return
     const metadata = {
       displayName: "mmate next edit",
       groupId: "mmate-nes",
       debounceDelayMs: 0,
-      ...(mode === "replace-copilot" ? { excludes: ["github.copilot", "github.copilot-chat", "nes"] } : {}),
+      ...(mode === "instead-of-copilot" ? { excludes: ["github.copilot", "github.copilot-chat", "nes"] } : {}),
     }
     const register = vscode.languages.registerInlineCompletionItemProvider as (s: vscode.DocumentSelector, p: vscode.InlineCompletionItemProvider, m?: object) => vscode.Disposable
     registration = register({ pattern: "**" }, provider, metadata)

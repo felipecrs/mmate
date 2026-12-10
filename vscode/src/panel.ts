@@ -2,8 +2,8 @@ import * as vscode from "vscode"
 import { homedir } from "node:os"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import type { PlannedSetting, Router } from "./mmate.ts"
-import { mergeSetting, withProposedApi } from "./settings.ts"
+import type { Plan, PlannedSetting, Router } from "./mmate.ts"
+import { choosable, isSet, mergeSetting, valueFor, withProposedApi } from "./settings.ts"
 
 const proposedEnabled = () => "LanguageModelThinkingPart" in vscode
 
@@ -38,6 +38,16 @@ export async function apply(changes: PlannedSetting[]): Promise<string[]> {
   return skipped
 }
 
+/** Points one setting at another model, and gives that model its family as the router does for the ones it recommends. */
+export async function choose(p: Plan, key: string, handle: string): Promise<string[]> {
+  const setting = p.settings.find((c) => c.key === key)
+  const model = p.models.find((m) => m.handle === handle)
+  const value = setting && valueFor(setting, p.models, handle)
+  if (!setting || !model || value === undefined) return [key]
+  const families = p.settings.find((c) => c.key === "github.copilot.chat.modelCapabilityOverrides")
+  return apply([{ ...setting, value }, ...(families ? [{ ...families, value: { [handle]: { family: model.family } } }] : [])])
+}
+
 export async function enableProposedApi(on: boolean): Promise<void> {
   const file = argvFile()
   const text = await readFile(file, "utf8").catch(() => "")
@@ -48,7 +58,7 @@ export async function enableProposedApi(on: boolean): Promise<void> {
   void vscode.window.showInformationMessage(`mmate: ${reload}`)
 }
 
-/** The settings page: what mmate recommends for each job, one button for all of it, and the proposed-API switch. */
+/** The settings page: the model of each job, a choice per row, one button for the recommended models, and the proposed-API switch. */
 export class SettingsPanel {
   static #current?: SettingsPanel
   readonly #panel: vscode.WebviewPanel
@@ -61,10 +71,12 @@ export class SettingsPanel {
   private constructor(readonly router: Router, readonly onApplied: () => void) {
     this.#panel = vscode.window.createWebviewPanel("mmate.settings", "mmate", vscode.ViewColumn.Active, { enableScripts: true })
     this.#panel.onDidDispose(() => (SettingsPanel.#current = undefined))
-    this.#panel.webview.onDidReceiveMessage(async (m: { type: string; key?: string }) => {
-      const changes = await plan(this.router).catch(() => [] as PlannedSetting[])
+    this.#panel.webview.onDidReceiveMessage(async (m: { type: string; key?: string; handle?: string }) => {
+      const p = await this.router.plan().catch(() => undefined)
+      const changes = p?.settings ?? []
       if (m.type === "apply-all") await apply(changes)
       else if (m.type === "apply") await apply(changes.filter((c) => c.key === m.key))
+      else if (m.type === "choose" && p && m.key && m.handle) await choose(p, m.key, m.handle)
       else if (m.type === "proposed") await enableProposedApi(true)
       this.onApplied()
       await this.render()
@@ -76,11 +88,18 @@ export class SettingsPanel {
     let rows = ""
     let problem = ""
     try {
-      const changes = await plan(this.router)
-      for (const c of changes) {
+      const p = await this.router.plan()
+      for (const c of p.settings) {
         const now = config(c.key)?.globalValue
-        const same = JSON.stringify(now) === JSON.stringify(c.value)
-        rows += `<tr><td>${esc(c.label)}</td><td class="m">${esc(c.detail)}</td><td>${same ? "✓ set" : `<button data-key="${esc(c.key)}">Use</button>`}</td></tr>`
+        const mark = isSet(now, c.value) ? "✓ recommended" : `<button data-key="${esc(c.key)}">Use recommended</button>`
+        let model = `<span class="m">${esc(c.detail)}</span>`
+        if (choosable(c, p.models)) {
+          const current = p.models.find((m) => valueFor(c, p.models, m.handle) === now)
+          const options = p.models.map((m) => `<option value="${esc(m.handle)}"${m === current ? " selected" : ""}>${esc(m.label)}</option>`)
+          if (!current) options.unshift(`<option selected disabled>${now === undefined ? "Not set" : esc(now)}</option>`)
+          model = `<select data-key="${esc(c.key)}" aria-label="${esc(c.label)}">${options.join("")}</select>`
+        }
+        rows += `<tr><td>${esc(c.label)}</td><td>${model}</td><td>${mark}</td></tr>`
       }
     } catch (e) {
       problem = `<p class="bad">${esc((e as Error).message)}</p>`
@@ -88,17 +107,19 @@ export class SettingsPanel {
     const nonce = Math.random().toString(36).slice(2)
     this.#panel.webview.html = `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
-<style>body{font-family:var(--vscode-font-family);padding:1.5em;max-width:46em}table{border-collapse:collapse;width:100%}td{padding:.4em .6em;border-bottom:1px solid var(--vscode-widget-border)}
-.m{opacity:.7}button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:.3em .9em;cursor:pointer}.bad{color:var(--vscode-errorForeground)}.row{margin:1em 0}</style></head><body>
-<h2>mmate</h2>${problem}
-<p>Point VS Code's Copilot Chat at your mmate models. Each row sets one of the settings that choose a model.</p>
+<style>body{font-family:var(--vscode-font-family);padding:1.5em;max-width:52em}table{border-collapse:collapse;width:100%}td{padding:.4em .6em;border-bottom:1px solid var(--vscode-widget-border)}
+.m{opacity:.7}select{background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);border:1px solid var(--vscode-dropdown-border);padding:.2em}
+button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:.3em .9em;cursor:pointer}.bad{color:var(--vscode-errorForeground)}.row{margin:1em 0}</style></head><body>
+<h2>Models for VS Code</h2>${problem}
+<p>Choose the model for each job: VS Code's chat and its helpers, inline completions and next edit suggestions. mmate recommends a small, fast model for quick jobs and a large one for the rest.</p>
 <table>${rows}</table>
-<div class="row"><button data-all>Use mmate's recommendation for everything</button></div>
-<h3>Proposed APIs</h3>
-<p>${proposedEnabled() ? "✓ Enabled: the completion model picker and thinking are available." : "Not enabled: the completion model picker and thinking are not available yet."}</p>
-${proposedEnabled() ? "" : '<div class="row"><button data-proposed>Enable (adds mmate to argv.json, then restart VS Code)</button></div>'}
+<div class="row"><button data-all>Use recommended models for everything</button></div>
+<h3>Completion model picker and thinking</h3>
+<p>${proposedEnabled() ? "✓ On: VS Code's completion model picker lists your models, and chat shows their thinking." : "Off: VS Code's completion model picker and chat's thinking need a VS Code option for mmate."}</p>
+${proposedEnabled() ? "" : '<div class="row"><button data-proposed>Turn on (adds mmate to argv.json, then restart VS Code)</button></div>'}
 <script nonce="${nonce}">const v=acquireVsCodeApi();document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
-v.postMessage(b.hasAttribute('data-all')?{type:'apply-all'}:b.hasAttribute('data-proposed')?{type:'proposed'}:{type:'apply',key:b.dataset.key})})</script>
+v.postMessage(b.hasAttribute('data-all')?{type:'apply-all'}:b.hasAttribute('data-proposed')?{type:'proposed'}:{type:'apply',key:b.dataset.key})})
+document.addEventListener('change',e=>{const s=e.target.closest('select');if(s)v.postMessage({type:'choose',key:s.dataset.key,handle:s.value})})</script>
 </body></html>`
   }
 }
