@@ -24,7 +24,9 @@ pub(super) fn status(
     let loaded = load();
     let mut problems = vec![];
     if let Err(e) = &loaded {
-        problems.push(format!("config: {e}"));
+        problems.push(format!(
+            "config not loaded, a running router keeps the previous one until it is fixed: {e}"
+        ));
     }
     let cfg = loaded.ok();
     // Cheap enough to check every time; everything else is what the last `doctor` found.
@@ -132,7 +134,11 @@ pub(super) fn no_models() -> String {
 pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
     let cfg = match cfg {
         Ok(c) => c,
-        Err(e) => return vec![Check::fail(format!("config: {e}"))],
+        Err(e) => {
+            return vec![Check::fail(format!(
+                "config not loaded, a running router keeps the previous one until it is fixed: {e}"
+            ))];
+        }
     };
     let mut out = vec![Check::ok(format!(
         "config {}",

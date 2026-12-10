@@ -46,9 +46,7 @@ fn the_key_tables_of_the_reference_come_from_the_config_types() {
         env!("CARGO_MANIFEST_DIR"),
         "/site/src/content/docs/reference/configuration.md"
     );
-    let page = std::fs::read_to_string(path)
-        .unwrap()
-        .replace("\r\n", "\n");
+    let page = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
     let mut out = String::new();
     let mut rest = page.as_str();
     while let Some(start) = rest.find("<!-- generated: ") {
