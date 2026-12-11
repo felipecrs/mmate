@@ -1805,6 +1805,7 @@ dependencies = [
  "clap",
  "futures-util",
  "getrandom 0.4.3",
+ "http",
  "jsonc-parser",
  "libc",
  "ratatui",
@@ -1818,6 +1819,16 @@ dependencies = [
  "vidaimock",
  "windows-sys 0.101.0",
  "zstd",
+]
+
+[[package]]
+name = "mmate-wasm"
+version = "0.0.0"
+dependencies = [
+ "http",
+ "mmate",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

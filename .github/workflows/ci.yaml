@@ -32,6 +32,21 @@ jobs:
       # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
       - run: mise exec -- cargo test --locked
 
+  # The part of the library that is only logic (config, translation, prompts) must keep building for
+  # WebAssembly, which the VS Code extension will run (docs/adr/0020).
+  wasm:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_WARNINGS: deny
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- rustup component add clippy
+      - run: mise exec -- cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown
+      - run: mise exec -- cargo clippy --locked -p mmate-wasm --target wasm32-unknown-unknown -- -D warnings
+
   # One archive per target, named `mmate-<target>.<ext>`, holding the one binary.
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -102,32 +117,33 @@ jobs:
           install: false # the task installs the Claude Code CLI it needs, not the Rust toolchain
       - run: mise run band
 
-  # The VS Code extension, a release asset: `mmate install vscode` downloads it. Bun builds and tests it.
+  # The VS Code extension, a release asset: `mmate install vscode` downloads it. One package for the desktop and the web: its
+  # core is Rust built for WebAssembly (docs/adr/0020). Bun builds and tests it.
   extension:
-    timeout-minutes: 15
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: vscode
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - uses: jdx/mise-action@v5
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun run test
+      - run: mise exec -- bun install --frozen-lockfile
+      - run: mise exec -- bun run typecheck
+      - run: mise exec -- bun run test
       # Inside a real VS Code host (a virtual display on Linux), against a fake router.
-      - run: xvfb-run -a bun run test:e2e
+      - run: xvfb-run -a mise exec -- bun run test:e2e
+      # In a web extension host: a browser worker with no Node, which is what VS Code for the Web runs.
+      - run: xvfb-run -a mise exec -- bun run test:web
       - name: Package
         run: |
           version="0.0.0-development"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
           npm version --no-git-tag-version --allow-same-version "$version"
-          bun run package
+          mise exec -- bun run package
           mv mmate.vsix "$GITHUB_WORKSPACE/mmate.vsix"
       - uses: actions/upload-artifact@v7
         with:

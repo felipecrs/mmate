@@ -5,20 +5,9 @@
 use super::Check;
 use crate::harness::claude::shim;
 use crate::launch;
-use schemars::JsonSchema;
-use serde::Deserialize;
 use std::ffi::OsString;
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CodexSettings {
-    /// The model Codex starts on when you pass none (`-m`). Default: `defaultModel`.
-    pub model: Option<String>,
-    /// A model Codex asks for on its own (its own picker, `-m gpt-5.5`) -> the model that answers
-    /// for it. Names not listed here are looked up as they are.
-    #[serde(default)]
-    pub models: std::collections::BTreeMap<String, String>,
-}
+pub use crate::options::CodexSettings;
 
 /// Whether Codex is installed: it needs nothing else, since `mmate codex` points it at the router.
 pub fn doctor() -> Check {

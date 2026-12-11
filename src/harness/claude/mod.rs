@@ -3,7 +3,7 @@
 
 pub mod classifier;
 pub mod route;
-pub mod settings;
+pub use crate::options::claude as settings;
 pub mod shim;
 pub mod window;
 

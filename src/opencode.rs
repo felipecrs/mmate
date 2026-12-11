@@ -13,8 +13,6 @@
 
 use crate::config::{Config, Model, Provider, default_config_path, state_dir};
 use crate::{auth, process, router};
-use schemars::JsonSchema;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -27,12 +25,7 @@ const REFRESH: Duration = Duration::from_secs(10 * 60);
 /// An OAuth token that ends before the next read plus this much is renewed now.
 const RENEW_MARGIN_MS: u64 = REFRESH.as_millis() as u64 + 5 * 60 * 1000;
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Opencode {
-    /// The opencode executable, when it is not `opencode` on the PATH.
-    pub command: Option<String>,
-}
+pub use crate::options::Opencode;
 
 fn cache_path() -> PathBuf {
     state_dir().join("opencode-models.json")

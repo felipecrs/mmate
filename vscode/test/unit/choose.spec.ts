@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Health } from "../../src/health.ts"
 import type { Plan } from "../../src/mmate.ts"
-import { choosable, effective, isSet, rows, toWrite, valueFor } from "../../src/settings.ts"
+import { rows, toWrite } from "../../src/settings.ts"
 import { install, settings } from "./vscode-stub.ts"
 
 // `GET /__vscode/plan` as the router answers it (captured from `mmate start` with two custom models), trimmed to the rows used here.
@@ -17,9 +17,9 @@ const PLAN: Plan = {
     { key: "github.copilot.chat.modelCapabilityOverrides", label: "Model families", detail: "", value: { "custom/big": { family: "glm-5" } } },
   ],
 }
-const [chat, families, completion, nextEdit] = rows(PLAN) as [Plan["settings"][0], Plan["settings"][0], Plan["settings"][0], Plan["settings"][0]]
+const [chat, , completion, nextEdit] = rows(PLAN) as [Plan["settings"][0], Plan["settings"][0], Plan["settings"][0], Plan["settings"][0]]
 
-test("the panel lists the completion and next edit models the plan left out, and writes nothing for the router's model", () => {
+test("the plan lists the completion and next edit models the plan left out, and writes nothing for the router's model", () => {
   expect([completion, nextEdit].map((s) => [s.key, s.detail])).toEqual([
     ["mmate.completions.model", "custom/quick"],
     ["mmate.nextEdit.model", "custom/quick"],
@@ -29,26 +29,6 @@ test("the panel lists the completion and next edit models the plan left out, and
   expect(toWrite(PLAN.roles, completion)).toBeUndefined()
   expect(toWrite(PLAN.roles, { ...completion, value: "custom/big" })).toBe("custom/big")
   expect(toWrite(PLAN.roles, chat)).toBe(chat.value)
-  // Empty means the router's model, so it reads as recommended; a chosen model does not.
-  expect(isSet(effective(PLAN.roles, completion.key, undefined), completion.value)).toBe(true)
-  expect(isSet(effective(PLAN.roles, completion.key, "custom/big"), completion.value)).toBe(false)
-  expect(effective(PLAN.roles, chat.key, undefined)).toBeUndefined()
-})
-
-test("another model's value keeps the form the router wrote: a label for chat, the model for mmate's own settings", () => {
-  expect(valueFor(chat, PLAN.models, "custom/quick")).toBe("gemini-3-flash · custom/quick (mmate)")
-  expect(valueFor(completion, PLAN.models, "custom/big")).toBe("custom/big")
-  expect(valueFor(chat, PLAN.models, "custom/gone")).toBeUndefined()
-  expect([chat, completion, families].map((s) => choosable(s, PLAN.models))).toEqual([true, true, false])
-})
-
-test("a setting is marked recommended when writing it would change nothing, merged as it is written", () => {
-  expect(isSet("GLM-5 · custom/big (mmate)", chat.value)).toBe(true)
-  expect(isSet("gemini-3-flash · custom/quick (mmate)", chat.value)).toBe(false)
-  expect(isSet(undefined, chat.value)).toBe(false)
-  // Other models' entries stay when the overrides are written, so they do not make the setting differ.
-  expect(isSet({ "custom/big": { family: "glm-5" }, "oc/x": { family: "y" } }, families.value)).toBe(true)
-  expect(isSet({ "custom/big": { family: "other" } }, families.value)).toBe(false)
 })
 
 test("three failures in a row turn the status yellow, one success clears it", () => {

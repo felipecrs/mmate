@@ -22,7 +22,7 @@ suite("mmate router start", () => {
     await settings.update("binary", bin, vscode.ConfigurationTarget.Global)
     try {
       const api = await vscode.extensions.getExtension<Api>("felipecrs.mmate")!.activate()
-      const models = await api.router.models()
+      const models = await api.router!.models()
       assert.deepEqual(models.map((m) => m.handle), ["m"])
     } finally {
       await settings.update("binary", undefined, vscode.ConfigurationTarget.Global)

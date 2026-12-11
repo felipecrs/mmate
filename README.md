@@ -38,6 +38,14 @@ You define a provider once and mmate asks it which models it has: every harness 
 when it is rate limited, so the session carries on. [How it works](https://mmate.felipecrs.com/concepts/how-it-works/)
 has the details.
 
+## The dashboard
+
+Run `mmate` with no command. The dashboard is the main interface: which model answers which session in
+which harness, the models and their keys, where mmate is connected, and what to fix. It works without
+any plugin, and VS Code opens it in an editor tab.
+
+![The mmate dashboard](site/src/assets/screenshots/1-live.png)
+
 ## When to use it
 
 Use mmate when a harness does not offer the model you want:

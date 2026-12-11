@@ -187,11 +187,13 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
+    let gone = super::withdrawn(body);
     let tools: Vec<Value> = body["tools"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|t| t["type"].is_null() || t["type"] == "custom")
+        .filter(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)))
         .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
         .collect();
     if !tools.is_empty() {
@@ -254,6 +256,18 @@ fn message_id(id: &Value) -> String {
         "msg_{}",
         id.as_str().unwrap_or("0").trim_start_matches("chatcmpl-")
     )
+}
+
+/// What the harness is told when a chat model wrote its tool call into its text.
+pub const LEAKED_TOOL_CALL: &str = "mmate: the model wrote a tool call into its text instead of calling the tool, so the turn is not ended; retry";
+
+/// Some open chat models leave a Qwen-style `<tool_call>` tag in their text instead of calling the tool. Ended as a
+/// normal turn, the harness stops with no error to read. A tag that closes the text, or never closes, is that;
+/// one followed by more prose is a model talking about the tag.
+pub fn leaked_call(text: &str) -> bool {
+    let text = text.trim_end();
+    text.rfind("<tool_call")
+        .is_some_and(|i| text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"))
 }
 
 /// Anthropic message for a non-streaming chat response.
@@ -338,6 +352,8 @@ pub struct Stream {
     usage: Value,
     /// The provider reported a failure mid-stream: the client got an `error` event, and no clean end follows.
     failed: bool,
+    /// The text so far, to tell a leaked tool call at the end.
+    text: String,
 }
 
 fn sse(out: &mut Vec<u8>, event: &str, data: Value) {
@@ -360,6 +376,7 @@ impl Stream {
             finish: None,
             usage: Value::Null,
             failed: false,
+            text: String::new(),
         }
     }
 
@@ -477,6 +494,7 @@ impl Stream {
             );
         }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+            self.text.push_str(t);
             self.start(out);
             let i = self.block(out, Open::Text, json!({ "type": "text", "text": "" }));
             sse(
@@ -564,6 +582,15 @@ impl Stream {
     fn emit_tail(&mut self, out: &mut Vec<u8>, safeguards: Option<&Value>) {
         self.start(out);
         self.close(out);
+        if self.calls.is_empty() && leaked_call(&self.text) {
+            // An error the harness retries by itself, in place of a turn that ends with no tool call to run.
+            sse(
+                out,
+                "error",
+                json!({ "type": "error", "error": { "type": "overloaded_error", "message": LEAKED_TOOL_CALL } }),
+            );
+            return;
+        }
         let usage = if self.usage.is_null() {
             json!({ "output_tokens": 0 })
         } else {
@@ -698,6 +725,70 @@ mod tests {
         assert_eq!(m[1]["content"], "done");
         assert_eq!(m[2]["role"], "user");
         assert_eq!(m[2]["content"][1]["image_url"]["url"], "http://i/x.png");
+    }
+
+    #[test]
+    fn a_mid_conversation_tool_change_leaves_no_message_and_a_removed_tool_leaves_the_list() {
+        let tool = |n: &str| json!({ "name": n, "description": "d", "input_schema": { "type": "object" } });
+        let r = request(
+            &json!({ "tools": [tool("keep"), tool("gone")], "messages": [
+                { "role": "user", "content": "hi" },
+                { "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_reference", "name": "keep" } }] },
+                { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "gone" } }] },
+                { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [
+                    { "type": "text", "text": "ok" }, { "type": "tool_reference", "name": "keep" }] }] }] }),
+            "m",
+            false,
+        );
+        let roles: Vec<&str> = r["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user", "tool"]);
+        assert_eq!(r["messages"][1]["content"], "ok");
+        let names: Vec<&str> = r["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["keep"]);
+    }
+
+    #[test]
+    fn a_tool_call_left_in_the_text_is_told_from_one_the_model_talks_about() {
+        assert!(leaked_call(
+            "Now checking.<tool_call>`true`\n</tool_call>\n"
+        ));
+        assert!(leaked_call("Now checking.<tool_call>{\"name\": \"ls\""));
+        assert!(!leaked_call(
+            "The <tool_call>x</tool_call> tag is Qwen's, and it is not used here."
+        ));
+        assert!(!leaked_call("a plain answer"));
+    }
+
+    #[test]
+    fn a_stream_whose_text_leaks_a_tool_call_ends_in_an_error_not_a_stop() {
+        let chunk = |c: &str| {
+            format!(
+                "data: {}\n\n",
+                json!({ "id": "x", "choices": [{ "delta": { "content": c }, "index": 0 }] })
+            )
+        };
+        let mut s = Stream::new("m", false);
+        let mut out = s.feed(chunk("Now aligning.<tool_call>`true`\n</tool_call>").as_bytes());
+        out.extend(s.feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        ));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("event: error") && text.contains("overloaded_error"),
+            "{text}"
+        );
+        assert!(!text.contains("message_stop"), "{text}");
     }
 
     #[test]

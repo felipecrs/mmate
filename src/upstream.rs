@@ -2,7 +2,7 @@
 //! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
 
 use crate::config::{Api, HeaderSetting, Off, Provider, Reasoning, Resolved, expand_env};
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
 /// What mmate calls itself to providers and to Anthropic, whatever the client was.
@@ -79,6 +79,7 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+#[cfg(feature = "native")]
 /// A failed request as text: what went wrong (connection refused, timed out), never the URL, which can carry a key.
 pub fn why(e: &reqwest::Error) -> String {
     let mut text = e.to_string();
@@ -93,6 +94,7 @@ pub fn why(e: &reqwest::Error) -> String {
     }
 }
 
+#[cfg(feature = "native")]
 /// A URL for a debug dump: no user or password, and no value of a query parameter that looks like a secret.
 pub fn redacted(url: &str) -> String {
     let Ok(mut u) = reqwest::Url::parse(url) else {
@@ -152,8 +154,10 @@ fn has_image(request: &Value) -> bool {
 }
 
 /// The body as the provider takes it: compressed when the provider asks for it, with the header that says so.
+#[cfg_attr(not(feature = "native"), allow(unused_variables))]
 pub fn encode(p: &Provider, headers: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
     match p.compress {
+        #[cfg(feature = "native")]
         Some(crate::config::Compress::Zstd) => match zstd::encode_all(&body[..], 3) {
             Ok(z) => {
                 headers.insert("content-encoding", "zstd".parse().expect("header value"));
@@ -161,6 +165,9 @@ pub fn encode(p: &Provider, headers: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
             }
             Err(_) => body,
         },
+        // No zstd without the native part: the body goes as it is, which every provider takes.
+        #[cfg(not(feature = "native"))]
+        Some(crate::config::Compress::Zstd) => body,
         None => body,
     }
 }
@@ -212,8 +219,8 @@ pub fn missing_key(
     }
     let stored = a.credential.as_deref().unwrap_or(name);
     let fix = match stored {
-        crate::auth::CODEX => "sign in with 'codex login'".to_string(),
-        crate::auth::CLAUDE_CODE => "sign in with 'claude auth login'".to_string(),
+        crate::config::CODEX => "sign in with 'codex login'".to_string(),
+        crate::config::CLAUDE_CODE => "sign in with 'claude auth login'".to_string(),
         s if s.starts_with("opencode:") => "sign in to it in opencode again".to_string(),
         s if a.credential.is_some() => format!("store the key with 'mmate auth add {s}'"),
         s => format!(
@@ -908,6 +915,7 @@ mod tests {
         assert_eq!(tool["vision"], "true");
     }
 
+    #[cfg(feature = "native")]
     #[test]
     fn a_dumped_url_keeps_its_shape_and_loses_its_secrets() {
         assert_eq!(

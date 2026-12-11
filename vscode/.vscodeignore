@@ -1,5 +1,7 @@
 **
 !out/extension.js
+!out/web.js
+!wasm/mmate_wasm_bg.wasm
 !package.json
 !README.md
 !LICENSE

@@ -7,6 +7,8 @@
 //! has the choices.
 
 mod data;
+#[cfg(test)]
+mod shots;
 mod state;
 mod view;
 

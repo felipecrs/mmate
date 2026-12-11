@@ -162,7 +162,7 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
     // a sharing violation.
     let mut file = None;
-    within(Duration::from_secs(10), "the new binary opening", || {
+    within(Duration::from_secs(60), "the new binary opening", || {
         file = std::fs::OpenOptions::new().write(true).open(&exe).ok();
         file.is_some()
     });

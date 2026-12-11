@@ -218,7 +218,8 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
 
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
-    if crate::mode::at_launch("claude") != crate::mode::Mode::Off {
+    let mode = crate::mode::at_launch("claude");
+    if mode != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
@@ -232,15 +233,42 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
         // Claude Code sizes and compacts the session from these: the smallest window among the
         // models it can reach, so a mid-session flip never outgrows the model that answers.
         let limits = window::context_limits(&cfg, picked.as_deref());
-        if let Some(boundary) = limits.auto_compact_at {
-            command
-                .env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", boundary.to_string())
-                .env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", boundary.to_string());
-        }
+        // Only when your models answer: `native` leaves Claude's own models, with their own windows, in charge.
+        let boundary = limits
+            .auto_compact_at
+            .filter(|_| mode == crate::mode::Mode::On);
+        context_env(&mut command, boundary, |k| std::env::var(k).ok());
+    } else {
+        context_env(&mut command, None, |k| std::env::var(k).ok());
     }
 
     command.args(rest);
     supervise(command, &real)
+}
+
+/// The variable that says the shim set the window limits of a session, and to what. A session that starts another
+/// (a subagent's `claude`, a session launched from a session) inherits them; one that is not limited this time
+/// takes back what the shim set and nothing the user set by hand.
+const LIMIT_MARK: &str = "MMATE_CONTEXT_LIMIT";
+const LIMITS: [&str; 2] = [
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+];
+
+fn context_env(command: &mut Command, boundary: Option<u64>, env: impl Fn(&str) -> Option<String>) {
+    if let Some(boundary) = boundary {
+        for key in LIMITS {
+            command.env(key, boundary.to_string());
+        }
+        command.env(LIMIT_MARK, boundary.to_string());
+    } else if let Some(set) = env(LIMIT_MARK) {
+        for key in LIMITS {
+            if env(key).is_some_and(|v| v == set) {
+                command.env_remove(key);
+            }
+        }
+        command.env_remove(LIMIT_MARK);
+    }
 }
 
 /// Runs the command as a child, passes signals on and exits with its status. A missing binary exits 127.
@@ -841,5 +869,45 @@ mod tests {
         record_bin().unwrap();
         assert_eq!(recorded_bin(), std::env::current_exe().ok());
         let _ = std::fs::remove_file(state_dir().join("bin"));
+    }
+
+    #[test]
+    fn a_session_that_is_not_limited_drops_the_limits_its_parent_set_and_keeps_the_users() {
+        use std::ffi::OsStr;
+        let value = |c: &Command, k: &str| {
+            c.get_envs()
+                .find(|(n, _)| *n == OsStr::new(k))
+                .map(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        let mut limited = Command::new("claude");
+        context_env(&mut limited, Some(128000), |_| None);
+        assert_eq!(
+            value(&limited, "CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+            Some(Some("128000".into()))
+        );
+        assert_eq!(value(&limited, LIMIT_MARK), Some(Some("128000".into())));
+        // The parent's limits are in this process's environment: native takes back what the shim set.
+        let parent = |k: &str| match k {
+            "MMATE_CONTEXT_LIMIT" | "CLAUDE_CODE_AUTO_COMPACT_WINDOW" => Some("128000".to_string()),
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS" => Some("500000".to_string()), // the user's own
+            _ => None,
+        };
+        let mut native = Command::new("claude");
+        context_env(&mut native, None, parent);
+        assert_eq!(
+            value(&native, "CLAUDE_CODE_AUTO_COMPACT_WINDOW"),
+            Some(None),
+            "removed"
+        );
+        assert_eq!(value(&native, LIMIT_MARK), Some(None));
+        assert_eq!(
+            value(&native, "CLAUDE_CODE_MAX_CONTEXT_TOKENS"),
+            None,
+            "the user's own value stays"
+        );
+        // Nothing inherited, nothing to do.
+        let mut plain = Command::new("claude");
+        context_env(&mut plain, None, |_| None);
+        assert_eq!(plain.get_envs().count(), 0);
     }
 }

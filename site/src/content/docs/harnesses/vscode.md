@@ -74,11 +74,11 @@ fast model for the others.
 }
 ```
 
-**Choose Models for VS Code** opens a panel with one row per job: each Copilot Chat setting, inline
-completions and next edits, with the model it uses now. Choose another model per row, or set every
-row to the recommendation in one go. **Use Recommended Models** does that last part without the
-panel. The recommendation for completions and next edits is to leave their settings empty, so a
-later change to the roles reaches them.
+**Use Recommended Models** writes the setting for each job, as the router computes it. To look at or
+change the models per job, open the dashboard: **Open Dashboard** runs `mmate` in an editor tab (the
+Models tab sets the default model and the Claude Code slots, `mmate.completions.model` and
+`mmate.nextEdit.model` set the models of the ghost text). The recommendation for completions and next
+edits is to leave their settings empty, so a later change to the roles reaches them.
 
 ### For a dotfiles repository
 
@@ -91,6 +91,38 @@ mmate vscode settings --apply    # write it into settings.json, keeping comments
 `--apply` keeps the comments of your `settings.json` and the other entries of
 `modelCapabilityOverrides`. `--file PATH` writes to another file. The output leaves out
 `mmate.completions.model` and `mmate.nextEdit.model` when they would only repeat the role.
+
+## The Agents window
+
+The extension declares support for VS Code's Agents window (`capabilities.agentsWindow`), so it runs
+there without turning it on by hand. The Agents window lists a language model provider's models when
+`chat.agentHost.byokModels.enabled` is on, which **Use Recommended Models** sets. Its Claude harness
+does not read `ANTHROPIC_BASE_URL` from `~/.claude/settings.json`
+([microsoft/vscode#334169](https://github.com/microsoft/vscode/issues/334169)), so models reach it
+through VS Code's own BYOK path, not by pointing Claude at the router.
+
+## With no router, and in the browser
+
+The extension works without the mmate program. Its core is the same Rust code the router runs, built for
+WebAssembly: it reads the providers and models from the setting `mmate.config` (the format of
+`config.jsonc`, comments allowed), builds the request for a model's API, and sends it with `fetch`. It also
+runs in VS Code for the Web (vscode.dev, github.dev), where no process can run.
+
+```jsonc partial
+// settings.json
+"mmate.config": "{ \"providers\": { \"openrouter\": { \"api\": \"chat\", \"baseUrl\": \"https://openrouter.ai/api/v1\", \"auth\": { \"env\": \"OPENROUTER_API_KEY\" } } }, \"models\": { \"big\": { \"provider\": \"openrouter\", \"id\": \"z-ai/glm-5\" } } }"
+```
+
+**Store a Provider's Key** keeps each key in VS Code's secret storage (on the desktop the environment
+works too), and **Edit Models and Providers** opens the setting. `mmate.mode` picks the source:
+`auto` (the default) uses the mmate router when one answers or can be started and the core when not,
+`router` only the router, `standalone` only the core.
+
+The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
+provider's model list, and the dashboard's view of every request. In a browser the page itself calls the
+provider, so only providers that allow cross-origin requests work there (OpenAI-style APIs and
+OpenRouter do; Anthropic does with the `anthropic-dangerous-direct-browser-access` header the
+extension adds). Requests that do not go through the router do not show in the dashboard.
 
 ## How the extension runs mmate
 

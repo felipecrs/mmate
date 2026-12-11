@@ -1,7 +1,7 @@
 //! Drawing: the state of the app in, widgets out. Nothing here changes it.
 
-use super::data::{self, ModelRow, Req, Session, Snapshot};
-use super::state::{App, Tab, short};
+use super::data::{self, Check, ModelRow, Req, Session, Snapshot};
+use super::state::{App, CONNECTIONS, Tab, short};
 use mmate::harness::State;
 use mmate::mode::Mode;
 use mmate::usage::ago;
@@ -10,7 +10,8 @@ use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline, Table, Tabs, Wrap,
+    Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Sparkline, Table, TableState, Tabs,
+    Wrap,
 };
 
 /// The colors, which fall back to what the terminal can show: 24-bit, the 256-color cube, or none at
@@ -23,6 +24,8 @@ pub struct Theme {
     warn: Color,
     err: Color,
     faint: Color,
+    /// The background of the row under the cursor.
+    cursor: Color,
     claude: Color,
     codex: Color,
     copilot: Color,
@@ -43,6 +46,10 @@ impl Theme {
         let truecolor = cfg!(windows)
             || ["truecolor", "24bit"].contains(&var("COLORTERM").as_str())
             || !var("WT_SESSION").is_empty();
+        Theme::new(mono, truecolor)
+    }
+
+    pub fn new(mono: bool, truecolor: bool) -> Theme {
         let c = |r, g, b| {
             if mono {
                 Color::Reset
@@ -57,6 +64,7 @@ impl Theme {
             warn: c(224, 175, 104),
             err: c(247, 118, 142),
             faint: c(115, 122, 162),
+            cursor: c(41, 46, 66),
             claude: c(217, 119, 87),
             codex: c(86, 190, 160),
             copilot: c(187, 154, 247),
@@ -94,8 +102,13 @@ impl Theme {
     fn bold(&self) -> Style {
         Style::new().add_modifier(Modifier::BOLD)
     }
+    /// The row under the cursor: a tint that keeps each cell's own color, or reverse video without color.
     fn selected(&self) -> Style {
-        Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        if self.mono {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::new().bg(self.cursor).add_modifier(Modifier::BOLD)
+        }
     }
     fn harness(&self, name: &str) -> Style {
         self.fg(match name {
@@ -147,10 +160,13 @@ fn pct(part: u64, whole: u64) -> u64 {
     (part.saturating_mul(100)).checked_div(whole).unwrap_or(0)
 }
 
-/// `████░░░░`.
-fn bar(share: f64, width: usize) -> String {
+/// `████░░░░`: the share in the accent color, the rest faint.
+fn bar<'a>(t: &Theme, share: f64, width: usize) -> [Span<'a>; 2] {
     let full = ((share.clamp(0.0, 1.0)) * width as f64).round() as usize;
-    "█".repeat(full) + &"░".repeat(width - full)
+    [
+        Span::styled("█".repeat(full), t.accent()),
+        Span::styled("░".repeat(width - full), t.faint()),
+    ]
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
@@ -212,6 +228,7 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
         Tab::Sessions => sessions(f, body, app, t),
         Tab::Models => models(f, body, app, t),
         Tab::Log => log(f, body, app, t),
+        Tab::Setup => setup(f, body, app, t),
         Tab::Health => health(f, body, app, t),
     }
     footer(f, foot, app, t);
@@ -309,6 +326,15 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             add("↑↓", "select");
             add("⏎", "details");
             add("e", "errors only");
+        }
+        Tab::Setup => {
+            add("↑↓", "select");
+            add("i", "install");
+            add("u", "uninstall");
+            if app.sel_setup == 2 {
+                add("a", "recommended settings");
+            }
+            add("r", "recheck");
         }
         Tab::Health => add("r", "run doctor"),
     }
@@ -738,8 +764,10 @@ fn session_detail(f: &mut Frame, area: Rect, x: &Session, now: u64, t: &Theme) {
     let total: u64 = x.models.iter().map(|m| m.requests).sum();
     for m in x.models.iter().take(6) {
         let share = m.requests as f64 / total.max(1) as f64;
+        let [full, rest] = bar(t, share, 8);
         lines.push(Line::from(vec![
-            Span::styled(bar(share, 8), t.accent()),
+            full,
+            rest,
             Span::raw(format!(" {:>3} ", m.requests)),
             Span::raw(trunc(&m.model, 24)),
         ]));
@@ -1003,6 +1031,84 @@ fn log_row<'a>(r: &'a Req, now: u64, t: &Theme) -> Row<'a> {
     ])
 }
 
+/// The connections: where mmate is wired into each harness, and what is wrong with it.
+fn setup(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(area);
+    let worst = |checks: &[Check]| {
+        checks
+            .iter()
+            .map(|c| c.state)
+            .fold(None, |w: Option<State>, s| match (w, s) {
+                (Some(State::Fail), _) | (_, State::Fail) => Some(State::Fail),
+                (Some(State::Ok), _) | (_, State::Ok) => Some(State::Ok),
+                _ => Some(State::Info),
+            })
+    };
+    let mark = |state: Option<State>| match state {
+        Some(State::Ok) => Span::styled("✔", t.ok()),
+        Some(State::Fail) => Span::styled("✖", t.err()),
+        Some(State::Info) => Span::styled("•", t.faint()),
+        None => Span::styled("…", t.faint()),
+    };
+    let rows: Vec<Row> = CONNECTIONS
+        .iter()
+        .map(|(target, title, _)| {
+            let checks = app.setup.get(target).map(Vec::as_slice);
+            Row::new([Cell::from(mark(checks.and_then(worst))), Cell::from(*title)])
+        })
+        .collect();
+    let mut state = TableState::default();
+    state.select(Some(app.sel_setup));
+    f.render_stateful_widget(
+        Table::new(rows, [Constraint::Length(1), Constraint::Min(10)])
+            .column_spacing(1)
+            .row_highlight_style(t.selected())
+            .block(t.block(" Connections ").padding(Padding::horizontal(1))),
+        left,
+        &mut state,
+    );
+    let (target, title, what) = CONNECTIONS[app.sel_setup];
+    let mut lines = vec![
+        Line::from(Span::styled(
+            title,
+            Style::new().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(what, t.faint())),
+        Line::from(""),
+    ];
+    match app.setup.get(target) {
+        None => lines.push(Line::from(Span::styled("Checking…", t.faint()))),
+        Some(checks) => {
+            for c in checks {
+                let (m, style) = match c.state {
+                    State::Ok => ("✔", t.ok()),
+                    State::Info => ("•", t.faint()),
+                    State::Fail => ("✖", t.err()),
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{m} "), style),
+                    Span::raw(c.text.clone()),
+                ]));
+            }
+        }
+    }
+    lines.push(Line::from(""));
+    let mut keys = vec![];
+    keys.extend(key(t, "i", "install"));
+    keys.extend(key(t, "u", "uninstall"));
+    if target == "vscode" {
+        keys.extend(key(t, "a", "apply the recommended settings"));
+    }
+    lines.push(Line::from(keys));
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(t.block(" Connection ").padding(Padding::horizontal(1))),
+        right,
+    );
+}
+
 fn health(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let s = &app.snap;
     let mut lines: Vec<Line> = vec![];
@@ -1053,8 +1159,8 @@ fn detail_popup(f: &mut Frame, area: Rect, r: &Req, t: &Theme) {
 }
 
 fn help(f: &mut Frame, area: Rect, t: &Theme) {
-    let rows: [(&str, &str); 14] = [
-        ("1-5, Tab, ←→", "go to a tab"),
+    let rows: [(&str, &str); 15] = [
+        ("1-6, Tab, ←→", "go to a tab"),
         ("↑↓ j k, PgUp PgDn, g G", "move the cursor"),
         ("w", "count the last 5m, 15m, 1h, 6h or 24h"),
         ("m  (Live)", "switch every harness: on, native, off"),
@@ -1073,6 +1179,10 @@ fn help(f: &mut Frame, area: Rect, t: &Theme) {
             "check the model, check the ones in use, reload the lists",
         ),
         ("e ⏎  (Log)", "errors only, the whole request"),
+        (
+            "i u a r  (Setup)",
+            "install or remove the connection, apply VS Code's recommended settings, recheck",
+        ),
         ("r  (Health)", "run mmate doctor"),
         ("?", "this help"),
         ("q Esc Ctrl-C", "leave"),
@@ -1178,10 +1288,44 @@ mod tests {
     }
 
     #[test]
+    fn the_setup_tab_lists_each_connection_with_what_its_check_found() {
+        use crate::tui::data::Check;
+        let mut a = app("");
+        a.tab = Tab::Setup;
+        // Checked already, so opening the tab starts no check of this machine.
+        a.setup.insert(
+            "vscode",
+            vec![Check {
+                state: State::Fail,
+                text: "argv.json does not list the extension".into(),
+            }],
+        );
+        a.setup.insert(
+            "desktop",
+            vec![Check {
+                state: State::Ok,
+                text: "Desktop runs through mmate".into(),
+            }],
+        );
+        a.sel_setup = 2;
+        let text = screen(&a, 120, 30);
+        for want in [
+            "Claude Desktop",
+            "Claude Code plugin",
+            "VS Code extension",
+            "Shims on the PATH",
+            "argv.json does not list",
+            "apply the recommended settings",
+        ] {
+            assert!(text.contains(want), "missing {want:?}:\n{text}");
+        }
+    }
+
+    #[test]
     fn a_small_window_and_an_empty_log_draw_without_panicking() {
         let mut a = app("");
         assert!(screen(&a, 50, 10).contains("at least 64x16"));
-        for tab in '1'..='5' {
+        for tab in (1..=Tab::ALL.len()).map(|n| char::from(b'0' + n as u8)) {
             a.key(press(KeyCode::Char(tab)));
             screen(&a, 64, 16);
         }
@@ -1194,7 +1338,11 @@ mod tests {
         assert_eq!(tokens(999), "999");
         assert_eq!(tokens(1500), "1.5k");
         assert_eq!(tokens(2_300_000), "2.3M");
-        assert_eq!(bar(0.5, 8), "████░░░░");
+        let [full, rest] = bar(&Theme::new(true, false), 0.5, 8);
+        assert_eq!(
+            (full.content.as_ref(), rest.content.as_ref()),
+            ("████", "░░░░")
+        );
         assert_eq!(trunc("abcdefgh", 5), "abcd…");
         assert!(matches!(rgb(false, 255, 0, 0), Color::Indexed(196)));
     }
@@ -1215,7 +1363,7 @@ mod tests {
                 let code = match r.below(24) {
                     16 | 17 => KeyCode::Char('/'),
                     18 => KeyCode::Char('?'),
-                    19..=21 => KeyCode::Char(char::from(b'1' + r.below(5) as u8)),
+                    19..=21 => KeyCode::Char(char::from(b'1' + r.below(Tab::ALL.len()) as u8)),
                     22 => KeyCode::Enter,
                     23 => KeyCode::Esc,
                     n => match n % 16 {
@@ -1270,7 +1418,7 @@ mod tests {
         }
         // The walk reached every tab and every mode, not just the first screen.
         assert!(
-            tabs.len() == 5 && filtering > 10 && help > 10 && detail > 10,
+            tabs.len() == Tab::ALL.len() && filtering > 10 && help > 10 && detail > 10,
             "{} tabs, {filtering}, {help}, {detail}",
             tabs.len()
         );
@@ -1319,7 +1467,7 @@ mod tests {
                 log.push('\n');
             }
             let mut a = app(&log);
-            for tab in '1'..='5' {
+            for tab in (1..=Tab::ALL.len()).map(|n| char::from(b'0' + n as u8)) {
                 a.key(press(KeyCode::Char(tab)));
                 screen(&a, 120, 36);
                 a.key(press(KeyCode::Enter));

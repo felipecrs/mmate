@@ -315,3 +315,44 @@ async fn a_request_that_cannot_be_translated_is_refused_and_a_tool_result_image_
         .unwrap();
     assert_eq!(input[out + 1]["content"][1]["type"], "input_image");
 }
+
+/// Tools a harness surfaces or withdraws mid-conversation (issues #6 and #7): carried to a chat or Responses provider
+/// by leaving the markers out, and a withdrawn tool leaves the list the provider sees.
+#[tokio::test]
+async fn tools_changed_mid_conversation_reach_a_chat_or_responses_provider() {
+    let server = mock().await;
+    let (router, _h) = router::spawn(config(&server.base_url())).await.unwrap();
+    let tool =
+        |n: &str| json!({ "name": n, "description": "d", "input_schema": { "type": "object" } });
+    let body = |model: &str| {
+        json!({ "model": model, "max_tokens": 50, "tools": [tool("keep"), tool("gone")], "messages": [
+            { "role": "user", "content": "forecast" },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "ToolSearch", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": [
+                { "type": "text", "text": "found" }, { "type": "tool_reference", "name": "keep" }] }] },
+            { "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_reference", "name": "keep" } }] },
+            { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "gone" } }] }] })
+    };
+    for model in ["c", "r"] {
+        let v: Value = serde_json::from_str(&ask(router, body(model)).await).unwrap();
+        assert_ne!(v["type"], "error", "{model}: {v}");
+    }
+    let seen = server.requests();
+    let names = |path: &str, key: &str| -> Vec<String> {
+        let r = seen.iter().find(|r| r.path == path).unwrap();
+        r.json["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                t[key]["name"]
+                    .as_str()
+                    .or(t["name"].as_str())
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    assert_eq!(names("/v1/chat/completions", "function"), ["keep"]);
+    assert_eq!(names("/v1/responses", "function"), ["keep"]);
+}

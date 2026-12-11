@@ -40,6 +40,10 @@ mise run band        # test and validate the Claude Code band with `claude plugi
 mise run install     # rebuild everything, install mmate, and point every harness at it
 ```
 
+`mise run harnesses` runs the Claude Code, Codex and Copilot CLI on the PATH through a router against a
+stand-in model and checks the audit log tells them apart (it prints the user agent each one sends).
+`mise run screenshots` renders every tab of the dashboard to `target/screenshots/*.png`.
+
 `mise run check` talks to no real provider. The tests that need opencode, a ChatGPT sign-in or a
 network are ignored by default: `mise run e2e` runs the checks against the upstreams in your own
 config through the router (every model answers, calls a tool and streams, accepts every effort

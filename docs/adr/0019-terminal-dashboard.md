@@ -31,8 +31,8 @@ script it prints the help as before, so nothing that called it breaks.
   `Config::load` on a copy beside the file, so a model that does not exist is refused instead of
   breaking the router's config.
 - The audit line gains `harness`, taken from the request: a Responses call is Codex, a Claude Code
-  session header or `claude-cli` user agent is Claude Code, and `copilot` or `opencode` in the user
-  agent say so. A request that says nothing has no harness and the dashboard calls it `other`. Codex's
+  session header or `claude-cli` user agent is Claude Code, and `copilot` in the user
+  agent says so, and the VS Code extension names itself `mmate-vscode`. A request that says nothing has no harness and the dashboard calls it `other`. Codex's
   calls to a Messages model re-enter the router with a session header of its own, so the user agent
   is read first.
 - The library is ratatui 0.30 with its crossterm backend, no other widget crate.
@@ -69,7 +69,11 @@ script it prints the help as before, so nothing that called it breaks.
   per harness, and its route can only be set for the whole harness (Live, `m`).
 - Lines written before this change have no `harness`: it is derived from the path and the session,
   so old Codex lines are right and the rest are called Claude Code when they name a session.
-- `harness_of` is tested with made-up user agents, not with requests captured from the harnesses:
-  the names it looks for (`claude-cli`, `codex`, `copilot`, `opencode`) are the ones expected, and a
-  harness that sends another one shows as `other` until a capture says what to match.
+- `harness_of` reads user agents that were captured from the real programs (`mise run harnesses`
+  runs each one on the PATH through a router and prints what it sent): Claude Code
+  `claude-cli/2.1.341 (external, claude-desktop, agent-sdk/0.3.341)`, Codex
+  `codex_exec/0.175.0 (Windows 10.0.26300; x86_64) ...`, Copilot CLI
+  `copilot-agent-runtime/1.0.124`. A harness that sends another name shows as `other`; the test
+  prints the user agent it sent, so the fix is one line. VS Code's extension is ours and sends
+  `mmate-vscode`, which its end-to-end tests assert.
 - One more dependency tree (ratatui, crossterm and what they pull in) in the binary.

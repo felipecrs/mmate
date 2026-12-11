@@ -1,7 +1,7 @@
 import * as vscode from "vscode"
 import { neighbors, wantsBlock } from "./context.ts"
 import type { Health } from "./health.ts"
-import type { ModelInfo, Router } from "./mmate.ts"
+import type { Backend, ModelInfo } from "./mmate.ts"
 
 /** Documents that are not files of the user's: logs, git's copies of files, the debug console. */
 const NOISE = new Set(["output", "git", "vscode-scm", "comment", "debug", "vscode-chat-code-block"])
@@ -24,7 +24,7 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
   modelInfo: { models: { id: string; name: string }[]; currentModelId: string } = { models: [], currentModelId: "" }
 
   constructor(
-    readonly router: Router,
+    readonly router: Backend,
     readonly health: Health,
   ) {}
 
@@ -88,7 +88,7 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
   }
 }
 
-export function register(router: Router, provider: CompletionProvider): vscode.Disposable {
+export function register(router: Backend, provider: CompletionProvider): vscode.Disposable {
   let registration: vscode.Disposable | undefined
   const apply = () => {
     registration?.dispose()

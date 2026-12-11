@@ -1,7 +1,9 @@
 [tools]
 # `mr_boxington` makes the Cargo that mise runs (tasks, `mise exec`, activated shells) go through
 # mbx, which caches compiled work across checkouts. Plain `cargo` outside mise is not wrapped.
-rust = { version = "1.100", mr_boxington = true }
+rust = { version = "1.100", mr_boxington = true, targets = "wasm32-unknown-unknown" }
+# Binds the WebAssembly core to JavaScript: the same version as the `wasm-bindgen` crate in Cargo.lock (vscode/scripts/wasm.ts checks it).
+"cargo:wasm-bindgen-cli" = "0.2.130"
 # An exact version without the "v": mise installs it at once, but holds a "v"-prefixed one back for 24 hours after its release.
 mr-boxington = "2.0.1"
 # The VS Code extension is built, tested and packaged with bun.
@@ -18,6 +20,14 @@ run = "cargo test --test opencode -- --ignored --test-threads=1"
 [tasks.canary]
 description = "The Claude Code on the PATH, answered by a stand-in model through the router (what the daily canary runs)"
 run = "cargo test --test canary -- --ignored"
+
+[tasks.harnesses]
+description = "Each Claude Code, Codex and Copilot CLI on the PATH, answered by a stand-in model through the router: told apart in the audit log, with the user agent each sends"
+run = "cargo test --test harnesses -- --ignored --nocapture"
+
+[tasks.screenshots]
+description = "Render every tab of the dashboard with demo data to target/screenshots/*.png (needs Chrome, Chromium or Edge)"
+run = "bun scripts/screenshots.ts"
 
 [tasks.check]
 description = "fmt, clippy and the tests that need no network"

@@ -1,6 +1,6 @@
 import * as vscode from "vscode"
 import { request, stream } from "./convert.ts"
-import type { ModelInfo, Router } from "./mmate.ts"
+import type { Backend, ModelInfo } from "./mmate.ts"
 
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
 const ThinkingPart = (vscode as unknown as { LanguageModelThinkingPart?: new (text: string, id?: string, metadata?: Record<string, unknown>) => vscode.LanguageModelResponsePart }).LanguageModelThinkingPart
@@ -47,7 +47,7 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
   readonly onDidChangeLanguageModelChatInformation = this.#changed.event
   models: ModelInfo[] = []
 
-  constructor(readonly router: Router) {}
+  constructor(readonly router: Backend) {}
 
   refresh() {
     this.#changed.fire()

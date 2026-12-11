@@ -38,3 +38,14 @@ session store of the router. A feature that needs memory gets an ADR first.
   configured endpoint); they are open issues, not decisions.
 - `metadata` and `safeguards` are not in the list: a provider's `drop` removes them on purpose, since
   they carry the working directory and account ids.
+
+## Addendum, 2026-12-10
+
+- Mid-conversation tool changes (`tool_reference` in a tool result, `tool_addition`, `tool_removal`) are dropped
+  or emulated, not refused: `tools` is rebuilt on every request, so the markers tell the target nothing, and a
+  `tool_removal` takes its tool out of the translated list.
+- A response is also something we carry. A chat model that writes its tool call into its text (a `<tool_call>` tag
+  and no `tool_calls`) used to end the harness's turn with a normal stop and no error. It now ends in an
+  `overloaded_error`, which harnesses retry (a `529` when not streamed, an `error` event when streamed). The router
+  does not retry by itself: the text has already reached the harness by then, and buffering every stream to be
+  able to would delay all of them.

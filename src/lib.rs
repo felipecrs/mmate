@@ -1,18 +1,32 @@
-pub mod auth;
-pub mod chatgpt;
+// The part that builds for WebAssembly as well (ADR 0020): config, translation, prompts and plans.
 pub mod complete;
 pub mod config;
-pub mod discover;
 pub mod edit;
-pub mod harness;
-pub mod launch;
 pub mod mode;
-pub mod opencode;
-pub mod probe;
-pub mod process;
-pub mod router;
+pub mod options;
 #[cfg(test)]
 mod testkit;
 pub mod translate;
 pub mod upstream;
 pub mod usage;
+pub mod vscode_plan;
+
+#[cfg(feature = "native")]
+pub mod chatgpt;
+// What talks to the network, starts processes or serves requests.
+#[cfg(feature = "native")]
+pub mod auth;
+#[cfg(feature = "native")]
+pub mod discover;
+#[cfg(feature = "native")]
+pub mod harness;
+#[cfg(feature = "native")]
+pub mod launch;
+#[cfg(feature = "native")]
+pub mod opencode;
+#[cfg(feature = "native")]
+pub mod probe;
+#[cfg(feature = "native")]
+pub mod process;
+#[cfg(feature = "native")]
+pub mod router;
