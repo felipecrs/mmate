@@ -116,13 +116,29 @@ fn default_drop() -> Vec<String> {
     vec!["safeguards".into(), "metadata".into()]
 }
 
+impl Provider {
+    /// `path` under the base URL, ahead of any query the base URL carries (Azure's `?api-version=`).
+    /// A `path` with a query of its own joins it.
+    pub fn url(&self, path: &str) -> String {
+        let (base, query) = match self.base_url.split_once('?') {
+            Some((base, query)) => (base.trim_end_matches('/'), Some(query)),
+            None => (self.base_url.as_str(), None),
+        };
+        match (path.split_once('?'), query) {
+            (Some((path, own)), Some(query)) => format!("{base}{path}?{query}&{own}"),
+            (None, Some(query)) => format!("{base}{path}?{query}"),
+            _ => format!("{base}{path}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Provider {
     /// The API the provider speaks.
     pub api: Api,
     /// Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI
-    /// SDKs take (`https://api.openai.com/v1`).
+    /// SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.
     pub base_url: String,
     /// Where the key comes from.
     #[serde(default)]
@@ -598,13 +614,20 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// The text of a JSON file without the byte order mark that PowerShell 5 and some Windows editors write,
+/// which the parsers refuse ("Unexpected token on line 1 column 1").
+pub fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// The config text with the string at `path` set to `value` (`["defaultModel"]`,
 /// `["harnesses", "claude", "models", "opus"]`), created with the objects above it when missing.
 /// Comments and layout stay as they are.
 pub fn set_string(text: &str, path: &[&str], value: &str) -> Result<String, String> {
     use jsonc_parser::cst::{CstInputValue, CstRootNode};
     let (last, parents) = path.split_last().ok_or("an empty path")?;
-    let root = CstRootNode::parse(text, &Default::default()).map_err(|e| e.to_string())?;
+    let root =
+        CstRootNode::parse(without_bom(text), &Default::default()).map_err(|e| e.to_string())?;
     let mut object = root.object_value_or_set();
     for key in parents {
         object = object.object_value_or_set(key);
@@ -621,8 +644,9 @@ pub fn set_string(text: &str, path: &[&str], value: &str) -> Result<String, Stri
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        let value: Value = jsonc_parser::parse_to_serde_value(text, &Default::default())
-            .map_err(|e| e.to_string())?;
+        let value: Value =
+            jsonc_parser::parse_to_serde_value(without_bom(text), &Default::default())
+                .map_err(|e| e.to_string())?;
         let mut config: Config = serde_path_to_error::deserialize(value).map_err(|e| {
             match e.path().to_string().as_str() {
                 "." => e.inner().to_string(),
@@ -1289,5 +1313,49 @@ mod tests {
                 .replace([' ', '\n'], ""),
             "{\"defaultModel\":\"x\"}"
         );
+    }
+
+    #[test]
+    fn an_endpoint_goes_before_the_query_of_the_base_url() {
+        let url = |base: &str, path: &str| {
+            let p: Provider =
+                serde_json::from_value(serde_json::json!({ "api": "chat", "baseUrl": base }))
+                    .unwrap();
+            p.url(path)
+        };
+        assert_eq!(
+            url("http://x/v1", "/chat/completions"),
+            "http://x/v1/chat/completions"
+        );
+        assert_eq!(
+            url(
+                "http://x/openai?api-version=2025-01-01",
+                "/chat/completions"
+            ),
+            "http://x/openai/chat/completions?api-version=2025-01-01"
+        );
+        assert_eq!(url("http://x/v1/?a=1", "/models"), "http://x/v1/models?a=1");
+        assert_eq!(
+            url("http://x/v1?a=1", "/models?limit=5"),
+            "http://x/v1/models?a=1&limit=5"
+        );
+        assert_eq!(
+            url("http://x", "/models?limit=5"),
+            "http://x/models?limit=5"
+        );
+    }
+
+    #[test]
+    fn a_config_saved_by_notepad_loads() {
+        // A byte order mark and CRLF line ends are what Windows editors write.
+        let text = format!("\u{feff}{}", BASE.replace('\n', "\r\n"));
+        assert!(
+            Config::parse(&text).is_ok(),
+            "{:?}",
+            Config::parse(&text).err()
+        );
+        let set = set_string(&text, &["defaultModel"], "m").unwrap();
+        assert!(Config::parse(&set).is_ok(), "{set}");
+        assert!(set.contains("\r\n"), "the line ends stay as they were");
     }
 }

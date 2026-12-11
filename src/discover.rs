@@ -99,8 +99,8 @@ pub fn problem(name: &str, p: &Provider, used: bool) -> Option<String> {
 
 fn url_of(p: &Provider) -> String {
     match p.api {
-        Api::Messages => format!("{}/v1/models?limit=1000", p.base_url),
-        _ => format!("{}/models", p.base_url),
+        Api::Messages => p.url("/v1/models?limit=1000"),
+        _ => p.url("/models"),
     }
 }
 
@@ -195,9 +195,12 @@ async fn fetch(name: &str, p: &Provider) -> Result<BTreeMap<String, Value>, Stri
         .headers(headers)
         .send()
         .await
-        .map_err(|e| format!("{name}: {e}"))?;
+        .map_err(|e| format!("{name}: {}", upstream::why(&e)))?;
     let status = res.status();
-    let body = res.bytes().await.map_err(|e| format!("{name}: {e}"))?;
+    let body = res
+        .bytes()
+        .await
+        .map_err(|e| format!("{name}: {}", upstream::why(&e)))?;
     if !status.is_success() {
         return Err(format!("HTTP {status}"));
     }

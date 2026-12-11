@@ -29,6 +29,8 @@ macro_rules! print {
 
 mod inspect;
 mod manage;
+#[cfg(test)]
+mod testkit;
 mod tui;
 use inspect::*;
 use manage::*;

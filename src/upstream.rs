@@ -79,6 +79,49 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+/// A failed request as text: what went wrong (connection refused, timed out), never the URL, which can carry a key.
+pub fn why(e: &reqwest::Error) -> String {
+    let mut text = e.to_string();
+    let mut cause = std::error::Error::source(e);
+    while let Some(c) = cause {
+        text += &format!(": {c}");
+        cause = c.source();
+    }
+    match e.url() {
+        Some(url) => text.replace(url.as_str(), "<url>"),
+        None => text,
+    }
+}
+
+/// A URL for a debug dump: no user or password, and no value of a query parameter that looks like a secret.
+pub fn redacted(url: &str) -> String {
+    let Ok(mut u) = reqwest::Url::parse(url) else {
+        return "<not a URL>".into();
+    };
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+    let pairs: Vec<(String, String)> = u
+        .query_pairs()
+        .map(|(k, v)| {
+            let secret = ["key", "token", "secret", "auth", "sig", "pass"]
+                .iter()
+                .any(|s| k.to_ascii_lowercase().contains(s));
+            (
+                k.to_string(),
+                if secret {
+                    "REDACTED".into()
+                } else {
+                    v.to_string()
+                },
+            )
+        })
+        .collect();
+    if !pairs.is_empty() {
+        u.query_pairs_mut().clear().extend_pairs(pairs);
+    }
+    u.to_string()
+}
+
 fn set_header(headers: &mut HeaderMap, name: &str, value: &str) {
     if let (Ok(n), Ok(v)) = (HeaderName::try_from(name), HeaderValue::from_str(value)) {
         headers.insert(n, v);
@@ -431,10 +474,10 @@ pub fn prepare(
         replace_text(&mut body, rule.path.as_deref(), &rule.find, &rule.with);
     }
     let url = match (p.api, count) {
-        (Api::Messages, false) => format!("{}/v1/messages", p.base_url),
-        (Api::Messages, true) => format!("{}/v1/messages/count_tokens", p.base_url),
-        (Api::Chat, _) => format!("{}/chat/completions", p.base_url),
-        (Api::Responses, _) => format!("{}/responses", p.base_url),
+        (Api::Messages, false) => p.url("/v1/messages"),
+        (Api::Messages, true) => p.url("/v1/messages/count_tokens"),
+        (Api::Chat, _) => p.url("/chat/completions"),
+        (Api::Responses, _) => p.url("/responses"),
     };
     let mut headers = headers(client, session.as_deref(), p, env, credential);
     if let Some(name) = &p.initiator_header {
@@ -863,5 +906,17 @@ mod tests {
                 "content": [{ "type": "image", "source": {} }] }] }]));
         assert_eq!(tool["x-initiator"], "agent");
         assert_eq!(tool["vision"], "true");
+    }
+
+    #[test]
+    fn a_dumped_url_keeps_its_shape_and_loses_its_secrets() {
+        assert_eq!(
+            redacted(
+                "https://user:pw@h.example/v1/chat?api-version=2025&key=K1&access_token=T&x=1"
+            ),
+            "https://h.example/v1/chat?api-version=2025&key=REDACTED&access_token=REDACTED&x=1"
+        );
+        assert_eq!(redacted("https://KEY@h.example/v1"), "https://h.example/v1");
+        assert_eq!(redacted("not a url"), "<not a URL>");
     }
 }

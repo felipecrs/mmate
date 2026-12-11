@@ -268,11 +268,12 @@ pub async fn review(
 }
 
 pub fn parse_verdict(text: &str) -> Result<(String, String), String> {
-    let (start, end) = (text.find('{'), text.rfind('}'));
-    let (Some(start), Some(end)) = (start, end) else {
-        return Err("no JSON in the classifier reply".into());
+    // A `}` before the first `{` is prose, not an object.
+    let span = match (text.find('{'), text.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &text[start..=end],
+        _ => return Err("no JSON in the classifier reply".into()),
     };
-    let v: Value = serde_json::from_str(&text[start..=end]).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(span).map_err(|e| e.to_string())?;
     let decision = v["decision"].as_str().unwrap_or("");
     if !["allow", "deny", "ask"].contains(&decision) {
         return Err(format!("unknown decision \"{decision}\""));
@@ -381,5 +382,77 @@ mod tests {
         assert!(rules.contains("Always deny:\n- Never touch prod\n- rm -rf /"));
         assert!(rules.contains("Environment:\n- Mac"));
         assert!(!rules.contains("$defaults"));
+    }
+
+    #[test]
+    fn whatever_the_classifier_says_a_verdict_is_one_of_three_or_an_error() {
+        let mut r = crate::testkit::Rng(13);
+        let bits = [
+            "{",
+            "}",
+            "\"decision\"",
+            ":",
+            "\"allow\"",
+            "\"deny\"",
+            "\"ask\"",
+            "\"ALLOW\"",
+            "\"maybe\"",
+            ",",
+            "\"reason\"",
+            "\"é\\u00e9\"",
+            " ",
+            "\n",
+            "```json",
+            "```",
+            "Sure.",
+            "[",
+            "]",
+            "null",
+            "1",
+            "\u{1F600}",
+        ];
+        let prose = [
+            "Sure.",
+            " ",
+            "\n",
+            "```json",
+            "```",
+            "é",
+            "\u{1F600}",
+            "}",
+            "{",
+            "]",
+            "decision",
+        ];
+        let decisions = ["allow", "deny", "ask", "ALLOW", "maybe", ""];
+        let mut verdicts = 0;
+        for _ in 0..50_000 {
+            let text: String = (0..r.below(10))
+                .map(|_| bits[r.below(bits.len())])
+                .collect();
+            // Noise alone, and noise around a well-formed verdict.
+            let around: String = {
+                let mut text = String::new();
+                (0..r.below(4)).for_each(|_| text += prose[r.below(prose.len())]);
+                text += &format!(
+                    r#"{{"decision":"{}","reason":"r"}}"#,
+                    decisions[r.below(decisions.len())]
+                );
+                (0..r.below(4)).for_each(|_| text += prose[r.below(prose.len())]);
+                text
+            };
+            for text in [text, around] {
+                if let Ok((decision, _)) = parse_verdict(&text) {
+                    verdicts += 1;
+                    assert!(
+                        ["allow", "deny", "ask"].contains(&decision.as_str()),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+        assert!(verdicts > 100, "only {verdicts} replies held a verdict");
+        // Two objects in one reply are no verdict: the span between them is not JSON.
+        assert!(parse_verdict(r#"{"decision":"allow"} then {"decision":"deny"}"#).is_err());
     }
 }

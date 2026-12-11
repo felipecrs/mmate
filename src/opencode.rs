@@ -1224,4 +1224,82 @@ mod tests {
         assert_eq!(p["initiatorHeader"], "x-initiator");
         assert_eq!(p["sessionHeaders"][0], "X-Interaction-Id");
     }
+    /// A release of opencode that changes a field's type must cost the user those models, not the router:
+    /// this runs in the router's refresh loop, and a panic there aborts the whole process.
+    #[test]
+    fn opencode_output_of_any_shape_never_panics() {
+        fn pointers(v: &Value, here: String, out: &mut Vec<String>) {
+            out.push(here.clone());
+            match v {
+                Value::Object(m) => m.iter().for_each(|(k, v)| {
+                    pointers(
+                        v,
+                        format!("{here}/{}", k.replace('~', "~0").replace('/', "~1")),
+                        out,
+                    )
+                }),
+                Value::Array(a) => a
+                    .iter()
+                    .enumerate()
+                    .for_each(|(i, v)| pointers(v, format!("{here}/{i}"), out)),
+                _ => {}
+            }
+        }
+        let wrong = [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(u64::MAX),
+            json!(1.5),
+            json!(""),
+            json!("x"),
+            json!("${HOME}"),
+            json!("http://"),
+            json!([]),
+            json!([1, "a"]),
+            json!({}),
+            json!({ "a": {} }),
+            json!(true),
+            json!("\u{1F600}"),
+            json!("@opencode/ai/providers/openai-compatible"),
+            json!("@ai-sdk/anthropic"),
+            json!("https://x.example/v1"),
+        ];
+        let tree = json!({ "models": models(), "providers": providers(), "credentials": credentials(), "v1": v1_providers() });
+        let mut at = vec![];
+        pointers(&tree, String::new(), &mut at);
+        let mut rng = crate::testkit::Rng(0x9E3779B97F4A7C15);
+        let mut next = |n: usize| rng.below(n);
+        let base = config(r#"{ "sources": { "codex": false, "opencode": true } }"#);
+        let mut with_models = 0;
+        for round in 0..1500 {
+            let mut t = tree.clone();
+            for _ in 0..1 + next(3) {
+                let ptr = at[next(at.len())].clone();
+                if let Some(slot) = t.pointer_mut(&ptr) {
+                    *slot = wrong[next(wrong.len())].clone();
+                }
+            }
+            let arr = |k: &str| t[k].as_array().cloned().unwrap_or_default();
+            let (m, p, c, v1) = (
+                arr("models"),
+                arr("providers"),
+                arr("credentials"),
+                arr("v1"),
+            );
+            let v2 = std::panic::catch_unwind(|| build(&m, &p, &c, Some("2.4.6")));
+            let v1 = std::panic::catch_unwind(|| assemble(entries_v1(&v1).0, None));
+            for built in [v2, v1] {
+                let built = built.unwrap_or_else(|_| panic!("round {round} panicked on {t}"));
+                let mut config = base.clone();
+                merge_list(&mut config, &built);
+                with_models += usize::from(!config.models.is_empty());
+            }
+        }
+        // Most rounds change one field of an otherwise good list: the code behind the first check is reached.
+        assert!(
+            with_models > 1500,
+            "only {with_models} of 3000 builds kept a model"
+        );
+    }
 }

@@ -1198,4 +1198,135 @@ mod tests {
         assert_eq!(trunc("abcdefgh", 5), "abcd…");
         assert!(matches!(rgb(false, 255, 0, 0), Color::Indexed(196)));
     }
+
+    /// Any keys in any order on any terminal size, the empty log and the busy one: the dashboard is a
+    /// terminal program, and it must not panic while the user holds a key down or drags a window corner.
+    #[test]
+    fn any_keys_on_any_size_of_terminal_never_panic() {
+        use ratatui::crossterm::event::{KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+        let mut r = crate::testkit::Rng(17);
+        let chars = "123456789?/qrcdefghjklmnopstuvwxyz+- \u{e9}\u{1F600}";
+        let (mut tabs, mut filtering, mut help, mut detail) =
+            (std::collections::HashSet::<String>::new(), 0, 0, 0);
+        for round in 0..60 {
+            let mut a = app(if round % 3 == 0 { "" } else { LOG });
+            for _ in 0..200 {
+                // The keys that open a mode or switch tab come up often, as they do under real fingers.
+                let code = match r.below(24) {
+                    16 | 17 => KeyCode::Char('/'),
+                    18 => KeyCode::Char('?'),
+                    19..=21 => KeyCode::Char(char::from(b'1' + r.below(5) as u8)),
+                    22 => KeyCode::Enter,
+                    23 => KeyCode::Esc,
+                    n => match n % 16 {
+                        0 => KeyCode::Enter,
+                        1 => KeyCode::Esc,
+                        2 => KeyCode::Tab,
+                        3 => KeyCode::BackTab,
+                        4 => KeyCode::Up,
+                        5 => KeyCode::Down,
+                        6 => KeyCode::Left,
+                        7 => KeyCode::Right,
+                        8 => KeyCode::PageUp,
+                        9 => KeyCode::PageDown,
+                        10 => KeyCode::Home,
+                        11 => KeyCode::End,
+                        12 => KeyCode::Backspace,
+                        13 => KeyCode::Delete,
+                        14 => KeyCode::F(r.below(13) as u8),
+                        _ => KeyCode::Char(
+                            chars.chars().nth(r.below(chars.chars().count())).unwrap(),
+                        ),
+                    },
+                };
+                let modifiers = match r.below(5) {
+                    0 => KeyModifiers::SHIFT,
+                    1 => KeyModifiers::ALT,
+                    _ => KeyModifiers::NONE,
+                };
+                a.key(KeyEvent {
+                    code,
+                    modifiers,
+                    kind: KeyEventKind::Press,
+                    state: KeyEventState::NONE,
+                });
+                if a.quit {
+                    break;
+                }
+                tabs.insert(a.tab.title().to_string());
+                (filtering, help, detail) = (
+                    filtering + a.filtering as u32,
+                    help + a.help as u32,
+                    detail + a.log_detail as u32,
+                );
+                // Mostly a usable size, sometimes a sliver, sometimes nothing.
+                let (w, h) = match r.below(6) {
+                    0 => (r.below(70) as u16, r.below(20) as u16),
+                    1 => (r.below(300) as u16, r.below(90) as u16),
+                    _ => (64 + r.below(100) as u16, 16 + r.below(40) as u16),
+                };
+                screen(&a, w, h);
+            }
+        }
+        // The walk reached every tab and every mode, not just the first screen.
+        assert!(
+            tabs.len() == 5 && filtering > 10 && help > 10 && detail > 10,
+            "{} tabs, {filtering}, {help}, {detail}",
+            tabs.len()
+        );
+    }
+
+    /// The audit log is appended to by a router that may be killed mid-line, and read by the dashboard on
+    /// every refresh: a half line, a field of the wrong type or a huge number is shown or skipped, never fatal.
+    #[test]
+    fn a_damaged_audit_log_still_draws_on_every_tab() {
+        use serde_json::{Value, json};
+        let mut r = crate::testkit::Rng(23);
+        let line: Value = serde_json::from_str(LOG.lines().next().unwrap()).unwrap();
+        let wrong = [
+            json!(null),
+            json!(-1),
+            json!(0),
+            json!(1u64 << 40),
+            json!(1e300),
+            json!(""),
+            json!("x"),
+            json!([]),
+            json!({}),
+            json!(true),
+            json!("2026-12-08T19:59:00.000Z"),
+            json!("\u{1F600}"),
+        ];
+        let keys: Vec<String> = line.as_object().unwrap().keys().cloned().collect();
+        for _ in 0..40 {
+            let mut log = String::new();
+            for _ in 0..1 + r.below(6) {
+                let mut v = line.clone();
+                for _ in 0..r.below(4) {
+                    v[keys[r.below(keys.len())].as_str()] = wrong[r.below(wrong.len())].clone();
+                }
+                let text = v.to_string();
+                // Some lines are cut where the router was killed.
+                let cut = if r.below(4) == 0 {
+                    (0..=r.below(text.len() + 1))
+                        .rev()
+                        .find(|i| text.is_char_boundary(*i))
+                        .unwrap_or(0)
+                } else {
+                    text.len()
+                };
+                log += &text[..cut];
+                log.push('\n');
+            }
+            let mut a = app(&log);
+            for tab in '1'..='5' {
+                a.key(press(KeyCode::Char(tab)));
+                screen(&a, 120, 36);
+                a.key(press(KeyCode::Enter));
+                a.key(press(KeyCode::Down));
+                screen(&a, 80, 24);
+                a.key(press(KeyCode::Esc));
+            }
+        }
+    }
 }

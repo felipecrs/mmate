@@ -260,4 +260,42 @@ mod tests {
         }
         assert!(cache.get(&key).is_none());
     }
+
+    #[test]
+    fn a_completion_is_cleaned_whatever_the_model_sent() {
+        let mut r = crate::testkit::Rng(3);
+        let bits = [
+            "<completion>",
+            "</completion>",
+            "```",
+            "```rust\n",
+            "\n",
+            "\n\n",
+            " ",
+            "foo(",
+            ")",
+            "é",
+            "\u{1F600}",
+            "x = 1",
+            ";",
+        ];
+        for _ in 0..20_000 {
+            let reply: String = (0..r.below(12))
+                .map(|_| bits[r.below(bits.len())])
+                .collect();
+            let suffix: String = (0..r.below(5)).map(|_| bits[r.below(bits.len())]).collect();
+            let multiline = r.below(2) == 0;
+            let req: Request = serde_json::from_value(serde_json::json!({
+                "prefix": "let a = ", "suffix": suffix, "language": "rust", "path": "a.rs", "multiline": multiline,
+            }))
+            .unwrap();
+            let out = clean(&reply, &req);
+            assert!(!out.contains("</completion>"), "{reply:?} -> {out:?}");
+            assert!(multiline || !out.contains('\n'), "{reply:?} -> {out:?}");
+            assert!(
+                out.is_empty() || !out.trim().is_empty(),
+                "whitespace alone is not a suggestion: {out:?}"
+            );
+        }
+    }
 }

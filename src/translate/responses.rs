@@ -179,6 +179,8 @@ fn finish(response: &Value) -> &'static str {
         "tool_calls"
     } else if response["incomplete_details"]["reason"] == "max_output_tokens" {
         "length"
+    } else if response["incomplete_details"]["reason"] == "content_filter" {
+        "content_filter"
     } else {
         "stop"
     }
@@ -219,6 +221,7 @@ pub fn response(r: &Value, model: &str) -> Value {
     let stop = match finish(r) {
         "tool_calls" => "tool_use",
         "length" => "max_tokens",
+        "content_filter" => "refusal",
         _ => "end_turn",
     };
     let u = usage(&r["usage"]);
@@ -502,6 +505,30 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("event: error"));
         assert!(text.contains("quota") && !text.contains("message_stop"));
+    }
+
+    #[test]
+    fn a_filtered_or_truncated_response_says_so() {
+        let incomplete = |reason: &str| json!({ "status": "incomplete", "incomplete_details": { "reason": reason }, "output": [] });
+        assert_eq!(
+            response(&incomplete("content_filter"), "m")["stop_reason"],
+            "refusal"
+        );
+        assert_eq!(
+            response(&incomplete("max_output_tokens"), "m")["stop_reason"],
+            "max_tokens"
+        );
+        // A stream that never reaches `response.completed` was cut off.
+        let mut s = Stream::new("m", false);
+        let mut out = s.feed(&sse(&[
+            json!({ "type": "response.output_text.delta", "delta": "par" }),
+        ]));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("event: error") && !text.contains("message_stop"),
+            "{text}"
+        );
     }
 
     #[test]

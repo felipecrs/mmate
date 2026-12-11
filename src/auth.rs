@@ -89,7 +89,7 @@ fn check_private(_: &Path) -> Result<(), String> {
 pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
     check_private(path)?;
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<File>(&text)
+        Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
             .map(|f| f.credentials)
             .map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -250,9 +250,8 @@ pub fn save(name: &str, credential: Credential) -> Result<(), String> {
 
 pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
     let mut file = match std::fs::read_to_string(path) {
-        Ok(text) => {
-            serde_json::from_str::<File>(&text).map_err(|e| format!("{}: {e}", path.display()))?
-        }
+        Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
+            .map_err(|e| format!("{}: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => File {
             version: version(),
             credentials: BTreeMap::new(),
@@ -293,9 +292,8 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
 pub fn remove(name: &str) -> Result<bool, String> {
     let path = path();
     let mut file = match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            serde_json::from_str::<File>(&text).map_err(|e| format!("{}: {e}", path.display()))?
-        }
+        Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
+            .map_err(|e| format!("{}: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
@@ -764,5 +762,62 @@ mod tests {
             now_ms()
         ));
         assert!(load_at(&path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_credential_file_saved_with_a_byte_order_mark_still_reads() {
+        let dir = std::env::temp_dir().join(format!("mmate-auth-bom-{}", std::process::id()));
+        let path = dir.join("credentials.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        save_at(&path, "a", from_key("sk-a")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        assert_eq!(load_at(&path).unwrap()["a"].api_key, "sk-a");
+        save_at(&path, "b", from_key("sk-b")).unwrap();
+        assert_eq!(load_at(&path).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn percent_coding_round_trips_any_text_and_decoding_survives_any_garbage() {
+        let mut r = crate::testkit::Rng(5);
+        let bits = [
+            "a",
+            "Z",
+            "0",
+            " ",
+            "+",
+            "%",
+            "%4",
+            "%zz",
+            "%41",
+            "&",
+            "=",
+            "é",
+            "\u{1F600}",
+            "\n",
+            "#",
+            "/",
+            "~",
+            "-",
+        ];
+        for _ in 0..20_000 {
+            let text: String = (0..r.below(12))
+                .map(|_| bits[r.below(bits.len())])
+                .collect();
+            assert_eq!(percent_decode(&percent_encode(&text)), text, "{text:?}");
+            // Whatever arrives on the redirect is decoded without a panic, and a parameter is found by name.
+            let query = format!(
+                "{}={}&code={}",
+                text.replace('=', ""),
+                text,
+                percent_encode(&text)
+            );
+            assert_eq!(
+                query_param(&query, "code").as_deref(),
+                Some(text.as_str()),
+                "{query:?}"
+            );
+        }
     }
 }

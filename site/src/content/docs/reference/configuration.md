@@ -59,7 +59,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 | Key | Meaning |
 |-----|---------|
 | `api` | The API the provider speaks. |
-| `baseUrl` | Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). |
+| `baseUrl` | Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint. |
 | `auth.env` | Environment variable holding the key, read from the router's environment: a router that Claude Desktop or an editor started does not see your shell's variables. Prefer `credential`. |
 | `auth.credential` | Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder. |
 | `auth.header` | Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer token) for the others. |

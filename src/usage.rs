@@ -148,7 +148,7 @@ pub fn recent(path: &std::path::Path, now_ms: u64, window_ms: u64) -> String {
         serde_json::from_str::<Value>(line)
             .ok()
             .and_then(|r| r["at"].as_str().and_then(parse_iso))
-            .is_some_and(|at| at + window_ms + 3_600_000 < now_ms)
+            .is_some_and(|at| at.saturating_add(window_ms).saturating_add(3_600_000) < now_ms)
     })
     .map(|l| l.join("\n"))
     .unwrap_or_default()
@@ -182,7 +182,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         let Some(at) = r["at"].as_str().and_then(parse_iso) else {
             continue;
         };
-        if at + window_ms < now_ms {
+        if at.saturating_add(window_ms) < now_ms {
             continue;
         }
         // A cheap token estimate, not a reply: it would inflate requests and drag p50 to zero.
@@ -213,10 +213,12 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         if let Some(t) = r["tokensPerSec"].as_f64() {
             row.speeds.push(t);
         }
-        row.input += r["inputTokens"].as_u64().unwrap_or(0);
-        row.output += r["outputTokens"].as_u64().unwrap_or(0);
-        row.cache_read += r["cacheReadTokens"].as_u64().unwrap_or(0);
-        row.cache_write += r["cacheWriteTokens"].as_u64().unwrap_or(0);
+        // A line is whatever a router wrote, possibly damaged: a sum saturates, it does not wrap or abort.
+        let n = |k: &str| r[k].as_u64().unwrap_or(0);
+        row.input = row.input.saturating_add(n("inputTokens"));
+        row.output = row.output.saturating_add(n("outputTokens"));
+        row.cache_read = row.cache_read.saturating_add(n("cacheReadTokens"));
+        row.cache_write = row.cache_write.saturating_add(n("cacheWriteTokens"));
         if at >= row.last_ms {
             row.last_ms = at;
             row.last = r.clone();
@@ -541,5 +543,71 @@ mod tests {
         assert_eq!(r["tokensPerSec"], 40.0);
         assert_eq!(r["ttfbMs"], 500);
         assert!(table(std::slice::from_ref(r)).contains("TOK/S"));
+    }
+
+    #[test]
+    fn the_tokens_of_a_stream_do_not_depend_on_where_the_network_cut_it() {
+        let events = [
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 7, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2, "output_tokens": 1 } } }),
+            json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "é\u{1F600}" } }),
+            json!({ "type": "message_delta", "usage": { "output_tokens": 42 } }),
+        ];
+        let body: String = events
+            .iter()
+            .map(|e| format!("event: x\ndata: {e}\n\n"))
+            .collect();
+        let want = |t: Tokens| (t.input, t.output, t.cache_read, t.cache_write);
+        let mut r = crate::testkit::Rng(11);
+        for crlf in [false, true] {
+            let body = if crlf {
+                body.replace('\n', "\r\n")
+            } else {
+                body.clone()
+            };
+            for cut in 0..=body.len() {
+                let mut scan = Scan::default();
+                scan.feed(&body.as_bytes()[..cut]);
+                scan.feed(&body.as_bytes()[cut..]);
+                assert_eq!(
+                    want(scan.finish()),
+                    (12, 42, 3, 2),
+                    "crlf {crlf}, cut {cut}"
+                );
+            }
+            let mut scan = Scan::default();
+            let mut at = 0;
+            while at < body.len() {
+                let to = (at + 1 + r.below(9)).min(body.len());
+                scan.feed(&body.as_bytes()[at..to]);
+                at = to;
+            }
+            assert_eq!(
+                want(scan.finish()),
+                (12, 42, 3, 2),
+                "random cuts, crlf {crlf}"
+            );
+        }
+        // One JSON document, however it is cut.
+        let whole = json!({ "usage": { "input_tokens": 5, "output_tokens": 6 } }).to_string();
+        for cut in 0..=whole.len() {
+            let mut scan = Scan::default();
+            scan.feed(&whole.as_bytes()[..cut]);
+            scan.feed(&whole.as_bytes()[cut..]);
+            assert_eq!(want(scan.finish()), (5, 6, 0, 0), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn a_window_of_everything_keeps_every_row() {
+        let log = r#"{"at":"2020-01-01T00:00:00.000Z","target":"p","model":"m","status":200,"totalMs":5,"inputTokens":3}"#;
+        let now = parse_iso("2026-12-08T20:00:00.000Z").unwrap();
+        for window in [u64::MAX, u64::MAX / 2, 60_000] {
+            let rows = rows(log, now, window, None);
+            assert_eq!(
+                rows.len(),
+                usize::from(window > 1_000_000_000),
+                "window {window}"
+            );
+        }
     }
 }

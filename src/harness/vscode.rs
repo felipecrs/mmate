@@ -304,9 +304,10 @@ fn input(v: &Value) -> jsonc_parser::cst::CstInputValue {
 pub fn apply_settings(path: &Path, settings: &[Setting]) -> Result<usize, String> {
     use jsonc_parser::cst::CstRootNode;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let root = CstRootNode::parse(&text, &Default::default()).map_err(|e| e.to_string())?;
-    let existing: Value = jsonc_parser::parse_to_serde_value(&text, &Default::default())
-        .map_err(|e| e.to_string())?;
+    let text = crate::config::without_bom(&text);
+    let root = CstRootNode::parse(text, &Default::default()).map_err(|e| e.to_string())?;
+    let existing: Value =
+        jsonc_parser::parse_to_serde_value(text, &Default::default()).map_err(|e| e.to_string())?;
     let obj = root.object_value_or_set();
     let mut changed = 0;
     for s in settings {
@@ -353,7 +354,8 @@ fn argv_files() -> Vec<PathBuf> {
 fn enable_proposed_api(path: &Path, on: bool) -> Result<String, String> {
     use jsonc_parser::cst::CstRootNode;
     let text = std::fs::read_to_string(path).unwrap_or_else(|_| "{}".into());
-    let root = CstRootNode::parse(&text, &Default::default()).map_err(|e| e.to_string())?;
+    let root = CstRootNode::parse(crate::config::without_bom(&text), &Default::default())
+        .map_err(|e| e.to_string())?;
     let obj = root.object_value_or_set();
     let list = obj.array_value_or_set("enable-proposed-api");
     let present = list.elements().iter().any(|e| {
@@ -718,5 +720,25 @@ mod tests {
             e.starts_with("harnesses.vscode.roles") && e.contains("unknown field `nes`"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn a_settings_file_with_a_byte_order_mark_is_edited_not_refused() {
+        let dir = std::env::temp_dir().join(format!("mmate-settings-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(
+            &file,
+            "\u{feff}{\r\n  // mine\r\n  \"editor.fontSize\": 14\r\n}\r\n",
+        )
+        .unwrap();
+        assert!(apply_settings(&file, &settings(&config())).unwrap() > 0);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("// mine") && text.contains("\"editor.fontSize\": 14"),
+            "{text}"
+        );
+        assert!(enable_proposed_api(&file, true).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

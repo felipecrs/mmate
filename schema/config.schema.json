@@ -61,7 +61,7 @@
           "$ref": "#/$defs/Api"
         },
         "baseUrl": {
-          "description": "Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI\nSDKs take (`https://api.openai.com/v1`).",
+          "description": "Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI\nSDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.",
           "type": "string"
         },
         "auth": {

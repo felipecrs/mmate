@@ -212,12 +212,32 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
     Value::Object(out)
 }
 
-fn stop_reason(finish: Option<&str>) -> &'static str {
+/// Gemini's and Ollama's chat endpoints finish a tool call with "stop", so the calls decide.
+fn stop_reason(finish: Option<&str>, has_calls: bool) -> &'static str {
     match finish {
         Some("length") => "max_tokens",
         Some("tool_calls") | Some("function_call") => "tool_use",
         Some("content_filter") => "refusal",
+        _ if has_calls => "tool_use",
         _ => "end_turn",
+    }
+}
+
+fn error_body(message: &str) -> Value {
+    json!({ "type": "error", "error": { "type": "api_error", "message": message } })
+}
+
+/// The error a provider put in the body of a reply or the chunk of a stream, which some do under a 200.
+pub fn failure(v: &Value) -> Option<Value> {
+    match &v["error"] {
+        Value::Null => None,
+        Value::String(s) if s.is_empty() => None,
+        e => Some(error_body(
+            e["message"]
+                .as_str()
+                .or(e.as_str())
+                .unwrap_or("the model failed"),
+        )),
     }
 }
 
@@ -257,7 +277,7 @@ pub fn response(chat: &Value, model: &str) -> Value {
         content.push(json!({ "type": "tool_use", "id": c["id"], "name": c["function"]["name"], "input": input }));
     }
     json!({ "id": message_id(&chat["id"]), "type": "message", "role": "assistant", "model": model, "content": content,
-        "stop_reason": stop_reason(choice["finish_reason"].as_str()), "stop_sequence": null, "usage": usage(&chat["usage"]) })
+        "stop_reason": stop_reason(choice["finish_reason"].as_str(), m["tool_calls"].as_array().is_some_and(|c| !c.is_empty())), "stop_sequence": null, "usage": usage(&chat["usage"]) })
 }
 
 pub fn error(status: u16, body: &[u8]) -> Value {
@@ -316,6 +336,8 @@ pub struct Stream {
     id: Value,
     finish: Option<String>,
     usage: Value,
+    /// The provider reported a failure mid-stream: the client got an `error` event, and no clean end follows.
+    failed: bool,
 }
 
 fn sse(out: &mut Vec<u8>, event: &str, data: Value) {
@@ -337,6 +359,7 @@ impl Stream {
             id: Value::Null,
             finish: None,
             usage: Value::Null,
+            failed: false,
         }
     }
 
@@ -393,6 +416,9 @@ impl Stream {
     }
 
     fn chunk(&mut self, data: &str, out: &mut Vec<u8>) {
+        if self.failed {
+            return;
+        }
         if data == "[DONE]" {
             self.end(out);
             return;
@@ -400,6 +426,15 @@ impl Stream {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return;
         };
+        // OpenRouter and others report a failure after the first tokens as an `error` object, or as finish "error".
+        let error = failure(&v).or_else(|| {
+            (v["choices"][0]["finish_reason"] == "error").then(|| error_body("the model failed"))
+        });
+        if let Some(e) = error {
+            self.failed = true;
+            sse(out, "error", e);
+            return;
+        }
         if self.id.is_null() {
             self.id = v["id"].clone();
         }
@@ -453,10 +488,26 @@ impl Stream {
         for c in delta["tool_calls"].as_array().into_iter().flatten() {
             self.start(out);
             let n = c["index"].as_u64().unwrap_or(0);
-            let known = self.tools.iter().find(|(k, _)| *k == n).map(|(_, i)| *i);
+            // Some providers number every parallel call 0 and tell them apart by id.
+            let new_id = c["id"].as_str().filter(|id| {
+                !id.is_empty()
+                    && self
+                        .calls
+                        .iter()
+                        .rev()
+                        .find(|c| c.n == n)
+                        .is_some_and(|c| c.id != *id)
+            });
+            let known = self
+                .tools
+                .iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, i)| *i)
+                .filter(|_| new_id.is_none());
             let i = match known {
                 Some(i) => i,
                 None => {
+                    self.tools.retain(|(k, _)| *k != n);
                     self.close(out);
                     let i = self.next_index;
                     let id = c["id"]
@@ -481,7 +532,7 @@ impl Stream {
                 .as_str()
                 .filter(|a| !a.is_empty())
             {
-                if let Some(call) = self.calls.iter_mut().find(|c| c.n == n) {
+                if let Some(call) = self.calls.iter_mut().rev().find(|c| c.n == n) {
                     call.args.push_str(args);
                 }
                 sse(
@@ -498,7 +549,7 @@ impl Stream {
 
     /// Closes the message. The usage chunk comes after `finish_reason`, so this waits for `[DONE]` or the end of the stream.
     pub fn end(&mut self, out: &mut Vec<u8>) {
-        if self.tail != Tail::Pending {
+        if self.failed || self.tail != Tail::Pending {
             return;
         }
         if self.hold {
@@ -518,8 +569,7 @@ impl Stream {
         } else {
             self.usage.clone()
         };
-        let mut delta =
-            json!({ "stop_reason": stop_reason(self.finish.as_deref()), "stop_sequence": null });
+        let mut delta = json!({ "stop_reason": stop_reason(self.finish.as_deref(), !self.calls.is_empty()), "stop_sequence": null });
         if let Some(s) = safeguards {
             delta["safeguard_results"] = s.clone();
         }
@@ -543,16 +593,33 @@ impl Stream {
             .collect()
     }
 
+    /// The upstream bytes ended. A stream that stops with no `[DONE]` and no finish reason was cut off:
+    /// the client gets an `error` event, not a finished answer (whose half-sent tool call would run).
+    fn cut_off(&mut self, out: &mut Vec<u8>) -> bool {
+        if self.failed || self.tail != Tail::Pending || self.finish.is_some() {
+            return false;
+        }
+        self.failed = true;
+        sse(
+            out,
+            "error",
+            error_body("the provider's stream ended before the model finished"),
+        );
+        true
+    }
+
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = vec![];
-        self.end(&mut out);
+        if !self.cut_off(&mut out) {
+            self.end(&mut out);
+        }
         out
     }
 
     /// Emits the held tail with the safeguard results in the final `message_delta`'s delta.
     pub fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
         let mut out = vec![];
-        if self.tail == Tail::Done {
+        if self.cut_off(&mut out) || self.failed || self.tail == Tail::Done {
             return out;
         }
         self.tail = Tail::Done;
@@ -715,6 +782,115 @@ mod tests {
             "usage that follows finish_reason must survive"
         );
         assert!(s.finish().is_empty(), "a second end adds nothing");
+    }
+
+    /// Every chunk of `chunks` through a fresh stream, then `[DONE]`; the events as `(name, data)`.
+    fn events_of(chunks: &[&str]) -> (Vec<(String, Value)>, Stream) {
+        let mut s = Stream::new("m", false);
+        let mut out = vec![];
+        for c in chunks {
+            out.extend(s.feed(format!("data: {c}\n\n").as_bytes()));
+        }
+        out.extend(s.feed(b"data: [DONE]\n\n"));
+        let text = String::from_utf8(out).unwrap();
+        let events = text
+            .split("\n\n")
+            .filter(|e| !e.is_empty())
+            .map(|e| {
+                let (name, data) = e.split_once("\ndata: ").unwrap();
+                (
+                    name.trim_start_matches("event: ").to_string(),
+                    serde_json::from_str(data).unwrap(),
+                )
+            })
+            .collect();
+        (events, s)
+    }
+
+    #[test]
+    fn a_stream_cut_off_mid_answer_is_an_error_not_a_finished_answer() {
+        for hold in [false, true] {
+            let mut s = Stream::new("m", hold);
+            let mut out = s.feed(b"data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"function\":{\"name\":\"t\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}\n\n");
+            out.extend(if hold {
+                s.finish_with(&json!([]))
+            } else {
+                s.finish()
+            });
+            let text = String::from_utf8(out).unwrap();
+            assert!(
+                text.ends_with("}}\n\n") && text.contains("event: error\n"),
+                "{text}"
+            );
+            assert!(!text.contains("message_stop"), "{text}");
+        }
+        // With a finish reason, the missing [DONE] is only a missing [DONE].
+        let mut s = Stream::new("m", false);
+        s.feed(b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+        assert!(
+            String::from_utf8(s.finish())
+                .unwrap()
+                .contains("message_stop")
+        );
+    }
+
+    #[test]
+    fn tool_calls_end_in_tool_use_even_when_the_provider_says_stop() {
+        // Gemini's and Ollama's chat endpoints finish a tool call with "stop".
+        let (events, _) = events_of(&[
+            r#"{"id":"c","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"t","arguments":"{}"}}]},"finish_reason":"stop"}]}"#,
+        ]);
+        let delta = events.iter().find(|(n, _)| n == "message_delta").unwrap();
+        assert_eq!(delta.1["delta"]["stop_reason"], "tool_use");
+        let message = response(
+            &json!({ "choices": [{ "message": { "content": "", "tool_calls": [{ "id": "c1", "function": { "name": "t", "arguments": "{}" } }] }, "finish_reason": "stop" }] }),
+            "m",
+        );
+        assert_eq!(message["stop_reason"], "tool_use");
+    }
+
+    #[test]
+    fn parallel_calls_that_all_claim_index_0_stay_separate_calls() {
+        // Some providers number every call 0 and tell them apart by id.
+        let (events, s) = events_of(&[
+            r#"{"id":"c","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"ls","arguments":"{\"a\":1}"}}]}}]}"#,
+            r#"{"id":"c","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"cat","arguments":"{\"b\":2}"}}]}}]}"#,
+            r#"{"id":"c","choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        let starts: Vec<&Value> = events
+            .iter()
+            .filter(|(n, _)| n == "content_block_start")
+            .map(|(_, d)| &d["content_block"])
+            .collect();
+        assert_eq!(starts.len(), 2, "{events:?}");
+        assert_eq!(
+            (starts[0]["name"].as_str(), starts[1]["name"].as_str()),
+            (Some("ls"), Some("cat"))
+        );
+        let calls = s.pending();
+        assert_eq!(calls[0].input, json!({ "a": 1 }));
+        assert_eq!(calls[1].input, json!({ "b": 2 }));
+    }
+
+    #[test]
+    fn a_failure_in_the_stream_is_an_error_event_not_a_clean_end() {
+        // OpenRouter reports a failure after the first tokens as an `error` chunk, or as finish "error".
+        for last in [
+            r#"{"id":"c","error":{"code":502,"message":"upstream hung up"},"choices":[{"delta":{"content":""},"finish_reason":"error"}]}"#,
+            r#"{"error":{"message":"upstream hung up"}}"#,
+        ] {
+            let (events, _) = events_of(&[
+                r#"{"id":"c","choices":[{"delta":{"content":"partial"}}]}"#,
+                last,
+            ]);
+            let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names.last(), Some(&"error"), "{names:?}");
+            assert!(!names.contains(&"message_stop"), "{names:?}");
+            assert_eq!(
+                events.last().unwrap().1["error"]["message"],
+                "upstream hung up"
+            );
+        }
     }
 
     #[test]

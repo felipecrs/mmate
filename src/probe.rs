@@ -83,9 +83,9 @@ async fn call_once(
         .body(p.body.to_string())
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| crate::upstream::why(&e))?;
     let status = res.status();
-    let text = res.text().await.map_err(|e| e.to_string())?;
+    let text = res.text().await.map_err(|e| crate::upstream::why(&e))?;
     let v: Value = serde_json::from_str(&text)
         .map_err(|_| format!("{status}: {}", text.chars().take(120).collect::<String>()))?;
     if !status.is_success() || v.get("error").is_some() {

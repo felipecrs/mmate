@@ -11,6 +11,8 @@ pub mod opencode;
 pub mod probe;
 pub mod process;
 pub mod router;
+#[cfg(test)]
+mod testkit;
 pub mod translate;
 pub mod upstream;
 pub mod usage;

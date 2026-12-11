@@ -173,7 +173,7 @@ fn dump_request(
     );
     let dump = json!({
         "at": iso(record.started_ms), "id": record.id, "session": record.session,
-        "handle": record.handle, "url": url, "headers": shown, "body": body,
+        "handle": record.handle, "url": crate::upstream::redacted(url), "headers": shown, "body": body,
     });
     let path = dir.join(name);
     if std::fs::create_dir_all(&dir).is_err()
@@ -442,7 +442,7 @@ impl Stream for Tracked {
                     }
                 }
             }
-            Poll::Ready(Some(Err(e))) => self.record.error = Some(e.to_string()),
+            Poll::Ready(Some(Err(e))) => self.record.error = Some(crate::upstream::why(e)),
             Poll::Ready(None) => {
                 let tokens = self.scan.finish();
                 self.record.usage = tokens;
@@ -540,11 +540,12 @@ impl App {
         match tokio::time::timeout(limit, sent).await {
             Ok(Ok(res)) => relay(res, record),
             Ok(Err(e)) => {
+                let why = crate::upstream::why(&e);
                 record.status = 502;
-                record.error = Some(e.to_string());
+                record.error = Some(why.clone());
                 error_response(
                     StatusCode::BAD_GATEWAY,
-                    &format!("{} unreachable: {e}", record.target),
+                    &format!("{} unreachable: {why}", record.target),
                 )
             }
             Err(_) => timed_out(record, limit),
@@ -875,15 +876,16 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             Ok(res) => relay(res, record),
             Err(e) if auto => {
                 record.status = 200;
-                record.error = Some(e.to_string());
+                record.error = Some(crate::upstream::why(&e));
                 json_response(StatusCode::OK, &estimate)
             }
             Err(e) => {
+                let why = crate::upstream::why(&e);
                 record.status = 502;
-                record.error = Some(e.to_string());
+                record.error = Some(why.clone());
                 error_response(
                     StatusCode::BAD_GATEWAY,
-                    &format!("{} unreachable: {e}", r.provider_name),
+                    &format!("{} unreachable: {why}", r.provider_name),
                 )
             }
         };
@@ -919,8 +921,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                     res.status()
                 ),
                 Err(e) => format!(
-                    "{} unreachable ({e}), fell back to {claude}",
-                    r.provider_name
+                    "{} unreachable ({}), fell back to {claude}",
+                    r.provider_name,
+                    crate::upstream::why(&e)
                 ),
             });
             record.target = "anthropic".into();
@@ -1203,7 +1206,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             &env,
             &credential,
         );
-        let url = format!("{}/responses", r.provider.base_url);
+        let url = r.provider.url("/responses");
         let mut headers = headers;
         let body =
             crate::upstream::encode(r.provider, &mut headers, parsed.to_string().into_bytes());
@@ -1347,11 +1350,12 @@ async fn chat_call(
     let res = match tokio::time::timeout(limit, sent).await {
         Ok(Ok(res)) => res,
         Ok(Err(e)) => {
+            let why = crate::upstream::why(&e);
             record.status = 502;
-            record.error = Some(e.to_string());
+            record.error = Some(why.clone());
             return error_response(
                 StatusCode::BAD_GATEWAY,
-                &format!("{} unreachable: {e}", r.provider_name),
+                &format!("{} unreachable: {why}", r.provider_name),
             );
         }
         Err(_) => return timed_out(record, limit),
@@ -1377,8 +1381,17 @@ async fn chat_call(
             }
         } else {
             record.usage = crate::usage::Tokens::of_json(&bytes);
-            serde_json::from_slice::<Value>(&bytes)
-                .map(|v| crate::translate::chat::response(&v, id))
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) => match crate::translate::chat::failure(&v) {
+                    Some(e) => {
+                        record.status = 502;
+                        record.error = e["error"]["message"].as_str().map(str::to_string);
+                        return json_response(StatusCode::BAD_GATEWAY, &e);
+                    }
+                    None => Ok(crate::translate::chat::response(&v, id)),
+                },
+                Err(e) => Err(e),
+            }
         };
         return match parsed {
             Ok(mut message) => {

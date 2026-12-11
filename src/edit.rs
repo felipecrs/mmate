@@ -269,4 +269,81 @@ mod tests {
         let big = "x\n".repeat(60);
         assert!(edits(&format!("<window>{big}</window>"), &r).is_empty());
     }
+
+    /// Text the model might send: pieces of the format it was asked for, and what breaks it.
+    fn reply(r: &mut crate::testkit::Rng, window: &str) -> String {
+        let bits = [
+            "<window",
+            "<window path=\"a\">",
+            "</window>",
+            "<cursor/>",
+            "\n",
+            "\n",
+            " ",
+            "x",
+            "let ",
+            "é",
+            "\u{1F600}",
+            "```",
+            ">",
+            "",
+            window,
+        ];
+        (0..r.below(14))
+            .map(|_| bits[r.below(bits.len())])
+            .collect()
+    }
+
+    #[test]
+    fn whatever_the_model_says_the_edit_turns_the_window_into_exactly_what_it_wrote() {
+        let mut r = crate::testkit::Rng(7);
+        let mut edited = 0;
+        for _ in 0..20_000 {
+            let lines: Vec<String> = (0..1 + r.below(8))
+                .map(|_| ["let a = 1", "", "  é\u{1F600}", "}", "x"][r.below(5)].to_string())
+                .collect();
+            let window = lines.join("\n");
+            let mut req = request(&window, (r.below(20), r.below(40)));
+            req.window.start_line = r.below(1000);
+            // A model that rewrote the window, sometimes with a line changed, added or dropped.
+            let mut wrote = lines.clone();
+            match r.below(4) {
+                0 if !wrote.is_empty() => wrote[r.below(lines.len())] = "changed".into(),
+                1 => wrote.insert(r.below(lines.len() + 1), "added".into()),
+                2 if wrote.len() > 1 => drop(wrote.remove(r.below(lines.len()))),
+                _ => {}
+            }
+            let garbage = r.below(6) == 0;
+            let text = if garbage {
+                reply(&mut r, &window)
+            } else {
+                format!("<window path=\"a\">\n{}\n</window>", wrote.join("\n"))
+            };
+            // Never panics, whatever the reply and the request (the cursor may lie outside the window).
+            body(&req, "m");
+            for e in edits(&text, &req) {
+                edited += 1;
+                let (from, to) = (
+                    e.start_line - req.window.start_line,
+                    e.end_line - req.window.start_line,
+                );
+                assert!(
+                    from <= to && to <= lines.len(),
+                    "{e:?} outside {} lines",
+                    lines.len()
+                );
+                // A well-formed reply is applied exactly: the lines it replaced and the lines it wrote.
+                if !garbage {
+                    let applied: Vec<&str> = lines[..from]
+                        .iter()
+                        .map(String::as_str)
+                        .chain(e.lines.iter().map(String::as_str))
+                        .chain(lines[to..].iter().map(String::as_str))
+                        .collect();
+                    assert_eq!(applied, wrote, "{text:?} on {window:?}");
+                }
+            }
+        }
+        assert!(edited > 1000, "only {edited} edits were produced");
+    }
 }

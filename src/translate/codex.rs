@@ -348,16 +348,19 @@ impl Stream {
                 }
             }
             "message_stop" => self.complete(out),
-            "error" => {
-                self.done = true;
-                let message = v["error"]["message"]
-                    .as_str()
-                    .unwrap_or("the model failed")
-                    .to_string();
-                self.emit(out, "response.failed", json!({ "response": self.response("failed", vec![], Value::Null).as_object().cloned().map(|mut r| { r.insert("error".into(), json!({ "code": "server_error", "message": message })); Value::Object(r) }) }));
-            }
+            "error" => self.fail(
+                out,
+                v["error"]["message"].as_str().unwrap_or("the model failed"),
+            ),
             _ => {}
         }
+    }
+
+    fn fail(&mut self, out: &mut Vec<u8>, message: &str) {
+        self.done = true;
+        let mut r = self.response("failed", vec![], Value::Null);
+        r["error"] = json!({ "code": "server_error", "message": message });
+        self.emit(out, "response.failed", json!({ "response": r }));
     }
 
     fn start(&mut self, v: &Value, out: &mut Vec<u8>) {
@@ -508,10 +511,13 @@ impl Stream {
         );
     }
 
-    /// Closes a stream that ended without `message_stop`.
+    /// The stream ended. One that stopped before `message_stop` was cut off: Codex is told it failed
+    /// (and retries), not that a half answer, with its open blocks lost, is complete.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = vec![];
-        self.complete(&mut out);
+        if !self.done {
+            self.fail(&mut out, "the model's stream ended before it finished");
+        }
         out
     }
 }
@@ -610,6 +616,23 @@ mod tests {
             unpack(reasoning["item"]["encrypted_content"].as_str().unwrap()),
             Some(("hm".into(), "SIG".into()))
         );
+    }
+
+    #[test]
+    fn a_stream_cut_off_before_message_stop_is_a_failure_not_a_completed_response() {
+        let mut s = Stream::new("m");
+        let mut out =
+            s.feed(b"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n");
+        out.extend(s.feed(b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"));
+        out.extend(s.feed(b"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"par\"}}\n\n"));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("event: response.failed") && text.contains("ended before it finished"),
+            "{text}"
+        );
+        assert!(!text.contains("response.completed"), "{text}");
+        assert!(s.finish().is_empty(), "nothing follows a failure");
     }
 
     #[test]
