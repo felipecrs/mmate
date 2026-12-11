@@ -51,7 +51,10 @@ fn config(base: &str) -> Config {
 // One test, because it points the process at a state folder of its own.
 #[tokio::test]
 async fn a_providers_list_is_read_kept_and_overridden() {
-    let state = std::env::temp_dir().join(format!("mmate-discover-{}", std::process::id()));
+    let state = std::env::temp_dir().join(format!(
+        "mmate José & Ana ñ -discover-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&state);
     // SAFETY: this is the only test of this file, so nothing else reads the environment meanwhile.
     unsafe { std::env::set_var("MMATE_STATE", &state) };

@@ -7,7 +7,8 @@ use std::process::Command;
 const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
 
 fn setup() -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("mmate-vscli-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -vscli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.jsonc");
     std::fs::write(
@@ -84,7 +85,10 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
 
 #[test]
 fn without_models_there_is_nothing_to_recommend() {
-    let dir = std::env::temp_dir().join(format!("mmate-vscli-empty-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "mmate José & Ana ñ -vscli-empty-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.jsonc");
     std::fs::write(&config, r#"{ "sources": { "codex": false } }"#).unwrap();

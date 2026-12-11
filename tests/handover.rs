@@ -43,7 +43,10 @@ impl Drop for Setup {
 fn setup() -> Setup {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("mmate-handover-{}-{stamp}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "mmate José & Ana ñ -handover-{}-{stamp}",
+        std::process::id()
+    ));
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
     put(&dir, std::fs::read(BUILT).unwrap());

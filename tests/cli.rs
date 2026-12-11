@@ -7,6 +7,13 @@ use std::process::{Command, Output, Stdio};
 
 const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
 
+/// Text with every non-ASCII character as `?`.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_ascii() { c } else { '?' })
+        .collect()
+}
+
 struct Env {
     dir: PathBuf,
 }
@@ -15,7 +22,10 @@ impl Env {
     fn new(config: &str) -> Env {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("mmate-cli-{}-{stamp}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "mmate cli José & Ana ñ {}-{stamp}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         for sub in ["bin", "home", "state"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
@@ -63,9 +73,11 @@ impl Env {
 
     /// What the stand-in `name` was run with, quotes left out (cmd.exe shows them as typed).
     fn seen(&self, name: &str) -> String {
-        std::fs::read_to_string(self.dir.join("bin").join(format!("{name}.seen")))
-            .unwrap_or_default()
-            .replace('"', "")
+        // cmd.exe writes the log in the console's code page, so a path with an accent in it is not UTF-8:
+        // both sides of a comparison go through `plain`.
+        let seen =
+            std::fs::read(self.dir.join("bin").join(format!("{name}.seen"))).unwrap_or_default();
+        plain(&String::from_utf8_lossy(&seen)).replace('"', "")
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -443,16 +455,19 @@ fn path_flags_install_only_into_the_stand_ins() {
     assert!(PathBuf::from(format!("{}.real", binary.display())).is_file());
     let claude = env.seen("claude");
     assert!(
-        claude.contains(&format!(
+        claude.contains(&plain(&format!(
             "plugin install mmate --marketplace {} --scope user -y",
             from.display()
-        )),
+        ))),
         "{claude}"
     );
     assert!(!claude.contains("marketplace update"), "{claude}");
     let code = env.seen("code");
     assert!(
-        code.contains(&format!("--install-extension {} --force", vsix.display())),
+        code.contains(&plain(&format!(
+            "--install-extension {} --force",
+            vsix.display()
+        ))),
         "{code}"
     );
     let argv = std::fs::read_to_string(home.join(".vscode/argv.json")).unwrap();
@@ -468,10 +483,10 @@ fn the_band_installs_from_the_files_inside_the_binary() {
     let band = env.dir.join("state").join("band");
     let claude = env.seen("claude");
     assert!(
-        claude.contains(&format!(
+        claude.contains(&plain(&format!(
             "plugin install mmate --marketplace {} --scope user -y",
             band.display()
-        )),
+        ))),
         "{claude}"
     );
     // Nothing is fetched: no marketplace is read from GitHub.

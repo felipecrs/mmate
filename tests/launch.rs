@@ -16,7 +16,10 @@ impl Setup {
     fn new() -> Setup {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("mmate-launch-{}-{stamp}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "mmate José & Ana ñ -launch-{}-{stamp}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -41,8 +44,10 @@ impl Setup {
     fn tool(&self) -> PathBuf {
         static TOOL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         TOOL.get_or_init(|| {
-            let dir =
-                std::env::temp_dir().join(format!("mmate-launch-tool-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!(
+                "mmate José & Ana ñ -launch-tool-{}",
+                std::process::id()
+            ));
             std::fs::create_dir_all(&dir).unwrap();
             #[cfg(windows)]
             let (path, text) = (

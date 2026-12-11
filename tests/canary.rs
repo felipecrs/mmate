@@ -76,7 +76,8 @@ async fn the_latest_claude_code_is_answered_by_a_model_of_yours() {
         let app = Router::new().fallback(move |req| provider(state.clone(), req));
         axum::serve(listener, app).await.unwrap()
     });
-    let dir = std::env::temp_dir().join(format!("mmate-canary-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -canary-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // SAFETY: the one test of this file, so nothing else reads the environment meanwhile.

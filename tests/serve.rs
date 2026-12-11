@@ -13,7 +13,8 @@ fn a_second_router_on_a_taken_port_exits_quietly() {
         .local_addr()
         .unwrap()
         .port();
-    let dir = std::env::temp_dir().join(format!("mmate-serve-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -serve-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
@@ -65,7 +66,8 @@ fn private(name: &str) -> (std::path::PathBuf, u16) {
         .local_addr()
         .unwrap()
         .port();
-    let dir = std::env::temp_dir().join(format!("mmate-{name}-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
@@ -144,7 +146,8 @@ fn a_port_held_by_another_program_fails_at_once() {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
         }
     });
-    let dir = std::env::temp_dir().join(format!("mmate-taken-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -taken-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
@@ -184,7 +187,8 @@ fn attach_stays_while_its_input_is_open_and_ends_with_it() {
         .local_addr()
         .unwrap()
         .port();
-    let dir = std::env::temp_dir().join(format!("mmate-attach-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("mmate José & Ana ñ -attach-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.jsonc"),
