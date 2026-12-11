@@ -1,7 +1,8 @@
-import { expect, mock, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { Health } from "../../src/health.ts"
 import type { Plan } from "../../src/mmate.ts"
 import { choosable, effective, isSet, rows, toWrite, valueFor } from "../../src/settings.ts"
+import { install, settings } from "./vscode-stub.ts"
 
 // `GET /__vscode/plan` as the router answers it (captured from `mmate start` with two custom models), trimmed to the rows used here.
 // The extension's own model settings are not in it: they would only repeat `roles`.
@@ -67,14 +68,7 @@ test("three failures in a row turn the status yellow, one success clears it", ()
 })
 
 // The providers read their model from VS Code's settings: a stand-in for the `vscode` module holds them.
-const settings: Record<string, unknown> = {}
-mock.module("vscode", () => ({
-  workspace: { getConfiguration: (section: string) => ({ get: (key: string) => settings[`${section}.${key}`] }) },
-  EventEmitter: class {
-    event = () => ({ dispose() {} })
-    fire() {}
-  },
-}))
+install()
 
 test("the completion and next edit models are the settings when set, the router's recommendation otherwise", async () => {
   const { CompletionProvider } = await import("../../src/completions.ts")

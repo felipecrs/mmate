@@ -28,9 +28,12 @@ export function toItem(document: vscode.TextDocument, edit: PredictedEdit): vsco
   let insert: string
   if (edit.endLine >= last) {
     // Up to the end of the file: it has no newline after its last line to replace.
-    const start = edit.startLine >= last ? document.lineAt(last - 1).range.end : new vscode.Position(edit.startLine, 0)
-    range = new vscode.Range(start, document.lineAt(last - 1).range.end)
-    insert = edit.startLine >= last ? "\n" + text : text
+    const end = document.lineAt(last - 1).range.end
+    const past = edit.startLine >= last
+    // Lines taken off the end take the line end before them too, or an empty line is left behind.
+    const from = past ? end : edit.lines.length === 0 && edit.startLine > 0 ? document.lineAt(edit.startLine - 1).range.end : new vscode.Position(edit.startLine, 0)
+    range = new vscode.Range(from, end)
+    insert = past ? (edit.lines.length ? "\n" + text : "") : text
   } else {
     range = new vscode.Range(edit.startLine, 0, edit.endLine, 0)
     insert = edit.lines.length ? text + "\n" : ""
