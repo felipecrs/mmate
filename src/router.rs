@@ -48,6 +48,9 @@ pub struct App {
     completions: crate::complete::Cache,
     /// Models that answered "no temperature": newer ones refuse the setting, so it is left out for them from then on.
     no_temperature: Mutex<std::collections::HashSet<String>>,
+    /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
+    /// messages from the conversation, not from here. In memory only, never written anywhere.
+    requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -273,15 +276,36 @@ struct Guard {
 /// The `safeguards` entries of a request, when the classifier is configured to answer them.
 /// Absent when Claude Code asks for no review, or when no classifier would answer: the reply
 /// then carries no results and Claude Code falls back to its own classifier requests.
-fn guard_for(app: &App, parsed: &Value) -> Option<Guard> {
+fn guard_for(app: &App, parsed: &Value, session: Option<&str>) -> Option<Guard> {
     let entry = parsed["safeguards"]
         .as_array()?
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
+    let classifier = app.cfg().harnesses.claude.auto_mode.clone()?;
+    // A subagent shares its session's id and has its own system prompt and its own idea of "the user".
+    let key = session.map(|s| {
+        format!(
+            "{s}/{}",
+            parsed["system"]
+                .to_string()
+                .chars()
+                .take(400)
+                .collect::<String>()
+        )
+    });
+    let mut none = Vec::new();
+    let mut requests = app.requests.lock().unwrap();
+    if requests.len() > 256 {
+        requests.clear();
+    }
+    let memory = match &key {
+        Some(k) => requests.entry(k.clone()).or_default(),
+        None => &mut none,
+    };
     Some(Guard {
-        classifier: app.cfg().harnesses.claude.auto_mode.clone()?,
+        classifier,
         context: entry["classifier_context"].clone(),
-        texts: classifier::recent_texts(&parsed["messages"]),
+        texts: classifier::transcript(&parsed["messages"], memory),
     })
 }
 
@@ -527,6 +551,7 @@ impl App {
             retire: tokio::sync::watch::channel(()).0,
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
+            requests: Mutex::new(Default::default()),
         }
     }
 
@@ -858,7 +883,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
-        let guard = guard_for(&app, &parsed);
+        let guard = guard_for(&app, &parsed, record.session.as_deref());
         return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
     }
     let mut p = p;

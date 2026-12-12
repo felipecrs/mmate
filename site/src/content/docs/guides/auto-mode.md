@@ -24,6 +24,11 @@ the verdicts as the server's own and stops falling back to its own classifier re
 - The verdict vocabulary has no "ask". Allow maps to `not_flagged`. Deny and ask map to `flagged`,
   which Claude Code denies and shows the reason for. A classifier failure maps to `unavailable`,
   which denies the call as unreviewed.
+- The judge reads what Anthropic's own check reads: the user's messages and the agent's tool calls,
+  not the agent's prose or the tool output (Anthropic found both hurt, and the output is where
+  prompt injection comes in). The harness blocks Claude Code adds to a message (CLAUDE.md, reminders)
+  are removed, and the router remembers what you asked during the session in memory, so it still
+  has your own words after Claude Code compacts the conversation.
 - The policy is built in (destructive git, irreversible deletion, production and shared systems,
   external writes, credentials, weakened security, persistence and so on), plus the rules Claude
   Code compiles into the request's `classifier_context`, so rules you already wrote apply too.
@@ -34,3 +39,9 @@ the verdicts as the server's own and stops falling back to its own classifier re
 
 The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change
 it.
+
+## Measuring it
+
+`mise run bench-classifier` runs your judge over a set of tool calls with known answers and, once
+recorded with `BENCH_OFFICIAL=record`, compares it with Anthropic's own check. See
+[bench/classifier](https://github.com/felipecrs/mmate/tree/master/bench/classifier).

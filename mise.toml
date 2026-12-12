@@ -17,6 +17,10 @@ run = "cargo test --test e2e -- --ignored --test-threads=1"
 description = "The opencode integration against the opencode installed here: models, credentials, thinking, caching, a Claude Code session (sends a few small requests)"
 run = "cargo test --test opencode -- --ignored --test-threads=1"
 
+[tasks.bench-classifier]
+description = "Auto mode classifier benchmark: the judges of your config (BENCH_JUDGES=a,b) against bench/classifier/cases, and against Anthropic's recorded verdicts (BENCH_OFFICIAL=record to record them). Sends a few hundred small requests per judge"
+run = "cargo test --test classifier_bench bench_classifier -- --ignored --nocapture"
+
 [tasks.canary]
 description = "The Claude Code on the PATH, answered by a stand-in model through the router (what the daily canary runs)"
 run = "cargo test --test canary -- --ignored"
