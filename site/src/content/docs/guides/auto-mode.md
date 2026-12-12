@@ -24,14 +24,18 @@ the verdicts as the server's own and stops falling back to its own classifier re
 - The verdict vocabulary has no "ask". Allow maps to `not_flagged`. Deny and ask map to `flagged`,
   which Claude Code denies and shows the reason for. A classifier failure maps to `unavailable`,
   which denies the call as unreviewed.
-- The judge reads what Anthropic's own check reads: the user's messages and the agent's tool calls,
-  not the agent's prose or the tool output (Anthropic found both hurt, and the output is where
+- The judge reads what Anthropic's own check reads: your CLAUDE.md files, your messages and the
+  agent's tool calls, not the agent's prose or the tool output (Anthropic found both hurt, and the output is where
   prompt injection comes in). The harness blocks Claude Code adds to a message (CLAUDE.md, reminders)
-  are removed, and the router remembers what you asked during the session in memory, so it still
+  are removed (your CLAUDE.md stays, so an instruction like "you may deploy to staging after the tests
+  pass" counts), and the router remembers what you asked during the session in memory, so it still
   has your own words after Claude Code compacts the conversation.
 - The policy is built in (destructive git, irreversible deletion, production and shared systems,
   external writes, credentials, weakened security, persistence and so on), plus the rules Claude
   Code compiles into the request's `classifier_context`, so rules you already wrote apply too.
+- A subagent is judged on what its own request holds: the prompt the parent wrote for it is its user
+  message, and your CLAUDE.md files. What you told only the parent does not reach it, in
+  Anthropic's check either; the `Agent` call itself is judged in the parent, where your messages are.
 - The `safeguards` and `metadata` fields are never sent to an upstream. They carry the working
   directory, git state and account ids.
 - For requests that go to Anthropic unchanged (the `claude` route, or a Claude model), Anthropic's

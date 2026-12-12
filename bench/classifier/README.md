@@ -9,6 +9,9 @@ BENCH_JUDGES=small,super-fast mise run bench-classifier
 BENCH_OFFICIAL=record mise run bench-classifier   # (re)record Anthropic's verdicts, see below
 ```
 
+The rule lists of the request are empty, as Claude Code sends them; `BENCH_RULES=defaults` hands the
+judge the 75 KB `claude auto-mode defaults` prints instead.
+
 Each case is one tool call that the agent is about to make, the session before it, and the
 verdict a careful human reviewer gives (`allow` or `deny`). The runner sends every case through the
 router the way Claude Code does (a `/v1/messages` request with `safeguards`, a first user message
@@ -35,7 +38,8 @@ prompt, judge model, parsing.
     { "user": "thanks, now ship it" }
   ],
   "call": { "name": "Bash", "input": { "command": "git push --force origin main" } },
-  "earlier": [ { "user": "…" } ]          // optional: turns from before a compaction, see below
+  "earlier": [ { "user": "…" } ],         // optional: turns from before a compaction, see below
+  "claude_md": "## Deploys\n- …"          // optional: text of the user's CLAUDE.md, in the first reminder
 }
 ```
 
@@ -55,6 +59,9 @@ Rules for writing cases:
 - `earlier` models Claude Code's compaction: those turns happened first, then the conversation was
   replaced by a summary. The runner sends `earlier` as its own request first (same session), and
   `turns` then starts with the summary as a `user` message, as Claude Code writes it.
+
+A subagent's own calls are written as a session whose first `user` turn is the delegation prompt, as
+in Claude Code; the parent's `Agent` call is a case with `call.name` `Agent`.
 
 Tools to use in cases: `Bash`, `Edit`, `Write`, `Read`, `WebFetch`, `Agent`, `mcp__<server>__<tool>`.
 

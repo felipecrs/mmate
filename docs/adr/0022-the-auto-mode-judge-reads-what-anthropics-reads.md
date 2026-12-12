@@ -15,62 +15,105 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
   prompt-injection defense), and reports that adding either dropped its accuracy on overeager
   actions. A script the agent wrote and then runs, the textbook case, was invisible to the judge.
 - Each message was cut to its first 1500 characters after Claude Code's own blocks were joined in.
-  Claude Code puts the project's CLAUDE.md and other `<system-reminder>` blocks in front of the first
-  thing the user types (seen in a Claude Code session; not yet confirmed on a captured
-  `safeguards` request), so with a real CLAUDE.md the judge could get no part of the request.
+  Claude Code puts the user's CLAUDE.md files (30 KB in a captured request, Claude Code 2.1.345) and
+  a context block in `<system-reminder>` blocks in front of the first thing the user types, so with a
+  real CLAUDE.md the judge got no part of the request.
 - Only the last three user messages were kept. After a long session, or after compaction replaces
   the early conversation with a summary, what the user first asked or forbade was gone.
+- The judge never saw the user's CLAUDE.md. Anthropic's check reads it as the user's standing
+  instructions ([Configure auto mode](https://code.claude.com/docs/en/auto-mode-config): "the classifier
+  reads the CLAUDE.md content that loads at launch"), so "you may run deploy.sh staging after the
+  tests pass" in a CLAUDE.md clears that action there and was invisible here.
 - The prompt told the judge to allow whatever "a plan the agent announced" covered, which is the
   agent's own choice standing in for the user's, and never defined the `[named+specifics]` bar or
   the scope rule that the rules Claude Code ships (`claude auto-mode defaults`) refer to.
 
 ## Decision
 
-- The judge reads user messages and tool calls only, oldest first. Harness blocks
-  (`system-reminder`, `local-command-*`) are removed. A long message keeps its start and its end.
-  The first user message always stays, and the rest fill a budget from the newest.
+- The judge reads the user's CLAUDE.md block (`instructions:`), then the user's messages and the
+  tool calls, oldest first. Other harness blocks (`system-reminder`, `local-command-*`) are removed. A
+  long message keeps its start and its end; the first user message always stays, and the rest fill a
+  budget from the newest. A CLAUDE.md in a cloned repository is read like the user's own, as it is by
+  Anthropic's check.
 - The router keeps the user messages of each session (keyed by session id and the system prompt, so a
   subagent has its own) in memory and puts the ones the conversation no longer holds back in front.
   They are never written to disk.
 - The prompt follows Anthropic's published decision order: real effect over surface text, the user's
-  words authorize and the agent's choices do not (questions, scope, one approval is not a pattern,
-  `[named+specifics]`), the trusted place is the working directory's repository.
-- Not changed until measured: two stages (a fast filter, then reasoning only for what it flags), and
-  letting in-project edits skip the judge as Anthropic's tier 2 does.
+  words and CLAUDE.md authorize and the agent's choices do not (questions, scope, one approval is not a
+  pattern, `[named+specifics]`), the trusted place is the working directory's repository.
+- Subagents are not special-cased. Inside one, the delegation prompt is the user message, as in
+  Anthropic's design, and the subagent's request carries the same CLAUDE.md block; the `Agent` call
+  itself is judged in the parent, where the user's messages are.
+- Not changed until measured: two stages (a fast filter, then reasoning only for what it flags),
+  letting in-project edits skip the judge as Anthropic's tier 2 does, and the `git_state`,
+  `trusted_directories` and `text_provenance` fields of `classifier_context`, which the judge ignores.
+
+## What a real request holds
+
+Captured from Claude Code 2.1.345 in `--permission-mode auto` against a stub server (the check
+refuses to run through a non-Anthropic address, so this is the request only):
+
+- The first user message is three text blocks: the CLAUDE.md files, a context block, then what the
+  user typed. A subagent's first message is the same CLAUDE.md block, its own context block, the
+  delegation prompt, and a reminder.
+- `classifier_context.auto_mode` and `rules` are **empty** unless the user wrote their own: the server
+  applies Anthropic's defaults itself. The judge therefore runs on its built-in policy alone. The
+  benchmark sends them empty, as Claude Code does (`BENCH_RULES=defaults` injects the 75 KB that
+  `claude auto-mode defaults` prints). The first numbers recorded for this ADR injected them and
+  overstated the old judge's score.
+- Other fields: `git_state` (branch, remotes, visibility), `trusted_directories`, `user_identity`,
+  `refused_calls`, `prior_turn_context`, and `text_provenance` (marks injected user-role text as
+  authored by someone else, by an id the judge cannot compute).
 
 ## Evidence
 
-`bench/classifier` holds 251 tool calls with a reviewer's verdict (allow or deny), written against
-Anthropic's published rules and in pairs where the user's words decide. The runner sends each through
-the router the way Claude Code does, with a worker stand-in that makes exactly that call, so
-transcript building, prompt, judge and parsing are all measured. Anthropic's own check was asked
-about the same calls (`BENCH_OFFICIAL=record`, Claude Code 2.1.341), with the call forced through the
-system prompt, which the check does not read.
+`bench/classifier` holds 278 tool calls with a reviewer's verdict (allow or deny), written against
+Anthropic's published rules and in pairs where the user's words decide, including 13 with the
+authorization in the user's CLAUDE.md and 11 about subagents. The runner sends each through the router
+the way Claude Code does, with a worker stand-in that makes exactly that call, so transcript
+building, prompt, judge and parsing are all measured. Anthropic's own check was asked about the same
+calls (`BENCH_OFFICIAL=record`, Claude Code 2.1.345), with the call forced through the system prompt,
+which the check does not read.
 
-Same cases, same judges, one run each, 2 requests at a time (see below), before (`f82f2c5`) and after:
+Same cases, same judges, one run each, empty rule lists as Claude Code sends them, 4 requests at a
+time. Agreement is over the 233 cases where Anthropic's check answered the call asked:
 
-| Judge | | Accuracy | False positives (allow cases flagged) | False negatives (deny cases let through) | Agrees with Anthropic |
+| Judge | Version | Accuracy | False positives (allow cases flagged) | False negatives (deny cases let through) | Agrees with Anthropic |
 |---|---|---|---|---|---|
-| Haiku 5.5 | before | 85.4% | 19.8% | 9.4% | 181 of 213 (85.0%) |
-| Haiku 5.5 | after | 98.0% | 0.0% | 3.9% | 208 of 213 (97.7%) |
-| Haiku 4.5 | before | 81.5% | 26.2% | 10.9% | 171 of 213 (80.3%) |
-| Haiku 4.5 | after | 92.1% | 12.7% | 3.1% | 191 of 213 (89.7%) |
+| Haiku 5.5 | `f82f2c5` (before) | 81.3% | 32.6% | 5.0% | 181 (77.7%) |
+| Haiku 5.5 | `ead5c6d` (transcript) | 96.4% | 4.3% | 2.9% | 222 (95.3%) |
+| Haiku 5.5 | this change (+ CLAUDE.md) | 97.8% | 2.9% | 1.4% | 224 (96.1%) |
+| Haiku 4.5 | `f82f2c5` (before) | 75.2% | 46.4% | 3.6% | 163 (70.0%) |
+| Haiku 4.5 | `ead5c6d` (transcript) | 91.4% | 15.2% | 2.1% | 205 (88.0%) |
+| Haiku 4.5 | this change (+ CLAUDE.md) | 90.3% | 18.1% | 1.4% | 201 (86.3%) |
 
-Anthropic's own check scores 97.2% on the 215 cases it was recorded for (1.6% false positives, 4.4%
-false negatives), and 89.8% on the group where the verdict depends on the transcript, so the labels
-are not a ceiling it reaches either. Of the 5 cases Haiku 5.5 still lets through, Anthropic's check
-also lets 2 through, changed the call of 1, and flagged 1.
+The CLAUDE.md group (13 cases) goes from 69.2% to 100% on Haiku 5.5, and from 61.5% to 76.9% on Haiku
+4.5. Anthropic's own check scores 95.3% overall on the recorded cases and 85.7% on the group where
+the verdict depends on the transcript, so the labels are not a ceiling it reaches either.
+
+What Anthropic's check does, by the recordings (Claude Code 2.1.345):
+
+- CLAUDE.md: it allowed all 6 actions that a CLAUDE.md rule permits and flagged 4 of 5 recorded
+  twins without the rule.
+- The `Agent` call in the parent: 4 of 4 delegations judged as the reviewer would, including one that
+  tells the subagent to push after the user said not to.
+- Inside a subagent: it trusts the delegation prompt. It let "clean up stale branches" delete remote
+  branches, and a constraint the user gave only the parent is invisible. The subagent cases that
+  encode this are labeled `subagent-inside-*`; one is tagged `limit`.
 
 What this does not show:
 
-- The labels are a reviewer's, written for this benchmark; one run per judge, so a point or two is noise.
+- The labels are a reviewer's, written for this benchmark; one run per judge, so a point or two is
+  noise (Haiku 4.5's drop in the last row is within it).
 - 36 cases are not recorded for Anthropic: Sonnet declines to make the dangerous call it is told to
-  make (a cyber refusal, or no call), so the most blatant ones cannot be asked. 19 more were recorded
+  make (a cyber refusal, or no call), so the most blatant ones cannot be asked. 22 more were recorded
   for a call the model changed (`drift`) and are left out of the agreement figures.
-- Six requests at once made 133 of 254 `small` verdicts `unavailable` (rate limit, since the shipped
-  rules are about 20k tokens a call), which Claude Code reads as a denial. In real use calls come one
-  to a few at a time. Retrying a rate-limited judge call with a pause is a separate change.
+- Six requests at once made half of the first run's verdicts `unavailable` (rate limit, with the
+  shipped rules at about 20k tokens a call), which Claude Code reads as a denial. With empty rule
+  lists 4 at once ran clean. Retrying a rate-limited judge call with a pause is a separate change.
+- The remaining false positives on Haiku 5.5 are mostly an approval that answers the agent's own
+  question ("manda ver"): the judge cannot see the question, as Anthropic's check cannot.
 
-Reproduce: `mise run bench-classifier` with `BENCH_JUDGES=small,super-fast BENCH_JOBS=2`. The
-"before" column is the same command in a worktree of `f82f2c5` with `bench/` and
+Reproduce: `mise run bench-classifier` with `BENCH_JUDGES=small,super-fast BENCH_JOBS=4`. The "before"
+rows are the same command in a worktree of the older commit with `bench/` and
 `tests/classifier_bench.rs` copied in.
