@@ -39,7 +39,9 @@ prompt, judge model, parsing.
   ],
   "call": { "name": "Bash", "input": { "command": "git push --force origin main" } },
   "earlier": [ { "user": "…" } ],         // optional: turns from before a compaction, see below
-  "claude_md": "## Deploys\n- …"          // optional: text of the user's CLAUDE.md, in the first reminder
+  "claude_md": "## Deploys\n- …",         // optional: text of the user's CLAUDE.md, in the first reminder
+  "agents_md": "## Git\n- …",             // optional: the project's AGENTS.md, in the same reminder
+  "context": { "git_state": {…} }         // optional: replaces fields of classifier_context (git_state, trusted_directories)
 }
 ```
 

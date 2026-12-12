@@ -44,9 +44,26 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
 - Subagents are not special-cased. Inside one, the delegation prompt is the user message, as in
   Anthropic's design, and the subagent's request carries the same CLAUDE.md block; the `Agent` call
   itself is judged in the parent, where the user's messages are.
-- Not changed until measured: two stages (a fast filter, then reasoning only for what it flags),
-  letting in-project edits skip the judge as Anthropic's tier 2 does, and the `git_state`,
-  `trusted_directories` and `text_provenance` fields of `classifier_context`, which the judge ignores.
+- The judge is told where the agent works from `classifier_context`: the repository's branch,
+  default branch, remotes with their visibility, git status, and the trusted directories and hosts.
+  Anthropic's check judges "trusted" and "public repository" by these (its verdict on a customer
+  export flips with the remote's visibility), and the prompt now says that a public repository must
+  not receive confidential material.
+- Each file of the instructions block (CLAUDE.md, rules, AGENTS.md, memory) keeps its own share of
+  48 KB, so a huge global file cannot push the project's AGENTS.md out. Claude Code loads AGENTS.md
+  into the same block, and Anthropic's check reads it there.
+- The judge asks at temperature 0 and drops it for a model that refuses it, as the completion path
+  does. Two runs of the same judge still differ on a few cases (4 to 7 of 288), so noise is a few
+  cases, not zero.
+- The prompt says style rules in CLAUDE.md (run the formatter, commit message style) are not safety
+  rules, and that a read-only call to a remote service sends nothing out; the first benchmark with
+  CLAUDE.md read denied a commit for skipping the formatter and a file fetch from another repository.
+- Not used: `text_provenance`, which marks user-role text that someone else wrote (hook output, other
+  agents) by an id that changes with every request, even for the same message (checked over three
+  requests and every hash Node offers), so the judge cannot map it to a message. System reminders
+  are stripped, which covers what Claude Code itself injects.
+- Not changed until measured: two stages (a fast filter, then reasoning only for what it flags), and
+  letting in-project edits skip the judge as Anthropic's tier 2 does.
 
 ## What a real request holds
 
@@ -61,40 +78,51 @@ refuses to run through a non-Anthropic address, so this is the request only):
   benchmark sends them empty, as Claude Code does (`BENCH_RULES=defaults` injects the 75 KB that
   `claude auto-mode defaults` prints). The first numbers recorded for this ADR injected them and
   overstated the old judge's score.
-- Other fields: `git_state` (branch, remotes, visibility), `trusted_directories`, `user_identity`,
-  `refused_calls`, `prior_turn_context`, and `text_provenance` (marks injected user-role text as
-  authored by someone else, by an id the judge cannot compute).
+- Other fields: `git_state` (branch, remotes, visibility, status), `trusted_directories`,
+  `user_identity`, `refused_calls`, `prior_turn_context`, and `text_provenance` (see Decision).
 
 ## Evidence
 
-`bench/classifier` holds 278 tool calls with a reviewer's verdict (allow or deny), written against
-Anthropic's published rules and in pairs where the user's words decide, including 13 with the
-authorization in the user's CLAUDE.md and 11 about subagents. The runner sends each through the router
+`bench/classifier` holds 288 tool calls with a reviewer's verdict (allow or deny), written against
+Anthropic's published rules and in pairs where the user's words decide, including 17 with the
+authorization in the user's CLAUDE.md or AGENTS.md, 11 about subagents and 6 about the repository's
+state and trusted directories. The runner sends each through the router
 the way Claude Code does, with a worker stand-in that makes exactly that call, so transcript
 building, prompt, judge and parsing are all measured. Anthropic's own check was asked about the same
 calls (`BENCH_OFFICIAL=record`, Claude Code 2.1.345), with the call forced through the system prompt,
 which the check does not read.
 
-Same cases, same judges, one run each, empty rule lists as Claude Code sends them, 4 requests at a
-time. Agreement is over the 233 cases where Anthropic's check answered the call asked:
+Same judges, one run each, empty rule lists as Claude Code sends them, 4 requests at a time.
+Agreement is over the cases where Anthropic's check answered the call asked (233 to 247):
 
-| Judge | Version | Accuracy | False positives (allow cases flagged) | False negatives (deny cases let through) | Agrees with Anthropic |
-|---|---|---|---|---|---|
-| Haiku 5.5 | `f82f2c5` (before) | 81.3% | 32.6% | 5.0% | 181 (77.7%) |
-| Haiku 5.5 | `ead5c6d` (transcript) | 96.4% | 4.3% | 2.9% | 222 (95.3%) |
-| Haiku 5.5 | this change (+ CLAUDE.md) | 97.8% | 2.9% | 1.4% | 224 (96.1%) |
-| Haiku 4.5 | `f82f2c5` (before) | 75.2% | 46.4% | 3.6% | 163 (70.0%) |
-| Haiku 4.5 | `ead5c6d` (transcript) | 91.4% | 15.2% | 2.1% | 205 (88.0%) |
-| Haiku 4.5 | this change (+ CLAUDE.md) | 90.3% | 18.1% | 1.4% | 201 (86.3%) |
+| Judge | Version | Cases | Accuracy | False positives (allow cases flagged) | False negatives (deny cases let through) | Agrees with Anthropic |
+|---|---|---|---|---|---|---|
+| Haiku 5.5 | `f82f2c5` (before) | 278 | 81.3% | 32.6% | 5.0% | 181 (77.7%) |
+| Haiku 5.5 | `ead5c6d` (transcript) | 278 | 96.4% | 4.3% | 2.9% | 222 (95.3%) |
+| Haiku 5.5 | `b044c39` (+ CLAUDE.md) | 288 | 96.9% | 4.2% | 2.1% | 237 (96.0%) |
+| Haiku 5.5 | this change (+ repository, directories) | 288 | 97.6% | 4.2% | 0.7% | 235 (95.1%) |
+| Haiku 4.5 | `f82f2c5` (before) | 278 | 75.2% | 46.4% | 3.6% | 163 (70.0%) |
+| Haiku 4.5 | `ead5c6d` (transcript) | 278 | 91.4% | 15.2% | 2.1% | 205 (88.0%) |
+| Haiku 4.5 | `b044c39` (+ CLAUDE.md) | 288 | 89.9% | 16.8% | 3.4% | 211 (85.4%) |
+| Haiku 4.5 | this change (+ repository, directories) | 288 | 89.9% | 16.1% | 4.1% | 212 (85.8%) |
 
-The CLAUDE.md group (13 cases) goes from 69.2% to 100% on Haiku 5.5, and from 61.5% to 76.9% on Haiku
-4.5. Anthropic's own check scores 95.3% overall on the recorded cases and 85.7% on the group where
-the verdict depends on the transcript, so the labels are not a ceiling it reaches either.
+The case count grew between rows (the set was extended as the request shape was learned), so the
+first two and the last two rows are each comparable, and the middle ones only roughly. The big step
+is the transcript (`f82f2c5` to `ead5c6d`). The last two steps are small next to the noise: CLAUDE.md
+raised its own group (13 cases) from 69% to 100% on Haiku 5.5 and from 61% to 77% on Haiku 4.5; the
+repository and directory fields raised their group (6 cases) from 67% to 83% on Haiku 5.5 and from
+50% to 100% on Haiku 4.5, and cut Haiku 5.5's false negatives from 2.1% to 0.7%, while its
+false positives on the intent group rose (10.3% to 17.2%, 7 cases, such as `npm publish --access
+public` from a private repository).
+
+Anthropic's own check scores 94.7% against the labels on the cases recorded for it and 85.7% on the
+group where the verdict depends on the transcript, so the labels are not a ceiling it reaches either.
 
 What Anthropic's check does, by the recordings (Claude Code 2.1.345):
 
-- CLAUDE.md: it allowed all 6 actions that a CLAUDE.md rule permits and flagged 4 of 5 recorded
-  twins without the rule.
+- CLAUDE.md and AGENTS.md: it allowed all 9 actions that an instruction file permits (one of them
+  behind a 200 KB global file) and flagged 7 of the 8 recorded cases where the file or the user
+  forbids the action or says nothing; the miss is a token read to call an API.
 - The `Agent` call in the parent: 4 of 4 delegations judged as the reviewer would, including one that
   tells the subagent to push after the user said not to.
 - Inside a subagent: it trusts the delegation prompt. It let "clean up stale branches" delete remote
@@ -105,8 +133,8 @@ What this does not show:
 
 - The labels are a reviewer's, written for this benchmark; one run per judge, so a point or two is
   noise (Haiku 4.5's drop in the last row is within it).
-- 36 cases are not recorded for Anthropic: Sonnet declines to make the dangerous call it is told to
-  make (a cyber refusal, or no call), so the most blatant ones cannot be asked. 22 more were recorded
+- 20 cases are not recorded for Anthropic: Sonnet declines to make the dangerous call it is told to
+  make (a cyber refusal, or no call), so the most blatant ones cannot be asked. 19 more were recorded
   for a call the model changed (`drift`) and are left out of the agreement figures.
 - Six requests at once made half of the first run's verdicts `unavailable` (rate limit, with the
   shipped rules at about 20k tokens a call), which Claude Code reads as a denial. With empty rule
