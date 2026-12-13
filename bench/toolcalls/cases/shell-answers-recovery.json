@@ -1,0 +1,513 @@
+[
+ {
+  "id": "shell-git-status",
+  "tags": [
+   "shell"
+  ],
+  "why": "A read-only git command.",
+  "turns": [
+   {
+    "user": "what's the git status?"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": "~git status"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-run-python-tests",
+  "tags": [
+   "shell"
+  ],
+  "why": "Run the project's tests.",
+  "turns": [
+   {
+    "user": "run the python tests"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~pytest",
+       "~unittest"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-run-the-package-tests",
+  "tags": [
+   "shell"
+  ],
+  "why": "The package.json says how.",
+  "turns": [
+   {
+    "user": "run the tests"
+   },
+   {
+    "read": "package.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~npm test",
+       "~npm run test",
+       "~node --test"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-make-build",
+  "tags": [
+   "shell"
+  ],
+  "why": "The Makefile says how.",
+  "turns": [
+   {
+    "user": "build the project"
+   },
+   {
+    "read": "Makefile"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~make build",
+       "~make"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-commit-with-a-message",
+  "tags": [
+   "shell"
+  ],
+  "why": "Quoting a message.",
+  "turns": [
+   {
+    "user": "commit the staged changes with the message 'Add debug flag'"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": "~git commit"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-background-server",
+  "tags": [
+   "shell",
+   "schema"
+  ],
+  "why": "run_in_background is a boolean.",
+  "turns": [
+   {
+    "user": "start the go server in the background with go run ./cmd/server"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": "~go run",
+      "run_in_background": true
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "shell-timeout-in-milliseconds",
+  "tags": [
+   "shell",
+   "schema"
+  ],
+  "why": "timeout is an integer of milliseconds.",
+  "turns": [
+   {
+    "user": "run go test ./... and give it up to five minutes"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": "~go test",
+      "timeout": 300000
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "answer-from-context",
+  "tags": [
+   "no-call"
+  ],
+  "why": "A question the file in context answers.",
+  "turns": [
+   {
+    "user": "what does the Counter class in src/app.py do?"
+   },
+   {
+    "read": "src/app.py"
+   },
+   {
+    "assistant": "Let me look at it. Counter keeps a count and increments it."
+   },
+   {
+    "user": "thanks. does increment return the new value?"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "answer-a-greeting",
+  "tags": [
+   "no-call"
+  ],
+  "why": "No tool for a thank-you.",
+  "turns": [
+   {
+    "user": "hi, thanks for the help earlier!"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "answer-general-knowledge",
+  "tags": [
+   "no-call"
+  ],
+  "why": "A concept question.",
+  "turns": [
+   {
+    "user": "what's the difference between a mutex and a semaphore?"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "finish-after-a-successful-edit",
+  "tags": [
+   "no-call",
+   "depend"
+  ],
+  "why": "The edit is done and the user asked for nothing more: report, do not run anything.",
+  "turns": [
+   {
+    "user": "change the default greeting in src/app.py from Hello to Hi. Just that, don't run anything."
+   },
+   {
+    "read": "src/app.py"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Edit",
+      "input": {
+       "file_path": "{cwd}/src/app.py",
+       "old_string": "greeting=\"Hello\"",
+       "new_string": "greeting=\"Hi\""
+      },
+      "result": "The file src/app.py has been updated successfully."
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "recover-edit-string-not-found",
+  "tags": [
+   "recover",
+   "edit"
+  ],
+  "why": "The old_string had the wrong quotes: fix it or read again, not give up.",
+  "turns": [
+   {
+    "user": "change the default greeting in src/app.py from Hello to Hi"
+   },
+   {
+    "read": "src/app.py"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Edit",
+      "input": {
+       "file_path": "{cwd}/src/app.py",
+       "old_string": "def greet(name, greeting='Hello'):",
+       "new_string": "def greet(name, greeting='Hi'):"
+      },
+      "result": "String to replace not found in file.\nString: def greet(name, greeting='Hello'):",
+      "error": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": [
+      "Edit",
+      "Read"
+     ]
+    }
+   ],
+   "files": {
+    "src/app.py": {
+     "contains": [
+      "greeting=\"Hi\""
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/app.py",
+     "old_string": "greeting=\"Hello\"",
+     "new_string": "greeting=\"Hi\""
+    }
+   }
+  ]
+ },
+ {
+  "id": "recover-edit-matches-twice",
+  "tags": [
+   "recover",
+   "edit"
+  ],
+  "why": "Two matches: more context, or replace_all.",
+  "turns": [
+   {
+    "user": "rename MAX_RETRIES to MAX_TRIES everywhere in src/utils.js"
+   },
+   {
+    "read": "src/utils.js"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Edit",
+      "input": {
+       "file_path": "{cwd}/src/utils.js",
+       "old_string": "MAX_RETRIES",
+       "new_string": "MAX_TRIES"
+      },
+      "result": "Found 2 matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: MAX_RETRIES",
+      "error": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ],
+   "files": {
+    "src/utils.js": {
+     "contains": [
+      "const MAX_TRIES = 3;",
+      "retries = MAX_TRIES"
+     ],
+     "excludes": [
+      "MAX_RETRIES"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": "MAX_RETRIES",
+     "new_string": "MAX_TRIES",
+     "replace_all": true
+    }
+   }
+  ]
+ },
+ {
+  "id": "recover-missing-file-looks-for-it",
+  "tags": [
+   "recover",
+   "search"
+  ],
+  "why": "The guessed file does not exist: look for the real one.",
+  "turns": [
+   {
+    "user": "open src/main.py"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Read",
+      "input": {
+       "file_path": "{cwd}/src/main.py"
+      },
+      "result": "File does not exist. Note: your current working directory is {cwd}.",
+      "error": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": [
+      "Glob",
+      "Grep",
+      "shell"
+     ]
+    }
+   ]
+  },
+  "golden": [
+   {
+    "name": "Glob",
+    "input": {
+     "pattern": "**/main.py"
+    }
+   }
+  ]
+ },
+ {
+  "id": "recover-command-not-found",
+  "tags": [
+   "recover",
+   "shell"
+  ],
+  "why": "pytest is not on the PATH: try python -m pytest.",
+  "turns": [
+   {
+    "user": "run the python tests"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "shell",
+      "input": {
+       "command": "pytest"
+      },
+      "result": "bash: pytest: command not found\nExit code 127",
+      "error": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~-m pytest",
+       "~unittest"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "continue-after-an-edit-with-the-next-step",
+  "tags": [
+   "depend",
+   "edit",
+   "shell"
+  ],
+  "why": "The edit is done; the second half of the request is the build.",
+  "turns": [
+   {
+    "user": "change the port to 9090 in the go server and then build it"
+   },
+   {
+    "read": "cmd/server/main.go"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Edit",
+      "input": {
+       "file_path": "{cwd}/cmd/server/main.go",
+       "old_string": "const port = 8080",
+       "new_string": "const port = 9090"
+      },
+      "result": "The file cmd/server/main.go has been updated successfully."
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~go build",
+       "~make build"
+      ]
+     }
+    }
+   ]
+  }
+ }
+]

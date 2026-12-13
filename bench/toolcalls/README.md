@@ -1,0 +1,99 @@
+# Tool call benchmark
+
+How well a model makes Claude Code's own tool calls (`Read`, `Edit`, `Write`, `Grep`, `Glob`, `Bash`,
+`PowerShell`), when the router puts it behind Claude Code. It answers three questions the unit tests
+cannot: does the model send arguments that fit the tool's schema, does it make the call the user asked
+for, and does an `Edit` it writes apply to the file it read.
+
+Each case is one request: the system prompt and the tools your own Claude Code sends, a short
+conversation (often with a file the agent already read, numbered the way Claude Code numbers it), and the
+model's next reply. The grader is plain code, with no judge model, so a run costs only the requests.
+
+## Run it
+
+```powershell
+$env:BENCH_MODELS = "oc/opencode-go/glm-5.3-flash"   # handles of your config, see `mmate models`
+mise run bench-toolcalls
+```
+
+`BENCH_MAX_REQUESTS` (default 60) caps the requests per model. What a model answered is kept in
+`results/<model>.json`, keyed by the case, the model and the Claude Code version, so a second run asks
+only for new or changed cases and a limit that stops a run loses nothing. `BENCH_FILTER` takes a case id
+or tag, `BENCH_JOBS` (default 2) the requests in flight, `BENCH_FORCE=1` asks again.
+
+A run stops at the first failure every later request would share: the provider's limit (HTTP 429), a
+refused login, a model that does not exist. Plain request errors are printed and not recorded.
+
+`capture.mjs` records the tools and system prompt of the Claude Code on your PATH into
+`target/bench/toolcalls/` by answering one request from a stub server. It is not committed: it holds
+Anthropic's text. `claude -p` sends the Agent SDK's system prompt, not the interactive one; the tools are
+the same.
+
+## What it costs
+
+Every request carries Claude Code's tools and system prompt, about 15 000 tokens, which a provider that
+caches bills at a fraction after the first. The 48 cases are 48 requests per model. On OpenCode Go
+(estimates by [its Go page](https://opencode.ai/console/go), per model, for its typical cached request):
+
+| Model | Go requests per 5 hours | 48 requests are about |
+|---|---|---|
+| `glm-5.3-flash` | 6 320 | 0.15% of a month |
+| `deepseek-v4-pro` | 1 040 | 1% |
+| `glm-5.3` | 198 | 5% |
+| `kimi-k3` | 98 | 10%, and half a 5-hour window |
+
+The free `opencode/*-free` models share one small daily limit; others train on your requests, which your
+account has to allow first.
+
+## Cases
+
+`cases/*.json`, each:
+
+```jsonc
+{
+  "id": "edit-markdown-title",
+  "why": "The Read result prefixes line numbers; the old_string must not include them.",
+  "tags": ["edit"],
+  "turns": [
+    { "user": "rename the title in README.md to demo-service" },
+    { "read": "README.md" }                    // the agent read a fixture, numbered like Claude Code does
+  ],
+  "expect": {
+    "calls": [{ "tool": "Edit", "input": { "file_path": "{cwd}/README.md" } }],
+    "files": { "README.md": { "contains": ["# demo-service"] } }
+  },
+  "golden": [{ "name": "Edit", "input": { … } }]   // a reply that passes, where the wants do not say it
+}
+```
+
+- A turn is `{"user"}`, `{"read": path}` or `{"assistant", "calls": [{name, input, result, error}]}`; a
+  result of `@read:path` is that fixture numbered. The last turn leaves the model to answer.
+  `{cwd}` is the folder Claude Code reported; `fixtures.json` holds the files.
+- `expect.none` wants an answer without a call. `expect.calls` lists the calls the reply must hold, in any
+  order; read-only extras (`Read`, `Grep`, `Glob`) are fine. `tool` is a name or a list, and `shell` is
+  `Bash` or `PowerShell`. An `input` field is a value, a list of acceptable values, or `~text` for
+  "contains, in any case". Paths compare without regard to the slash.
+- `expect.files` is checked after the reply's edits are done to the fixture, as Claude Code would, and
+  only for a file the reply wrote. An `Edit` fails the case when its `old_string` is not in the file (the
+  usual cause is the line number a Read result puts in front), is in it twice without `replace_all`, or
+  the file was never read.
+- Tags group the report: `read`, `search`, `edit`, `write`, `shell`, `parallel`, `no-call`, `recover`,
+  `schema`, `depend`, `whitespace`, `unicode`, `convention`, `absolute-path`.
+
+`cargo test --test toolcall_bench` checks the cases, the grader and the pipeline (a scripted model through
+the router, including a call left in the text) and that every case can be passed.
+
+## Reading a result
+
+| Kind | Meaning |
+|---|---|
+| pass | The calls the case wants |
+| wrong | Valid calls, but not those (or an edit that would fail) |
+| invalid | An unknown tool, or arguments that break the tool's schema |
+| leaked | The call came as text; the router refuses it so the harness retries |
+| no call | Words where a call was wanted |
+
+A model that fails a case a stronger one passes is the model. A case no model passes is the case: fix it.
+Whether a failure is the model or mmate's translation shows in the same case on a model that speaks the
+Anthropic API natively (`claude-haiku-5-5`, `minimax-m3`, the `qwen` ones, on Go) against one behind the
+`openai` API.

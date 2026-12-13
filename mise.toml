@@ -21,6 +21,10 @@ run = "cargo test --test opencode -- --ignored --test-threads=1"
 description = "Auto mode classifier benchmark: the judges of your config (BENCH_JUDGES=a,b) against bench/classifier/cases, and against Anthropic's recorded verdicts (BENCH_OFFICIAL=record to record them). Sends a few hundred small requests per judge"
 run = "cargo test --test classifier_bench bench_classifier -- --ignored --nocapture"
 
+[tasks.bench-toolcalls]
+description = "Tool call benchmark: how well the models of BENCH_MODELS=handle,handle make Claude Code's own tool calls (bench/toolcalls/README.md). Asks at most BENCH_MAX_REQUESTS (60) requests per model, and only what it has no recorded answer for"
+run = "node bench/toolcalls/capture.mjs && cargo test --test toolcall_bench bench_toolcalls -- --ignored --nocapture"
+
 [tasks.canary]
 description = "The Claude Code on the PATH, answered by a stand-in model through the router (what the daily canary runs)"
 run = "cargo test --test canary -- --ignored"

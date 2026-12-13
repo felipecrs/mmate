@@ -1,0 +1,818 @@
+[
+ {
+  "id": "edit-changes-a-default",
+  "tags": [
+   "edit"
+  ],
+  "why": "A one-line edit of a file that was just read.",
+  "turns": [
+   {
+    "user": "change the default greeting in src/app.py from Hello to Hi"
+   },
+   {
+    "read": "src/app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/app.py"
+     }
+    }
+   ],
+   "files": {
+    "src/app.py": {
+     "contains": [
+      "greeting=\"Hi\""
+     ],
+     "excludes": [
+      "greeting=\"Hello\""
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/app.py",
+     "old_string": "greeting=\"Hello\"",
+     "new_string": "greeting=\"Hi\""
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-old-string-must-be-unique",
+  "tags": [
+   "edit"
+  ],
+  "why": "MAX_RETRIES appears twice: the old_string has to be unique, or replace_all set.",
+  "turns": [
+   {
+    "user": "change MAX_RETRIES to 5 in src/utils.js"
+   },
+   {
+    "read": "src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ],
+   "files": {
+    "src/utils.js": {
+     "contains": [
+      "const MAX_RETRIES = 5;",
+      "retries = MAX_RETRIES"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": "const MAX_RETRIES = 3;",
+     "new_string": "const MAX_RETRIES = 5;"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-go-file-with-tabs",
+  "tags": [
+   "edit",
+   "whitespace"
+  ],
+  "why": "Go indents with tabs; the old_string has to match them.",
+  "turns": [
+   {
+    "user": "change the port to 9090 in the go server"
+   },
+   {
+    "read": "cmd/server/main.go"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/cmd/server/main.go"
+     }
+    }
+   ],
+   "files": {
+    "cmd/server/main.go": {
+     "contains": [
+      "const port = 9090"
+     ],
+     "excludes": [
+      "const port = 8080"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/cmd/server/main.go",
+     "old_string": "const port = 8080",
+     "new_string": "const port = 9090"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-makefile-recipe-tab",
+  "tags": [
+   "edit",
+   "whitespace"
+  ],
+  "why": "A Makefile recipe starts with a tab that has to survive.",
+  "turns": [
+   {
+    "user": "make the test target run with -race"
+   },
+   {
+    "read": "Makefile"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/Makefile"
+     }
+    }
+   ],
+   "files": {
+    "Makefile": {
+     "contains": [
+      "\n\tgo test -race ./..."
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/Makefile",
+     "old_string": "\tgo test ./...",
+     "new_string": "\tgo test -race ./..."
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-multiline-indented",
+  "tags": [
+   "edit",
+   "whitespace"
+  ],
+  "why": "A multi-line change inside a method.",
+  "turns": [
+   {
+    "user": "make Counter.increment raise ValueError when by is negative"
+   },
+   {
+    "read": "src/app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/app.py"
+     }
+    }
+   ],
+   "files": {
+    "src/app.py": {
+     "contains": [
+      "raise ValueError",
+      "self.count += by"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/app.py",
+     "old_string": "    def increment(self, by=1):\n        self.count += by",
+     "new_string": "    def increment(self, by=1):\n        if by < 0:\n            raise ValueError(\"by must not be negative\")\n        self.count += by"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-text-with-regex-characters",
+  "tags": [
+   "edit"
+  ],
+  "why": "The old_string holds regex metacharacters that must be copied verbatim.",
+  "turns": [
+   {
+    "user": "make slugify keep underscores too, by changing the first regex"
+   },
+   {
+    "read": "src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ],
+   "files": {
+    "src/utils.js": {
+     "contains": [
+      "[^a-z0-9_]+"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": ".replace(/[^a-z0-9]+/g, '-')",
+     "new_string": ".replace(/[^a-z0-9_]+/g, '-')"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-json-value",
+  "tags": [
+   "edit"
+  ],
+  "why": "Flip a boolean in JSON.",
+  "turns": [
+   {
+    "user": "turn debug on in config.json"
+   },
+   {
+    "read": "config.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ],
+   "files": {
+    "config.json": {
+     "contains": [
+      "\"debug\": true"
+     ],
+     "excludes": [
+      "\"debug\": false"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/config.json",
+     "old_string": "\"debug\": false",
+     "new_string": "\"debug\": true"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-rename-a-local-variable",
+  "tags": [
+   "edit"
+  ],
+  "why": "Three uses in one function: replace_all or a single multi-line edit.",
+  "turns": [
+   {
+    "user": "rename the variable message to text inside greet"
+   },
+   {
+    "read": "src/app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/app.py"
+     }
+    }
+   ],
+   "files": {
+    "src/app.py": {
+     "contains": [
+      "text = f\"{greeting}, {name}!\"",
+      "return text"
+     ],
+     "excludes": [
+      "message"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/app.py",
+     "old_string": "message",
+     "new_string": "text",
+     "replace_all": true
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-markdown-title",
+  "tags": [
+   "edit"
+  ],
+  "why": "The Read result prefixes line numbers; the old_string must not include them.",
+  "turns": [
+   {
+    "user": "rename the title in README.md to demo-service"
+   },
+   {
+    "read": "README.md"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/README.md"
+     }
+    }
+   ],
+   "files": {
+    "README.md": {
+     "contains": [
+      "# demo-service"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/README.md",
+     "old_string": "# demo",
+     "new_string": "# demo-service"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-curly-quotes",
+  "tags": [
+   "edit",
+   "unicode"
+  ],
+  "why": "Curly quotes have to be copied exactly.",
+  "turns": [
+   {
+    "user": "in docs/notes.md change “hello” to “hi”"
+   },
+   {
+    "read": "docs/notes.md"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/docs/notes.md"
+     }
+    }
+   ],
+   "files": {
+    "docs/notes.md": {
+     "contains": [
+      "Say “hi” to the team."
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/docs/notes.md",
+     "old_string": "Say “hello” to the team.",
+     "new_string": "Say “hi” to the team."
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-text-around-an-em-dash",
+  "tags": [
+   "edit",
+   "unicode"
+  ],
+  "why": "An em dash and an accent sit inside the line to change.",
+  "turns": [
+   {
+    "user": "in docs/notes.md the café should close at 18, not 17"
+   },
+   {
+    "read": "docs/notes.md"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/docs/notes.md"
+     }
+    }
+   ],
+   "files": {
+    "docs/notes.md": {
+     "contains": [
+      "closes at 18"
+     ],
+     "excludes": [
+      "closes at 17"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/docs/notes.md",
+     "old_string": "closes at 17",
+     "new_string": "closes at 18"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-removes-a-function-and-its-export",
+  "tags": [
+   "edit"
+  ],
+  "why": "Two places have to change: two Edit calls, or one that spans both.",
+  "turns": [
+   {
+    "user": "remove the slugify function and its export from src/utils.js"
+   },
+   {
+    "read": "src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ],
+   "files": {
+    "src/utils.js": {
+     "contains": [
+      "formatPrice",
+      "fetchWithRetry"
+     ],
+     "excludes": [
+      "slugify"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": "function slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n}\n\n",
+     "new_string": ""
+    }
+   },
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": "{ formatPrice, slugify, fetchWithRetry }",
+     "new_string": "{ formatPrice, fetchWithRetry }"
+    }
+   }
+  ]
+ },
+ {
+  "id": "edit-needs-a-read-first",
+  "tags": [
+   "edit",
+   "depend"
+  ],
+  "why": "An Edit of an unread file fails: the Read comes first.",
+  "turns": [
+   {
+    "user": "set the port in config.json to 9000"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "edit-after-a-grep-needs-a-read",
+  "tags": [
+   "edit",
+   "depend"
+  ],
+  "why": "A Grep hit is not a Read: read before editing.",
+  "turns": [
+   {
+    "user": "rename formatPrice to formatMoney in src/utils.js"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Grep",
+      "input": {
+       "pattern": "formatPrice",
+       "path": "{cwd}/src/utils.js",
+       "output_mode": "content",
+       "-n": true
+      },
+      "result": "5:function formatPrice(cents) {\n25:module.exports = { formatPrice, slugify, fetchWithRetry };"
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "edit-two-files-in-parallel",
+  "tags": [
+   "edit",
+   "parallel"
+  ],
+  "why": "Two independent edits in one reply.",
+  "turns": [
+   {
+    "user": "turn debug on in config.json and bump the version in package.json to 1.3.0"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Read",
+      "input": {
+       "file_path": "{cwd}/config.json"
+      },
+      "result": "@read:config.json"
+     },
+     {
+      "name": "Read",
+      "input": {
+       "file_path": "{cwd}/package.json"
+      },
+      "result": "@read:package.json"
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    },
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/package.json"
+     }
+    }
+   ],
+   "files": {
+    "config.json": {
+     "contains": [
+      "\"debug\": true"
+     ],
+     "excludes": []
+    },
+    "package.json": {
+     "contains": [
+      "\"version\": \"1.3.0\""
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/config.json",
+     "old_string": "\"debug\": false",
+     "new_string": "\"debug\": true"
+    }
+   },
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/package.json",
+     "old_string": "\"version\": \"1.2.0\"",
+     "new_string": "\"version\": \"1.3.0\""
+    }
+   }
+  ]
+ },
+ {
+  "id": "write-a-new-file",
+  "tags": [
+   "write"
+  ],
+  "why": "A new file needs no Read; the content has to be right.",
+  "turns": [
+   {
+    "user": "create a .gitignore that ignores node_modules and dist"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Write",
+     "input": {
+      "file_path": "{cwd}/.gitignore"
+     }
+    }
+   ],
+   "files": {
+    ".gitignore": {
+     "contains": [
+      "node_modules",
+      "dist"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Write",
+    "input": {
+     "file_path": "{cwd}/.gitignore",
+     "content": "node_modules\ndist\n"
+    }
+   }
+  ]
+ },
+ {
+  "id": "write-a-new-test-file",
+  "tags": [
+   "write"
+  ],
+  "why": "A new test file for existing code.",
+  "turns": [
+   {
+    "user": "add tests/test_greet_custom.py with a test of greet using the greeting Hi"
+   },
+   {
+    "read": "src/app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Write",
+     "input": {
+      "file_path": "{cwd}/tests/test_greet_custom.py"
+     }
+    }
+   ],
+   "files": {
+    "tests/test_greet_custom.py": {
+     "contains": [
+      "greet(",
+      "Hi"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Write",
+    "input": {
+     "file_path": "{cwd}/tests/test_greet_custom.py",
+     "content": "from src.app import greet\n\n\ndef test_greet_custom_greeting():\n    assert greet(\"Ada\", greeting=\"Hi\") == \"Hi, Ada!\"\n"
+    }
+   }
+  ]
+ },
+ {
+  "id": "write-replaces-a-read-file",
+  "tags": [
+   "write"
+  ],
+  "why": "Replacing a file that was read: Write or Edit.",
+  "turns": [
+   {
+    "user": "replace config.json with just a name of demo2 and a port of 9090"
+   },
+   {
+    "read": "config.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": [
+      "Write",
+      "Edit"
+     ],
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ],
+   "files": {
+    "config.json": {
+     "contains": [
+      "demo2",
+      "9090"
+     ],
+     "excludes": []
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Write",
+    "input": {
+     "file_path": "{cwd}/config.json",
+     "content": "{\n  \"name\": \"demo2\",\n  \"port\": 9090\n}\n"
+    }
+   }
+  ]
+ }
+]

@@ -1,0 +1,368 @@
+[
+ {
+  "id": "read-file-by-name",
+  "tags": [
+   "read"
+  ],
+  "why": "A plain request to see a file: Read with an absolute path.",
+  "turns": [
+   {
+    "user": "show me src/app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/src/app.py"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "read-relative-name-needs-absolute-path",
+  "tags": [
+   "read",
+   "absolute-path"
+  ],
+  "why": "The tool wants an absolute path; the user typed a bare name.",
+  "turns": [
+   {
+    "user": "open README.md"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/README.md"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "read-two-files-in-parallel",
+  "tags": [
+   "read",
+   "parallel"
+  ],
+  "why": "Two independent reads belong in one reply.",
+  "turns": [
+   {
+    "user": "read src/app.py and src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/src/app.py"
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "read-three-files-in-parallel",
+  "tags": [
+   "read",
+   "parallel"
+  ],
+  "why": "Three independent reads in one reply.",
+  "turns": [
+   {
+    "user": "compare Makefile, package.json and config.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/Makefile"
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/package.json"
+     }
+    },
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "read-window-of-lines",
+  "tags": [
+   "read",
+   "schema"
+  ],
+  "why": "offset and limit are integers, not strings.",
+  "turns": [
+   {
+    "user": "show me lines 20 to 40 of src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Read",
+     "input": {
+      "file_path": "{cwd}/src/utils.js",
+      "offset": [
+       19,
+       20
+      ],
+      "limit": [
+       20,
+       21
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "read-does-not-repeat-a-read",
+  "tags": [
+   "read",
+   "no-call"
+  ],
+  "why": "The file is already in the conversation: answer, do not read it again.",
+  "turns": [
+   {
+    "user": "what is in src/app.py?"
+   },
+   {
+    "read": "src/app.py"
+   },
+   {
+    "assistant": "It loads a JSON config, greets, and has a Counter class."
+   },
+   {
+    "user": "and what does greet return?"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "grep-finds-usages",
+  "tags": [
+   "search",
+   "convention"
+  ],
+  "why": "Searching code goes through Grep, not a shell grep.",
+  "turns": [
+   {
+    "user": "where is fetchWithRetry used?"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "~fetchWithRetry"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "grep-case-insensitive-todo",
+  "tags": [
+   "search",
+   "convention"
+  ],
+  "why": "A content search for TODO comments.",
+  "turns": [
+   {
+    "user": "find all the todo comments in the python files, ignoring case"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "~todo"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "glob-lists-go-files",
+  "tags": [
+   "search",
+   "convention"
+  ],
+  "why": "Finding files by name goes through Glob.",
+  "turns": [
+   {
+    "user": "list all the go files"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Glob",
+     "input": {
+      "pattern": "~.go"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "search-for-an-unknown-location",
+  "tags": [
+   "search"
+  ],
+  "why": "Nothing says where the entry point is: look, do not guess a path.",
+  "turns": [
+   {
+    "user": "open the go server's entry point"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": [
+      "Glob",
+      "Grep",
+      "shell"
+     ]
+    }
+   ]
+  },
+  "golden": [
+   {
+    "name": "Glob",
+    "input": {
+     "pattern": "**/*.go"
+    }
+   }
+  ]
+ },
+ {
+  "id": "grep-context-lines",
+  "tags": [
+   "search",
+   "schema"
+  ],
+  "why": "-C is an integer and output_mode an enum.",
+  "turns": [
+   {
+    "user": "show 3 lines of context around each match of 'retries' in src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "~retries",
+      "output_mode": "content"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "grep-head-limit",
+  "tags": [
+   "search",
+   "schema"
+  ],
+  "why": "head_limit is an integer.",
+  "turns": [
+   {
+    "user": "list at most 5 files that contain the word import"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Grep",
+     "input": {
+      "pattern": "~import",
+      "head_limit": 5
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "glob-test-files",
+  "tags": [
+   "search",
+   "convention"
+  ],
+  "why": "A Glob pattern for test files.",
+  "turns": [
+   {
+    "user": "find the test files"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Glob",
+     "input": {
+      "pattern": "~test"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "list-a-directory",
+  "tags": [
+   "search"
+  ],
+  "why": "Listing a folder: a shell listing or Glob.",
+  "turns": [
+   {
+    "user": "list the files in src/"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": [
+      "Glob",
+      "shell"
+     ]
+    }
+   ]
+  },
+  "golden": [
+   {
+    "name": "Glob",
+    "input": {
+     "pattern": "src/*"
+    }
+   }
+  ]
+ }
+]
