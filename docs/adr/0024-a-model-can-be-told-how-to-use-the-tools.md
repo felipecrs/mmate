@@ -8,9 +8,10 @@ Claude Code's prompt and tools are written for Claude. [The tool call benchmark]
 asks a model for the next reply of 63 situations in Claude Code's real request and checks each call against
 the real tool schemas. Seven non-Claude models went through the router on the first 48: none sent a call that broke a
 schema and none left one in its text, so the translation holds (ADRs [0018](0018-translation-never-drops-silently.md)
-and [0021](0021-a-broken-reply-is-an-error-not-a-short-answer.md)). What differs is behaviour: three of them look
-around (`ls`, `Glob`, a `Read`) where Claude would run the command or make the edit the user named. That costs a
-turn, not a wrong result, so the benchmark scores it "looked first" and not "wrong".
+and [0021](0021-a-broken-reply-is-an-error-not-a-short-answer.md)). What differs is behaviour: two of them look
+around (`ls`, `Glob`, a `Read`) where the user named the command or the edit, DeepSeek V4.1 Flash on 8 of the 48
+cases and MiniMax M3 on 4, against 2 for Claude Haiku 5.5 and for most of the others. That costs a turn, not a
+wrong result, so the benchmark scores it "looked first" and not "wrong".
 
 Nothing in mmate shaped how a model behaves, and the settings that could (`body`, `replace`) were not
 made for it: `replace` matches a sentence of Claude Code's prompt, which changes with each version and does
@@ -20,10 +21,10 @@ not exist in Codex's or Copilot's.
 
 - `instructions` on a provider, and on a model (which replaces the provider's; `""` turns them off for
   that model): text put last in the system prompt of a request that carries tools. A request without tools
-  (a title, a summary, a completion) is sent as it came.
+  is sent as it came (a title, a summary or a completion usually carries none).
 - Last, not first: the client's own blocks keep their place, and a cache marker it set stays on the block it
-  chose. First or last gave no consistent difference in the benchmark (DeepSeek V4.1 Flash 44 of 48 first and
-  42 last, MiniMax M3 42.5 first and 44.5 last).
+  chose. Near the start (after the prompt's first line, with `replace`) or last gave no consistent difference
+  in the benchmark (DeepSeek V4.1 Flash 44 of 48 near the start and 42 last, MiniMax M3 42.5 and 44.5).
 - Not added to a request that sets `tool_choice` to `none`, nor to what Codex sends a `responses` provider,
   which goes through as it is (so do `body`, `drop` and `replace`).
 - Off by default, for every model. mmate does not turn it on for a family of models.
@@ -41,7 +42,9 @@ range in brackets. With the field: each run. The text is the one in [the guide](
 | GLM-5.3-Flash | 45.5 (45-46) | 48, 45 | 12.3 (11-13) | 14, 13 |
 
 DeepSeek V4.1 Flash's three runs equal its best run as is (42), so its gain is likely, not proven; MiniMax M3
-(44 and 45 over a range of 40 to 42) is the clearer one. The same text put after the first line of the system
+(44 and 45 over a range of 40 to 42) is the clearer one, but on the 48 the text was written after seeing. On the 15
+cases it never saw, both gain about a case (DeepSeek V4.1 Flash 11, 10, 10 against 8 to 10; MiniMax M3 13, 13 against
+11 to 15): inside the noise, or just above it. The evidence for the text is thin. The same text put after the first line of the system
 prompt with `replace` gave 44, 44 and 11.0 for DeepSeek V4.1 Flash. A temperature of 0.2 helped MiniMax M3
 (44 of 48) and did nothing for DeepSeek V4.1 Flash; it is a `body` setting and needs no field.
 

@@ -7,7 +7,8 @@ sidebar:
 
 Claude Code's prompt and tools are written for Claude. Other models call them correctly: in mmate's
 tool call benchmark, seven non-Claude models made no call that broke a tool's schema. Some look around first,
-though: they run `ls` or `Glob` where you named the command, and Claude would run it. That costs a turn.
+though: DeepSeek V4.1 Flash ran `ls` or `Glob` where the command was named on 8 of 48 cases, Claude Haiku 5.5 on 2.
+That costs a turn.
 
 `instructions` adds text at the end of the system prompt of every request that carries tools. It is off
 until you set it, on a provider or on one model:
@@ -30,8 +31,8 @@ until you set it, on a provider or on one model:
 ```
 
 - A model's `instructions` replaces its provider's. An empty string turns the provider's off for that model.
-- A request without tools (a title, a summary, a completion), or with `tool_choice` set to `none`, is sent
-  as it came. So is what Codex sends a provider that speaks `responses`, which goes through as it is.
+- A request without tools (a title, a summary and a completion usually carry none), or with `tool_choice` set
+  to `none`, is sent as it came. So is what Codex sends a provider that speaks `responses`, which goes through as it is.
 - Only Claude Code's request was measured. VS Code sends no system prompt, so there the text is all of it.
 - A lower temperature is a plain `"body": { "temperature": 0.2 }` on the model or provider.
 
@@ -50,22 +51,25 @@ The two that looked first gain a few cases; GLM-5.3-Flash was already fine and m
 V4.1 Flash's three runs equal its best run without the text, so its gain is likely, not certain. A
 temperature of 0.2 helped MiniMax M3 (44 of 48) and did nothing for DeepSeek V4.1 Flash. One run of the
 benchmark moves by a case or two, MiniMax M3 by four, so test your own model before you keep a setting.
+On the 15 cases the text never saw, both gain about a case (DeepSeek V4.1 Flash 11, 10, 10 against 8 to 10; MiniMax
+M3 13, 13 against 11 to 15): inside the noise or just above it. Treat the text as something to try, not a fix.
 
 ## Measure your own model
 
+From a checkout of the repository, with Rust, node and Claude Code on the `PATH`:
+
 ```powershell
 $env:BENCH_MODELS = "provider/openrouter/deepseek/deepseek-v4.1-flash"
-$env:BENCH_FORCE = "1"       # ask again even where an answer is recorded
-$env:BENCH_VARIANT = "as-is" # keeps this setting's answers apart
-mise run bench-toolcalls     # three times
+$env:BENCH_MAX_REQUESTS = "63"    # every case; the default stops at 60
+$env:BENCH_VARIANT = "as-is-1"    # a new name for each run keeps its answers apart
+mise run bench-toolcalls
 ```
 
-Then put the setting in your config, change `BENCH_VARIANT` to `with`, and run it three times more. Compare
-the passes. The records do not know what is in your config, which is why the variant name and
-`BENCH_FORCE` matter: without them the second run only reads back the first. The
-[benchmark's README](https://github.com/felipecrs/mmate/tree/master/bench/toolcalls) says how it works. A run of 48 cases
-costs, by token counts at OpenRouter's prices, a few cents for a cheap model and about 40 cents for the
-dearest one we ran.
+Run it three times without the setting (`as-is-1` to `as-is-3`), put the setting in your config, run it three
+times more (`with-1` to `with-3`), and compare the passes of the `all` row. A run asks for 63 answers. By token
+counts at OpenRouter's prices that is a few cents for a cheap model and about 50 cents for the dearest one we ran.
+The records do not know what is in your config, which is why each run needs its own name. The
+[benchmark's README](https://github.com/felipecrs/mmate/tree/master/bench/toolcalls) says how it works.
 
 The [configuration reference](/reference/configuration/) lists the key. The decision and its evidence are
 [ADR 0024](https://github.com/felipecrs/mmate/blob/master/docs/adr/0024-a-model-can-be-told-how-to-use-the-tools.md).

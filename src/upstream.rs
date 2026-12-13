@@ -541,15 +541,19 @@ mod tests {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
     }
 
+    fn prefixed_with(mut c: Config, text: &str) -> Config {
+        for p in ["o", "a"] {
+            c.providers.get_mut(p).unwrap().instructions = Some(text.into());
+        }
+        c
+    }
+
     #[test]
     fn instructions_go_last_in_the_system_prompt_of_a_request_with_tools() {
         let models = r#"{ "m": { "provider": "o", "id": "v/m" }, "own": { "provider": "o", "id": "v/own", "instructions": "mine" },
             "none": { "provider": "o", "id": "v/none", "instructions": "" }, "native": { "provider": "a", "id": "v/native" } }"#;
         let off = cfg(models, "");
-        let mut on = off.clone();
-        for p in ["o", "a"] {
-            on.providers.get_mut(p).unwrap().instructions = Some("act directly".into());
-        }
+        let mut on = prefixed_with(off.clone(), "act directly");
         let ask = |c: &Config, handle: &str, body: &Value| {
             let r = c.handle(handle).unwrap();
             prepare(&r, body, &HeaderMap::new(), &env, &no_credential, false).body
@@ -564,6 +568,22 @@ mod tests {
             b["system"],
             json!([{ "type": "text", "text": "be brief" }, { "type": "text", "text": "act directly" }])
         );
+        // A cache marker the client set stays on its block, and a provider's `systemPrefix` stays first.
+        let marked = json!({ "model": "x", "max_tokens": 9, "tools": request["tools"], "messages": request["messages"],
+            "system": [{ "type": "text", "text": "be brief", "cache_control": { "type": "ephemeral" } }] });
+        assert_eq!(
+            ask(&on, "native", &marked)["system"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let prefixed = cfg(models, r#", "systemPrefix": "You are Claude Code.""#);
+        let b = ask(&prefixed_with(prefixed, "act directly"), "native", &request);
+        let texts: Vec<&str> = b["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["You are Claude Code.", "be brief", "act directly"]);
         // The chat API: one system message, the client's text first.
         let b = ask(&on, "m", &request);
         assert_eq!(b["messages"][0]["role"], "system");
