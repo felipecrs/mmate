@@ -69,3 +69,7 @@ run = ["bun scripts/free-binary.ts", "cargo install --path . --locked --force", 
 [tasks.e2e-mock]
 description = "Run the router against the in-process VidaiMock (also part of cargo test)"
 run = "cargo test --test mock_llm"
+
+[tasks.bench-tasks]
+description = "Whole tasks through the real Claude Code on the model of BENCH_MODEL=openrouter/<id> (bench/tasks/README.md): do its tests pass, in how many turns. Needs claude and node; BENCH_MAX_RUNS (12) caps the runs."
+run = "cargo test --test task_bench bench_tasks -- --ignored --nocapture"

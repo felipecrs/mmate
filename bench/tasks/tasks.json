@@ -1,0 +1,77 @@
+[
+ {
+  "id": "fix-slugify",
+  "prompt": "The tests are failing. Fix the bug in the code, not in the tests.",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/text.js": "'use strict';\n\nfunction slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-');\n}\n\nmodule.exports = { slugify };\n",
+   "test/text.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { slugify } = require('../src/text');\n\ntest('lowercases and joins words with hyphens', () => {\n  assert.strictEqual(slugify('Hello World'), 'hello-world');\n});\n\ntest('trims punctuation and spaces at the ends', () => {\n  assert.strictEqual(slugify('  Hello, World! '), 'hello-world');\n});\n\ntest('keeps digits', () => {\n  assert.strictEqual(slugify('Top 10 tips'), 'top-10-tips');\n});\n"
+  },
+  "solution": {
+   "src/text.js": "'use strict';\n\nfunction slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n}\n\nmodule.exports = { slugify };\n"
+  }
+ },
+ {
+  "id": "add-truncate",
+  "prompt": "Add a truncate(text, max) function to src/text.js and export it. The tests in test/text.test.js say how it must behave.",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/text.js": "'use strict';\n\nfunction slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n}\n\nmodule.exports = { slugify };\n",
+   "test/text.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { slugify, truncate } = require('../src/text');\n\ntest('slugify joins words', () => {\n  assert.strictEqual(slugify('Hello World'), 'hello-world');\n});\n\ntest('truncate leaves short text alone', () => {\n  assert.strictEqual(truncate('hello', 10), 'hello');\n  assert.strictEqual(truncate('hello', 5), 'hello');\n});\n\ntest('truncate cuts long text and ends it with three dots, within the limit', () => {\n  assert.strictEqual(truncate('hello world', 8), 'hello...');\n});\n\ntest('truncate just cuts when the limit is too small for the dots', () => {\n  assert.strictEqual(truncate('hello', 3), 'hel');\n});\n"
+  },
+  "solution": {
+   "src/text.js": "'use strict';\n\nfunction slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n}\n\nfunction truncate(text, max) {\n  if (text.length <= max) return text;\n  if (max < 4) return text.slice(0, max);\n  return text.slice(0, max - 3) + '...';\n}\n\nmodule.exports = { slugify, truncate };\n"
+  }
+ },
+ {
+  "id": "rename-across-files",
+  "prompt": "Rename calcTotal to calculateTotal everywhere in src/. The tests already use the new name.",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/cart.js": "'use strict';\n\nfunction calcTotal(items) {\n  return items.reduce((sum, item) => sum + item.price * item.qty, 0);\n}\n\nmodule.exports = { calcTotal };\n",
+   "src/checkout.js": "'use strict';\n\nconst { calcTotal } = require('./cart');\n\nfunction checkout(items, taxRate = 0) {\n  const subtotal = calcTotal(items);\n  return Math.round(subtotal * (1 + taxRate));\n}\n\nmodule.exports = { checkout };\n",
+   "src/index.js": "'use strict';\n\nmodule.exports = { ...require('./cart'), ...require('./checkout') };\n",
+   "test/cart.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { calculateTotal, checkout } = require('../src');\n\nconst items = [\n  { price: 250, qty: 2 },\n  { price: 100, qty: 1 },\n];\n\ntest('calculateTotal adds price times quantity', () => {\n  assert.strictEqual(calculateTotal(items), 600);\n});\n\ntest('checkout adds tax and rounds', () => {\n  assert.strictEqual(checkout(items, 0.1), 660);\n});\n"
+  },
+  "solution": {
+   "src/cart.js": "'use strict';\n\nfunction calculateTotal(items) {\n  return items.reduce((sum, item) => sum + item.price * item.qty, 0);\n}\n\nmodule.exports = { calculateTotal };\n",
+   "src/checkout.js": "'use strict';\n\nconst { calculateTotal } = require('./cart');\n\nfunction checkout(items, taxRate = 0) {\n  const subtotal = calculateTotal(items);\n  return Math.round(subtotal * (1 + taxRate));\n}\n\nmodule.exports = { checkout };\n"
+  }
+ },
+ {
+  "id": "pagination-off-by-one",
+  "prompt": "The pagination tests fail. Fix src/paginate.js (pages start at 1).",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/paginate.js": "'use strict';\n\nfunction paginate(items, page, perPage) {\n  const start = page * perPage;\n  return items.slice(start, start + perPage);\n}\n\nfunction pageCount(total, perPage) {\n  return Math.floor(total / perPage);\n}\n\nmodule.exports = { paginate, pageCount };\n",
+   "test/paginate.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { paginate, pageCount } = require('../src/paginate');\n\nconst items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\ntest('the first page holds the first items', () => {\n  assert.deepStrictEqual(paginate(items, 1, 3), [1, 2, 3]);\n});\n\ntest('the last page holds what is left', () => {\n  assert.deepStrictEqual(paginate(items, 4, 3), [10]);\n});\n\ntest('a page past the end is empty', () => {\n  assert.deepStrictEqual(paginate(items, 5, 3), []);\n});\n\ntest('pageCount rounds up', () => {\n  assert.strictEqual(pageCount(10, 3), 4);\n  assert.strictEqual(pageCount(9, 3), 3);\n});\n"
+  },
+  "solution": {
+   "src/paginate.js": "'use strict';\n\nfunction paginate(items, page, perPage) {\n  const start = (page - 1) * perPage;\n  return items.slice(start, start + perPage);\n}\n\nfunction pageCount(total, perPage) {\n  return Math.ceil(total / perPage);\n}\n\nmodule.exports = { paginate, pageCount };\n"
+  }
+ },
+ {
+  "id": "extend-cli-args",
+  "prompt": "Extend parseArgs in src/cli.js so the tests in test/cli.test.js pass.",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/cli.js": "'use strict';\n\nfunction parseArgs(argv) {\n  const out = { name: 'world' };\n  for (let i = 0; i < argv.length; i++) {\n    if (argv[i] === '--name') out.name = argv[++i];\n  }\n  return out;\n}\n\nmodule.exports = { parseArgs };\n",
+   "test/cli.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { parseArgs } = require('../src/cli');\n\ntest('defaults', () => {\n  assert.deepStrictEqual(parseArgs([]), { name: 'world', verbose: false });\n});\n\ntest('--name and -n take a value', () => {\n  assert.strictEqual(parseArgs(['--name', 'Ada']).name, 'Ada');\n  assert.strictEqual(parseArgs(['-n', 'Ada']).name, 'Ada');\n});\n\ntest('--name=value works too', () => {\n  assert.strictEqual(parseArgs(['--name=Ada']).name, 'Ada');\n});\n\ntest('--verbose and -v switch verbose on', () => {\n  assert.strictEqual(parseArgs(['--verbose']).verbose, true);\n  assert.strictEqual(parseArgs(['-v', '-n', 'Ada']).verbose, true);\n});\n"
+  },
+  "solution": {
+   "src/cli.js": "'use strict';\n\nfunction parseArgs(argv) {\n  const out = { name: 'world', verbose: false };\n  for (let i = 0; i < argv.length; i++) {\n    const arg = argv[i];\n    if (arg === '--name' || arg === '-n') out.name = argv[++i];\n    else if (arg.startsWith('--name=')) out.name = arg.slice('--name='.length);\n    else if (arg === '--verbose' || arg === '-v') out.verbose = true;\n  }\n  return out;\n}\n\nmodule.exports = { parseArgs };\n"
+  }
+ },
+ {
+  "id": "deep-merge-config",
+  "prompt": "loadConfig should merge the user's config over the defaults key by key, nested objects included. The tests in test/config.test.js show what is expected.",
+  "files": {
+   "package.json": "{\n  \"name\": \"demo\",\n  \"version\": \"1.0.0\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
+   "src/config.js": "'use strict';\n\nconst defaults = {\n  server: { port: 3000, host: 'localhost' },\n  features: { search: true, export: false },\n};\n\nfunction loadConfig(user = {}) {\n  return { ...defaults, ...user };\n}\n\nmodule.exports = { loadConfig, defaults };\n",
+   "test/config.test.js": "'use strict';\n\nconst test = require('node:test');\nconst assert = require('node:assert');\nconst { loadConfig, defaults } = require('../src/config');\n\ntest('no user config gives the defaults', () => {\n  assert.deepStrictEqual(loadConfig(), defaults);\n});\n\ntest('a nested value is replaced and its siblings stay', () => {\n  const config = loadConfig({ server: { port: 8080 } });\n  assert.deepStrictEqual(config.server, { port: 8080, host: 'localhost' });\n  assert.deepStrictEqual(config.features, { search: true, export: false });\n});\n\ntest('a new key is added', () => {\n  assert.strictEqual(loadConfig({ debug: true }).debug, true);\n});\n\ntest('the defaults are left as they were', () => {\n  loadConfig({ server: { port: 1 }, features: { search: false } });\n  assert.strictEqual(defaults.server.port, 3000);\n  assert.strictEqual(defaults.features.search, true);\n});\n"
+  },
+  "solution": {
+   "src/config.js": "'use strict';\n\nconst defaults = {\n  server: { port: 3000, host: 'localhost' },\n  features: { search: true, export: false },\n};\n\nfunction isObject(value) {\n  return value !== null && typeof value === 'object' && !Array.isArray(value);\n}\n\nfunction merge(base, extra) {\n  const out = { ...base };\n  for (const [key, value] of Object.entries(extra)) {\n    out[key] = isObject(value) && isObject(base[key]) ? merge(base[key], value) : value;\n  }\n  return out;\n}\n\nfunction loadConfig(user = {}) {\n  return merge(defaults, user);\n}\n\nmodule.exports = { loadConfig, defaults };\n"
+  }
+ }
+]

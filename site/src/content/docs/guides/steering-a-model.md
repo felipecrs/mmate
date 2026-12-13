@@ -1,6 +1,6 @@
 ---
 title: Steering a model
-description: Tell a model that handles Claude Code's tools less well how to work with them, and measure whether it helped.
+description: Tell a model that handles Claude Code's tools less well how to work with them, make a slow one think less, and measure whether it helped.
 sidebar:
   order: 3
 ---
@@ -53,6 +53,39 @@ temperature of 0.2 helped MiniMax M3 (44 of 48) and did nothing for DeepSeek V4.
 benchmark moves by a case or two, MiniMax M3 by four, so test your own model before you keep a setting.
 On the 15 cases the text never saw, both gain about a case (DeepSeek V4.1 Flash 11, 10, 10 against 8 to 10; MiniMax
 M3 13, 13 against 11 to 15): inside the noise or just above it. Treat the text as something to try, not a fix.
+
+On whole tasks it made no difference. Six small projects with failing tests, run through Claude Code itself, four
+runs each: DeepSeek V4.1 Flash finished all 24 both ways in 8.4 turns without the text and 8.1 with it; MiniMax
+M3 finished all 24 both ways in 8.3 and 8.2 turns. The tasks are small and the models finish either way, so this
+says the text does no harm and saves little, not that it never matters.
+
+## A model that thinks a lot: lower its effort
+
+GLM-5.3 always reasons, and unless told otherwise it does at its highest level, which is most of the time a
+turn takes. Lowering the effort cut the mean time of the same six whole tasks by half, and the median by a quarter:
+
+| GLM-5.3 on OpenRouter | Tasks done | Turns | Seconds (mean, median) | Output tokens |
+|---|---|---|---|---|
+| Default | 12 of 12 | 7.3 | 16, 12 | 1,159 |
+| `reasoning.effort` `low` | 12 of 12 | 6.8 | 8, 9 | 440 |
+
+```jsonc
+{
+  "providers": {
+    "openrouter": {
+      "api": "chat",
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "auth": { "credential": "openrouter" },
+      "models": { "z-ai/glm-5.3": { "body": { "reasoning": { "effort": "low" } } } }
+    }
+  }
+}
+```
+
+That is OpenRouter's own `reasoning` parameter, merged into every request of the model. A model's `reasoning`
+setting maps Claude Code's effort levels onto the model's own instead; the
+[reasoning effort guide](/guides/reasoning-effort/) has it. Twelve runs of six easy tasks is little: a model
+that thinks less can solve a harder task worse, and nobody measured that here. Try it on your own work.
 
 ## Measure your own model
 

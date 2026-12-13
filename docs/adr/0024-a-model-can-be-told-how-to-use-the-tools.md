@@ -66,6 +66,10 @@ prompt with `replace` gave 44, 44 and 11.0 for DeepSeek V4.1 Flash. A temperatur
   message), so there the text is the whole system prompt, ahead of VS Code's own; that is untested. A request
   that carries tools but asks for text only, such as the summary of Claude Code's `/compact`, may get the text
   too; I did not capture one to see.
-- The benchmark scores the first reply only. What a saved turn is worth in a whole task is not measured; the
-  next step is a handful of end-to-end tasks with and without the text.
+- On whole tasks it made no difference. Six small projects with failing tests, run through the real Claude Code
+  ([bench/tasks](../../bench/tasks/README.md)), four runs each: DeepSeek V4.1 Flash finished 24 of 24 both ways,
+  in 8.4 turns as is and 8.1 with the text, 9 seconds either way; MiniMax M3 finished 24 of 24 both ways, in 8.3
+  and 8.2 turns, 13 and 14 seconds. The first-reply benchmark counts a look around as a miss, but on tasks this
+  small the models finish either way and the look costs about a turn. Harder tasks may differ; none was run.
+  The field stays because it is cheap and off, not because it was shown to save time.
 - The text counts as input tokens on every request that carries tools, about 50 tokens.
