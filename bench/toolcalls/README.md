@@ -173,3 +173,6 @@ The instruction is one paragraph put after the first line of Claude Code's syste
   measure, and four of them (a rename that takes two edits, `make -C bin clean`, a lockfile check, a script
   with no entry point) failed for every model for the case's own sake and were corrected after the first pass.
 
+The setting is now a field, `instructions` ([ADR 0024](../../docs/adr/0024-a-model-can-be-told-how-to-use-the-tools.md)),
+and last in the system prompt it gave: DeepSeek V4.1 Flash 42, 42, 42 of 48 and 11, 10, 10 of 15; MiniMax M3 44, 45
+and 13, 13; GLM-5.3-Flash 48, 45 and 14, 13. Try one with `BENCH_PROVIDER='{"instructions":"..."}'`.
