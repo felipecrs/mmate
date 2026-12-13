@@ -21,6 +21,14 @@ mise run bench-toolcalls
 only for new or changed cases and a limit that stops a run loses nothing. `BENCH_FILTER` takes a case id
 or tag, `BENCH_JOBS` (default 2) the requests in flight, `BENCH_FORCE=1` asks again.
 
+To try a setting before it is built into mmate, name a model as `openrouter/<id>` (it goes through OpenRouter
+with the key `mmate auth add openrouter` stored) and give `BENCH_PROVIDER` the JSON to merge into that
+provider, with `BENCH_VARIANT` a name that keeps the records apart (`results/<variant>/`):
+
+```powershell
+$env:BENCH_PROVIDER = '{"body":{"temperature":0.2}}'; $env:BENCH_VARIANT = "temp-0.2"
+```
+
 A run stops at the first failure every later request would share: the provider's limit (HTTP 429), a
 refused login, a model that does not exist. Plain request errors are printed and not recorded.
 

@@ -877,7 +877,11 @@ fn results_path(model: &str) -> String {
             }
         })
         .collect();
-    format!("{DIR}/results/{slug}.json")
+    // BENCH_VARIANT keeps the records of an experiment (a changed provider setting) apart from the model's own.
+    match std::env::var("BENCH_VARIANT") {
+        Ok(v) if !v.is_empty() => format!("{DIR}/results/{v}/{slug}.json"),
+        _ => format!("{DIR}/results/{slug}.json"),
+    }
 }
 
 fn load_records(model: &str) -> BTreeMap<String, Record> {
@@ -989,11 +993,11 @@ async fn run_model(
                                 outcome,
                             },
                         );
-                        let _ = std::fs::create_dir_all(format!("{DIR}/results"));
-                        let _ = std::fs::write(
-                            results_path(model),
-                            serde_json::to_string_pretty(&*r).unwrap() + "\n",
-                        );
+                        let path = results_path(model);
+                        let _ =
+                            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap());
+                        let _ =
+                            std::fs::write(path, serde_json::to_string_pretty(&*r).unwrap() + "\n");
                         1
                     }
                     Err(limit) => {
@@ -1931,6 +1935,17 @@ async fn bench_toolcalls() {
     for m in models.iter().filter(|m| m.starts_with("openrouter/")) {
         own["providers"]["bench-openrouter"] = json!({ "api": "chat", "baseUrl": "https://openrouter.ai/api/v1",
             "auth": { "credential": "openrouter" } });
+        // BENCH_PROVIDER is JSON merged into that provider (`{"body":{"temperature":0.2}}`, a `replace`
+        // list): the way to try a setting before it is built into mmate. Pair it with BENCH_VARIANT.
+        if let Some(patch) = std::env::var("BENCH_PROVIDER")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
+            let patch: Value = serde_json::from_str(&patch).expect("BENCH_PROVIDER is JSON");
+            for (k, v) in patch.as_object().expect("BENCH_PROVIDER is an object") {
+                own["providers"]["bench-openrouter"][k] = v.clone();
+            }
+        }
         own["models"][m.as_str()] =
             json!({ "provider": "bench-openrouter", "id": &m["openrouter/".len()..] });
     }
