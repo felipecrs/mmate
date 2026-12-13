@@ -25,7 +25,7 @@ A run stops at the first failure every later request would share: the provider's
 refused login, a model that does not exist. Plain request errors are printed and not recorded.
 
 `capture.mjs` records the tools and system prompt of the Claude Code on your PATH into
-`target/bench/toolcalls/` by answering one request from a stub server. It is not committed: it holds
+`bench/toolcalls/.capture/` by answering one request from a stub server. It is git-ignored: it holds
 Anthropic's text. `claude -p` sends the Agent SDK's system prompt, not the interactive one; the tools are
 the same.
 

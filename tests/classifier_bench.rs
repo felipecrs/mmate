@@ -366,9 +366,19 @@ async fn serve_upstream(cases: Arc<Vec<Case>>) -> String {
     base
 }
 
+/// A router started from an empty config is a test: keep its caches out of your own state folder.
+fn private_state_for(base: &Value) {
+    if base.as_object().is_some_and(|o| o.is_empty()) {
+        let dir = std::env::temp_dir().join(format!("mmate-bench-{}", std::process::id()));
+        // SAFETY: set before the router starts; the tests that start one share the folder.
+        unsafe { std::env::set_var("MMATE_STATE", dir.join("state")) };
+    }
+}
+
 /// A router whose Auto mode judge is `judge`, and whose worker model is the stand-in upstream.
 /// `base` is a config to start from (your own, or empty).
 async fn spawn_router(base: &Value, judge: &str, upstream: &str) -> std::net::SocketAddr {
+    private_state_for(base);
     let mut cfg = base.clone();
     cfg["listen"] = json!({ "port": 0 });
     cfg["auditLog"] = json!("");

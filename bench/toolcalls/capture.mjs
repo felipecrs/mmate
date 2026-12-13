@@ -1,6 +1,6 @@
 // Records what the Claude Code on the PATH sends to the API: its system prompt and its built-in tools.
-// A stub server answers "ok"; no model is involved. Writes target/bench/toolcalls/claude-code.json
-// (not committed: it holds Anthropic's text). Run it with `node bench/toolcalls/capture.mjs`.
+// A stub server answers "ok"; no model is involved. Writes bench/toolcalls/.capture/claude-code.json
+// (git-ignored: it holds Anthropic's text). Run it with `node bench/toolcalls/capture.mjs`.
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,9 +8,19 @@ import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 
 const root = path.resolve(import.meta.dirname, "../..");
-const dir = path.join(root, "target/bench/toolcalls");
-const cwd = path.join(dir, "app");
+const dir = path.join(root, "bench/toolcalls/.capture");
+// Outside any repository: inside one, Claude Code adds that repository's instructions and git status.
+// (A temp folder can sit under a repository too, such as a dotfiles one in the home folder; the root of the
+// drive does not, and the check below refuses a capture that picked one up.)
+const scratch = (() => {
+  for (const base of [path.parse(root).root, os.tmpdir()]) {
+    try { return fs.mkdtempSync(path.join(base, "mmate-capture-")); } catch {}
+  }
+  throw new Error("no folder to run in");
+})();
+const cwd = path.join(scratch, "app");
 fs.mkdirSync(cwd, { recursive: true });
+fs.mkdirSync(dir, { recursive: true });
 const version = execFileSync("claude --version", { shell: true }).toString().trim();
 
 const seen = [];
@@ -73,9 +83,13 @@ const clean = (t) =>
   [[cwd, neutral], [real, neutral], [slashed(real), slashed(neutral)], [slashed(cwd), slashed(neutral)],
    [real.replace(/[^a-zA-Z0-9]/g, "-"), "C--work-app"], [os.homedir(), neutralHome], [slashed(os.homedir()), slashed(neutralHome)],
    [os.userInfo().username, "dev"]].reduce((t, [from, to]) => t.replaceAll(from, to), t);
-const scrub = (blocks) => blocks.map((b) => (b.text === undefined ? b : { ...b, text: clean(b.text) }));
+const fixedDate = (t) => t.replace(/(Today's date is )\d{4}-\d{2}-\d{2}/g, "$12026-01-01");
+const scrub = (blocks) => blocks.map((b) => (b.text === undefined ? b : { ...b, text: fixedDate(clean(b.text)) }));
 const out = { version, cwd: neutral, system: scrub(main.system), context: scrub(context), environment: scrub(environment), tools: main.tools };
-const leaked = JSON.stringify(out).match(new RegExp(`${os.userInfo().username}|mbx-cache`, "i"));
+const text = JSON.stringify(out);
+if (/gitStatus|Codebase and user instructions/.test(text)) throw new Error("the capture holds a repository's instructions or git status");
+const leaked = text.match(new RegExp(`${os.userInfo().username}|mbx-cache|Felipe`, "i"));
 if (leaked) throw new Error(`the capture still holds ${leaked[0]}`);
 fs.writeFileSync(path.join(dir, "claude-code.json"), JSON.stringify(out, null, 1));
 console.log(`${version}: ${main.tools.length} tools, ${out.system.length} system, ${context.length} context and ${environment.length} environment blocks, cwd ${neutral}`);
+fs.rmSync(scratch, { recursive: true, force: true });

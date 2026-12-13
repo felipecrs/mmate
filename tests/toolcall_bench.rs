@@ -112,7 +112,7 @@ struct Ctx {
 fn load_ctx() -> Ctx {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/target/bench/toolcalls/claude-code.json"
+        "/bench/toolcalls/.capture/claude-code.json"
     );
     let text = std::fs::read_to_string(path)
         .unwrap_or_else(|_| panic!("run `node bench/toolcalls/capture.mjs` first ({path})"));
@@ -992,8 +992,18 @@ fn report(
 
 // ---- A router, and a scripted model ----------------------------------------------------------
 
+/// A router started from an empty config is a test: keep its caches out of your own state folder.
+fn private_state_for(base: &Value) {
+    if base.as_object().is_some_and(|o| o.is_empty()) {
+        let dir = std::env::temp_dir().join(format!("mmate-bench-{}", std::process::id()));
+        // SAFETY: set before the router starts; the tests that start one share the folder.
+        unsafe { std::env::set_var("MMATE_STATE", dir.join("state")) };
+    }
+}
+
 /// A router for `base` (your config, or empty), with a stand-in provider when `upstream` is given.
 async fn spawn_router(base: &Value, upstream: Option<&str>) -> SocketAddr {
+    private_state_for(base);
     let mut cfg = base.clone();
     cfg["listen"] = json!({ "port": 0 });
     cfg["auditLog"] = json!("");
@@ -1779,6 +1789,9 @@ async fn bench_toolcalls() {
         &Default::default(),
     )
     .unwrap();
+    // The harness settings name models by handles that depend on the build that wrote them; the run needs none.
+    let mut own = own;
+    own.as_object_mut().map(|o| o.remove("harnesses"));
     let router = spawn_router(&own, None).await;
     let mut out = format!("# Tool calls, {} cases, {}\n", cases.len(), ctx.version);
     for m in &models {
