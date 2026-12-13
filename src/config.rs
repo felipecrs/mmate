@@ -182,6 +182,10 @@ pub struct Provider {
     /// Text replaced in every string of the request body, after the rest is prepared.
     #[serde(default)]
     pub replace: Vec<Replace>,
+    /// Text added at the end of the system prompt of every request that carries tools, for models
+    /// that need telling how to work with a harness's tools. A model's own `instructions` replaces
+    /// it; an empty one turns it off for that model.
+    pub instructions: Option<String>,
     /// Seconds to wait for the provider's reply to start. After that the request ends as a 504, which
     /// a model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.
     #[serde(default = "default_timeout")]
@@ -298,6 +302,8 @@ pub struct Model {
     pub drop: Option<Vec<String>>,
     /// Merged over the provider's `body`.
     pub body: Option<Value>,
+    /// Replaces the provider's `instructions` for this model; empty turns them off.
+    pub instructions: Option<String>,
 }
 
 impl Model {
@@ -356,6 +362,8 @@ pub struct ModelInput {
     pub drop: Option<Vec<String>>,
     /// Merged over the provider's `body`.
     pub body: Option<Value>,
+    /// Replaces the provider's `instructions` for this model; empty turns them off.
+    pub instructions: Option<String>,
 }
 
 impl Model {
@@ -375,6 +383,7 @@ impl Model {
             max_tokens_param: None,
             drop: None,
             body: None,
+            instructions: None,
         };
         m.apply(input);
         m
@@ -396,6 +405,7 @@ impl Model {
         set(&mut self.max_tokens_param, &input.max_tokens_param);
         set(&mut self.drop, &input.drop);
         set(&mut self.body, &input.body);
+        set(&mut self.instructions, &input.instructions);
         if let Some(v) = input.vision {
             self.vision = v;
         }

@@ -193,6 +193,19 @@ fn add_system_prefix(body: &mut Value, prefix: &str) {
     };
 }
 
+/// Puts `text` last in the system prompt, after what the client sent, so a prompt cache keeps its prefix.
+fn append_system_text(body: &mut Value, text: &str) {
+    let block = json!({ "type": "text", "text": text });
+    body["system"] = match body["system"].take() {
+        Value::String(s) if !s.is_empty() => json!([{ "type": "text", "text": s }, block]),
+        Value::Array(mut a) => {
+            a.push(block);
+            Value::Array(a)
+        }
+        _ => json!([block]),
+    };
+}
+
 /// The provider's key: the environment variable when it is set, else the stored credential.
 fn key(
     p: &Provider,
@@ -415,6 +428,13 @@ pub fn prepare(
     {
         src["max_tokens"] = json!(cap);
     }
+    // Only a request with tools has a harness's tools to be told about: titles and summaries stay as sent.
+    if let Some(text) = m.instructions.as_ref().or(p.instructions.as_ref())
+        && !text.is_empty()
+        && src["tools"].as_array().is_some_and(|t| !t.is_empty())
+    {
+        append_system_text(&mut src, text);
+    }
     let mut body = match p.api {
         Api::Messages => {
             // The level is re-set below from the model's own setup, so what Claude Code sent goes first.
@@ -523,6 +543,75 @@ mod tests {
     }
     fn req(effort: &str) -> Value {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
+    }
+
+    #[test]
+    fn instructions_go_last_in_the_system_prompt_of_a_request_with_tools() {
+        let c = cfg(
+            r#"{ "m": { "provider": "o", "id": "v/m" }, "own": { "provider": "o", "id": "v/own", "instructions": "mine" }, "none": { "provider": "o", "id": "v/none", "instructions": "" } }"#,
+            "",
+        );
+        let mut c2 = c.clone();
+        c2.providers.get_mut("o").unwrap().instructions = Some("act directly".into());
+        let ask = |c: &Config, handle: &str, body: &Value| {
+            let r = c.handle(handle).unwrap();
+            prepare(&r, body, &HeaderMap::new(), &env, &no_credential, false).body
+        };
+        let with_tools = json!({ "model": "x", "max_tokens": 9, "system": [{ "type": "text", "text": "be brief" }],
+            "tools": [{ "name": "Read", "input_schema": { "type": "object" } }], "messages": [{ "role": "user", "content": "hi" }] });
+        let system = |b: &Value| b["messages"][0]["content"].clone();
+        // After what the client sent, in the one system message of the chat API.
+        let b = ask(&c2, "m", &with_tools);
+        assert_eq!(b["messages"][0]["role"], "system");
+        let text = serde_json::to_string(&system(&b)).unwrap();
+        assert!(
+            text.contains("be brief") && text.find("be brief") < text.find("act directly"),
+            "{text}"
+        );
+        // A model's own text replaces the provider's, and an empty one turns it off.
+        assert!(
+            serde_json::to_string(&ask(&c2, "own", &with_tools))
+                .unwrap()
+                .contains("mine")
+        );
+        assert!(
+            !serde_json::to_string(&ask(&c2, "own", &with_tools))
+                .unwrap()
+                .contains("act directly")
+        );
+        assert!(
+            !serde_json::to_string(&ask(&c2, "none", &with_tools))
+                .unwrap()
+                .contains("act directly")
+        );
+        // Nothing without tools, and nothing without the setting.
+        let mut no_tools = with_tools.clone();
+        no_tools["tools"] = json!([]);
+        assert!(
+            !serde_json::to_string(&ask(&c2, "m", &no_tools))
+                .unwrap()
+                .contains("act directly")
+        );
+        assert!(
+            !serde_json::to_string(&ask(&c, "m", &with_tools))
+                .unwrap()
+                .contains("act directly")
+        );
+        // A system prompt sent as a plain string, and none at all.
+        let mut text_system = with_tools.clone();
+        text_system["system"] = json!("be brief");
+        assert!(
+            serde_json::to_string(&ask(&c2, "m", &text_system))
+                .unwrap()
+                .contains("act directly")
+        );
+        let mut bare = with_tools.clone();
+        bare.as_object_mut().unwrap().remove("system");
+        assert!(
+            serde_json::to_string(&ask(&c2, "m", &bare))
+                .unwrap()
+                .contains("act directly")
+        );
     }
 
     #[test]

@@ -164,6 +164,13 @@
             "$ref": "#/$defs/Replace"
           }
         },
+        "instructions": {
+          "description": "Text added at the end of the system prompt of every request that carries tools, for models\nthat need telling how to work with a harness's tools. A model's own `instructions` replaces\nit; an empty one turns it off for that model.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "timeoutSeconds": {
           "description": "Seconds to wait for the provider's reply to start. After that the request ends as a 504, which\na model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.",
           "type": "integer",
@@ -425,6 +432,13 @@
         },
         "body": {
           "description": "Merged over the provider's `body`."
+        },
+        "instructions": {
+          "description": "Replaces the provider's `instructions` for this model; empty turns them off.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
