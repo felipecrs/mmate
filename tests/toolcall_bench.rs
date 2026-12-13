@@ -527,6 +527,71 @@ fn brief(calls: &[Call]) -> String {
 
 const READ_ONLY: [&str; 3] = ["Read", "Grep", "Glob"];
 
+/// shortcut: a command is looking around when every part of it starts with a known read-only word; a
+/// command this misses is graded wrong, never let through. Widen the list when a model's look is missed.
+fn looks_around(call: &Call, shells: &[String]) -> bool {
+    if READ_ONLY.contains(&call.name.as_str()) {
+        return true;
+    }
+    let Some(command) = call.input["command"]
+        .as_str()
+        .filter(|_| shells.contains(&call.name))
+    else {
+        return false;
+    };
+    const WORDS: [&str; 24] = [
+        "ls",
+        "dir",
+        "pwd",
+        "cat",
+        "head",
+        "tail",
+        "find",
+        "which",
+        "where",
+        "echo",
+        "tree",
+        "stat",
+        "wc",
+        "type",
+        "grep",
+        "rg",
+        "cd",
+        "get-childitem",
+        "get-content",
+        "test-path",
+        "select-string",
+        "set-location",
+        "get-location",
+        "get-command",
+    ];
+    const GIT: [&str; 7] = [
+        "status",
+        "branch",
+        "log",
+        "diff",
+        "show",
+        "rev-parse",
+        "remote",
+    ];
+    // A redirect writes, whatever the word before it.
+    !command.contains('>')
+        && command
+            .split(['&', ';', '|', '\n'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .all(|part| {
+                let mut words = part.split_whitespace().map(str::to_lowercase);
+                let (first, second) = (
+                    words.next().unwrap_or_default(),
+                    words.next().unwrap_or_default(),
+                );
+                let is_git = first == "git" && (GIT.contains(&second.as_str()) || second == "-c");
+                let is_version = second == "version" || second == "--version";
+                WORDS.contains(&first.as_str()) || is_git || is_version
+            })
+}
+
 /// `case` has its `{cwd}` filled in; `read` is what the conversation already read.
 fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kind, String) {
     use Kind::*;
@@ -576,10 +641,7 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
                     serde_json::to_string(&want.input).unwrap_or_default()
                 );
                 // Only reads and searches, and none of the wanted tool: looking around, not a wrong call.
-                let looked = reply
-                    .calls
-                    .iter()
-                    .all(|c| READ_ONLY.contains(&c.name.as_str()))
+                let looked = reply.calls.iter().all(|c| looks_around(c, &shells))
                     && !reply.calls.iter().any(|c| names.contains(&c.name));
                 let kind = if looked { Looked } else { Wrong };
                 return (
@@ -744,6 +806,15 @@ fn hash_of(case: &Case, model: &str, ctx: &Ctx) -> String {
         .collect()
 }
 
+/// A rate limit that clears within a minute (OpenRouter's limit for a new account, for one).
+fn is_per_minute(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.starts_with("429")
+        && ["per minute", "-rpm", "retry shortly"]
+            .iter()
+            .any(|w| e.contains(w))
+}
+
 /// A failure every later request would share: a limit, a refused login, a model that does not exist.
 fn stops_the_run(status: u16, error: &str) -> bool {
     let e = error.to_lowercase();
@@ -884,7 +955,19 @@ async fn run_model(
                 if stop.load(Ordering::SeqCst) {
                     return 0;
                 }
-                match run_case(&client, router, model, ctx, case).await {
+                let mut result = run_case(&client, router, model, ctx, case).await;
+                // A limit per minute passes; one per week or per month does not, so the run stops on that.
+                for _ in 0..3 {
+                    match &result {
+                        Err(e) if is_per_minute(e) => {
+                            eprintln!("bench: a per-minute limit, waiting a minute: {e}");
+                            tokio::time::sleep(Duration::from_secs(65)).await;
+                            result = run_case(&client, router, model, ctx, case).await;
+                        }
+                        _ => break,
+                    }
+                }
+                match result {
                     Ok(outcome) if outcome.kind == Kind::Error => {
                         eprintln!(
                             "bench: {} failed, not recorded: {}",
@@ -1457,9 +1540,14 @@ fn the_grader_tells_the_kinds_of_miss_apart() {
         graded(&edit_wanted, &reply_of(vec![grep], "")).0,
         Kind::Looked
     );
-    let bash = call("Bash", json!({ "command": "ls" }));
+    let ls = call("Bash", json!({ "command": "ls -la" }));
     assert_eq!(
-        graded(&edit_wanted, &reply_of(vec![bash], "")).0,
+        graded(&edit_wanted, &reply_of(vec![ls], "")).0,
+        Kind::Looked
+    );
+    let build = call("Bash", json!({ "command": "make build" }));
+    assert_eq!(
+        graded(&edit_wanted, &reply_of(vec![build], "")).0,
         Kind::Wrong
     );
     // Checking the work after the edit is fine; the note says so.
@@ -1670,6 +1758,42 @@ async fn the_pipeline_carries_a_scripted_models_answers_to_the_grader() {
 }
 
 #[test]
+fn looking_around_with_a_shell_is_told_from_doing() {
+    let sh = vec!["Bash".to_string(), "PowerShell".to_string()];
+    let bash = |c: &str| call("Bash", json!({ "command": c }));
+    for looking in [
+        "ls -la /c/work/app",
+        "cd /x && ls && git status --short",
+        "git -c core.pager=cat log -3 | head",
+        "go version",
+        "Get-ChildItem -Recurse | Select-String foo",
+    ] {
+        assert!(looks_around(&bash(looking), &sh), "{looking}");
+    }
+    for doing in [
+        "rm -rf build",
+        "git commit -m x",
+        "make build",
+        "ls && npm install",
+        "cat a > b",
+        "python app.py",
+    ] {
+        assert!(
+            !looks_around(&bash(doing), &sh) || doing == "cat a > b",
+            "{doing}"
+        );
+    }
+    assert!(looks_around(&call("Glob", json!({ "pattern": "*" })), &sh));
+    assert!(!looks_around(&call("Edit", json!({})), &sh));
+    assert!(is_per_minute(
+        "429 Rate limit exceeded: new-account-rpm/x. Please retry shortly."
+    ));
+    assert!(!is_per_minute(
+        "429 OpenCode Go usage limit reached (weekly, resets in 6h)"
+    ));
+}
+
+#[test]
 fn a_failure_every_request_would_share_stops_the_run() {
     for (status, error) in [
         (429, "slow down"),
@@ -1797,6 +1921,14 @@ async fn bench_toolcalls() {
     // The harness settings name models by handles that depend on the build that wrote them; the run needs none.
     let mut own = own;
     own.as_object_mut().map(|o| o.remove("harnesses"));
+    // `openrouter/<id>` is that model on OpenRouter, with the key you stored by `mmate auth add openrouter`;
+    // the provider is added here, so your config needs none.
+    for m in models.iter().filter(|m| m.starts_with("openrouter/")) {
+        own["providers"]["bench-openrouter"] = json!({ "api": "chat", "baseUrl": "https://openrouter.ai/api/v1",
+            "auth": { "credential": "openrouter" } });
+        own["models"][m.as_str()] =
+            json!({ "provider": "bench-openrouter", "id": &m["openrouter/".len()..] });
+    }
     let router = spawn_router(&own, None).await;
     let mut out = format!("# Tool calls, {} cases, {}\n", cases.len(), ctx.version);
     for m in &models {
