@@ -1,5 +1,7 @@
 //! Drawing: the state of the app in, widgets out. Nothing here changes it.
 
+mod providers;
+
 use super::data::{self, Check, ModelRow, Req, Session, Snapshot};
 use super::state::{App, CONNECTIONS, Tab, short};
 use mmate::harness::State;
@@ -227,6 +229,7 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
         Tab::Live => live(f, body, app, t),
         Tab::Sessions => sessions(f, body, app, t),
         Tab::Models => models(f, body, app, t),
+        Tab::Providers => providers::providers(f, body, app, t),
         Tab::Log => log(f, body, app, t),
         Tab::Setup => setup(f, body, app, t),
         Tab::Health => health(f, body, app, t),
@@ -236,6 +239,9 @@ pub fn draw(f: &mut Frame, app: &App, t: &Theme) {
         && let Some(r) = app.logged()
     {
         detail_popup(f, area, r, t);
+    }
+    if let Some(p) = &app.popup {
+        providers::popup(f, area, p, t);
     }
     if app.help {
         help(f, area, t);
@@ -289,6 +295,14 @@ fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         })
         .collect();
     let at = Tab::ALL.iter().position(|x| *x == app.tab).unwrap_or(0);
+    // Seven tabs and their dividers just fit 64 cells, the narrowest window the dashboard draws in:
+    // with more room each title gets a space on both sides.
+    let width: usize = titles.iter().map(Line::width).sum::<usize>() + titles.len() - 1;
+    let pad = if usize::from(area.width) >= width + titles.len() * 2 {
+        " "
+    } else {
+        ""
+    };
     f.render_widget(
         Tabs::new(titles)
             .select(at)
@@ -297,7 +311,7 @@ fn tab_bar(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
                     .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             )
             .divider(Span::styled("│", t.faint()))
-            .padding(" ", " "),
+            .padding(pad, pad),
         area,
     );
 }
@@ -320,7 +334,15 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             add("H S O", "Claude slot");
             add("c", "check");
             add("C", "check used");
-            add("r", "reload lists");
+            add("r", "reload models");
+        }
+        Tab::Providers => {
+            add("a", "add");
+            add("e", "edit");
+            add("s", "set key");
+            add("S", "forget key");
+            add("x", "remove");
+            add("r", "reload models");
         }
         Tab::Log => {
             add("↑↓", "select");
@@ -1159,8 +1181,8 @@ fn detail_popup(f: &mut Frame, area: Rect, r: &Req, t: &Theme) {
 }
 
 fn help(f: &mut Frame, area: Rect, t: &Theme) {
-    let rows: [(&str, &str); 15] = [
-        ("1-6, Tab, ←→", "go to a tab"),
+    let rows: [(&str, &str); 17] = [
+        ("1-7, Tab, ←→", "go to a tab"),
         ("↑↓ j k, PgUp PgDn, g G", "move the cursor"),
         ("w", "count the last 5m, 15m, 1h, 6h or 24h"),
         ("m  (Live)", "switch every harness: on, native, off"),
@@ -1176,7 +1198,15 @@ fn help(f: &mut Frame, area: Rect, t: &Theme) {
         ),
         (
             "c C r  (Models)",
-            "check the model, check the ones in use, reload the lists",
+            "check the model, check the ones in use, reload the models",
+        ),
+        (
+            "a e s S x r  (Providers)",
+            "add or edit a provider, set or forget its key, remove it, reload its models",
+        ),
+        (
+            "Tab ⏎ Esc  (forms)",
+            "next field, next then save, cancel. A key is typed or pasted and drawn as dots",
         ),
         ("e ⏎  (Log)", "errors only, the whole request"),
         (
@@ -1221,6 +1251,7 @@ fn help(f: &mut Frame, area: Rect, t: &Theme) {
 mod tests {
     use super::*;
     use crate::tui::state::tests_support::{app, press};
+    use crate::tui::state::{Id, Popup};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::KeyCode;
@@ -1275,13 +1306,13 @@ mod tests {
         for want in ["★", "vendor/a", "yours", "Claude Code slot"] {
             assert!(models.contains(want), "{want}\n{models}");
         }
-        a.key(press(KeyCode::Char('4')));
+        a.key(press(KeyCode::Char('5')));
         let log = screen(&a, 120, 36);
         assert!(log.contains("429") && log.contains("rate limited"), "{log}");
         a.key(press(KeyCode::Enter));
         assert!(screen(&a, 120, 36).contains("\"status\": 429"));
         a.key(press(KeyCode::Esc));
-        a.key(press(KeyCode::Char('5')));
+        a.key(press(KeyCode::Char('7')));
         assert!(screen(&a, 120, 36).contains("Health"));
         a.key(press(KeyCode::Char('?')));
         assert!(screen(&a, 120, 36).contains("make the model the default"));
@@ -1476,5 +1507,198 @@ mod tests {
                 a.key(press(KeyCode::Esc));
             }
         }
+    }
+
+    /// A key typed into a form, then every screen the dashboard can show while it is there.
+    const SECRET: &str = "sk-or-v1-S3cr3tK3y-0123456789";
+
+    /// The form that asks for a key, with the cursor on the key.
+    fn asking_for_a_key() -> App {
+        let mut a = app("");
+        // The routes are read from files that other tests change while this one runs.
+        a.snap.routes = ["claude", "codex", "copilot"]
+            .map(|h| (h, Mode::On))
+            .to_vec();
+        a.key(press(KeyCode::Char('4')));
+        a.key(press(KeyCode::Char('a')));
+        a.key(press(KeyCode::Char('2')));
+        a.key(press(KeyCode::Tab));
+        assert!(matches!(&a.popup, Some(Popup::Form(f)) if f.fields[f.focus].id == Id::Key));
+        a
+    }
+
+    fn type_key(a: &mut App, key: &str) {
+        for c in key.chars() {
+            a.key(press(KeyCode::Char(c)));
+        }
+    }
+
+    /// Whether `text` holds a run of five or more characters of the key.
+    fn shows_part_of(text: &str, key: &str) -> bool {
+        let chars: Vec<char> = key.chars().collect();
+        chars
+            .windows(5)
+            .any(|w| text.contains(&w.iter().collect::<String>()))
+    }
+
+    #[test]
+    fn a_key_typed_or_pasted_is_never_drawn_whatever_the_size_of_the_window() {
+        let mut typed = asking_for_a_key();
+        type_key(&mut typed, SECRET);
+        let mut pasted = asking_for_a_key();
+        pasted.paste(SECRET);
+        // Typed, then a paste: both end in the same field.
+        let mut keyed = asking_for_a_key();
+        type_key(&mut keyed, "sk-or");
+        keyed.paste("-v1-S3cr3tK3y-0123456789");
+        for a in [&typed, &pasted, &keyed] {
+            for (w, h) in [(64, 16), (80, 24), (120, 36), (200, 60)] {
+                let text = screen(a, w, h);
+                assert!(!shows_part_of(&text, SECRET), "{w}x{h}\n{text}");
+                if w >= 80 {
+                    assert!(
+                        text.contains("••••"),
+                        "{w}x{h}: the dots show a key is there\n{text}"
+                    );
+                    assert!(
+                        text.contains(&format!("{} characters", SECRET.len())),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_drawn_does_not_depend_on_the_key_only_on_how_long_it_is() {
+        let draw = |key: &str| {
+            let mut a = asking_for_a_key();
+            type_key(&mut a, key);
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            terminal
+                .draw(|f| draw(f, &a, &Theme::new(false, true)))
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let other: String = SECRET.chars().rev().collect();
+        assert_ne!(other, SECRET);
+        let (one, two) = (draw(SECRET), draw(&other));
+        let differ: Vec<_> = one
+            .content
+            .iter()
+            .zip(&two.content)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .take(3)
+            .collect();
+        assert!(differ.is_empty(), "same length, same screen: {differ:?}");
+        assert_ne!(draw(SECRET), draw("short"), "the length is what shows");
+    }
+
+    /// What the terminal is sent, which is what its scrollback and any recording of it hold.
+    #[test]
+    fn the_bytes_sent_to_the_terminal_never_carry_the_key_either() {
+        use ratatui::backend::CrosstermBackend;
+        use ratatui::layout::Rect;
+        use ratatui::{TerminalOptions, Viewport};
+        /// A writer the test can read back after the terminal took it.
+        #[derive(Clone, Default)]
+        struct Sink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sent = |key: &str| {
+            let mut a = asking_for_a_key();
+            let sink = Sink::default();
+            let backend = CrosstermBackend::new(sink.clone());
+            let mut terminal = Terminal::with_options(
+                backend,
+                TerminalOptions {
+                    viewport: Viewport::Fixed(Rect::new(0, 0, 100, 30)),
+                },
+            )
+            .unwrap();
+            for c in key.chars() {
+                a.key(press(KeyCode::Char(c)));
+                terminal
+                    .draw(|f| draw(f, &a, &Theme::new(false, true)))
+                    .unwrap();
+            }
+            a.key(press(KeyCode::Esc));
+            terminal
+                .draw(|f| draw(f, &a, &Theme::new(false, true)))
+                .unwrap();
+            sink.0.borrow().clone()
+        };
+        let bytes = sent(SECRET);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            !bytes.is_empty() && !shows_part_of(&text, SECRET),
+            "{text:?}"
+        );
+        let other: String = SECRET.chars().rev().collect();
+        assert_eq!(
+            bytes,
+            sent(&other),
+            "the same bytes for any key of the same length"
+        );
+    }
+
+    #[test]
+    fn the_popups_draw_on_a_small_window_and_the_form_says_what_went_wrong() {
+        let mut a = asking_for_a_key();
+        a.key(press(KeyCode::Enter));
+        // Ollama needs no key, so it saved: the form is gone, and what was added is listed.
+        assert!(a.popup.is_none());
+        let list = screen(&a, 120, 30);
+        assert!(
+            list.contains("ollama") && list.contains("http://localhost:11434/v1"),
+            "{list}"
+        );
+        for code in ['a', 'e', 's', 'x'] {
+            a.key(press(KeyCode::Char(code)));
+            for (w, h) in [(64, 16), (100, 24)] {
+                screen(&a, w, h);
+            }
+            a.key(press(KeyCode::Esc));
+        }
+        // A refusal is on the form, in full.
+        a.key(press(KeyCode::Char('a')));
+        a.key(press(KeyCode::Char('5')));
+        type_key(&mut a, "ollama");
+        a.key(press(KeyCode::Tab));
+        a.key(press(KeyCode::Tab));
+        type_key(&mut a, "http://x");
+        a.key(press(KeyCode::Enter));
+        a.key(press(KeyCode::Enter));
+        a.key(press(KeyCode::Enter));
+        let text = screen(&a, 120, 36);
+        assert!(text.contains("already exists"), "{text}");
+    }
+
+    #[test]
+    fn seven_tabs_still_fit_the_narrowest_window() {
+        let mut a = app("");
+        for width in [64, 70, 90] {
+            let text = screen(&a, width, 16);
+            for title in Tab::ALL.iter().map(|t| t.title()) {
+                assert!(text.contains(title), "{width}: {title}\n{text}");
+            }
+        }
+        a.snap.checks.push(crate::tui::data::Check {
+            state: State::Fail,
+            text: "x".into(),
+        });
+        assert!(
+            screen(&a, 64, 16).contains("Health ⚠1"),
+            "{}",
+            screen(&a, 64, 16)
+        );
     }
 }

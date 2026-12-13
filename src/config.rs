@@ -654,6 +654,123 @@ pub fn set_string(text: &str, path: &[&str], value: &str) -> Result<String, Stri
     Ok(root.to_string())
 }
 
+/// What the dashboard writes for a provider: the three settings it asks for. Everything else the
+/// provider has in the file (headers, models, `auth.env`) stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEdit<'a> {
+    pub api: &'a str,
+    pub base_url: &'a str,
+    /// The name of the stored key (`auth.credential`); `None` leaves the provider without one.
+    pub credential: Option<&'a str>,
+}
+
+/// The config text with provider `name` added, or its `api`, `baseUrl` and `auth.credential` set when it
+/// exists. Comments and layout stay as they are.
+pub fn set_provider(text: &str, name: &str, edit: &ProviderEdit) -> Result<String, String> {
+    use jsonc_parser::cst::{CstInputValue, CstRootNode};
+    let root =
+        CstRootNode::parse(without_bom(text), &Default::default()).map_err(|e| e.to_string())?;
+    let providers = root.object_value_or_set().object_value_or_set("providers");
+    let string = |v: &str| CstInputValue::String(v.to_string());
+    let Some(existing) = providers.get(name) else {
+        let mut fields = vec![
+            ("api".to_string(), string(edit.api)),
+            ("baseUrl".to_string(), string(edit.base_url)),
+        ];
+        if let Some(c) = edit.credential {
+            fields.push((
+                "auth".to_string(),
+                CstInputValue::Object(vec![("credential".to_string(), string(c))]),
+            ));
+        }
+        providers.append(name, CstInputValue::Object(fields));
+        return Ok(root.to_string());
+    };
+    let provider = existing.object_value_or_set();
+    for (key, value) in [("api", edit.api), ("baseUrl", edit.base_url)] {
+        match provider.get(key) {
+            Some(prop) => prop.set_value(string(value)),
+            None => {
+                provider.append(key, string(value));
+            }
+        }
+    }
+    set_auth_credential(&provider, edit.credential);
+    Ok(root.to_string())
+}
+
+/// Sets `auth.credential` of a provider object, or takes it out (and the `auth` left empty with it).
+fn set_auth_credential(provider: &jsonc_parser::cst::CstObject, credential: Option<&str>) {
+    use jsonc_parser::cst::CstInputValue;
+    match credential {
+        Some(c) => {
+            let auth = provider.object_value_or_set("auth");
+            let value = CstInputValue::String(c.to_string());
+            match auth.get("credential") {
+                Some(prop) => prop.set_value(value),
+                None => {
+                    auth.append("credential", value);
+                }
+            }
+        }
+        None => {
+            if let Some(auth) = provider.object_value("auth") {
+                if let Some(prop) = auth.get("credential") {
+                    prop.remove();
+                }
+                if auth.properties().is_empty()
+                    && let Some(prop) = provider.get("auth")
+                {
+                    prop.remove();
+                }
+            }
+        }
+    }
+}
+
+/// The config text with only `auth.credential` of provider `name` set: its `api` and `baseUrl` are
+/// not touched, not even to write them as they were read.
+pub fn set_credential(text: &str, name: &str, credential: &str) -> Result<String, String> {
+    use jsonc_parser::cst::CstRootNode;
+    let root =
+        CstRootNode::parse(without_bom(text), &Default::default()).map_err(|e| e.to_string())?;
+    let provider = root
+        .object_value()
+        .and_then(|o| o.object_value("providers"))
+        .and_then(|p| p.get(name))
+        .and_then(|p| p.object_value())
+        .ok_or_else(|| format!("the config has no provider \"{name}\""))?;
+    set_auth_credential(&provider, Some(credential));
+    Ok(root.to_string())
+}
+
+/// The config text without provider `name`. What still points at it (a model's `provider`) is for
+/// `Config::parse` to refuse.
+pub fn remove_provider(text: &str, name: &str) -> Result<String, String> {
+    use jsonc_parser::cst::CstRootNode;
+    let root =
+        CstRootNode::parse(without_bom(text), &Default::default()).map_err(|e| e.to_string())?;
+    let prop = root
+        .object_value()
+        .and_then(|o| o.object_value("providers"))
+        .and_then(|p| p.get(name))
+        .ok_or_else(|| format!("the config has no provider \"{name}\""))?;
+    prop.remove();
+    Ok(root.to_string())
+}
+
+/// The providers the config file itself defines, which are the ones the dashboard can change: the
+/// loaded config also has the ones opencode and the Codex login bring.
+pub fn own_provider_names(text: &str) -> std::collections::BTreeSet<String> {
+    jsonc_parser::parse_to_serde_value::<Value>(without_bom(text), &Default::default())
+        .ok()
+        .and_then(|v| match v.get("providers") {
+            Some(Value::Object(o)) => Some(o.keys().cloned().collect()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
         let value: Value =
@@ -1351,6 +1468,104 @@ mod tests {
                 .replace([' ', '\n'], ""),
             "{\"defaultModel\":\"x\"}"
         );
+    }
+
+    #[test]
+    fn a_provider_is_added_edited_and_removed_in_place_with_everything_else_kept() {
+        let text = r#"{
+  // mine
+  "providers": {
+    // the gateway
+    "gw": { "api": "messages", "baseUrl": "http://gw", "auth": { "env": "GW_KEY" }, "headers": { "x-user": "me" } }
+  }
+}"#;
+        let edit = ProviderEdit {
+            api: "chat",
+            base_url: "https://openrouter.ai/api/v1",
+            credential: Some("openrouter"),
+        };
+        let added = set_provider(text, "openrouter", &edit).unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&added, &Default::default()).unwrap();
+        assert_eq!(v["providers"]["openrouter"]["api"], "chat");
+        assert_eq!(
+            v["providers"]["openrouter"]["auth"]["credential"],
+            "openrouter"
+        );
+        assert!(
+            added.contains("// mine") && added.contains("// the gateway"),
+            "{added}"
+        );
+        assert_eq!(v["providers"]["gw"]["headers"]["x-user"], "me");
+
+        // An edit changes the three settings and leaves `auth.env` and the headers alone.
+        let edited = set_provider(
+            &added,
+            "gw",
+            &ProviderEdit {
+                api: "chat",
+                base_url: "http://gw2",
+                credential: Some("gw"),
+            },
+        )
+        .unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&edited, &Default::default()).unwrap();
+        let gw = &v["providers"]["gw"];
+        assert_eq!(
+            (&gw["api"], &gw["baseUrl"]),
+            (&"chat".into(), &"http://gw2".into())
+        );
+        assert_eq!(
+            gw["auth"],
+            serde_json::json!({ "env": "GW_KEY", "credential": "gw" })
+        );
+        assert_eq!(gw["headers"]["x-user"], "me");
+
+        // No credential takes the name out, and the `auth` that is left empty with it.
+        let none = ProviderEdit {
+            credential: None,
+            ..edit
+        };
+        let cleared = set_provider(&added, "openrouter", &none).unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&cleared, &Default::default()).unwrap();
+        assert!(
+            v["providers"]["openrouter"].get("auth").is_none(),
+            "{cleared}"
+        );
+        let kept = set_provider(&edited, "gw", &none).unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&kept, &Default::default()).unwrap();
+        assert_eq!(
+            v["providers"]["gw"]["auth"],
+            serde_json::json!({ "env": "GW_KEY" })
+        );
+
+        // Only the credential is set: a base URL written with a slash stays as it is.
+        let slash = r#"{ "providers": { "p": { "api": "chat", "baseUrl": "http://x/v1/" } } }"#;
+        let named = set_credential(slash, "p", "p").unwrap();
+        assert!(named.contains(r#""http://x/v1/""#), "{named}");
+        assert_eq!(
+            jsonc_parser::parse_to_serde_value::<Value>(&named, &Default::default()).unwrap()["providers"]
+                ["p"]["auth"]["credential"],
+            "p"
+        );
+        assert!(set_credential(slash, "nope", "p").is_err());
+
+        let removed = remove_provider(&added, "gw").unwrap();
+        let v: Value = jsonc_parser::parse_to_serde_value(&removed, &Default::default()).unwrap();
+        assert!(v["providers"].get("gw").is_none() && v["providers"].get("openrouter").is_some());
+        assert!(removed.contains("// mine"), "{removed}");
+        assert!(
+            remove_provider(&removed, "gw")
+                .unwrap_err()
+                .contains("no provider")
+        );
+
+        // From nothing: the file gets its `providers`.
+        let first = set_provider("{}", "ollama", &none).unwrap();
+        assert_eq!(
+            own_provider_names(&first).into_iter().collect::<Vec<_>>(),
+            ["ollama"]
+        );
+        assert!(own_provider_names("not json").is_empty());
     }
 
     #[test]

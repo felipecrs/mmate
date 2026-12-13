@@ -75,16 +75,7 @@ pub(super) fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
                     }
                 }
             };
-            let key = key.trim();
-            if key.is_empty() {
-                return Err("the key is empty".into());
-            }
-            // A header value carries no such character: it is a paste of more than the key.
-            if !key.chars().all(|c| c.is_ascii_graphic()) {
-                return Err(
-                    "the key has a space or a non-ASCII character in it, which no API key has; paste the key alone".into(),
-                );
-            }
+            let key = auth::valid_key(&key)?;
             auth::save(&name, auth::from_key(key))?;
             // What the last `doctor` found about keys is out of date now.
             let _ = std::fs::remove_file(cache_file());

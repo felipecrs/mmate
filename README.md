@@ -123,7 +123,9 @@ mmate claude --model big
 step, Claude Desktop included.
 
 Then run `mmate` with no command for a dashboard: which model answers which session of which
-harness, how each model is doing, and keys to switch routes, check models and pick defaults.
+harness, how each model is doing, and keys to switch routes, check models and pick defaults. Its
+Providers tab adds a provider and stores its key (typed or pasted, never drawn), so the key and the
+config entry above can be done there too.
 
 ## Learn more
 

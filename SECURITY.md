@@ -14,8 +14,9 @@ prompt and every key it forwards. In short:
 - The router listens on a loopback address only, and refuses any other.
 - A key goes to the provider it belongs to and nowhere else. A harness's own credentials are never
   passed on to a provider.
-- Keys you store with `mmate auth add`, and opencode's keys while its models are on, are kept in
-  plain text in `credentials.json`, a file only you can read. Claude and Codex login tokens are read
+- Keys you store with the dashboard or `mmate auth add`, and opencode's keys while its models are on,
+  are kept in plain text in `credentials.json`, a file only you can read. The dashboard draws a key
+  only as dots and never puts one on a command line. Claude and Codex login tokens are read
   from those harnesses' own files each time.
 - If mmate cannot start, a harness set up for it stops with the reason instead of running Claude Code
   on your subscription.

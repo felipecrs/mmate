@@ -3,9 +3,11 @@
 //! screen; `mise run screenshots` turns them into PNGs with a headless browser (for bug reports, for
 //! the docs and for a pull request that changes how something looks).
 
-use super::data::{Check, Inputs, build};
+use super::data::{Check, Files, Inputs, build};
+use super::state::tests_support::sandbox;
 use super::state::{App, Probe};
 use super::view::{Theme, draw};
+use mmate::auth::CredentialInfo;
 use mmate::config::Config;
 use mmate::harness::State;
 use ratatui::Terminal;
@@ -90,8 +92,9 @@ fn demo() -> App {
     let config = Config::parse(
         r#"{ "defaultModel": "big", "sources": { "codex": false, "opencode": false },
             "providers": {
-                "openrouter": { "api": "chat", "baseUrl": "http://127.0.0.1:9/v1" },
-                "gw": { "api": "messages", "baseUrl": "http://127.0.0.1:9" } },
+                "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } },
+                "ollama": { "api": "chat", "baseUrl": "http://localhost:11434/v1", "discover": false },
+                "gw": { "api": "messages", "baseUrl": "https://llm.example.com", "auth": { "credential": "gw" } } },
             "models": {
                 "big": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5", "context": 200000 },
                 "small": { "provider": "openrouter", "id": "vendor/mini-4", "context": 128000 },
@@ -128,11 +131,34 @@ fn demo() -> App {
         now,
         window_min: 60,
         router: Some(("127.0.0.1:18943".into(), 24188)),
-        no_key: &|_, p| (p == "gw").then(|| "GW_KEY is not set in the router's environment".into()),
+        no_key: &|_, p| {
+            (p == "gw").then(|| {
+                "provider \"gw\" has no key: store the key with 'mmate auth add gw'".into()
+            })
+        },
+        files: Files {
+            own_providers: ["openrouter", "ollama", "gw"].map(String::from).into(),
+            credentials: vec![
+                CredentialInfo {
+                    name: "openrouter".into(),
+                    organization: None,
+                    created_at: now - 3 * 3_600_000,
+                    has_key: true,
+                },
+                CredentialInfo {
+                    name: "claude-console".into(),
+                    organization: Some("Acme".into()),
+                    created_at: now - 26 * 3_600_000,
+                    has_key: true,
+                },
+            ],
+            credentials_error: None,
+            list_errors: [("gw".to_string(), "HTTP 401 Unauthorized".to_string())].into(),
+        },
         checks,
         checked_at: Some(now - 140_000),
     });
-    let mut app = App::new(snap, std::sync::mpsc::channel().0);
+    let mut app = App::new(snap, std::sync::mpsc::channel().0).in_folder(&sandbox());
     for (handle, ms) in [("big", 640), ("small", 410)] {
         app.probes.insert(
             handle.into(),
@@ -313,11 +339,23 @@ fn screenshots() {
     press(&mut app, KeyCode::Char('3'));
     app.say("big is the default model (written to the config)", false);
     save(&app, "3-models");
+    // The Providers tab: the list, then the form that adds one and the one that takes a key. The key
+    // typed here is made up, and the screen has only dots for it.
     press(&mut app, KeyCode::Char('4'));
-    press(&mut app, KeyCode::Char('e'));
-    save(&app, "4-log-errors");
+    app.toast = None;
+    save(&app, "4-providers");
+    press(&mut app, KeyCode::Char('a'));
     press(&mut app, KeyCode::Enter);
-    save(&app, "4-log-request");
+    for c in "sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef".chars() {
+        press(&mut app, KeyCode::Char(c));
+    }
+    save(&app, "4-providers-add");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('e'));
+    save(&app, "5-log-errors");
+    press(&mut app, KeyCode::Enter);
+    save(&app, "5-log-request");
     press(&mut app, KeyCode::Esc);
     // What the connections' own checks found, so no check of this machine runs.
     let ok = |text: &str| Check {
@@ -346,12 +384,12 @@ fn screenshots() {
             ok("typing `codex` runs it under mmate"),
         ],
     );
-    press(&mut app, KeyCode::Char('5'));
-    press(&mut app, KeyCode::Down);
-    press(&mut app, KeyCode::Down);
-    save(&app, "5-setup");
     press(&mut app, KeyCode::Char('6'));
-    save(&app, "6-health");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    save(&app, "6-setup");
+    press(&mut app, KeyCode::Char('7'));
+    save(&app, "7-health");
     press(&mut app, KeyCode::Char('?'));
     save(&app, "help");
 }

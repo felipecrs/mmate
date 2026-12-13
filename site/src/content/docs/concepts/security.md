@@ -21,7 +21,7 @@ way a program that can read `credentials.json` can. Both need to run as you, or 
 
 | What | Where | Notes |
 |------|-------|-------|
-| Keys you store with `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files) | Plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
+| Keys you store with the dashboard, `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files) | Plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
 | opencode's keys, while `sources.opencode` is on | The same `credentials.json`, as `opencode:<provider>` | Copied each time the router reads opencode. Turning opencode off stops the copying; `mmate auth remove` deletes what was copied. |
 | Claude and Codex login tokens (`claude-code`, `codex`) | The harness's own file | Read each time, never copied. |
 | A key from `auth.env` | The router's environment | Read when a request needs it. |

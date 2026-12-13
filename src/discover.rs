@@ -80,6 +80,14 @@ pub fn cached(name: &str, p: &Provider) -> BTreeMap<String, Model> {
         .collect()
 }
 
+/// Why the last request for a provider's model list failed, when it did.
+pub fn last_error(name: &str, p: &Provider) -> Option<String> {
+    let cache = read_cache();
+    entry(&cache, name, p)?["error"]
+        .as_str()
+        .map(str::to_string)
+}
+
 /// What `mmate check` says about a provider's list: its last error, or that there is none yet.
 pub fn problem(name: &str, p: &Provider, used: bool) -> Option<String> {
     if !p.discover {

@@ -20,6 +20,8 @@ over a stored credential while it is set.
 
 ## Store an API key
 
+In [the dashboard](/guides/dashboard/#providers-and-keys), `s` on the **Providers** tab. Or:
+
 ```sh
 mmate auth add openrouter
 ```

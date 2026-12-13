@@ -1,9 +1,12 @@
 //! What the dashboard remembers between frames and what each key does. No drawing in here.
 
+mod providers;
+
 use super::data::{self, Check, ModelRow, Req, Session, Snapshot, WINDOWS};
 use mmate::config::{Config, default_config_path};
 use mmate::harness::State;
 use mmate::mode::{self, Mode};
+pub use providers::{Confirm, ConfirmIntent, Field, Form, Id, Intent, PRESETS, Popup};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::TableState;
 use serde_json::Value;
@@ -18,16 +21,18 @@ pub enum Tab {
     Live,
     Sessions,
     Models,
+    Providers,
     Log,
     Setup,
     Health,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Live,
         Tab::Sessions,
         Tab::Models,
+        Tab::Providers,
         Tab::Log,
         Tab::Setup,
         Tab::Health,
@@ -38,6 +43,7 @@ impl Tab {
             Tab::Live => "Live",
             Tab::Sessions => "Sessions",
             Tab::Models => "Models",
+            Tab::Providers => "Providers",
             Tab::Log => "Log",
             Tab::Setup => "Setup",
             Tab::Health => "Health",
@@ -49,6 +55,10 @@ impl Tab {
         Tab::ALL[(i + delta).rem_euclid(Tab::ALL.len() as isize) as usize]
     }
 }
+
+/// How many typed characters at once make a paste: no one types this many between two looks at the
+/// keyboard, and no key or URL is shorter.
+const PASTE_RUN: usize = 12;
 
 /// What a worker thread sends back.
 pub enum Msg {
@@ -108,6 +118,10 @@ pub struct App {
     pub quit: bool,
     pub sel_session: Option<String>,
     pub sel_model: Option<String>,
+    /// The key of the Providers row the cursor is on.
+    pub sel_provider: Option<String>,
+    /// The form, list or question over the dashboard; it takes every key while it is open.
+    pub popup: Option<Popup>,
     /// What each connection's check found, once the Setup tab has asked.
     pub setup: BTreeMap<&'static str, Vec<Check>>,
     pub sel_setup: usize,
@@ -124,9 +138,17 @@ pub struct App {
     /// Where each table's window of rows starts, so the view does not jump as the cursor moves.
     pub ts_sessions: RefCell<TableState>,
     pub ts_models: RefCell<TableState>,
+    pub ts_providers: RefCell<TableState>,
     pub ts_log: RefCell<TableState>,
     tx: Sender<Msg>,
     config_path: std::path::PathBuf,
+    credentials_path: std::path::PathBuf,
+    /// When the dashboard last wrote the config or a key: a snapshot built before that is out of date.
+    wrote_at: u64,
+    /// A refresh was asked for while one was running: it goes again when that one is done.
+    refresh_pending: bool,
+    /// Whether work that needs a program of its own (a check, a reload of the lists) starts it.
+    spawn: bool,
 }
 
 /// The key of the item `delta` places from the one named, kept inside the list.
@@ -163,6 +185,8 @@ impl App {
             quit: false,
             sel_session: None,
             sel_model: None,
+            sel_provider: None,
+            popup: None,
             setup: BTreeMap::new(),
             sel_setup: 0,
             sel_log: None,
@@ -176,10 +200,25 @@ impl App {
             started: Instant::now(),
             ts_sessions: RefCell::default(),
             ts_models: RefCell::default(),
+            ts_providers: RefCell::default(),
             ts_log: RefCell::default(),
             tx,
             config_path: default_config_path(),
+            credentials_path: mmate::auth::path(),
+            wrote_at: 0,
+            refresh_pending: false,
+            spawn: true,
         }
+    }
+
+    /// Reads and writes the config and the credentials in `dir`, and starts no program: for a test or a
+    /// screenshot, which must not touch the user's own files.
+    #[cfg(test)]
+    pub fn in_folder(mut self, dir: &Path) -> App {
+        self.config_path = dir.join("config.jsonc");
+        self.credentials_path = dir.join("state").join("credentials.json");
+        self.spawn = false;
+        self
     }
 
     pub fn window_min(&self) -> u64 {
@@ -258,7 +297,13 @@ impl App {
 
     pub fn msg(&mut self, msg: Msg) {
         match msg {
-            Msg::Snapshot(s) => self.snap = *s,
+            // One the loader began before a write would show the old config for a second, or mix it
+            // with the new files.
+            Msg::Snapshot(s) => {
+                if s.at >= self.wrote_at {
+                    self.snap = *s;
+                }
+            }
             Msg::Checked(results) => {
                 self.busy.remove("check");
                 let (mut ok, mut failed) = (0, 0);
@@ -288,6 +333,11 @@ impl App {
             }
             Msg::Refreshed(r) => {
                 self.busy.remove("refresh");
+                // The lists it found are in the config now.
+                self.reload();
+                if std::mem::take(&mut self.refresh_pending) {
+                    self.refresh();
+                }
                 match r {
                     Ok(text) => self.say(text, false),
                     Err(e) => self.say(e, true),
@@ -325,11 +375,34 @@ impl App {
         }
     }
 
+    /// Keys that arrived together. A long run of typed characters with no form open is text pasted into a
+    /// terminal that cannot mark a paste (a Windows console): read as keys it would open forms and answer
+    /// their questions, so it is dropped, and the way to paste is said.
+    pub fn keys(&mut self, keys: Vec<KeyEvent>) {
+        let typed = keys
+            .iter()
+            .filter(|k| matches!(k.code, KeyCode::Char(_)))
+            .count();
+        if typed >= PASTE_RUN && self.popup.is_none() && !self.filtering {
+            self.say(
+                "paste ignored: open a form first (a or s), then paste",
+                true,
+            );
+            return;
+        }
+        for key in keys {
+            self.key(key);
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
+        }
+        if self.popup.is_some() {
+            return self.popup_key(key);
         }
         if self.filtering {
             match key.code {
@@ -364,7 +437,7 @@ impl App {
             }
             KeyCode::Esc => self.quit = true,
             KeyCode::Char('?') => self.help = true,
-            KeyCode::Char(c @ '1'..='6') => self.tab = Tab::ALL[c as usize - '1' as usize],
+            KeyCode::Char(c @ '1'..='7') => self.tab = Tab::ALL[c as usize - '1' as usize],
             KeyCode::Tab | KeyCode::Right => self.tab = self.tab.at(1),
             KeyCode::BackTab | KeyCode::Left => self.tab = self.tab.at(-1),
             KeyCode::Char('w') => {
@@ -384,6 +457,7 @@ impl App {
                 Tab::Live => self.live_key(code),
                 Tab::Sessions => self.sessions_key(code),
                 Tab::Models => self.models_key(code),
+                Tab::Providers => self.providers_key(code),
                 Tab::Log => self.log_key(code),
                 Tab::Setup => self.setup_key(code),
                 Tab::Health => self.health_key(code),
@@ -414,6 +488,14 @@ impl App {
                     delta,
                 );
                 self.sel_model = next;
+            }
+            Tab::Providers => {
+                self.sel_provider = step(
+                    &self.snap.providers,
+                    |r| r.key.clone(),
+                    &self.provider().map(|r| r.key.clone()),
+                    delta,
+                );
             }
             Tab::Log => {
                 let log = self.log();
@@ -553,7 +635,7 @@ impl App {
             }
             _ => return,
         };
-        if !self.busy.insert("change") {
+        if !self.busy.insert("change") || !self.spawn {
             return;
         }
         let args: Vec<String> = args.into_iter().map(str::to_string).collect();
@@ -591,7 +673,7 @@ impl App {
     }
 
     fn health_key(&mut self, code: KeyCode) {
-        if code == KeyCode::Char('r') && self.busy.insert("doctor") {
+        if code == KeyCode::Char('r') && self.busy.insert("doctor") && self.spawn {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(Msg::Doctored(doctor()));
@@ -602,14 +684,18 @@ impl App {
     /// Writes one setting into the config file, which a running router picks up by itself.
     fn set_config(&mut self, path: &[&str], value: &str, done: &str) {
         match edit_config(&self.config_path, path, value) {
-            Ok(()) => self.say(format!("{done} (written to the config)"), false),
+            Ok(()) => {
+                self.say(format!("{done} (written to the config)"), false);
+                self.wrote_at = mmate::router::now_ms();
+                self.reload();
+            }
             Err(e) => self.say(e, true),
         }
     }
 
     /// One-token requests: to these models, or to the ones the config points at when none is named.
     fn check(&mut self, handles: Vec<String>) {
-        if !self.busy.insert("check") {
+        if !self.busy.insert("check") || !self.spawn {
             return;
         }
         let tx = self.tx.clone();
@@ -626,6 +712,10 @@ impl App {
 
     fn refresh(&mut self) {
         if !self.busy.insert("refresh") {
+            self.refresh_pending = true;
+            return;
+        }
+        if !self.spawn {
             return;
         }
         let tx = self.tx.clone();
@@ -654,31 +744,69 @@ pub fn short(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
-/// Sets one string in the config file, comments kept. A config that would not load is not written:
-/// it is tried on a copy beside the file first, so a model that does not exist is refused.
-pub fn edit_config(path: &Path, keys: &[&str], value: &str) -> Result<(), String> {
+/// A config change that was tried and is not yet in place: the new text sits beside the file, and
+/// went through `Config::load`. Dropping it unused takes the copy away, so a refused change leaves
+/// nothing behind.
+pub struct Staged {
+    tmp: std::path::PathBuf,
+    path: std::path::PathBuf,
+    done: bool,
+}
+
+impl Staged {
+    pub fn commit(mut self) -> Result<(), String> {
+        std::fs::rename(&self.tmp, &self.path)
+            .map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
+        self.done = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Applies `change` to the text of the config file (comments kept; `{}` when there is none yet) and tries
+/// the result on a copy beside the file: a config that would not load, a model that does not exist
+/// or a provider a model still names, is refused. `None` when the change leaves the text as it is.
+pub fn stage_config(
+    path: &Path,
+    change: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<Option<Staged>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".into(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let new = mmate::config::set_string(&text, keys, value)?;
+    let new = change(&text)?;
     if new == text {
-        return Ok(());
+        return Ok(None);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot write {}: {e}", dir.display()))?;
     }
     let tmp = path.with_extension("jsonc.tmp");
     std::fs::write(&tmp, &new).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    let loads = Config::load(&tmp);
-    let done = match loads {
-        Ok(_) => {
-            std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
-        }
-        Err(e) => Err(format!("not written, the config would not load: {e}")),
+    let staged = Staged {
+        tmp,
+        path: path.to_path_buf(),
+        done: false,
     };
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    Config::load(&staged.tmp)
+        .map_err(|e| format!("not written, the config would not load: {e}"))?;
+    Ok(Some(staged))
+}
+
+/// Sets one string in the config file, comments kept, unless the config would not load.
+pub fn edit_config(path: &Path, keys: &[&str], value: &str) -> Result<(), String> {
+    match stage_config(path, |text| mmate::config::set_string(text, keys, value))? {
+        Some(staged) => staged.commit(),
+        None => Ok(()),
     }
-    done
 }
 
 /// Runs `mmate <args>` as a hidden child and reads the JSON it prints. A command that exits 1 because
@@ -768,10 +896,55 @@ pub mod tests_support {
             window_min: 60,
             router: None,
             no_key: &|_, _| None,
+            files: Default::default(),
             checks: vec![],
             checked_at: None,
         });
-        App::new(snap, std::sync::mpsc::channel().0)
+        App::new(snap, std::sync::mpsc::channel().0).in_folder(&sandbox())
+    }
+
+    /// A folder of its own for each app, and the state folder (route files, caches) of the whole test run
+    /// pointed at another: a key pressed in a test must never reach the files of whoever runs it.
+    pub fn sandbox() -> std::path::PathBuf {
+        use std::sync::OnceLock;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let root = ROOT.get_or_init(|| {
+            // What earlier runs left behind, which nothing else removes.
+            for old in std::fs::read_dir(std::env::temp_dir())
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                    t.elapsed()
+                        .is_ok_and(|age| age > std::time::Duration::from_secs(86_400))
+                });
+                if stale
+                    && old
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("mmate-tui-test-")
+                {
+                    let _ = std::fs::remove_dir_all(old.path());
+                }
+            }
+            let root = std::env::temp_dir().join(format!("mmate-tui-test-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("state")).unwrap();
+            // Set before any test reads the folders: `mode::set` and the route files live there.
+            unsafe {
+                std::env::set_var("MMATE_STATE", root.join("state"));
+                std::env::set_var("MMATE_CONFIG", root.join("config.jsonc"));
+                // A config loaded in a test merges the Codex login: not the one of whoever runs it.
+                std::env::set_var("CODEX_HOME", root.join("codex"));
+                std::env::set_var("CLAUDE_CONFIG_DIR", root.join("claude"));
+            }
+            root
+        });
+        let dir = root.join(N.fetch_add(1, Ordering::Relaxed).to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }
 
@@ -786,7 +959,7 @@ mod tests {
         a.key(press(KeyCode::Char('3')));
         assert_eq!(a.tab, Tab::Models);
         a.key(press(KeyCode::Tab));
-        assert_eq!(a.tab, Tab::Log);
+        assert_eq!(a.tab, Tab::Providers);
         a.key(press(KeyCode::BackTab));
         a.key(press(KeyCode::BackTab));
         assert_eq!(a.tab, Tab::Sessions);
@@ -838,7 +1011,7 @@ mod tests {
         ]
         .join("\n");
         let mut a = app(&log);
-        a.key(press(KeyCode::Char('4')));
+        a.key(press(KeyCode::Char('5')));
         assert_eq!(a.logged().unwrap().id, 3);
         a.key(press(KeyCode::Down));
         assert_eq!(a.logged().unwrap().id, 2);

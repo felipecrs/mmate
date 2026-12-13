@@ -1,12 +1,14 @@
 //! What the dashboard shows, read from the files the router and the commands already write: the audit
 //! log, the config, the route files. No terminal in here, so every number is testable.
 
-use mmate::config::{Config, default_audit_path, default_config_path};
+use mmate::auth::CredentialInfo;
+use mmate::config::{Api, Config, default_audit_path, default_config_path};
 use mmate::harness::{State, claude};
 use mmate::mode::Mode;
 use mmate::{router, usage};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::SystemTime;
 
 /// The windows of requests the dashboard can count, in minutes (`w` cycles them).
@@ -231,6 +233,9 @@ pub struct Snapshot {
     pub buckets: Vec<(u64, u64)>,
     pub sessions: Vec<Session>,
     pub models: Vec<ModelRow>,
+    pub providers: Vec<ProviderRow>,
+    /// Why the stored credentials could not be read, when they could not.
+    pub credentials_error: Option<String>,
     pub checks: Vec<Check>,
     pub checked_at: Option<u64>,
 }
@@ -260,6 +265,7 @@ pub struct Inputs<'a> {
     pub window_min: u64,
     pub router: Option<(String, u32)>,
     pub no_key: &'a dyn Fn(&Config, &str) -> Option<String>,
+    pub files: Files,
     pub checks: Vec<Check>,
     pub checked_at: Option<u64>,
 }
@@ -321,6 +327,11 @@ pub fn build(i: Inputs) -> Snapshot {
         .as_ref()
         .map(|cfg| models(cfg, &reqs, i.no_key))
         .unwrap_or_default();
+    let providers = i
+        .config
+        .as_ref()
+        .map(|cfg| providers(cfg, &i.files, i.no_key))
+        .unwrap_or_default();
     Snapshot {
         at: i.now,
         window_min: i.window_min,
@@ -333,6 +344,8 @@ pub fn build(i: Inputs) -> Snapshot {
         buckets,
         sessions,
         models,
+        providers,
+        credentials_error: i.files.credentials_error,
         checks: i.checks,
         checked_at: i.checked_at,
     }
@@ -402,7 +415,7 @@ fn sessions(reqs: &[Req]) -> Vec<Session> {
     out
 }
 
-fn models(
+pub fn models(
     cfg: &Config,
     reqs: &[Req],
     no_key: &dyn Fn(&Config, &str) -> Option<String>,
@@ -450,6 +463,194 @@ fn models(
     out
 }
 
+/// What the Providers tab reads off disk besides the config: which providers the config file defines
+/// itself, and the names of the stored credentials (never their keys).
+#[derive(Clone, Debug, Default)]
+pub struct Files {
+    pub own_providers: BTreeSet<String>,
+    pub credentials: Vec<CredentialInfo>,
+    pub credentials_error: Option<String>,
+    /// Why a provider's last request for its model list failed, by provider.
+    pub list_errors: BTreeMap<String, String>,
+}
+
+/// Why the model lists of the providers in `cfg` could not be read, from what the last refresh found.
+pub fn list_errors(cfg: &Config) -> BTreeMap<String, String> {
+    cfg.providers
+        .iter()
+        .filter_map(|(name, p)| Some((name.clone(), mmate::discover::last_error(name, p)?)))
+        .collect()
+}
+
+/// The providers the config file defines, read from its text.
+pub fn own_providers(config: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(config)
+        .map(|text| mmate::config::own_provider_names(&text))
+        .unwrap_or_default()
+}
+
+impl Files {
+    pub fn read(config: &Path, credentials: &Path) -> Files {
+        Files::new(own_providers(config), credentials)
+    }
+
+    pub fn new(own_providers: BTreeSet<String>, credentials: &Path) -> Files {
+        let (credentials, credentials_error) = match mmate::auth::list_at(credentials) {
+            Ok(list) => (list, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        Files {
+            own_providers,
+            credentials,
+            credentials_error,
+            list_errors: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowKind {
+    /// Defined in `config.jsonc`: it can be edited and removed.
+    Yours,
+    /// Brought by something else (opencode, the Codex login): changed there.
+    Brought(&'static str),
+    /// A stored key that no provider names.
+    KeyOnly,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum KeyState {
+    /// The key is stored under the credential the provider names.
+    Stored,
+    /// Read from this environment variable of the router.
+    Env(String),
+    /// The login of Claude Code, Codex or opencode.
+    Login,
+    /// The provider names no key.
+    NotNeeded,
+    Missing(String),
+}
+
+/// One row of the Providers tab: a provider, or a stored key that no provider uses.
+#[derive(Clone, Debug)]
+pub struct ProviderRow {
+    /// Tells rows of the same name apart: a credential may be named like a provider.
+    pub key: String,
+    pub name: String,
+    pub kind: RowKind,
+    pub api: &'static str,
+    pub base_url: String,
+    /// `auth.credential`, or for a key-only row its own name.
+    pub credential: Option<String>,
+    pub state: KeyState,
+    /// What is stored under `credential`.
+    pub stored: Option<CredentialInfo>,
+    pub models: usize,
+    /// The environment variable `auth.env` names, which the router reads before the stored key.
+    pub env: Option<String>,
+    /// Why its last request for the model list failed.
+    pub list_error: Option<String>,
+    /// The providers that name `credential`, this one included.
+    pub users: Vec<String>,
+}
+
+pub fn api_name(api: Api) -> &'static str {
+    match api {
+        Api::Messages => "messages",
+        Api::Chat => "chat",
+        Api::Responses => "responses",
+    }
+}
+
+/// Every provider of the config, then the stored keys no provider names.
+pub fn providers(
+    cfg: &Config,
+    files: &Files,
+    no_key: &dyn Fn(&Config, &str) -> Option<String>,
+) -> Vec<ProviderRow> {
+    let stored = |name: &str| files.credentials.iter().find(|c| c.name == name);
+    let users = |credential: &str| -> Vec<String> {
+        cfg.providers
+            .iter()
+            .filter(|(_, p)| p.auth.credential.as_deref() == Some(credential))
+            .map(|(n, _)| n.clone())
+            .collect()
+    };
+    let mut rows: Vec<ProviderRow> = cfg
+        .providers
+        .iter()
+        .map(|(name, p)| {
+            let credential = p.auth.credential.clone();
+            let info = credential.as_deref().and_then(stored).cloned();
+            let state = if let Some(why) = no_key(cfg, name) {
+                KeyState::Missing(why)
+            } else if info.as_ref().is_some_and(|c| c.has_key) {
+                KeyState::Stored
+            } else if credential.as_deref().is_some_and(mmate::auth::reserved) {
+                KeyState::Login
+            } else if let Some(var) = &p.auth.env {
+                KeyState::Env(var.clone())
+            } else {
+                KeyState::NotNeeded
+            };
+            ProviderRow {
+                key: format!("provider:{name}"),
+                name: name.clone(),
+                kind: if files.own_providers.contains(name) {
+                    RowKind::Yours
+                } else if ["codex", "codex-api"].contains(&name.as_str()) {
+                    RowKind::Brought("the Codex login")
+                } else {
+                    RowKind::Brought("opencode")
+                },
+                api: api_name(p.api),
+                base_url: p.base_url.clone(),
+                users: credential.as_deref().map(users).unwrap_or_default(),
+                credential,
+                state,
+                stored: info,
+                models: cfg.models.values().filter(|m| &m.provider == name).count(),
+                env: p.auth.env.clone(),
+                list_error: files.list_errors.get(name).cloned(),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let rank = |r: &ProviderRow| u8::from(r.kind != RowKind::Yours);
+        (rank(a), &a.name).cmp(&(rank(b), &b.name))
+    });
+    let named: BTreeSet<&str> = cfg
+        .providers
+        .values()
+        .filter_map(|p| p.auth.credential.as_deref())
+        .collect();
+    rows.extend(
+        files
+            .credentials
+            .iter()
+            .filter(|c| !named.contains(c.name.as_str()) && !mmate::auth::reserved(&c.name))
+            .map(|c| ProviderRow {
+                key: format!("key:{}", c.name),
+                name: c.name.clone(),
+                kind: RowKind::KeyOnly,
+                api: "",
+                base_url: String::new(),
+                credential: Some(c.name.clone()),
+                state: if c.has_key {
+                    KeyState::Stored
+                } else {
+                    KeyState::Missing("the entry holds no key".into())
+                },
+                stored: Some(c.clone()),
+                models: 0,
+                env: None,
+                list_error: None,
+                users: vec![],
+            }),
+    );
+    rows
+}
+
 pub fn source_of(handle: &str) -> &'static str {
     match handle.split('/').next() {
         Some("opencode") => "opencode",
@@ -488,7 +689,11 @@ pub fn quick_checks(config: &Result<Config, String>) -> (Vec<Check>, Option<u64>
 /// What one load reads again only when it changed.
 #[derive(Default)]
 pub struct Loader {
-    config: Option<(SystemTime, Result<Config, String>)>,
+    config: Option<(Stamp, Result<Config, String>)>,
+    /// The providers the config file defines, read when the config was: the two must agree.
+    own: BTreeSet<String>,
+    /// Why each provider's last model list failed, read when the config was.
+    list_errors: BTreeMap<String, String>,
     log: Option<(Signature, u64, String)>,
     checks: Option<(u64, Vec<Check>, Option<u64>)>,
     router: Option<(u64, Option<(String, u32)>)>,
@@ -496,20 +701,32 @@ pub struct Loader {
 
 type Signature = (u64, Option<SystemTime>);
 
+/// When the config and the model lists a refresh writes last changed: either one makes the config
+/// that is loaded out of date, so a list a refresh just found shows without waiting for the next look.
+type Stamp = (SystemTime, SystemTime);
+
 impl Loader {
     /// A new snapshot for `window_min`. Reading the files is cheap when nothing changed.
     pub fn load(&mut self, window_min: u64) -> Snapshot {
         let now = router::now_ms();
         let config_path = default_config_path();
-        let modified = std::fs::metadata(&config_path)
-            .and_then(|m| m.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let modified_at = |path: &std::path::Path| {
+            std::fs::metadata(path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        };
+        let modified = (
+            modified_at(&config_path),
+            modified_at(&mmate::discover::cache_path()),
+        );
         // The provider lists change under a running config too: look again now and then.
         let stale = self.config.as_ref().is_none_or(|(at, _)| {
             *at != modified || self.checks.as_ref().is_none_or(|c| now > c.0 + 10_000)
         });
         if stale {
             let config = Config::load(&config_path);
+            self.own = own_providers(&config_path);
+            self.list_errors = config.as_ref().ok().map(list_errors).unwrap_or_default();
             self.checks = Some({
                 let (checks, at) = quick_checks(&config);
                 (now, checks, at)
@@ -554,6 +771,8 @@ impl Loader {
             self.log = Some((signature, window_min, text));
         }
         let log = &self.log.as_ref().expect("read above").2;
+        let mut files = Files::new(self.own.clone(), &mmate::auth::path());
+        files.list_errors = self.list_errors.clone();
         build(Inputs {
             config,
             log,
@@ -561,6 +780,7 @@ impl Loader {
             window_min,
             router,
             no_key: &|cfg, provider| crate::inspect::missing_key(cfg, provider),
+            files,
             checks,
             checked_at,
         })
@@ -610,6 +830,7 @@ mod tests {
             window_min,
             router: None,
             no_key: &|_, p| (p == "p").then(|| "no key".into()),
+            files: Files::default(),
             checks: vec![],
             checked_at: None,
         })
@@ -709,6 +930,52 @@ mod tests {
         assert_eq!((b.requests, b.tokens), (1, 110));
         assert_eq!(source_of("provider/x/y"), "provider");
         assert_eq!(source_of("codex/gpt"), "codex");
+    }
+
+    #[test]
+    fn providers_say_what_their_key_is_and_stored_keys_no_provider_names_are_rows_of_their_own() {
+        let cfg = Config::parse(
+            r#"{ "sources": { "codex": false, "opencode": false },
+                "providers": {
+                    "or": { "api": "chat", "baseUrl": "http://x/v1", "auth": { "credential": "or" } },
+                    "or2": { "api": "chat", "baseUrl": "http://y/v1", "auth": { "credential": "or" } },
+                    "gw": { "api": "messages", "baseUrl": "http://z", "auth": { "env": "GW_KEY" }, "discover": false },
+                    "local": { "api": "chat", "baseUrl": "http://localhost:11434/v1", "discover": false },
+                    "cc": { "api": "messages", "baseUrl": "http://c", "auth": { "credential": "claude-code" }, "discover": false },
+                    "brought": { "api": "chat", "baseUrl": "http://b/v1", "auth": { "credential": "b" }, "discover": false } },
+                "models": { "m": { "provider": "or", "id": "x" } } }"#,
+        )
+        .unwrap();
+        let stored = |name: &str| CredentialInfo {
+            name: name.into(),
+            organization: None,
+            created_at: 7,
+            has_key: true,
+        };
+        let files = Files {
+            own_providers: ["or", "or2", "gw", "local", "cc"].map(String::from).into(),
+            credentials: vec![stored("or"), stored("old"), stored("codex")],
+            credentials_error: None,
+            list_errors: [("or2".to_string(), "HTTP 401".to_string())].into(),
+        };
+        let rows = providers(&cfg, &files, &|_, p| {
+            (p == "brought").then(|| "no key".to_string())
+        });
+        let row = |n: &str| rows.iter().find(|r| r.name == n).unwrap();
+        assert_eq!(row("or").state, KeyState::Stored);
+        assert_eq!(row("or").users, ["or", "or2"], "two providers share a key");
+        assert_eq!(row("or").models, 1);
+        assert_eq!(row("or2").list_error.as_deref(), Some("HTTP 401"));
+        assert_eq!(row("gw").state, KeyState::Env("GW_KEY".into()));
+        assert_eq!(row("local").state, KeyState::NotNeeded);
+        assert_eq!(row("cc").state, KeyState::Login);
+        assert_eq!(row("brought").state, KeyState::Missing("no key".into()));
+        assert_eq!(row("brought").kind, RowKind::Brought("opencode"));
+        // Yours first, then what others bring, then the keys nobody names; a login's name is no key of ours.
+        let order: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(order, ["cc", "gw", "local", "or", "or2", "brought", "old"]);
+        assert_eq!(row("old").kind, RowKind::KeyOnly);
+        assert!(!format!("{rows:?}").contains("api_key"));
     }
 
     #[test]

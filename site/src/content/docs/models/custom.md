@@ -31,8 +31,9 @@ After `mmate refresh`, a key that is the name of a discovered model changes it:
 { "models": { "provider/ollama/qwen3:8b": { "vision": false, "imageModel": "big" } } }
 ```
 
-Store the OpenRouter key once with `mmate auth add openrouter`, then run `mmate refresh`. The
-[configuration reference](/reference/configuration/) lists every key.
+The quickest way is [the dashboard](/guides/dashboard/#providers-and-keys): `mmate`, the **Providers**
+tab, `a`, OpenRouter, paste the key. By hand, store the key once with `mmate auth add openrouter`,
+then run `mmate refresh`. The [configuration reference](/reference/configuration/) lists every key.
 
 ## Where a model's facts come from
 

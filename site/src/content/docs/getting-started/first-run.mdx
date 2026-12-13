@@ -22,6 +22,10 @@ import { Steps } from '@astrojs/starlight/components';
    last. When opencode is installed, the config it writes turns opencode's models on, and their
    keys are copied into mmate's credentials file ([opencode](/models/opencode/)).
 
+   The key and the provider (steps 2 and 3) can also be added in the dashboard: run `mmate`, open the
+   **Providers** tab, press `a` and pick OpenRouter ([the dashboard](/guides/dashboard/#providers-and-keys)).
+   Its models then arrive as `provider/<name>/<id>`; press `d` on the **Models** tab to make one the default.
+
 2. Store the key of your provider. mmate keeps it in its own credentials file, which every harness
    and the router read, wherever they were started from:
 

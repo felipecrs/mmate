@@ -34,7 +34,7 @@ const SCOPES: &str = "org:create_api_key user:profile";
 /// How long the browser flow waits before suggesting the manual one.
 const WAIT: Duration = Duration::from_secs(15 * 60);
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Credential {
     /// The key the Console minted, sent as the provider's API key.
     pub api_key: String,
@@ -43,6 +43,28 @@ pub struct Credential {
     /// Unix milliseconds, for `mmate auth list`.
     #[serde(default)]
     pub created_at: u64,
+}
+
+/// Never prints the key: a `{:?}` in a log, a panic message or a test failure must not carry it.
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credential")
+            .field("api_key", &"<hidden>")
+            .field("organization", &self.organization)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+/// What the dashboard lists about a stored credential: everything but the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialInfo {
+    pub name: String,
+    pub organization: Option<String>,
+    /// Unix milliseconds.
+    pub created_at: u64,
+    /// The entry holds a key (an entry with an empty one counts as none, as `api_key` does).
+    pub has_key: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -86,15 +108,43 @@ fn check_private(_: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
-    check_private(path)?;
+/// Where a credentials file is wrong, without serde's wording: for a value of the wrong type it
+/// quotes the value, and in this file that is a key.
+fn parse_error(path: &Path, e: &serde_json::Error) -> String {
+    format!(
+        "{}: not a credentials file (line {}, column {})",
+        path.display(),
+        e.line(),
+        e.column()
+    )
+}
+
+fn read_file(path: &Path) -> Result<Option<File>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
-            .map(|f| f.credentials)
-            .map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            .map(Some)
+            .map_err(|e| parse_error(path, &e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+pub fn load_at(path: &Path) -> Result<BTreeMap<String, Credential>, String> {
+    check_private(path)?;
+    Ok(read_file(path)?.map(|f| f.credentials).unwrap_or_default())
+}
+
+/// The stored credentials without their keys, by name.
+pub fn list_at(path: &Path) -> Result<Vec<CredentialInfo>, String> {
+    Ok(load_at(path)?
+        .into_iter()
+        .map(|(name, c)| CredentialInfo {
+            name,
+            organization: c.organization,
+            created_at: c.created_at,
+            has_key: !c.api_key.is_empty(),
+        })
+        .collect())
 }
 
 /// The key stored under `name`, or `None` when there is none (or the file cannot be read). A Claude
@@ -109,7 +159,16 @@ pub fn stored_key(name: &str) -> Option<String> {
     key_of(name, false)
 }
 
+/// `stored_key` for a credentials file that is not the default one.
+pub fn stored_key_at(path: &Path, name: &str) -> Option<String> {
+    key_of_at(path, name, false)
+}
+
 fn key_of(name: &str, renew: bool) -> Option<String> {
+    key_of_at(&path(), name, renew)
+}
+
+fn key_of_at(path: &Path, name: &str, renew: bool) -> Option<String> {
     if name == CLAUDE_CODE {
         return claude_code_token(renew);
     }
@@ -119,7 +178,7 @@ fn key_of(name: &str, renew: bool) -> Option<String> {
     if name == CODEX_API_KEY {
         return codex_api_key();
     }
-    load()
+    load_at(path)
         .ok()?
         .get(name)
         .map(|c| c.api_key.clone())
@@ -242,17 +301,18 @@ pub fn save(name: &str, credential: Credential) -> Result<(), String> {
 }
 
 pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
-    let mut file = match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
-            .map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => File {
-            version: version(),
-            credentials: BTreeMap::new(),
-        },
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    file.version = version();
+    let mut file = read_file(path)?.unwrap_or_else(|| File {
+        version: version(),
+        credentials: BTreeMap::new(),
+    });
     file.credentials.insert(name.to_string(), credential);
+    write_file(path, file)
+}
+
+/// Writes the file beside itself first and renames it, created private so the keys are never in a
+/// file others can read, not even for a moment.
+fn write_file(path: &Path, mut file: File) -> Result<(), String> {
+    file.version = version();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         #[cfg(unix)]
@@ -263,7 +323,6 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
     }
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     let temporary = path.with_extension("json.tmp");
-    // Created private, so the keys are never in a file others can read, not even for a moment.
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -283,19 +342,54 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
 }
 
 pub fn remove(name: &str) -> Result<bool, String> {
-    let path = path();
-    let mut file = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<File>(crate::config::without_bom(&text))
-            .map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+    remove_at(&path(), name)
+}
+
+/// Forgets the credential `name`; `false` when there was none.
+pub fn remove_at(path: &Path, name: &str) -> Result<bool, String> {
+    let Some(mut file) = read_file(path)? else {
+        return Ok(false);
     };
     let removed = file.credentials.remove(name).is_some();
     if removed {
-        let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        write_file(path, file)?;
     }
     Ok(removed)
+}
+
+/// The names the logins of other programs answer to: `key_of` reads those from their own files, so a
+/// key stored under one would never be used.
+pub fn reserved(name: &str) -> bool {
+    [CLAUDE_CODE, CODEX, CODEX_API_KEY].contains(&name) || name.starts_with("opencode:")
+}
+
+/// What a name a provider can point at looks like: letters, digits, `.`, `_` and `-`.
+pub fn valid_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.len() > 64 {
+        return Err("a name is 1 to 64 characters".into());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("a name has letters, digits, '.', '_' and '-' only".into());
+    }
+    Ok(())
+}
+
+/// A key that can be stored: no API key has a space or a character that is not ASCII, so a value
+/// that has one is a paste of more than the key. Never quotes the value.
+pub fn valid_key(key: &str) -> Result<&str, String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("the key is empty".into());
+    }
+    if !key.chars().all(|c| c.is_ascii_graphic()) {
+        return Err(
+            "the key has a space or a non-ASCII character in it, which no API key has; paste the key alone".into(),
+        );
+    }
+    Ok(key)
 }
 
 pub struct SignedIn {
@@ -715,6 +809,89 @@ mod tests {
             ("a/b".to_string(), "xyz".to_string())
         );
         assert!(pasted_code("just-a-code").is_err());
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mmate-auth-{name}-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("credentials.json")
+    }
+
+    #[test]
+    fn a_credential_lists_without_its_key_and_prints_without_it() {
+        let path = temp("list");
+        let secret = "sk-or-v1-NEVER-SHOWN-0123456789";
+        save_at(&path, "openrouter", from_key(secret)).unwrap();
+        save_at(&path, "empty", from_key(" ")).unwrap();
+        let list = list_at(&path).unwrap();
+        assert_eq!(
+            list.iter()
+                .map(|c| (c.name.as_str(), c.has_key))
+                .collect::<Vec<_>>(),
+            [("empty", false), ("openrouter", true)]
+        );
+        assert!(!format!("{list:?}").contains(secret));
+        // `{:?}` of the credential itself, as a panic message or a log line would print it.
+        let credential = load_at(&path).unwrap()["openrouter"].clone();
+        assert!(!format!("{credential:?} {:?}", Some(&credential)).contains(secret));
+        assert_eq!(stored_key_at(&path, "openrouter").as_deref(), Some(secret));
+        assert_eq!(stored_key_at(&path, "empty"), None);
+        assert_eq!(stored_key_at(&path, "nope"), None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_credentials_file_that_is_wrong_is_reported_without_quoting_what_is_in_it() {
+        let path = temp("broken");
+        let secret = "sk-ant-QUOTED-IF-WE-ARE-NOT-CAREFUL";
+        // A key where an entry is expected: serde's own message quotes it.
+        std::fs::write(&path, format!(r#"{{"credentials":{{"a":"{secret}"}}}}"#)).unwrap();
+        for e in [
+            load_at(&path).unwrap_err(),
+            list_at(&path).unwrap_err(),
+            save_at(&path, "b", from_key("x")).unwrap_err(),
+            remove_at(&path, "a").unwrap_err(),
+        ] {
+            assert!(
+                e.contains("not a credentials file") && !e.contains(secret),
+                "{e}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_credential_is_removed_alone_and_a_missing_one_says_so() {
+        let path = temp("remove");
+        assert!(!remove_at(&path, "a").unwrap(), "no file");
+        save_at(&path, "a", from_key("aaaa")).unwrap();
+        save_at(&path, "b", from_key("bbbb")).unwrap();
+        assert!(remove_at(&path, "a").unwrap());
+        assert!(!remove_at(&path, "a").unwrap());
+        assert_eq!(list_at(&path).unwrap().len(), 1);
+        assert_eq!(stored_key_at(&path, "b").as_deref(), Some("bbbb"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn keys_and_names_that_cannot_be_stored_are_refused_without_quoting_them() {
+        assert_eq!(valid_key("  sk-1234\n").unwrap(), "sk-1234");
+        for bad in ["", "  ", "two words", "caf\u{e9}", "a\tb"] {
+            let e = valid_key(bad).unwrap_err();
+            assert!(!e.contains(bad.trim()) || bad.trim().is_empty(), "{e}");
+        }
+        assert!(valid_name("open-router_2.x").is_ok());
+        for bad in ["", "a b", "a/b", "\u{e9}", &"x".repeat(65)] {
+            assert!(valid_name(bad).is_err(), "{bad}");
+        }
+        for name in ["claude-code", "codex", "opencode:anthropic"] {
+            assert!(reserved(name), "{name}");
+        }
+        assert!(!reserved("openrouter"));
     }
 
     #[test]
