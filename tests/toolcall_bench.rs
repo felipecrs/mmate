@@ -641,8 +641,13 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
                     serde_json::to_string(&want.input).unwrap_or_default()
                 );
                 // Only reads and searches, and none of the wanted tool: looking around, not a wrong call.
+                // A read-only shell command is not the wanted call even when a shell was the wanted tool.
+                let made_it = |c: &Call| {
+                    names.contains(&c.name)
+                        && !(shells.contains(&c.name) && looks_around(c, &shells))
+                };
                 let looked = reply.calls.iter().all(|c| looks_around(c, &shells))
-                    && !reply.calls.iter().any(|c| names.contains(&c.name));
+                    && !reply.calls.iter().any(made_it);
                 let kind = if looked { Looked } else { Wrong };
                 return (
                     kind,

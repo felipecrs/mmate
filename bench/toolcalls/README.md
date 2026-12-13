@@ -104,10 +104,33 @@ Anthropic API natively (`claude-haiku-5-5`, `minimax-m3`, the `qwen` ones, on Go
 
 ## Results
 
-Recorded in `results/`. Claude Haiku 5.5 (`small`, the Anthropic API) is the control: 46 of 48 cases pass
-(96%) and none is wrong; the other two are looked first (a `Grep` for other uses before removing a function it
-was told nothing else uses, and a `Grep` where a `Read` was wanted before an edit). Three full runs on
-the way scored 45, 44 and 46, so one run moves by a case or two: a case that fails once and passes the
-next (the `shell-*` ones did) is noise, not a finding. A model that scores far below this control on the
-same case has a problem the case did not put there; to say a model is weaker at a case, ask it again
-(`BENCH_FORCE=1`) before believing it.
+Recorded in `results/`, one run of the 48 cases per model, through the router on 2026-12-13 (Claude Code
+2.1.346). The models other than the control go through OpenRouter, unpinned, so which host served a call
+can differ. The whole sweep cost under a dollar by token counts.
+
+| Model | Pass | Wrong | Looked first | No call | Invalid or leaked |
+|---|---|---|---|---|---|
+| GLM-5.3 | 48 (100%) | 0 | 0 | 0 | 0 |
+| Claude Haiku 5.5 (control, Anthropic API) | 46 (96%) | 0 | 2 | 0 | 0 |
+| GLM-5.3-Flash | 46 (96%) | 0 | 2 | 0 | 0 |
+| GLM-5.4 | 45 (94%) | 1 | 2 | 0 | 0 |
+| DeepSeek V4 Pro | 44 (92%) | 1 | 2 | 1 | 0 |
+| Kimi K3.1 Pro | 43 (90%) | 2 | 2 | 1 | 0 |
+| MiniMax M3 | 41 (85%) | 3 | 4 | 0 | 0 |
+| DeepSeek V4.1 Flash | 37 (77%) | 3 | 8 | 0 | 0 |
+
+What it shows:
+
+- **No model sent a call that broke a tool's schema, and none left a call in its text.** Across 384 replies
+  the router handed every call to Claude Code intact; the differences are in what the models chose to do.
+- **The gap is mostly looking before acting.** DeepSeek V4.1 Flash runs `ls`, `Grep` or `Glob` first on
+  eight cases where the next step was an edit or the command the user named; MiniMax M3 and DeepSeek V4 Pro
+  do it on a few. Claude Code has no way to make a model act sooner, so this costs turns, not correctness.
+- **Real misses are few and specific.** Kimi K3.1 Pro starts a server through the `Skill` tool instead of a
+  shell; MiniMax M3 edits a file it only searched (Claude Code refuses that edit); DeepSeek V4 Pro greps with
+  `ls`. `answer-a-greeting` is partly the capture's doing: the system prompt tells a model to check its
+  memory folder, and the capture has no memory index, so a model that obeys reads the folder on "hi".
+
+One run moves by a case or two (Claude Haiku 5.5 scored 45, 44, 46, 46 over four runs), so a gap of a few
+points between two models is not a finding; ask again (`BENCH_FORCE=1`) before believing a single case.
+A model that fails a case the control passes fails it for a reason the case did not put there.

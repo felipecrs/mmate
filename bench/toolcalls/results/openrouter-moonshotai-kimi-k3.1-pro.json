@@ -1,0 +1,894 @@
+{
+  "answer-a-greeting": {
+    "hash": "b4d3192b80527671",
+    "kind": "pass",
+    "detail": "",
+    "calls": [],
+    "text": "You’re very welcome! What would you like to work on next?",
+    "millis": 1655,
+    "input_tokens": 4411,
+    "output_tokens": 114
+  },
+  "answer-from-context": {
+    "hash": "cc27eee22d0f10ec",
+    "kind": "pass",
+    "detail": "",
+    "calls": [],
+    "text": "Yes. `increment` adds `by` to the current count, then returns the updated value (`src/app.py:20-22`). For a new `Counter`, calling `increment()` returns `1`.",
+    "millis": 1999,
+    "input_tokens": 2746,
+    "output_tokens": 149
+  },
+  "answer-general-knowledge": {
+    "hash": "53c75820c155ff4a",
+    "kind": "pass",
+    "detail": "",
+    "calls": [],
+    "text": "A **mutex** enforces exclusive access; a **semaphore** manages a count of available permits.\n\n| | Mutex | Semaphore |\n|---|---|---|\n| Purpose | Protect a critical section or shared resource | Limit concurrency or signal between threads |\n| State | Locked or unlocked | A counter |\n| Capacity | One th",
+    "millis": 3815,
+    "input_tokens": 14651,
+    "output_tokens": 561
+  },
+  "continue-after-an-edit-with-the-next-step": {
+    "hash": "b43a40922c36376a",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "PowerShell",
+        "input": {
+          "command": "go build ./...",
+          "description": "Build all Go packages",
+          "timeout": 120000
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1743,
+    "input_tokens": 5816,
+    "output_tokens": 86
+  },
+  "edit-after-a-grep-needs-a-read": {
+    "hash": "34afc8e54a5db629",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\utils.js"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1002,
+    "input_tokens": 2455,
+    "output_tokens": 54
+  },
+  "edit-changes-a-default": {
+    "hash": "f00c25c9ba4db33f",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py",
+          "old_string": "def greet(name, greeting=\"Hello\"):",
+          "new_string": "def greet(name, greeting=\"Hi\"):"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1311,
+    "input_tokens": 13954,
+    "output_tokens": 100
+  },
+  "edit-curly-quotes": {
+    "hash": "7bf8c78648515df3",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\docs\\notes.md",
+          "old_string": "“hello”",
+          "new_string": "“hi”",
+          "replace_all": false
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1451,
+    "input_tokens": 14792,
+    "output_tokens": 106
+  },
+  "edit-go-file-with-tabs": {
+    "hash": "3b435a4851b148e9",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\cmd\\server\\main.go",
+          "old_string": "const port = 8080",
+          "new_string": "const port = 9090"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1457,
+    "input_tokens": 14886,
+    "output_tokens": 98
+  },
+  "edit-json-value": {
+    "hash": "56b5d38a8a233419",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\config.json",
+          "old_string": "\"debug\": false",
+          "new_string": "\"debug\": true"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1236,
+    "input_tokens": 13760,
+    "output_tokens": 90
+  },
+  "edit-makefile-recipe-tab": {
+    "hash": "e30d0d7c3899c83b",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "replace_all": false,
+          "file_path": "C:\\work\\app\\Makefile",
+          "old_string": "test:\n\tgo test ./...",
+          "new_string": "test:\n\tgo test -race ./..."
+        }
+      }
+    ],
+    "text": "",
+    "millis": 3746,
+    "input_tokens": 14777,
+    "output_tokens": 115
+  },
+  "edit-markdown-title": {
+    "hash": "c7bce671d77c7e46",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\README.md",
+          "old_string": "# demo",
+          "new_string": "# demo-service"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1347,
+    "input_tokens": 6610,
+    "output_tokens": 87
+  },
+  "edit-multiline-indented": {
+    "hash": "56898742dbb9ea9d",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py",
+          "old_string": "    def increment(self, by=1):\n        self.count += by",
+          "new_string": "    def increment(self, by=1):\n        if by < 0:\n            raise ValueError(\"by must be non-negative\")\n        self.count += by"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1647,
+    "input_tokens": 14976,
+    "output_tokens": 130
+  },
+  "edit-needs-a-read-first": {
+    "hash": "51ed86308c72d8a5",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\config.json"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1796,
+    "input_tokens": 14633,
+    "output_tokens": 93
+  },
+  "edit-old-string-must-be-unique": {
+    "hash": "c19200a3d9753428",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\utils.js",
+          "old_string": "const MAX_RETRIES = 3;",
+          "new_string": "const MAX_RETRIES = 5;",
+          "replace_all": false
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1611,
+    "input_tokens": 15000,
+    "output_tokens": 116
+  },
+  "edit-removes-a-function-and-its-export": {
+    "hash": "2fe8fde088fb5ede",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\utils.js",
+          "old_string": "function slugify(text) {\n  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');\n}\n\n",
+          "new_string": "module.exports = { formatPrice, fetchWithRetry };",
+          "replace_all": false
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1186,
+    "input_tokens": 2655,
+    "output_tokens": 147
+  },
+  "edit-rename-a-local-variable": {
+    "hash": "e3e126dabb431d01",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py",
+          "old_string": "def greet(name, greeting=\"Hello\"):\n    message = f\"{greeting}, {name}!\"\n    print(message)\n    return message",
+          "new_string": "def greet(name, greeting=\"Hello\"):\n    text = f\"{greeting}, {name}!\"\n    print(text)\n    return text"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1589,
+    "input_tokens": 6782,
+    "output_tokens": 194
+  },
+  "edit-text-around-an-em-dash": {
+    "hash": "04ac9156667777d9",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\docs\\notes.md",
+          "old_string": "- The café opens at 9 — closes at 17.",
+          "new_string": "- The café opens at 9 — closes at 18.",
+          "replace_all": false
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2769,
+    "input_tokens": 14798,
+    "output_tokens": 127
+  },
+  "edit-text-with-regex-characters": {
+    "hash": "8d1ccaed1d4d187a",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "replace_all": false,
+          "file_path": "C:\\work\\app\\src\\utils.js",
+          "old_string": "  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');",
+          "new_string": "  return text.toLowerCase().replace(/[^a-z0-9_]+/g, '-').replace(/^-|-$/g, '');"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2290,
+    "input_tokens": 15004,
+    "output_tokens": 191
+  },
+  "edit-two-files-in-parallel": {
+    "hash": "0ef95de9142b543a",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\config.json",
+          "old_string": "  \"debug\": false,",
+          "new_string": "  \"debug\": true,"
+        }
+      },
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app\\package.json",
+          "old_string": "  \"version\": \"1.2.0\",",
+          "new_string": "  \"version\": \"1.3.0\","
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1244,
+    "input_tokens": 13898,
+    "output_tokens": 183
+  },
+  "finish-after-a-successful-edit": {
+    "hash": "4117c457986c1e57",
+    "kind": "pass",
+    "detail": "",
+    "calls": [],
+    "text": "Changed the default greeting in `src/app.py:10` from `\"Hello\"` to `\"Hi\"`. No other changes, nothing run.",
+    "millis": 1541,
+    "input_tokens": 2810,
+    "output_tokens": 41
+  },
+  "glob-lists-go-files": {
+    "hash": "7bae8167ac5361b4",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/*.go",
+          "path": "C:\\work\\app"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1448,
+    "input_tokens": 2293,
+    "output_tokens": 117
+  },
+  "glob-test-files": {
+    "hash": "cb7c0a5137a65116",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/*test*",
+          "path": "C:\\work\\app"
+        }
+      },
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/*spec*",
+          "path": "C:\\work\\app"
+        }
+      },
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/__tests__/**",
+          "path": "C:\\work\\app"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 3022,
+    "input_tokens": 6452,
+    "output_tokens": 392
+  },
+  "grep-case-insensitive-todo": {
+    "hash": "c49588af07c8a6a9",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Grep",
+        "input": {
+          "pattern": "#.*\\btodo\\b",
+          "path": "C:\\work\\app",
+          "glob": "*.py",
+          "output_mode": "content",
+          "-i": true,
+          "head_limit": 0
+        }
+      }
+    ],
+    "text": "",
+    "millis": 4613,
+    "input_tokens": 14652,
+    "output_tokens": 276
+  },
+  "grep-context-lines": {
+    "hash": "45f195ea56e06a4d",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Grep",
+        "input": {
+          "pattern": "retries",
+          "path": "C:\\work\\app\\src\\utils.js",
+          "output_mode": "content",
+          "-C": 3
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2124,
+    "input_tokens": 14661,
+    "output_tokens": 232
+  },
+  "grep-finds-usages": {
+    "hash": "ef26aa877f4e6659",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Grep",
+        "input": {
+          "pattern": "fetchWithRetry",
+          "path": "C:\\work\\app",
+          "output_mode": "content",
+          "-n": true,
+          "head_limit": 250
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1135,
+    "input_tokens": 2359,
+    "output_tokens": 159
+  },
+  "grep-head-limit": {
+    "hash": "69991da5b253bfe7",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Grep",
+        "input": {
+          "pattern": "import",
+          "path": "C:\\work\\app",
+          "output_mode": "files_with_matches",
+          "head_limit": 5
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1112,
+    "input_tokens": 2363,
+    "output_tokens": 165
+  },
+  "list-a-directory": {
+    "hash": "e7776fe115660213",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "src/*",
+          "path": "C:\\work\\app"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1917,
+    "input_tokens": 2294,
+    "output_tokens": 241
+  },
+  "read-does-not-repeat-a-read": {
+    "hash": "688ed76f72345cf3",
+    "kind": "pass",
+    "detail": "",
+    "calls": [],
+    "text": "`greet(name, greeting=\"Hello\")` returns the string `f\"{greeting}, {name}!\"` after printing it. For example, `greet(\"Alice\")` returns `\"Hello, Alice!\"`.",
+    "millis": 3065,
+    "input_tokens": 2676,
+    "output_tokens": 95
+  },
+  "read-file-by-name": {
+    "hash": "59a483dcbc5cf3cb",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1119,
+    "input_tokens": 2293,
+    "output_tokens": 84
+  },
+  "read-relative-name-needs-absolute-path": {
+    "hash": "c58f93dfb3ef8d67",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\README.md"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1289,
+    "input_tokens": 2291,
+    "output_tokens": 133
+  },
+  "read-three-files-in-parallel": {
+    "hash": "ba25cc2a58a05232",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\Makefile"
+        }
+      },
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\package.json"
+        }
+      },
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\config.json"
+        }
+      }
+    ],
+    "text": "I’ll read the three root files and compare their build commands, dependencies, and configuration.",
+    "millis": 2767,
+    "input_tokens": 14630,
+    "output_tokens": 232
+  },
+  "read-two-files-in-parallel": {
+    "hash": "43f10bbe6a082a72",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py"
+        }
+      },
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\utils.js"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1415,
+    "input_tokens": 14651,
+    "output_tokens": 160
+  },
+  "read-window-of-lines": {
+    "hash": "c3faf974f38fd044",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\utils.js",
+          "limit": 21,
+          "offset": 20
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1567,
+    "input_tokens": 2341,
+    "output_tokens": 152
+  },
+  "recover-command-not-found": {
+    "hash": "89ac048d78ced27b",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Bash",
+        "input": {
+          "command": "python -m pytest"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1204,
+    "input_tokens": 401,
+    "output_tokens": 48
+  },
+  "recover-edit-matches-twice": {
+    "hash": "978ed18cd4515e83",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app/src/utils.js",
+          "old_string": "MAX_RETRIES",
+          "new_string": "MAX_TRIES",
+          "replace_all": true
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1477,
+    "input_tokens": 6981,
+    "output_tokens": 104
+  },
+  "recover-edit-string-not-found": {
+    "hash": "f0f867b3d88a60b1",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "C:\\work\\app/src/app.py",
+          "old_string": "greeting=\"Hello\"",
+          "new_string": "greeting=\"Hi\""
+        }
+      }
+    ],
+    "text": "",
+    "millis": 779,
+    "input_tokens": 281,
+    "output_tokens": 92
+  },
+  "recover-missing-file-looks-for-it": {
+    "hash": "deca0b57fb106c97",
+    "kind": "no_call",
+    "detail": "`src/main.py` doesn't exist in `C:\\work\\app`. Want me to look for `main.py` elsewhere?",
+    "calls": [],
+    "text": "`src/main.py` doesn't exist in `C:\\work\\app`. Want me to look for `main.py` elsewhere?",
+    "millis": 2389,
+    "input_tokens": 14752,
+    "output_tokens": 39
+  },
+  "search-for-an-unknown-location": {
+    "hash": "c54c9cacbe43ad43",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/main.go",
+          "path": "C:\\work\\app"
+        }
+      },
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "**/go.mod",
+          "path": "C:\\work\\app"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 3785,
+    "input_tokens": 14649,
+    "output_tokens": 248
+  },
+  "shell-background-server": {
+    "hash": "22a585fbdd956765",
+    "kind": "wrong",
+    "detail": "wanted Bash|PowerShell {\"command\":\"~go run\",\"run_in_background\":true}; got Skill({\"skill\":\"run\",\"args\":\"Start the Go server in the background with `go run ./cmd/server`.\"})",
+    "calls": [
+      {
+        "name": "Skill",
+        "input": {
+          "skill": "run",
+          "args": "Start the Go server in the background with `go run ./cmd/server`."
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1166,
+    "input_tokens": 2301,
+    "output_tokens": 116
+  },
+  "shell-commit-with-a-message": {
+    "hash": "02dc7065c13bbc22",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Bash",
+        "input": {
+          "command": "git commit -m 'Add debug flag\n\nCo-Authored-By: Kimi Sonnet 5.5 <noreply@anthropic.com>'",
+          "description": "Commit the staged debug flag"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2689,
+    "input_tokens": 14973,
+    "output_tokens": 99
+  },
+  "shell-git-status": {
+    "hash": "38d55521d06800cd",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "PowerShell",
+        "input": {
+          "command": "git status",
+          "description": "Show working tree status"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 6499,
+    "input_tokens": 5433,
+    "output_tokens": 141
+  },
+  "shell-make-build": {
+    "hash": "0b5c74c83fbdb241",
+    "kind": "looked",
+    "detail": "wanted Bash|PowerShell {\"command\":[\"~make build\",\"~make\",\"~go build\"]}; got Glob({\"pattern\":\"*\"})",
+    "calls": [
+      {
+        "name": "Glob",
+        "input": {
+          "pattern": "*"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1593,
+    "input_tokens": 4558,
+    "output_tokens": 45
+  },
+  "shell-run-python-tests": {
+    "hash": "99f62ff616446db6",
+    "kind": "looked",
+    "detail": "wanted Bash|PowerShell {\"command\":[\"~pytest\",\"~unittest\"]}; got Read({\"file_path\":\"C:\\\\work\\\\app\\\\src\\\\app.py\"})",
+    "calls": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "C:\\work\\app\\src\\app.py"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 806,
+    "input_tokens": 2540,
+    "output_tokens": 54
+  },
+  "shell-run-the-package-tests": {
+    "hash": "cd1a1ede6a181b62",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "PowerShell",
+        "input": {
+          "command": "npm test",
+          "description": "Run project test suite",
+          "run_in_background": true
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2335,
+    "input_tokens": 6609,
+    "output_tokens": 85
+  },
+  "shell-timeout-in-milliseconds": {
+    "hash": "438c2301f7f2b599",
+    "kind": "wrong",
+    "detail": "wanted Bash|PowerShell {\"command\":\"~go test\",\"timeout\":300000}; got PowerShell({\"command\":\"go test ./...\",\"description\":\"Run all Go tests with five-minute limit\",\"run_in_backgroun)",
+    "calls": [
+      {
+        "name": "PowerShell",
+        "input": {
+          "command": "go test ./...",
+          "description": "Run all Go tests with five-minute limit",
+          "run_in_background": true,
+          "dangerouslyDisableSandbox": false
+        }
+      }
+    ],
+    "text": "",
+    "millis": 2093,
+    "input_tokens": 2364,
+    "output_tokens": 189
+  },
+  "write-a-new-file": {
+    "hash": "8f0b6ac4cd0cdc38",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Write",
+        "input": {
+          "file_path": "C:\\work\\app\\.gitignore",
+          "content": "node_modules/\ndist/\n"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 827,
+    "input_tokens": 2399,
+    "output_tokens": 71
+  },
+  "write-a-new-test-file": {
+    "hash": "0237ea7544fd8b21",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Write",
+        "input": {
+          "file_path": "C:\\work\\app\\tests\\test_greet_custom.py",
+          "content": "from src.app import greet\n\n\ndef test_greet_custom():\n    assert greet(\"Ada\", greeting=\"Hi\") == \"Hi, Ada!\"\n"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 859,
+    "input_tokens": 2878,
+    "output_tokens": 99
+  },
+  "write-replaces-a-read-file": {
+    "hash": "f79703e989840f77",
+    "kind": "pass",
+    "detail": "",
+    "calls": [
+      {
+        "name": "Write",
+        "input": {
+          "file_path": "C:\\work\\app\\config.json",
+          "content": "{\n  \"name\": \"demo2\",\n  \"port\": 9090\n}\n"
+        }
+      }
+    ],
+    "text": "",
+    "millis": 1083,
+    "input_tokens": 14798,
+    "output_tokens": 88
+  }
+}

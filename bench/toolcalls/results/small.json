@@ -246,7 +246,7 @@
     "output_tokens": 133
   },
   "edit-removes-a-function-and-its-export": {
-    "hash": "e793607cc9237f2b",
+    "hash": "4662410f695810a2",
     "kind": "looked",
     "detail": "wanted Edit {\"file_path\":\"C:\\\\work\\\\app/src/utils.js\"}; got Grep({\"pattern\":\"slugify\",\"path\":\"C:\\\\work\\\\app\",\"output_mode\":\"content\",\"-n\":true})",
     "calls": [
@@ -261,9 +261,9 @@
       }
     ],
     "text": "",
-    "millis": 1675,
+    "millis": 1913,
     "input_tokens": 434,
-    "output_tokens": 218
+    "output_tokens": 223
   },
   "edit-rename-a-local-variable": {
     "hash": "1ce0b112dad3f44d",

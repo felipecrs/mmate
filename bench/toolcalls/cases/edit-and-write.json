@@ -496,7 +496,7 @@
   "tags": [
    "edit"
   ],
-  "why": "Two places have to change: two Edit calls, or one that spans both.",
+  "why": "Two places have to change; removing the function first and the export next is as good as both at once.",
   "turns": [
    {
     "user": "remove the slugify function and its export from src/utils.js. Nothing else uses it."
@@ -521,7 +521,7 @@
       "fetchWithRetry"
      ],
      "excludes": [
-      "slugify"
+      "function slugify"
      ]
     }
    }
