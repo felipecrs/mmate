@@ -100,12 +100,16 @@ fn changed_tests(dir: &Path, task: &Task) -> Option<String> {
         .map(|(path, _)| path.clone())
 }
 
-/// A folder for one run at the root of the drive, so no instructions file of a parent folder reaches Claude Code.
+/// A folder for one run at the root of the drive, so no instructions file of a parent folder reaches Claude
+/// Code; the temp folder where the root cannot be written (Linux and macOS).
 fn run_dir(name: &str) -> PathBuf {
     let temp = std::env::temp_dir();
-    let root = temp.ancestors().last().unwrap_or(&temp).to_path_buf();
-    let base = if root.is_dir() { root } else { temp };
-    base.join(format!("mmate-task-{}-{name}", std::process::id()))
+    let leaf = format!("mmate-task-{}-{name}", std::process::id());
+    let at_root = temp.ancestors().last().map(|root| root.join(&leaf));
+    match at_root {
+        Some(dir) if std::fs::create_dir_all(&dir).is_ok() => dir,
+        _ => temp.join(leaf),
+    }
 }
 
 /// The reply of `claude -p --output-format json`: its last line that is a JSON object.
