@@ -842,10 +842,12 @@ async fn run_model(
             };
             (r.outcome.kind, r.outcome.detail) = grade(&c, ctx, &read, &reply);
         }
-        let _ = std::fs::write(
-            results_path(model),
-            serde_json::to_string_pretty(&*have).unwrap() + "\n",
-        );
+        if !have.is_empty() {
+            let _ = std::fs::write(
+                results_path(model),
+                serde_json::to_string_pretty(&*have).unwrap() + "\n",
+            );
+        }
     }
     let todo: Vec<&Case> = {
         let have = records.lock().unwrap();
