@@ -575,9 +575,12 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
                     names.join("|"),
                     serde_json::to_string(&want.input).unwrap_or_default()
                 );
-                let read_only = |n: &str| READ_ONLY.contains(&n);
-                let looked = reply.calls.iter().all(|c| read_only(&c.name))
-                    && !names.iter().all(|n| read_only(n));
+                // Only reads and searches, and none of the wanted tool: looking around, not a wrong call.
+                let looked = reply
+                    .calls
+                    .iter()
+                    .all(|c| READ_ONLY.contains(&c.name.as_str()))
+                    && !reply.calls.iter().any(|c| names.contains(&c.name));
                 let kind = if looked { Looked } else { Wrong };
                 return (
                     kind,

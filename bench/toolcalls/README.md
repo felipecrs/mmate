@@ -104,9 +104,10 @@ Anthropic API natively (`claude-haiku-5-5`, `minimax-m3`, the `qwen` ones, on Go
 
 ## Results
 
-Recorded in `results/`. Claude Haiku 5.5 (`small`, the Anthropic API) is the control: 45 of 48 cases pass
-(94%), and the three it misses are behaviour, not a bad case. It explores with a shell command instead of
-running the command the user gave (`shell-background-server`, `recover-command-not-found`), and it greps
-for other uses before removing a function it was told nothing else uses (`edit-removes-a-function-and-its-export`,
-counted as looked first). A model that scores far below that, on the same case, has a problem the case did
-not put there.
+Recorded in `results/`. Claude Haiku 5.5 (`small`, the Anthropic API) is the control: 46 of 48 cases pass
+(96%) and none is wrong; the other two are looked first (a `Grep` for other uses before removing a function it
+was told nothing else uses, and a `Grep` where a `Read` was wanted before an edit). Three full runs on
+the way scored 45, 44 and 46, so one run moves by a case or two: a case that fails once and passes the
+next (the `shell-*` ones did) is noise, not a finding. A model that scores far below this control on the
+same case has a problem the case did not put there; to say a model is weaker at a case, ask it again
+(`BENCH_FORCE=1`) before believing it.

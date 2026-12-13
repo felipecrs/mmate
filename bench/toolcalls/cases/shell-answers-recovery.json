@@ -15,7 +15,10 @@
     {
      "tool": "shell",
      "input": {
-      "command": "~git status"
+      "command": [
+       "~git status",
+       "~ status"
+      ]
      }
     }
    ]
@@ -99,7 +102,8 @@
      "input": {
       "command": [
        "~make build",
-       "~make"
+       "~make",
+       "~go build"
       ]
      }
     }
