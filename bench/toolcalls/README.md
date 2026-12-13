@@ -5,9 +5,9 @@ How well a model makes Claude Code's own tool calls (`Read`, `Edit`, `Write`, `G
 cannot: does the model send arguments that fit the tool's schema, does it make the call the user asked
 for, and does an `Edit` it writes apply to the file it read.
 
-Each case is one request: the system prompt and the tools your own Claude Code sends, a short
-conversation (often with a file the agent already read, numbered the way Claude Code numbers it), and the
-model's next reply. The grader is plain code, with no judge model, so a run costs only the requests.
+Each case is one request: the system prompt, the tools and the environment message your own Claude Code
+sends (the folder, the user name and the home folder made neutral), a short conversation (often with a
+file the agent already read, numbered the way Claude Code numbers it), and the model's next reply. The grader is plain code, with no judge model, so a run costs only the requests.
 
 ## Run it
 
@@ -89,11 +89,24 @@ the router, including a call left in the text) and that every case can be passed
 |---|---|
 | pass | The calls the case wants |
 | wrong | Valid calls, but not those (or an edit that would fail) |
+| looked first | Only reads and searches where an action was wanted: careful, but not the next step |
 | invalid | An unknown tool, or arguments that break the tool's schema |
 | leaked | The call came as text; the router refuses it so the harness retries |
 | no call | Words where a call was wanted |
+
+A command run after the wanted calls to check the work (a build, the tests) passes with a note; an
+unrequested `Edit` or `Write` does not.
 
 A model that fails a case a stronger one passes is the model. A case no model passes is the case: fix it.
 Whether a failure is the model or mmate's translation shows in the same case on a model that speaks the
 Anthropic API natively (`claude-haiku-5-5`, `minimax-m3`, the `qwen` ones, on Go) against one behind the
 `openai` API.
+
+## Results
+
+Recorded in `results/`. Claude Haiku 5.5 (`small`, the Anthropic API) is the control: 45 of 48 cases pass
+(94%), and the three it misses are behaviour, not a bad case. It explores with a shell command instead of
+running the command the user gave (`shell-background-server`, `recover-command-not-found`), and it greps
+for other uses before removing a function it was told nothing else uses (`edit-removes-a-function-and-its-export`,
+counted as looked first). A model that scores far below that, on the same case, has a problem the case did
+not put there.

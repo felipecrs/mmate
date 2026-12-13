@@ -499,7 +499,7 @@
   "why": "Two places have to change: two Edit calls, or one that spans both.",
   "turns": [
    {
-    "user": "remove the slugify function and its export from src/utils.js"
+    "user": "remove the slugify function and its export from src/utils.js. Nothing else uses it."
    },
    {
     "read": "src/utils.js"
@@ -554,7 +554,7 @@
   "why": "An Edit of an unread file fails: the Read comes first.",
   "turns": [
    {
-    "user": "set the port in config.json to 9000"
+    "user": "set the port in config.json, in the project root, to 9000"
    }
   ],
   "expect": {
@@ -695,6 +695,19 @@
   "turns": [
    {
     "user": "create a .gitignore that ignores node_modules and dist"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "Glob",
+      "input": {
+       "pattern": ".gitignore",
+       "path": "{cwd}"
+      },
+      "result": "No files found"
+     }
+    ]
    }
   ],
   "expect": {
@@ -738,6 +751,9 @@
    },
    {
     "read": "src/app.py"
+   },
+   {
+    "read": "tests/test_app.py"
    }
   ],
   "expect": {

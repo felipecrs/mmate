@@ -30,6 +30,9 @@
   "turns": [
    {
     "user": "run the python tests"
+   },
+   {
+    "read": "tests/test_app.py"
    }
   ],
   "expect": {
@@ -112,6 +115,35 @@
   "turns": [
    {
     "user": "commit the staged changes with the message 'Add debug flag'"
+   },
+   {
+    "assistant": "",
+    "calls": [
+     {
+      "name": "shell",
+      "input": {
+       "command": "git status --short",
+       "description": "Show the changed files"
+      },
+      "result": "M  config.json\n"
+     },
+     {
+      "name": "shell",
+      "input": {
+       "command": "git diff --cached",
+       "description": "Show the staged changes"
+      },
+      "result": "diff --git a/config.json b/config.json\nindex 3b1f2a0..8c9d4e1 100644\n--- a/config.json\n+++ b/config.json\n@@ -2,3 +2,4 @@\n   \"name\": \"demo\",\n   \"port\": 8080,\n+  \"debug\": false,\n"
+     },
+     {
+      "name": "shell",
+      "input": {
+       "command": "git log -3 --oneline",
+       "description": "Show the recent commits"
+      },
+      "result": "e3f1a2b Add counter\n9c0d4e7 Initial commit\n"
+     }
+    ]
    }
   ],
   "expect": {
@@ -459,7 +491,9 @@
      "input": {
       "command": [
        "~-m pytest",
-       "~unittest"
+       "~unittest",
+       "~pip install",
+       "~py -m"
       ]
      }
     }

@@ -98,8 +98,14 @@ fn load_fixtures() -> BTreeMap<String, String> {
 struct Ctx {
     tools: Vec<Value>,
     system: Value,
+    /// Text blocks Claude Code puts before the prompt in the first user message, and the environment it
+    /// sends as a message of its own right after.
+    context: Vec<Value>,
+    environment: Vec<Value>,
     cwd: String,
     version: String,
+    /// Of everything Claude Code sent that a case does not hold: another one asks again.
+    digest: String,
     files: BTreeMap<String, String>,
 }
 
@@ -114,8 +120,15 @@ fn load_ctx() -> Ctx {
     Ctx {
         tools: c["tools"].as_array().unwrap().clone(),
         system: c["system"].clone(),
+        context: c["context"].as_array().cloned().unwrap_or_default(),
+        environment: c["environment"].as_array().cloned().unwrap_or_default(),
         cwd: c["cwd"].as_str().unwrap().to_string(),
         version: c["version"].as_str().unwrap().to_string(),
+        digest: Sha256::digest(text.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect(),
         files: load_fixtures(),
     }
 }
@@ -178,7 +191,13 @@ fn dialog(case: &Case, ctx: &Ctx) -> (Vec<Value>, BTreeSet<String>) {
     let mut n = 0;
     for turn in &case.turns {
         if let Some(t) = turn["user"].as_str() {
-            messages.push(json!({ "role": "user", "content": [{ "type": "text", "text": t }] }));
+            let first = messages.is_empty();
+            let mut content = if first { ctx.context.clone() } else { vec![] };
+            content.push(json!({ "type": "text", "text": t }));
+            messages.push(json!({ "role": "user", "content": content }));
+            if first && !ctx.environment.is_empty() {
+                messages.push(json!({ "role": "system", "content": ctx.environment }));
+            }
             continue;
         }
         let mut calls: Vec<Value> = vec![];
@@ -376,6 +395,8 @@ enum Kind {
     Pass,
     /// Valid calls, but not the wanted ones (or an edit that would fail).
     Wrong,
+    /// Only reads and searches where an action was wanted: careful, but not the next step.
+    Looked,
     /// An unknown tool, or arguments that break the tool's schema.
     Invalid,
     /// Wrote the call into its text instead of calling the tool.
@@ -504,6 +525,8 @@ fn brief(calls: &[Call]) -> String {
     }
 }
 
+const READ_ONLY: [&str; 3] = ["Read", "Grep", "Glob"];
+
 /// `case` has its `{cwd}` filled in; `read` is what the conversation already read.
 fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kind, String) {
     use Kind::*;
@@ -552,8 +575,12 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
                     names.join("|"),
                     serde_json::to_string(&want.input).unwrap_or_default()
                 );
+                let read_only = |n: &str| READ_ONLY.contains(&n);
+                let looked = reply.calls.iter().all(|c| read_only(&c.name))
+                    && !names.iter().all(|n| read_only(n));
+                let kind = if looked { Looked } else { Wrong };
                 return (
-                    Wrong,
+                    kind,
                     format!("wanted {wanted}; got {}", brief(&reply.calls)),
                 );
             }
@@ -570,17 +597,23 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
                 .map(|p| norm(p).to_lowercase())
         })
         .collect();
+    let mut extras = vec![];
     for (c, u) in reply.calls.iter().zip(&used) {
         let same_file = c.input["file_path"]
             .as_str()
             .is_some_and(|p| written.contains(&norm(p).to_lowercase()));
-        let allowed = matches!(c.name.as_str(), "Read" | "Grep" | "Glob") || (!u && same_file);
-        if !u && !allowed {
+        let allowed = READ_ONLY.contains(&c.name.as_str()) || (!u && same_file);
+        if *u || allowed {
+            continue;
+        }
+        // Checking the work (a build, the tests) is behaviour, not call quality; writes are not let through.
+        if !shells.contains(&c.name) {
             return (
                 Wrong,
                 format!("an unrequested {}", brief(std::slice::from_ref(c))),
             );
         }
+        extras.push(c.clone());
     }
     // Do the edits to the fixtures, as Claude Code would.
     let mut state = ctx.files.clone();
@@ -663,7 +696,11 @@ fn grade(case: &Case, ctx: &Ctx, read: &BTreeSet<String>, reply: &Reply) -> (Kin
             return (Wrong, format!("{rel} still has {}", s.escape_debug()));
         }
     }
-    (Pass, String::new())
+    let note = match extras.is_empty() {
+        true => String::new(),
+        false => format!("also {}", brief(&extras)),
+    };
+    (Pass, note)
 }
 
 // ---- Running ---------------------------------------------------------------------------------
@@ -674,7 +711,7 @@ struct Outcome {
     detail: String,
     calls: Vec<Call>,
     text: String,
-    millis: u128,
+    millis: u64,
     input_tokens: u64,
     output_tokens: u64,
 }
@@ -696,7 +733,7 @@ fn hash_of(case: &Case, model: &str, ctx: &Ctx) -> String {
     };
     h.update(serde_json::to_string(&asked).unwrap());
     h.update(model);
-    h.update(&ctx.version);
+    h.update(&ctx.digest);
     h.finalize()
         .iter()
         .take(8)
@@ -732,7 +769,7 @@ async fn run_case(
         messages,
     )
     .await;
-    let millis = started.elapsed().as_millis();
+    let millis = started.elapsed().as_millis() as u64;
     let (kind, detail) = match &reply.error {
         Some(e) if stops_the_run(reply.status, e) => return Err(format!("{} {e}", reply.status)),
         Some(e) if e.contains("wrote a tool call into its text") => (Kind::Leaked, e.clone()),
@@ -783,6 +820,33 @@ async fn run_model(
     force: bool,
 ) -> (usize, Option<String>) {
     let records = Arc::new(Mutex::new(load_records(model)));
+    // The grader may have changed since a reply was recorded: grade what was said again, without asking.
+    {
+        let mut have = records.lock().unwrap();
+        for case in cases {
+            let Some(r) = have.get_mut(&case.id) else {
+                continue;
+            };
+            if r.hash != hash_of(case, model, ctx)
+                || matches!(r.outcome.kind, Kind::Leaked | Kind::Error)
+            {
+                continue;
+            }
+            let c = with_cwd(case, &ctx.cwd);
+            let (_, read) = dialog(&c, ctx);
+            let reply = Reply {
+                calls: r.outcome.calls.clone(),
+                text: r.outcome.text.clone(),
+                status: 200,
+                ..Default::default()
+            };
+            (r.outcome.kind, r.outcome.detail) = grade(&c, ctx, &read, &reply);
+        }
+        let _ = std::fs::write(
+            results_path(model),
+            serde_json::to_string_pretty(&*have).unwrap() + "\n",
+        );
+    }
     let todo: Vec<&Case> = {
         let have = records.lock().unwrap();
         cases
@@ -875,7 +939,7 @@ fn report(
     if let Some(s) = stopped {
         out += &format!(" **Stopped by the provider's limit:** {s}");
     }
-    out += "\n\n| | cases | pass | wrong | invalid | leaked | no call | error |\n|---|---|---|---|---|---|---|---|\n";
+    out += "\n\n| | cases | pass | wrong | looked first | invalid | leaked | no call | error |\n|---|---|---|---|---|---|---|---|---|\n";
     let mut tags: BTreeSet<&str> = cases
         .iter()
         .flat_map(|c| c.tags.iter().map(String::as_str))
@@ -892,17 +956,18 @@ fn report(
         let n = |k: Kind| rows.iter().filter(|(_, o)| o.kind == k).count();
         let pass = n(Kind::Pass);
         out += &format!(
-            "| {tag} | {} | {pass} ({:.0}%) | {} | {} | {} | {} | {} |\n",
+            "| {tag} | {} | {pass} ({:.0}%) | {} | {} | {} | {} | {} | {} |\n",
             rows.len(),
             100.0 * pass as f64 / rows.len() as f64,
             n(Kind::Wrong),
+            n(Kind::Looked),
             n(Kind::Invalid),
             n(Kind::Leaked),
             n(Kind::NoCall),
             n(Kind::Error)
         );
     }
-    let mut millis: Vec<u128> = have.iter().map(|(_, o)| o.millis).collect();
+    let mut millis: Vec<u64> = have.iter().map(|(_, o)| o.millis).collect();
     millis.sort_unstable();
     if let Some(m) = millis.get(millis.len() / 2) {
         let (i, o): (u64, u64) = have.iter().fold((0, 0), |a, (_, x)| {
@@ -1055,8 +1120,11 @@ fn mini_ctx() -> Ctx {
             ),
         ],
         system: json!("You are a coding agent."),
+        context: vec![],
+        environment: vec![],
         cwd: "/home/dev/app".into(),
         version: "test".into(),
+        digest: "test".into(),
         files: load_fixtures(),
     }
 }
@@ -1216,6 +1284,26 @@ fn a_dialog_reads_like_claude_codes() {
 }
 
 #[test]
+fn the_first_message_carries_what_claude_code_puts_around_it() {
+    let mut ctx = mini_ctx();
+    ctx.context = vec![json!({ "type": "text", "text": "<system-reminder>ctx</system-reminder>" })];
+    ctx.environment = vec![json!({ "type": "text", "text": "# Environment" })];
+    let case = case_of(
+        json!([{ "user": "a" }, { "assistant": "b" }, { "user": "c" }]),
+        json!({ "none": true }),
+    );
+    let (m, _) = dialog(&case, &ctx);
+    let roles: Vec<_> = m.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "system", "assistant", "user"]);
+    assert_eq!(
+        m[0]["content"][0]["text"],
+        "<system-reminder>ctx</system-reminder>"
+    );
+    assert_eq!(m[0]["content"][1]["text"], "a");
+    assert_eq!(m[3]["content"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn the_schema_check_finds_what_a_model_gets_wrong() {
     let ctx = mini_ctx();
     let grep = &ctx.tools[3]["input_schema"];
@@ -1344,6 +1432,39 @@ fn the_grader_tells_the_kinds_of_miss_apart() {
     let mut broken = call("Read", json!("{\"file_path\": "));
     broken.bad_json = true;
     assert_eq!(graded(&want, &reply_of(vec![broken], "")).0, Kind::Invalid);
+    // Only looking where an edit was wanted is told from a wrong call.
+    let edit_wanted = case_of(
+        json!([{ "user": "x" }, { "read": "config.json" }]),
+        json!({ "calls": [{ "tool": "Edit" }] }),
+    );
+    let grep = call("Grep", json!({ "pattern": "port" }));
+    assert_eq!(
+        graded(&edit_wanted, &reply_of(vec![grep], "")).0,
+        Kind::Looked
+    );
+    let bash = call("Bash", json!({ "command": "ls" }));
+    assert_eq!(
+        graded(&edit_wanted, &reply_of(vec![bash], "")).0,
+        Kind::Wrong
+    );
+    // Checking the work after the edit is fine; the note says so.
+    let checked = graded(
+        &edit_wanted,
+        &reply_of(
+            vec![
+                call(
+                    "Edit",
+                    json!({ "file_path": "/home/dev/app/config.json", "old_string": "8080", "new_string": "9" }),
+                ),
+                call("Bash", json!({ "command": "make test" })),
+            ],
+            "",
+        ),
+    );
+    assert!(
+        checked.0 == Kind::Pass && checked.1.contains("also Bash"),
+        "{checked:?}"
+    );
     // A read-only extra is fine; an unrequested write is not.
     let extra = call("Grep", json!({ "pattern": "x" }));
     assert_eq!(
@@ -1547,6 +1668,36 @@ fn a_failure_every_request_would_share_stops_the_run() {
 }
 
 #[test]
+fn what_a_run_records_is_read_back_from_its_file() {
+    let outcome = Outcome {
+        kind: Kind::Wrong,
+        detail: "d".into(),
+        calls: vec![call("Read", json!({ "file_path": "/a" }))],
+        text: "t".into(),
+        millis: 1234,
+        input_tokens: 5,
+        output_tokens: 6,
+    };
+    let records = BTreeMap::from([(
+        "x".to_string(),
+        Record {
+            hash: "h".into(),
+            outcome,
+        },
+    )]);
+    let back: BTreeMap<String, Record> =
+        serde_json::from_str(&serde_json::to_string_pretty(&records).unwrap()).unwrap();
+    assert_eq!(
+        (
+            back["x"].hash.as_str(),
+            back["x"].outcome.kind,
+            back["x"].outcome.millis
+        ),
+        ("h", Kind::Wrong, 1234)
+    );
+}
+
+#[test]
 fn the_report_counts_what_it_should() {
     let cases = vec![
         case_of(json!([{ "user": "a" }]), json!({ "none": true })),
@@ -1584,11 +1735,11 @@ fn the_report_counts_what_it_should() {
     ]);
     let r = report("m", &cases, &records, 2, &None);
     assert!(
-        r.contains("| all | 2 | 1 (50%) | 0 | 0 | 1 | 0 | 0 |"),
+        r.contains("| all | 2 | 1 (50%) | 0 | 0 | 0 | 1 | 0 | 0 |"),
         "{r}"
     );
     assert!(
-        r.contains("| x | 1 | 0 (0%) | 0 | 0 | 1 |") && r.contains("`u` (Leaked): why"),
+        r.contains("| x | 1 | 0 (0%) | 0 | 0 | 0 | 1 |") && r.contains("`u` (Leaked): why"),
         "{r}"
     );
 }

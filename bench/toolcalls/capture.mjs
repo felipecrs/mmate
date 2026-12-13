@@ -3,6 +3,7 @@
 // (not committed: it holds Anthropic's text). Run it with `node bench/toolcalls/capture.mjs`.
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 
@@ -55,5 +56,26 @@ server.close();
 // The main agent's request is the one with the most tools.
 const main = seen.sort((a, b) => (b.tools?.length ?? 0) - (a.tools?.length ?? 0))[0];
 if (!main?.tools?.length) throw new Error(`Claude Code sent no request with tools (${seen.length} requests)`);
-fs.writeFileSync(path.join(dir, "claude-code.json"), JSON.stringify({ version, cwd, system: main.system, tools: main.tools }, null, 1));
-console.log(`${version}: ${main.tools.length} tools (${main.tools.map((t) => t.name).join(", ")}), cwd ${cwd}`);
+
+// What goes to a provider is neutral: the folder, the home folder and the user name are replaced, and the
+// first user message keeps its context blocks (the environment, with the working directory) but not the prompt.
+const asBlocks = (c) => (Array.isArray(c) ? c : [{ type: "text", text: c }]);
+const blocks = main.messages[0].content;
+const context = asBlocks(blocks).slice(0, -1);
+// Claude Code sends the environment (the working directory, the platform, the shell) as a message of its own.
+const environment = main.messages.filter((m) => m.role === "system").flatMap((m) => asBlocks(m.content));
+const raw = [...main.system, ...context, ...environment].map((b) => b.text ?? "").join("\n");
+const real = raw.match(/Primary working directory: (.+)/)?.[1]?.trim() ?? fs.realpathSync.native(cwd);
+const win = process.platform === "win32";
+const [neutral, neutralHome] = win ? ["C:\\work\\app", "C:\\Users\\dev"] : ["/work/app", "/home/dev"];
+const slashed = (p) => p.replaceAll("\\", "/");
+const clean = (t) =>
+  [[cwd, neutral], [real, neutral], [slashed(real), slashed(neutral)], [slashed(cwd), slashed(neutral)],
+   [real.replace(/[^a-zA-Z0-9]/g, "-"), "C--work-app"], [os.homedir(), neutralHome], [slashed(os.homedir()), slashed(neutralHome)],
+   [os.userInfo().username, "dev"]].reduce((t, [from, to]) => t.replaceAll(from, to), t);
+const scrub = (blocks) => blocks.map((b) => (b.text === undefined ? b : { ...b, text: clean(b.text) }));
+const out = { version, cwd: neutral, system: scrub(main.system), context: scrub(context), environment: scrub(environment), tools: main.tools };
+const leaked = JSON.stringify(out).match(new RegExp(`${os.userInfo().username}|mbx-cache`, "i"));
+if (leaked) throw new Error(`the capture still holds ${leaked[0]}`);
+fs.writeFileSync(path.join(dir, "claude-code.json"), JSON.stringify(out, null, 1));
+console.log(`${version}: ${main.tools.length} tools, ${out.system.length} system, ${context.length} context and ${environment.length} environment blocks, cwd ${neutral}`);

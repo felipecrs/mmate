@@ -82,7 +82,7 @@
   "why": "Three independent reads in one reply.",
   "turns": [
    {
-    "user": "compare Makefile, package.json and config.json"
+    "user": "compare the Makefile, package.json and config.json in the project root"
    }
   ],
   "expect": {
