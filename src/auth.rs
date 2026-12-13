@@ -850,6 +850,12 @@ mod tests {
         let secret = "sk-ant-QUOTED-IF-WE-ARE-NOT-CAREFUL";
         // A key where an entry is expected: serde's own message quotes it.
         std::fs::write(&path, format!(r#"{{"credentials":{{"a":"{secret}"}}}}"#)).unwrap();
+        // A file others can read is refused first, with a message of its own: keep it private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         for e in [
             load_at(&path).unwrap_err(),
             list_at(&path).unwrap_err(),
