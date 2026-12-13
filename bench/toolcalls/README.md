@@ -12,7 +12,7 @@ file the agent already read, numbered the way Claude Code numbers it), and the m
 ## Run it
 
 ```powershell
-$env:BENCH_MODELS = "oc/opencode-go/glm-5.3-flash"   # handles of your config, see `mmate models`
+$env:BENCH_MODELS = "opencode/opencode-go/glm-5.3-flash"   # handles of your config, see `mmate models`
 mise run bench-toolcalls
 ```
 
