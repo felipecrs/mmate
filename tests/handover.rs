@@ -189,7 +189,9 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
         unserved += usize::from(!answers(port) && !answers(port));
         std::thread::sleep(Duration::from_millis(50));
     }
-    within(Duration::from_secs(5), "the successor answering", || {
+    // The successor is the copied binary, run for the first time: a virus scanner on Windows CI can
+    // hold it for much longer than a second, as it held the file open above.
+    within(Duration::from_secs(60), "the successor answering", || {
         answers(port)
     });
     let _ = registration.set_read_timeout(Some(Duration::from_millis(200)));
