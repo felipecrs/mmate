@@ -172,38 +172,32 @@ pub fn encode(p: &Provider, headers: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
     }
 }
 
+/// Puts a text block first (`front`) or last in the system prompt, keeping what the client sent in order.
+fn add_system_block(body: &mut Value, text: &str, front: bool) {
+    let block = json!({ "type": "text", "text": text });
+    let mut blocks = match body["system"].take() {
+        Value::String(s) if !s.is_empty() => vec![json!({ "type": "text", "text": s })],
+        Value::Array(a) => a,
+        _ => vec![],
+    };
+    if front {
+        blocks.insert(0, block);
+    } else {
+        blocks.push(block);
+    }
+    body["system"] = Value::Array(blocks);
+}
+
 /// Puts `prefix` first in the system prompt unless it is already there.
 fn add_system_prefix(body: &mut Value, prefix: &str) {
-    let block = json!({ "type": "text", "text": prefix });
     let first = match &body["system"] {
         Value::String(s) => Some(s.clone()),
         Value::Array(a) => a.first().and_then(|b| b["text"].as_str()).map(String::from),
         _ => None,
     };
-    if first.is_some_and(|t| t.starts_with(prefix)) {
-        return;
+    if !first.is_some_and(|t| t.starts_with(prefix)) {
+        add_system_block(body, prefix, true);
     }
-    body["system"] = match body["system"].take() {
-        Value::String(s) if !s.is_empty() => json!([block, { "type": "text", "text": s }]),
-        Value::Array(mut a) => {
-            a.insert(0, block);
-            Value::Array(a)
-        }
-        _ => json!([block]),
-    };
-}
-
-/// Puts `text` last in the system prompt, after what the client sent, so a prompt cache keeps its prefix.
-fn append_system_text(body: &mut Value, text: &str) {
-    let block = json!({ "type": "text", "text": text });
-    body["system"] = match body["system"].take() {
-        Value::String(s) if !s.is_empty() => json!([{ "type": "text", "text": s }, block]),
-        Value::Array(mut a) => {
-            a.push(block);
-            Value::Array(a)
-        }
-        _ => json!([block]),
-    };
 }
 
 /// The provider's key: the environment variable when it is set, else the stored credential.
@@ -428,12 +422,14 @@ pub fn prepare(
     {
         src["max_tokens"] = json!(cap);
     }
-    // Only a request with tools has a harness's tools to be told about: titles and summaries stay as sent.
+    // Only a request that may call tools has a harness's tools to be told about: titles, summaries and a
+    // request that forbids tools (`tool_choice: none`) stay as sent. The client's own blocks keep their place.
     if let Some(text) = m.instructions.as_ref().or(p.instructions.as_ref())
-        && !text.is_empty()
+        && !text.trim().is_empty()
         && src["tools"].as_array().is_some_and(|t| !t.is_empty())
+        && src["tool_choice"]["type"] != "none"
     {
-        append_system_text(&mut src, text);
+        add_system_block(&mut src, text, false);
     }
     let mut body = match p.api {
         Api::Messages => {
@@ -547,70 +543,77 @@ mod tests {
 
     #[test]
     fn instructions_go_last_in_the_system_prompt_of_a_request_with_tools() {
-        let c = cfg(
-            r#"{ "m": { "provider": "o", "id": "v/m" }, "own": { "provider": "o", "id": "v/own", "instructions": "mine" }, "none": { "provider": "o", "id": "v/none", "instructions": "" } }"#,
-            "",
-        );
-        let mut c2 = c.clone();
-        c2.providers.get_mut("o").unwrap().instructions = Some("act directly".into());
+        let models = r#"{ "m": { "provider": "o", "id": "v/m" }, "own": { "provider": "o", "id": "v/own", "instructions": "mine" },
+            "none": { "provider": "o", "id": "v/none", "instructions": "" }, "native": { "provider": "a", "id": "v/native" } }"#;
+        let off = cfg(models, "");
+        let mut on = off.clone();
+        for p in ["o", "a"] {
+            on.providers.get_mut(p).unwrap().instructions = Some("act directly".into());
+        }
         let ask = |c: &Config, handle: &str, body: &Value| {
             let r = c.handle(handle).unwrap();
             prepare(&r, body, &HeaderMap::new(), &env, &no_credential, false).body
         };
-        let with_tools = json!({ "model": "x", "max_tokens": 9, "system": [{ "type": "text", "text": "be brief" }],
+        let has = |b: &Value, text: &str| serde_json::to_string(b).unwrap().contains(text);
+        let request = json!({ "model": "x", "max_tokens": 9, "system": [{ "type": "text", "text": "be brief" }],
             "tools": [{ "name": "Read", "input_schema": { "type": "object" } }], "messages": [{ "role": "user", "content": "hi" }] });
-        let system = |b: &Value| b["messages"][0]["content"].clone();
-        // After what the client sent, in the one system message of the chat API.
-        let b = ask(&c2, "m", &with_tools);
+
+        // The Messages API: a block after the client's, which stays as it was.
+        let b = ask(&on, "native", &request);
+        assert_eq!(
+            b["system"],
+            json!([{ "type": "text", "text": "be brief" }, { "type": "text", "text": "act directly" }])
+        );
+        // The chat API: one system message, the client's text first.
+        let b = ask(&on, "m", &request);
         assert_eq!(b["messages"][0]["role"], "system");
-        let text = serde_json::to_string(&system(&b)).unwrap();
+        let text = serde_json::to_string(&b["messages"][0]["content"]).unwrap();
         assert!(
-            text.contains("be brief") && text.find("be brief") < text.find("act directly"),
+            text.find("be brief") < text.find("act directly") && has(&b, "act directly"),
             "{text}"
         );
         // A model's own text replaces the provider's, and an empty one turns it off.
         assert!(
-            serde_json::to_string(&ask(&c2, "own", &with_tools))
-                .unwrap()
-                .contains("mine")
+            has(&ask(&on, "own", &request), "mine")
+                && !has(&ask(&on, "own", &request), "act directly")
         );
-        assert!(
-            !serde_json::to_string(&ask(&c2, "own", &with_tools))
-                .unwrap()
-                .contains("act directly")
+        assert!(!has(&ask(&on, "none", &request), "act directly"));
+        // Nothing without the setting, without tools, with only blanks, or when tools are forbidden.
+        assert!(!has(&ask(&off, "m", &request), "act directly"));
+        let changed = |edit: &dyn Fn(&mut Value)| {
+            let mut r = request.clone();
+            edit(&mut r);
+            has(&ask(&on, "m", &r), "act directly")
+        };
+        assert!(!changed(&|r| r["tools"] = json!([])));
+        assert!(!changed(&|r| r["tool_choice"] = json!({ "type": "none" })));
+        assert!(changed(&|r| r["tool_choice"] = json!({ "type": "any" })));
+        // A system prompt sent as a plain string keeps its text, and none at all gets just the block.
+        let b = ask(
+            &on,
+            "native",
+            &json!({ "tools": request["tools"], "system": "be brief", "messages": request["messages"] }),
         );
-        assert!(
-            !serde_json::to_string(&ask(&c2, "none", &with_tools))
-                .unwrap()
-                .contains("act directly")
+        assert_eq!(
+            b["system"],
+            json!([{ "type": "text", "text": "be brief" }, { "type": "text", "text": "act directly" }])
         );
-        // Nothing without tools, and nothing without the setting.
-        let mut no_tools = with_tools.clone();
-        no_tools["tools"] = json!([]);
-        assert!(
-            !serde_json::to_string(&ask(&c2, "m", &no_tools))
-                .unwrap()
-                .contains("act directly")
+        let b = ask(
+            &on,
+            "native",
+            &json!({ "tools": request["tools"], "messages": request["messages"] }),
         );
-        assert!(
-            !serde_json::to_string(&ask(&c, "m", &with_tools))
-                .unwrap()
-                .contains("act directly")
+        assert_eq!(
+            b["system"],
+            json!([{ "type": "text", "text": "act directly" }])
         );
-        // A system prompt sent as a plain string, and none at all.
-        let mut text_system = with_tools.clone();
-        text_system["system"] = json!("be brief");
+        on.providers.get_mut("a").unwrap().instructions = Some("  ".into());
         assert!(
-            serde_json::to_string(&ask(&c2, "m", &text_system))
+            ask(&on, "native", &request)["system"]
+                .as_array()
                 .unwrap()
-                .contains("act directly")
-        );
-        let mut bare = with_tools.clone();
-        bare.as_object_mut().unwrap().remove("system");
-        assert!(
-            serde_json::to_string(&ask(&c2, "m", &bare))
-                .unwrap()
-                .contains("act directly")
+                .len()
+                == 1
         );
     }
 

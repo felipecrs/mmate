@@ -21,8 +21,11 @@ not exist in Codex's or Copilot's.
 - `instructions` on a provider, and on a model (which replaces the provider's; `""` turns them off for
   that model): text put last in the system prompt of a request that carries tools. A request without tools
   (a title, a summary, a completion) is sent as it came.
-- Last, not first: a prompt cache keeps the prefix it was given, so only the added block is new. The
-  benchmark showed no difference between the two places.
+- Last, not first: the client's own blocks keep their place, and a cache marker it set stays on the block it
+  chose. First or last gave no consistent difference in the benchmark (DeepSeek V4.1 Flash 44 of 48 first and
+  42 last, MiniMax M3 42.5 first and 44.5 last).
+- Not added to a request that sets `tool_choice` to `none`, nor to what Codex sends a `responses` provider,
+  which goes through as it is (so do `body`, `drop` and `replace`).
 - Off by default, for every model. mmate does not turn it on for a family of models.
 
 ## Evidence
@@ -37,9 +40,10 @@ range in brackets. With the field: each run. The text is the one in [the guide](
 | MiniMax M3 | 40.8 (40-42) | 44, 45 | 12.3 (11-15) | 13, 13 |
 | GLM-5.3-Flash | 45.5 (45-46) | 48, 45 | 12.3 (11-13) | 14, 13 |
 
-The same text put after the first line of the system prompt with `replace` gave 44, 44 and 11.0 for DeepSeek
-V4.1 Flash. A temperature of 0.2 helped MiniMax M3 (44 of 48) and did nothing for DeepSeek V4.1 Flash; it is a
-`body` setting and needs no field.
+DeepSeek V4.1 Flash's three runs equal its best run as is (42), so its gain is likely, not proven; MiniMax M3
+(44 and 45 over a range of 40 to 42) is the clearer one. The same text put after the first line of the system
+prompt with `replace` gave 44, 44 and 11.0 for DeepSeek V4.1 Flash. A temperature of 0.2 helped MiniMax M3
+(44 of 48) and did nothing for DeepSeek V4.1 Flash; it is a `body` setting and needs no field.
 
 ## Alternatives
 
@@ -47,13 +51,18 @@ V4.1 Flash. A temperature of 0.2 helped MiniMax M3 (44 of 48) and did nothing fo
   next prompt change breaks it silently.
 - **On by default for models that look first.** Models change monthly, three models and 63 cases are little
   evidence, and a changed prompt is a behaviour the user did not ask for. The gain is a saved turn at best.
-- **A per-harness prompt.** Each harness has its own request shape; one text on the system prompt is the
-  part they share.
+- **A per-harness prompt.** Each harness has its own request shape; the system prompt is the one place the
+  fronts share, except VS Code's, which sends none.
 
 ## Consequences
 
 - The gain is small and uneven: about three to four cases of 48 for the two models that look first, about one
-  of 15 on cases the text never saw, none for a model that does not. A model gets it only when someone sets it.
+  of 15 on cases the text never saw. GLM-5.3-Flash, which already acts directly, moved by a case, inside the
+  noise. A model gets the text only when someone sets it.
+- Only Claude Code's request was measured. VS Code sends no system prompt (its prompt is in the first user
+  message), so there the text is the whole system prompt, ahead of VS Code's own; that is untested. A request
+  that carries tools but asks for text only, such as the summary of Claude Code's `/compact`, may get the text
+  too; I did not capture one to see.
 - The benchmark scores the first reply only. What a saved turn is worth in a whole task is not measured; the
   next step is a handful of end-to-end tasks with and without the text.
 - The text counts as input tokens on every request that carries tools, about 50 tokens.

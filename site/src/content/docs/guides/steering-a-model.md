@@ -30,7 +30,9 @@ until you set it, on a provider or on one model:
 ```
 
 - A model's `instructions` replaces its provider's. An empty string turns the provider's off for that model.
-- A request without tools (a title, a summary, a completion) is sent as it came.
+- A request without tools (a title, a summary, a completion), or with `tool_choice` set to `none`, is sent
+  as it came. So is what Codex sends a provider that speaks `responses`, which goes through as it is.
+- Only Claude Code's request was measured. VS Code sends no system prompt, so there the text is all of it.
 - A lower temperature is a plain `"body": { "temperature": 0.2 }` on the model or provider.
 
 ## Does it help?
@@ -41,23 +43,29 @@ It depends on the model. Passes out of the 48 original cases of the [tool call b
 | Model | 48 without | 48 with | 15 without | 15 with |
 |---|---|---|---|---|
 | DeepSeek V4.1 Flash | 39 | 42 | 9.3 | 10.3 |
-| MiniMax M3 | 41 | 44.5 | 12.3 | 13 |
+| MiniMax M3 | 40.8 | 44.5 | 12.3 | 13 |
 | GLM-5.3-Flash | 45.5 | 46.5 | 12.3 | 13.5 |
 
-The two that looked first gain a few cases; GLM-5.3-Flash was already fine and loses nothing. A temperature
-of 0.2 helped MiniMax M3 (44 of 48) and did nothing for DeepSeek V4.1 Flash. One run of the benchmark moves by
-a case or two, MiniMax M3 by four, so test your own model before you keep a setting.
+The two that looked first gain a few cases; GLM-5.3-Flash was already fine and moved by a case. DeepSeek
+V4.1 Flash's three runs equal its best run without the text, so its gain is likely, not certain. A
+temperature of 0.2 helped MiniMax M3 (44 of 48) and did nothing for DeepSeek V4.1 Flash. One run of the
+benchmark moves by a case or two, MiniMax M3 by four, so test your own model before you keep a setting.
 
 ## Measure your own model
 
 ```powershell
 $env:BENCH_MODELS = "provider/openrouter/deepseek/deepseek-v4.1-flash"
-mise run bench-toolcalls
+$env:BENCH_FORCE = "1"       # ask again even where an answer is recorded
+$env:BENCH_VARIANT = "as-is" # keeps this setting's answers apart
+mise run bench-toolcalls     # three times
 ```
 
-Run it once as is and once with the setting in your config, three times each, and compare the passes. The
-[benchmark's README](https://github.com/felipecrs/mmate/tree/master/bench/toolcalls) says how it works and what it costs: from
-about a cent for a cheap model to about 40 cents for an expensive one, per run of 48 cases on OpenRouter.
+Then put the setting in your config, change `BENCH_VARIANT` to `with`, and run it three times more. Compare
+the passes. The records do not know what is in your config, which is why the variant name and
+`BENCH_FORCE` matter: without them the second run only reads back the first. The
+[benchmark's README](https://github.com/felipecrs/mmate/tree/master/bench/toolcalls) says how it works. A run of 48 cases
+costs, by token counts at OpenRouter's prices, a few cents for a cheap model and about 40 cents for the
+dearest one we ran.
 
 The [configuration reference](/reference/configuration/) lists the key. The decision and its evidence are
 [ADR 0024](https://github.com/felipecrs/mmate/blob/master/docs/adr/0024-a-model-can-be-told-how-to-use-the-tools.md).

@@ -75,7 +75,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 | `drop` | Request fields never sent to this provider. |
 | `body` | Merged over every request body for this provider (provider quirks). |
 | `replace` | Text replaced in every string of the request body, after the rest is prepared. |
-| `instructions` | Text added at the end of the system prompt of every request that carries tools, for models that need telling how to work with a harness's tools. A model's own `instructions` replaces it; an empty one turns it off for that model. |
+| `instructions` | Text added at the end of the system prompt of a request that carries tools, for models that need telling how to work with a harness's tools. A model's own `instructions` replaces it; an empty one turns it off for that model. Not added to what Codex sends a `responses` provider, which goes through as it is, nor to a request that sets `tool_choice` to `none`. |
 | `timeoutSeconds` | Seconds to wait for the provider's reply to start. After that the request ends as a 504, which a model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more. |
 | `cacheControl` | Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API (OpenRouter takes them for Anthropic and Gemini models). Without it they are left out. |
 | `discover` | Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every few hours. `false` for a provider with no such endpoint: list its models in `models`. |

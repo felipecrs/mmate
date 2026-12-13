@@ -182,9 +182,10 @@ pub struct Provider {
     /// Text replaced in every string of the request body, after the rest is prepared.
     #[serde(default)]
     pub replace: Vec<Replace>,
-    /// Text added at the end of the system prompt of every request that carries tools, for models
-    /// that need telling how to work with a harness's tools. A model's own `instructions` replaces
-    /// it; an empty one turns it off for that model.
+    /// Text added at the end of the system prompt of a request that carries tools, for models that
+    /// need telling how to work with a harness's tools. A model's own `instructions` replaces it; an
+    /// empty one turns it off for that model. Not added to what Codex sends a `responses` provider,
+    /// which goes through as it is, nor to a request that sets `tool_choice` to `none`.
     pub instructions: Option<String>,
     /// Seconds to wait for the provider's reply to start. After that the request ends as a 504, which
     /// a model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.

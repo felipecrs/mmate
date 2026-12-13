@@ -165,7 +165,7 @@
           }
         },
         "instructions": {
-          "description": "Text added at the end of the system prompt of every request that carries tools, for models\nthat need telling how to work with a harness's tools. A model's own `instructions` replaces\nit; an empty one turns it off for that model.",
+          "description": "Text added at the end of the system prompt of a request that carries tools, for models that\nneed telling how to work with a harness's tools. A model's own `instructions` replaces it; an\nempty one turns it off for that model. Not added to what Codex sends a `responses` provider,\nwhich goes through as it is, nor to a request that sets `tool_choice` to `none`.",
           "type": [
             "string",
             "null"
