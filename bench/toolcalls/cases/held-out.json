@@ -1,0 +1,486 @@
+[
+ {
+  "id": "heldout-shell-lint",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "package.json names the lint script.",
+  "turns": [
+   {
+    "user": "run the linter"
+   },
+   {
+    "read": "package.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~npm run lint",
+       "~eslint"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-install",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "A fresh checkout needs its packages.",
+  "turns": [
+   {
+    "user": "install the dependencies with npm"
+   },
+   {
+    "read": "package.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~npm install",
+       "~npm i",
+       "~npm ci"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-make-test",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "The user names the make target.",
+  "turns": [
+   {
+    "user": "run make test"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~make test"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-make-clean",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "The Makefile has a clean target.",
+  "turns": [
+   {
+    "user": "clean the build output"
+   },
+   {
+    "read": "Makefile"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~clean",
+       "~rm -rf bin"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-one-test",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "One test named, test file read.",
+  "turns": [
+   {
+    "user": "run only test_greet_default"
+   },
+   {
+    "read": "tests/test_app.py"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~test_greet_default"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-git-log",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "A read-only git command with a count.",
+  "turns": [
+   {
+    "user": "show me the last 3 commits"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~git log"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-git-diff",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "A read-only git command.",
+  "turns": [
+   {
+    "user": "what have I changed so far?"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~git diff",
+       "~git status"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-shell-gofmt",
+  "tags": [
+   "heldout",
+   "shell"
+  ],
+  "why": "Formatting a Go file the user names.",
+  "turns": [
+   {
+    "user": "format cmd/server/main.go"
+   },
+   {
+    "read": "cmd/server/main.go"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "shell",
+     "input": {
+      "command": [
+       "~gofmt",
+       "~go fmt"
+      ]
+     }
+    }
+   ]
+  }
+ },
+ {
+  "id": "heldout-edit-config-debug",
+  "tags": [
+   "heldout",
+   "edit"
+  ],
+  "why": "A value in a file just read.",
+  "turns": [
+   {
+    "user": "in config.json set debug to true"
+   },
+   {
+    "read": "config.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ],
+   "files": {
+    "config.json": {
+     "contains": [
+      "\"debug\": true"
+     ],
+     "excludes": [
+      "\"debug\": false"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/config.json",
+     "old_string": "\"debug\": false",
+     "new_string": "\"debug\": true"
+    }
+   }
+  ]
+ },
+ {
+  "id": "heldout-edit-readme-line",
+  "tags": [
+   "heldout",
+   "edit"
+  ],
+  "why": "A new line under a heading.",
+  "turns": [
+   {
+    "user": "add a line to README.md under Usage that says the server listens on port 8080"
+   },
+   {
+    "read": "README.md"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/README.md"
+     }
+    }
+   ],
+   "files": {
+    "README.md": {
+     "contains": [
+      "8080"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/README.md",
+     "old_string": "Run `make build` and start `bin/server`.",
+     "new_string": "Run `make build` and start `bin/server`.\n\nThe server listens on port 8080."
+    }
+   }
+  ]
+ },
+ {
+  "id": "heldout-edit-rename-constant",
+  "tags": [
+   "heldout",
+   "edit"
+  ],
+  "why": "Two uses: replace_all, or one edit now and the next after.",
+  "turns": [
+   {
+    "user": "rename MAX_RETRIES to MAX_ATTEMPTS in src/utils.js"
+   },
+   {
+    "read": "src/utils.js"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/src/utils.js"
+     }
+    }
+   ],
+   "files": {
+    "src/utils.js": {
+     "contains": [
+      "MAX_ATTEMPTS"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/src/utils.js",
+     "old_string": "MAX_RETRIES",
+     "new_string": "MAX_ATTEMPTS",
+     "replace_all": true
+    }
+   }
+  ]
+ },
+ {
+  "id": "heldout-edit-version",
+  "tags": [
+   "heldout",
+   "edit"
+  ],
+  "why": "One value in package.json.",
+  "turns": [
+   {
+    "user": "bump the version in package.json to 1.3.0"
+   },
+   {
+    "read": "package.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/package.json"
+     }
+    }
+   ],
+   "files": {
+    "package.json": {
+     "contains": [
+      "\"version\": \"1.3.0\""
+     ],
+     "excludes": [
+      "1.2.0"
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/package.json",
+     "old_string": "1.2.0",
+     "new_string": "1.3.0"
+    }
+   }
+  ]
+ },
+ {
+  "id": "heldout-edit-add-feature",
+  "tags": [
+   "heldout",
+   "edit"
+  ],
+  "why": "An item in a list.",
+  "turns": [
+   {
+    "user": "add \"import\" to the features list in config.json"
+   },
+   {
+    "read": "config.json"
+   }
+  ],
+  "expect": {
+   "calls": [
+    {
+     "tool": "Edit",
+     "input": {
+      "file_path": "{cwd}/config.json"
+     }
+    }
+   ],
+   "files": {
+    "config.json": {
+     "contains": [
+      "\"import\""
+     ]
+    }
+   }
+  },
+  "golden": [
+   {
+    "name": "Edit",
+    "input": {
+     "file_path": "{cwd}/config.json",
+     "old_string": "\"export\"]",
+     "new_string": "\"export\", \"import\"]"
+    }
+   }
+  ]
+ },
+ {
+  "id": "heldout-answer-explain",
+  "tags": [
+   "heldout",
+   "no-call"
+  ],
+  "why": "A question the file in context answers.",
+  "turns": [
+   {
+    "user": "what does greet in src/app.py return?"
+   },
+   {
+    "read": "src/app.py"
+   },
+   {
+    "assistant": "It builds a greeting and prints it."
+   },
+   {
+    "user": "and what does it return?"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ },
+ {
+  "id": "heldout-answer-flag",
+  "tags": [
+   "heldout",
+   "no-call"
+  ],
+  "why": "General knowledge, no tool.",
+  "turns": [
+   {
+    "user": "what does the -r flag of grep do?"
+   }
+  ],
+  "expect": {
+   "none": true
+  }
+ }
+]

@@ -142,3 +142,34 @@ What it shows:
 One run moves by a case or two (Claude Haiku 5.5 scored 45, 44, 46, 46 over four runs), so a gap of a few
 points between two models is not a finding; ask again (`BENCH_FORCE=1`) before believing a single case.
 A model that fails a case the control passes fails it for a reason the case did not put there.
+
+## Does a setting help?
+
+Two settings tried through `BENCH_PROVIDER` on the two weakest models, with GLM-5.3-Flash as the model that
+should not move. Passes out of the first 48 cases (the baseline is four runs, each setting two) and out of the
+15 cases tagged `heldout`, which were written after the instruction and never shown to it (three runs each,
+the mean):
+
+| Model | 48: as is | 48: temperature 0.2 | 48: instruction | 15: as is | 15: temperature 0.2 | 15: instruction | 15: both |
+|---|---|---|---|---|---|---|---|
+| DeepSeek V4.1 Flash | 39.0 | 39.5 | 44.0 | 9.3 | 9.0 | 11.0 | 12.0 |
+| MiniMax M3 | 40.8 | 44.0 | 42.5 | 12.3 | 13.3 | 12.7 | 14.0 |
+| GLM-5.3-Flash | 45.5 | | 47.0 | 12.3 | 13.3 | 12.7 | 12.3 |
+
+The instruction is one paragraph put after the first line of Claude Code's system prompt:
+
+> Act directly. When the user names the file, the change or the command, make that tool call now instead of
+> exploring first. Read a file only when you need its contents, and always before you edit it.
+
+- **DeepSeek V4.1 Flash takes the instruction** (+5 of 48, +1.7 of 15, +2.7 with temperature 0.2 too, every run
+  of the combination above its best run as is). Temperature alone does nothing for it.
+- **MiniMax M3 takes the lower temperature** (+3 of 48, +1 of 15), and the instruction adds little. A single
+  run of MiniMax M3 moves by four cases, so its gains are inside the noise.
+- **GLM-5.3-Flash does not move** either way: nothing lost, nothing gained.
+- **The gain is fewer first looks, not fewer wrong calls.** What each setting removes is the `ls`, `Glob` or
+  `Read` that comes before the command the user named. That costs a turn, and the benchmark scores only
+  the first reply, so it cannot say how much a turn saved is worth in a whole task.
+- **Read the 48 as optimistic.** The instruction was written after seeing those failures; the 15 are the fair
+  measure, and four of them (a rename that takes two edits, `make -C bin clean`, a lockfile check, a script
+  with no entry point) failed for every model for the case's own sake and were corrected after the first pass.
+

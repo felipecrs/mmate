@@ -539,7 +539,7 @@ fn looks_around(call: &Call, shells: &[String]) -> bool {
     else {
         return false;
     };
-    const WORDS: [&str; 24] = [
+    const WORDS: [&str; 30] = [
         "ls",
         "dir",
         "pwd",
@@ -564,6 +564,12 @@ fn looks_around(call: &Call, shells: &[String]) -> bool {
         "set-location",
         "get-location",
         "get-command",
+        "select-object",
+        "sort-object",
+        "where-object",
+        "format-table",
+        "format-list",
+        "measure-object",
     ];
     const GIT: [&str; 7] = [
         "status",
