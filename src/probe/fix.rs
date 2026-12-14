@@ -16,8 +16,6 @@ pub struct Patch {
     pub context: Option<u64>,
     pub vision: Option<bool>,
     /// The provider's.
-    pub timeout_seconds: Option<u64>,
-    /// The provider's.
     pub base_url: Option<String>,
 }
 
@@ -59,8 +57,33 @@ impl Patch {
         self.max_output = other.max_output.or(self.max_output);
         self.context = other.context.or(self.context);
         self.vision = other.vision.or(self.vision);
-        self.timeout_seconds = other.timeout_seconds.or(self.timeout_seconds);
         self.base_url = other.base_url.clone().or(self.base_url.take());
+    }
+
+    /// The model's `drop` with this fix's fields added: a model's own list replaces its provider's, so the result is the whole list.
+    fn merged_drop(&self, cfg: &Config, handle: &str) -> Option<Vec<String>> {
+        let model = cfg.models.get(handle).filter(|_| !self.drop.is_empty())?;
+        let mut drop = model
+            .drop
+            .clone()
+            .or_else(|| cfg.providers.get(&model.provider).map(|p| p.drop.clone()))
+            .unwrap_or_default();
+        for f in &self.drop {
+            if !drop.contains(f) {
+                drop.push(f.clone());
+            }
+        }
+        Some(drop)
+    }
+
+    /// The model's `body` with this fix's keys over it: pasted as it is, it keeps what the user already set.
+    fn merged_body(&self, cfg: &Config, handle: &str) -> Option<Value> {
+        let model = cfg.models.get(handle).filter(|_| !self.body.is_empty())?;
+        let mut body = model.body.clone().unwrap_or_else(|| json!({}));
+        for (k, v) in &self.body {
+            body[k] = v.clone();
+        }
+        Some(body)
     }
 
     /// The config with this fix, for the model `handle`.
@@ -70,25 +93,15 @@ impl Patch {
             return cfg;
         };
         let provider = model.provider.clone();
-        if !self.drop.is_empty() {
-            let mut drop = model
-                .drop
-                .clone()
-                .or_else(|| cfg.providers.get(&provider).map(|p| p.drop.clone()))
-                .unwrap_or_default();
-            for f in &self.drop {
-                if !drop.contains(f) {
-                    drop.push(f.clone());
-                }
-            }
-            cfg.models.get_mut(handle).expect("model").drop = Some(drop);
-        }
+        let (drop, body) = (
+            self.merged_drop(&cfg, handle),
+            self.merged_body(&cfg, handle),
+        );
         let model = cfg.models.get_mut(handle).expect("model");
-        if !self.body.is_empty() {
-            let mut body = model.body.clone().unwrap_or_else(|| json!({}));
-            for (k, v) in &self.body {
-                body[k] = v.clone();
-            }
+        if let Some(drop) = drop {
+            model.drop = Some(drop);
+        }
+        if let Some(body) = body {
             model.body = Some(body);
         }
         if let Some(p) = &self.max_tokens_param {
@@ -103,13 +116,10 @@ impl Patch {
         if let Some(v) = self.vision {
             model.vision = v;
         }
-        if let Some(p) = cfg.providers.get_mut(&provider) {
-            if let Some(n) = self.timeout_seconds {
-                p.timeout_seconds = n;
-            }
-            if let Some(u) = &self.base_url {
-                p.base_url = u.clone();
-            }
+        if let Some(u) = &self.base_url
+            && let Some(p) = cfg.providers.get_mut(&provider)
+        {
+            p.base_url = u.clone();
         }
         cfg
     }
@@ -120,21 +130,11 @@ impl Patch {
             return json!({});
         };
         let mut m = Map::new();
-        if !self.drop.is_empty() {
-            let mut drop = model
-                .drop
-                .clone()
-                .or_else(|| cfg.providers.get(&model.provider).map(|p| p.drop.clone()))
-                .unwrap_or_default();
-            for f in &self.drop {
-                if !drop.contains(f) {
-                    drop.push(f.clone());
-                }
-            }
+        if let Some(drop) = self.merged_drop(cfg, handle) {
             m.insert("drop".into(), json!(drop));
         }
-        if !self.body.is_empty() {
-            m.insert("body".into(), Value::Object(self.body.clone()));
+        if let Some(body) = self.merged_body(cfg, handle) {
+            m.insert("body".into(), body);
         }
         if let Some(p) = &self.max_tokens_param {
             m.insert("maxTokensParam".into(), json!(p));
@@ -149,9 +149,6 @@ impl Patch {
             m.insert("vision".into(), json!(v));
         }
         let mut p = Map::new();
-        if let Some(n) = self.timeout_seconds {
-            p.insert("timeoutSeconds".into(), json!(n));
-        }
         if let Some(u) = &self.base_url {
             p.insert("baseUrl".into(), json!(u));
         }
@@ -183,7 +180,7 @@ mod tests {
         let mut fix = Patch::drop(&["temperature"]);
         fix.merge(&Patch::body("stop", json!(["<|im_end|>"])));
         fix.max_output = Some(8192);
-        fix.timeout_seconds = Some(600);
+        fix.base_url = Some("http://p:8080/v1".into());
         let applied = fix.applied(&cfg(), "m");
         let model = &applied.models["m"];
         assert_eq!(
@@ -192,13 +189,13 @@ mod tests {
         );
         assert_eq!(model.body, Some(json!({ "a": 1, "stop": ["<|im_end|>"] })));
         assert_eq!(
-            (model.max_output, applied.providers["p"].timeout_seconds),
-            (Some(8192), 600)
+            (model.max_output, applied.providers["p"].base_url.as_str()),
+            (Some(8192), "http://p:8080/v1")
         );
         assert_eq!(
             fix.fragment(&cfg(), "m"),
-            json!({ "providers": { "p": { "timeoutSeconds": 600 } },
-                "models": { "m": { "drop": ["top_k", "temperature"], "body": { "stop": ["<|im_end|>"] }, "maxOutput": 8192 } } })
+            json!({ "providers": { "p": { "baseUrl": "http://p:8080/v1" } },
+                "models": { "m": { "drop": ["top_k", "temperature"], "body": { "a": 1, "stop": ["<|im_end|>"] }, "maxOutput": 8192 } } })
         );
         assert_eq!(Patch::default().fragment(&cfg(), "m"), json!({}));
     }

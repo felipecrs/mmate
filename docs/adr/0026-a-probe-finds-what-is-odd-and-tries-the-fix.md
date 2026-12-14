@@ -30,9 +30,9 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
   the router uses. The provider's own bytes are kept for what translation hides.
 - **A fix is tried before it is offered.** A check that fails asks again with each candidate applied to a copy of the
   config (`drop`, `body`, `maxTokensParam`, `maxOutput`, `context`, `vision`, `baseUrl`), and keeps the first that makes the
-  same request pass. Fixes found so far apply to the checks after, so one oddity does not hide the next. What the
+  same request pass. A fix that cannot be tried says how it is known (`the server's error says so`). Fixes found so far apply to the checks after, so one oddity does not hide the next. What the
   config cannot cure is advice about the server, with the flag of the server it recognized (`/props`, `/api/show`,
-  `/api/v0/models`) or of every one it knows when it could not tell, and a line saying so for a hosted service.
+  `/api/v0/models`) or, when it could not tell, "pick another provider" for a well-known service and every server's flag for any other address.
 - **It prints the config and writes nothing.** The probe sends the user's key to the provider and never edits their files:
   the config is theirs to paste, and a second run shows it worked.
 - **The prompt checks measure, not assume.** The context ladder (2,000 up to 32,000 tokens, or `--context`) puts a code word at each
@@ -43,7 +43,7 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
 
 ## Evidence
 
-- 21 tests against a fake server that can be made odd in each way above (refused fields, a limit on `max_tokens`, no `/v1`,
+- 23 tests against a fake server that can be made odd in each way above (refused fields, a limit on `max_tokens`, no `/v1`,
   nothing listening, tool calls as text, tools dropped, a leaked stop token, `<think>` in the text, no system role, strict
   roles, a blind model, an error or a silent cut at the window, one request at a time, a buffered reply, no usage), and
   against the Messages and Responses mocks. Each test turns one oddity on and checks the finding and the config that works,
@@ -52,9 +52,9 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
   answers at once looked serial when three requests were timed against one (it now checks that the last request starts
   answering before the first one ends), a long reasoning answer looked like a model load (the writing time is now taken out),
   and advice for self-hosted servers was shown for a hosted one.
-- The same runs found two faults of mmate, fixed with the probe: Llama 3.1 8B writes `null` as the arguments of a tool that takes
-  none, which reached Claude Code as a tool input that is not an object, and a Responses provider that answers in events to a request
-  that did not stream was read as an error.
+- The same runs found one fault of mmate, fixed with the probe: Llama 3.1 8B writes `null` as the arguments of a tool that takes
+  none, which reached Claude Code as a tool input that is not an object. (The probe's own reader also failed on a Responses provider
+  that answers in events to a request that did not stream; that was the probe's, not the router's.)
 - Not tested against a real llama.cpp, Ollama, vLLM or LM Studio. Their endpoints and error texts come from their docs and issues,
   and the probe says what it did not recognize rather than guessing.
 

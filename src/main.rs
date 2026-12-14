@@ -208,7 +208,7 @@ enum Command {
         /// Leave out the checks that send a lot of text or take long
         #[arg(long)]
         quick: bool,
-        /// The most tokens of prompt to try when finding the context window
+        /// The largest prompt to try, in tokens: 2,000 up to 128,000, and never above the `context` of the model
         #[arg(long, value_name = "TOKENS", default_value_t = 32000)]
         context: u64,
     },

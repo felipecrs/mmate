@@ -675,7 +675,24 @@ pub(super) fn probe_models(
         }
     }
     if handles.is_empty() {
-        handles = pointed_at(&cfg);
+        // A probe sends dozens of requests, and a model of opencode's may be billed per request (Copilot's), so one is
+        // probed only when named.
+        let (own, opencode): (Vec<_>, Vec<_>) = pointed_at(&cfg)
+            .into_iter()
+            .partition(|h| !h.starts_with("opencode/"));
+        if !opencode.is_empty() {
+            eprintln!(
+                "mmate: not probing {}: they come from opencode. Name one to probe it.",
+                opencode.join(", ")
+            );
+        }
+        handles = own;
+        if handles.len() > 1 && !json {
+            eprintln!(
+                "mmate: probing {} models. A full probe reads about 100,000 tokens of prompts per model; --quick leaves the long ones out.",
+                handles.len()
+            );
+        }
     }
     if handles.is_empty() {
         return Err(no_models());
@@ -736,9 +753,7 @@ pub(super) fn probe_models(
         } else {
             println!("\n{}", probe::report::summary(&report));
             if let Some(text) = probe::report::config_text(&report, &cfg) {
-                println!(
-                    "\nThis config is what the probe found works (each change was tried):\n{text}"
-                );
+                println!("\nAdd this to your config:\n{text}");
             }
             println!();
         }

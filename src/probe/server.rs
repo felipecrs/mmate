@@ -11,7 +11,6 @@ pub enum Kind {
     Ollama,
     Vllm,
     LmStudio,
-    Other,
 }
 
 impl Kind {
@@ -21,7 +20,6 @@ impl Kind {
             Kind::Ollama => "Ollama",
             Kind::Vllm => "vLLM",
             Kind::LmStudio => "LM Studio",
-            Kind::Other => "an unknown server",
         }
     }
 }

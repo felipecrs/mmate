@@ -545,4 +545,13 @@ mod tests {
         assert_eq!(completed(&body).unwrap()["id"], "resp_1");
         assert!(completed("data: {\"type\":\"error\",\"message\":\"no\"}\n").is_err());
     }
+
+    #[test]
+    fn a_function_call_whose_arguments_are_null_gets_an_empty_object() {
+        let r = response(
+            &json!({ "output": [{ "type": "function_call", "call_id": "c1", "name": "get_time", "arguments": "null" }] }),
+            "m",
+        );
+        assert_eq!(r["content"][0]["input"], json!({}));
+    }
 }

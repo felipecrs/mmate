@@ -43,6 +43,10 @@ struct Quirks {
     no_usage: bool,
     /// A prompt it has read before is read again in full.
     no_cache: bool,
+    /// Every reply is empty and ends at the token limit: the budget went to reasoning the server does not show.
+    hides_reasoning: bool,
+    /// Every request is answered with a redirect.
+    redirect: bool,
 }
 
 struct State {
@@ -223,6 +227,13 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
     }
     let req: Value = serde_json::from_slice(&body).unwrap_or_default();
     state.seen.lock().unwrap().push(req.clone());
+    if q.redirect {
+        return Response::builder()
+            .status(301)
+            .header("location", "https://example.invalid/v1/chat/completions")
+            .body(Body::empty())
+            .unwrap();
+    }
     let _gate = match q.serial_ms {
         Some(_) => Some(state.gate.lock().await),
         None => None,
@@ -304,6 +315,9 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
         return error(400, "streaming is not supported with tools", json!({}));
     }
     let mut said = brain(&req, &q, cut);
+    if q.hides_reasoning {
+        said = Said::Text(String::new());
+    }
     if let Said::Calls(c) = &said
         && q.tools_as_text
     {
@@ -392,6 +406,7 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
             "tool_calls"
         }
     };
+    let finish = if q.hides_reasoning { "length" } else { finish };
     chunks.push((0, chunk(json!({}), json!(finish))));
     if !q.no_usage && req["stream_options"]["include_usage"] == true {
         chunks.push((0, format!("data: {}\n\n", json!({ "id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "mock", "choices": [], "usage": usage }))));
@@ -513,6 +528,7 @@ async fn a_server_with_no_oddities_passes_everything() {
         "tool-schemas",
         "vision",
         "context-ok",
+        "cache",
         "parallel",
     ] {
         assert_eq!(status(&r, id), Status::Ok, "{id}");
@@ -774,6 +790,8 @@ async fn a_model_that_cannot_see_is_given_vision_false() {
     .await;
     assert_eq!(status(&r, "vision"), Status::Warn);
     assert_eq!(r.fix.vision, Some(false));
+    let vision = r.findings.iter().find(|f| f.id == "vision").unwrap();
+    assert!(vision.proof.starts_with("tried:"), "{}", vision.proof);
     assert_eq!(
         r.fix.fragment(&cfg, "m")["models"]["m"]["vision"],
         json!(false)
@@ -796,6 +814,8 @@ async fn a_prompt_that_does_not_fit_is_an_error_whose_context_is_read() {
     let f = find(&r, "context");
     assert_eq!(f.status, Status::Fail);
     assert_eq!(r.fix.context, Some(4096));
+    let context = r.findings.iter().find(|f| f.id == "context").unwrap();
+    assert_eq!(context.proof, "the server's error says so");
 }
 
 #[tokio::test]
@@ -1005,10 +1025,49 @@ async fn the_command_prints_the_findings_and_the_config_and_exits_with_one_on_a_
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["id"] == "sampling" && f["status"] == "WARN")
+            .any(|f| f["id"] == "sampling" && f["status"] == "warn")
     );
     // A name that is not a model is a usage error, not a probe.
     let out = run(vec!["probe", "nope"]).await.unwrap();
     assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("nope"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_model_that_spends_its_tokens_on_reasoning_it_does_not_show_is_not_a_failure() {
+    let (r, _) = probe_of(
+        Quirks {
+            hides_reasoning: true,
+            ..Quirks::default()
+        },
+        quick(),
+    )
+    .await;
+    assert_eq!(status(&r, "stop"), Status::Info);
+    assert_eq!(status(&r, "tool-call"), Status::Info);
+    assert!(
+        r.findings.iter().all(|f| f.status != Status::Fail),
+        "{:?}",
+        r.findings
+            .iter()
+            .filter(|f| f.status == Status::Fail)
+            .map(|f| (f.id, f.title.clone()))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_is_named_and_not_followed() {
+    let (r, _) = probe_of(
+        Quirks {
+            redirect: true,
+            ..Quirks::default()
+        },
+        quick(),
+    )
+    .await;
+    let reach = r.findings.iter().find(|f| f.id == "reach").unwrap();
+    assert_eq!(reach.status, Status::Fail);
+    assert!(reach.title.contains("redirects"), "{}", reach.title);
+    assert_eq!(r.findings.len(), 1);
 }

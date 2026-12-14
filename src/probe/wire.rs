@@ -133,7 +133,11 @@ impl Target {
         Target {
             cfg,
             handle,
-            client: reqwest::Client::builder().build().expect("http client"),
+            // As the router does: a redirect would carry a key header to another host.
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("http client"),
         }
     }
 
@@ -366,7 +370,9 @@ struct Events {
 
 impl Events {
     fn feed(&mut self, bytes: &[u8], now: u64) {
-        self.buffer.extend_from_slice(bytes);
+        // A server may end its lines with CRLF.
+        self.buffer
+            .extend(bytes.iter().copied().filter(|b| *b != b'\r'));
         while let Some(end) = self.buffer.windows(2).position(|w| w == b"\n\n") {
             let event: Vec<u8> = self.buffer.drain(..end + 2).collect();
             let text = String::from_utf8_lossy(&event);

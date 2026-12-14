@@ -16,8 +16,11 @@ mmate probe              # the models your harnesses use
 mmate probe big --quick  # without the long prompts
 ```
 
-It takes about a minute on a hosted model and longer on a slow server. It sends a few dozen requests, and the long prompts
-(2,000 up to 32,000 tokens, `--context N` for more) are most of what it spends: a few cents on a paid model.
+It takes about a minute on a hosted model and longer on a slow server. It sends a few dozen requests. A full run
+reads about 100,000 tokens of prompt, most of it the long prompts (2,000 up to 32,000 tokens): cents on a cheap
+model, a dollar or more on a premium one. `--quick` leaves those out. `--context N` sets the largest prompt, from
+2,000 up to 128,000 and never above the model's `context`. With no model named it probes the models your harnesses
+use, except those of opencode, which can be billed per request: name one to probe it.
 It writes no files and changes no config: it prints the config to paste.
 
 ## What it prints
@@ -35,21 +38,24 @@ Images
         fix: `vision` = false (tried: the same request passes)
 Limits
   FAIL  context       refuses a prompt of about 32,000 tokens: 400: This endpoint's maximum context length is 16384 tokens.
-        fix: `context` = 16384 (tried: the same request passes)
+        fix: `context` = 16384 (the server's error says so)
 
 9 ok, 1 warning, 2 failed.
 
-This config is what the probe found works (each change was tried):
+Add this to your config:
 { "models": { "phi4": { "context": 16384, "vision": false } } }
 ```
 
-- `ok` works. `info` is a fact. `WARN` works with a catch. `FAIL` breaks Claude Code. `skip` was not tried.
-- `fix:` is a setting of your config. The probe asked again with it applied and the request passed, so it is
-  not a guess. Later checks run with the fixes found so far.
+- `ok` works. `info` is a fact. `WARN` works with a catch. `FAIL` breaks Claude Code.
+- `fix:` is a setting of your config, with how the probe knows it: `tried` means it asked again with the fix applied
+  and the request passed. A `context` comes from the server's own error or what it reports, or from the largest
+  prompt that worked. Later checks run with the fixes found so far.
 - `server:` is what only the server can change, with the flag for the server it recognized (llama.cpp, Ollama,
-  vLLM, LM Studio), or all of them when it could not tell.
-- The config at the end is every fix together. Paste it into your config, then run the probe again: a model that
-  is done says `0 failed` and has no config to paste. The exit code is 1 when anything failed.
+  vLLM, LM Studio). When it could not tell, a well-known service gets "pick another model or provider", and any other
+  address gets that and the flag of each server.
+- The config at the end is every fix together. `drop` and `body` already hold what you set, so pasting them replaces
+  your lists with the whole. Then run the probe again: a model that is done says `0 failed` and has no config to
+  paste. The exit code is 1 when anything failed.
 - `--json` prints the same as data.
 
 ## What it checks
@@ -59,7 +65,7 @@ This config is what the probe found works (each change was tried):
 | `reach` | One request, plain | Says why: nothing listens, the name does not resolve, a key is missing or wrong, a `baseUrl` without its `/v1` (it tries the usual repairs), a model id the server does not know (it lists the ones it has). |
 | `models`, `server` | `GET /models`, and the server's own endpoints | Names the server and what it says about the model: the context window it really runs, slots, whether the model takes tools or images. |
 | `stream` | A streamed answer | A server that refuses `stream_options` (fix: `drop`), sends its reply in one piece, or sends no token counts. |
-| `stop`, `thinking` | What the answer contains | Its end-of-turn marker in the text (fix: `body.stop`), no end at all, or thinking inside `<think>` tags. |
+| `stop`, `thinking` | What the answer contains | Its end-of-turn marker in the text (fix: `body.stop`), no end at all, or thinking inside `<think>` tags. A model that spends the 1,024 tokens of the check thinking is `info`, not a failure. |
 | `sampling`, `max-tokens` | `temperature`, `top_p`, `stop`, a `max_tokens` of 32,000 | A refused field (fix: `drop`), a lower output limit (fix: `maxOutput`), or another name for the field (fix: `maxTokensParam`). |
 | `system` | A system prompt it must follow | A template with no system role. |
 | `tool-call`, `tool-noargs`, `tool-parallel` | A tool call, one with no arguments, two at once | A call written as text, no call at all, tools the server dropped, a call with no id. |
@@ -85,7 +91,7 @@ you have decides the fix.
 | `stop` shows `<|im_end|>` or never ends | The stop token of the model is not the server's | Fix the chat template, or `body.stop` as the probe tried |
 | `thinking` shows `<think>` in the text | The server does not split reasoning from the answer | llama.cpp `--reasoning-format`, vLLM `--reasoning-parser` |
 | `parallel` says one at a time | One slot | llama.cpp `--parallel`, Ollama `OLLAMA_NUM_PARALLEL` |
-| `cache` reads the prompt again | No prefix cache | vLLM `--enable-prefix-caching`; llama.cpp keeps it unless `--no-cache-prompt` |
+| `cache` reads the prompt again | No prefix cache | vLLM: on by default in recent versions, `--enable-prefix-caching` on older ones; llama.cpp keeps it unless `--no-cache-prompt` |
 | `cold` says the first request waited | The server loads the model on first use | `timeoutSeconds` above the load time, and the server's keep-alive |
 
 A hosted service has no flags of yours: the probe says so, and `fallback` or another model is the answer.

@@ -11,10 +11,7 @@ pub fn lines(f: &Finding) -> Vec<String> {
         out.push(format!("        {d}"));
     }
     if let Some(fix) = &f.fix {
-        out.push(format!(
-            "        fix: {} (tried: the same request passes)",
-            describe(fix)
-        ));
+        out.push(format!("        fix: {} ({})", describe(fix), f.proof));
     }
     for a in &f.advice {
         out.push(format!("        server: {a}"));
@@ -42,11 +39,8 @@ fn describe(p: &super::fix::Patch) -> String {
     if let Some(v) = p.vision {
         parts.push(format!("`vision` = {v}"));
     }
-    if let Some(v) = p.timeout_seconds {
-        parts.push(format!("`timeoutSeconds` = {v}"));
-    }
     if let Some(v) = &p.base_url {
-        parts.push(format!("`baseUrl` = {v}"));
+        parts.push(format!("`baseUrl` = {}", crate::upstream::redacted(v)));
     }
     parts.join(", ")
 }
@@ -71,9 +65,9 @@ pub fn to_json(r: &Report, cfg: &Config) -> Value {
         "model": r.handle,
         "ok": !r.findings.iter().any(|f| f.status == Status::Fail),
         "findings": r.findings.iter().map(|f| json!({
-            "group": f.group, "id": f.id, "status": f.status.word(), "title": f.title,
+            "group": f.group, "id": f.id, "status": f.status.word().to_lowercase(), "title": f.title,
             "detail": f.detail, "advice": f.advice,
-            "fix": f.fix.as_ref().map(|p| p.fragment(cfg, &r.handle)),
+            "fix": f.fix.as_ref().map(|p| p.fragment(cfg, &r.handle)), "proof": f.fix.as_ref().map(|_| &f.proof),
         })).collect::<Vec<_>>(),
         "config": r.fix.fragment(cfg, &r.handle),
     })

@@ -21,7 +21,6 @@ pub enum Status {
     /// Works, with a catch.
     Warn,
     Fail,
-    Skip,
 }
 
 impl Status {
@@ -31,7 +30,6 @@ impl Status {
             Status::Info => "info",
             Status::Warn => "WARN",
             Status::Fail => "FAIL",
-            Status::Skip => "skip",
         }
     }
 }
@@ -43,8 +41,10 @@ pub struct Finding {
     pub status: Status,
     pub title: String,
     pub detail: Vec<String>,
-    /// The config that cured it, tried and found to work.
+    /// The config that cured it.
     pub fix: Option<Patch>,
+    /// How it is known to work: asked again with it, or the server's own word.
+    pub proof: String,
     /// What only the server can do.
     pub advice: Vec<String>,
 }
@@ -63,6 +63,7 @@ impl Finding {
             title: title.into(),
             detail: vec![],
             fix: None,
+            proof: String::new(),
             advice: vec![],
         }
     }
@@ -78,8 +79,14 @@ impl Finding {
         self.advice.extend(lines);
         self
     }
-    fn fixed(mut self, fix: Patch) -> Finding {
+    /// A fix that was tried: the request that failed passes with it.
+    fn fixed(self, fix: Patch) -> Finding {
+        self.fixed_by(fix, "tried: the same request passes")
+    }
+    /// A fix known another way, and how.
+    fn fixed_by(mut self, fix: Patch, proof: impl Into<String>) -> Finding {
         self.fix = Some(fix);
+        self.proof = proof.into();
         self
     }
 }
@@ -159,7 +166,10 @@ const CACHE_ON: &[(Kind, &str)] = &[
         Kind::LlamaCpp,
         "prompt caching is on by default (`cache_prompt`); `--no-cache-prompt` or too few slots defeat it, and `--cache-reuse N` helps.",
     ),
-    (Kind::Vllm, "start with `--enable-prefix-caching`."),
+    (
+        Kind::Vllm,
+        "prefix caching is on by default in recent versions; an older one needs `--enable-prefix-caching`, and `--no-enable-prefix-caching` turns it off.",
+    ),
     (
         Kind::Ollama,
         "it keeps the prompt while the model stays loaded and nothing else uses its slot.",
@@ -292,8 +302,6 @@ struct Ctx<'a> {
     cold_ms: Option<u64>,
     /// What the first request wrote, so that the time it took is not blamed on a load.
     cold_out: Option<u64>,
-    /// The streamed reply to the basic request, for what later checks compare with.
-    basic: Option<Reply>,
     /// Prompt tokens read per second, measured on the longest prompt.
     prefill: Option<f64>,
     tools_work: bool,
@@ -427,9 +435,14 @@ impl Ctx<'_> {
                     .advice("A slow model needs a larger `timeoutSeconds` on the provider.")
             }
             0 => title(format!("no reply: {err}")),
+            301 | 302 | 303 | 307 | 308 => title(format!("{}: the server redirects the request to another address", r.status))
+                .advice("Use the address it redirects to as `baseUrl`: from `http://` to `https://` is the usual one. mmate does not follow a redirect with a key in the request."),
             401 | 403 => {
                 let a = &self.provider().auth;
-                if a.env.is_none() && a.credential.is_none() {
+                if let Some(var) = a.env.as_ref().filter(|v| std::env::var(v.as_str()).is_err()) {
+                    title(format!("{}: `{var}` is not set in this shell, so the request carried no key", r.status))
+                        .advice(format!("Set `{var}` before running the probe, or store the key with `mmate auth add NAME`."))
+                } else if a.env.is_none() && a.credential.is_none() {
                     title(format!("{}: the server wants a key, and this provider has none", r.status))
                         .advice("Add `\"auth\": { \"credential\": \"NAME\" }` to the provider, after `mmate auth add NAME`.")
                 } else {
@@ -552,8 +565,7 @@ impl Ctx<'_> {
                         "max_context_length",
                     ]
                     .iter()
-                    .find_map(|k| m[*k].as_u64().or(m["meta"][*k].as_u64()))
-                    .or(m["meta"]["n_ctx_train"].as_u64());
+                    .find_map(|k| m[*k].as_u64().or(m["meta"][*k].as_u64()));
                     Some(Listed {
                         id: id.to_string(),
                         context,
@@ -630,16 +642,21 @@ impl Ctx<'_> {
         }
     }
 
-    /// Whether the server is one the user runs: on this computer or a private network.
-    fn self_hosted(&self) -> bool {
+    /// The host of `baseUrl`.
+    fn host(&self) -> String {
         let base = &self.provider().base_url;
-        let host = base
-            .split("://")
+        base.split("://")
             .nth(1)
             .unwrap_or(base)
             .split(['/', ':', '?'])
             .next()
-            .unwrap_or("");
+            .unwrap_or("")
+            .to_lowercase()
+    }
+
+    /// Whether the server is one the user runs: on this computer or a private network.
+    fn self_hosted(&self) -> bool {
+        let host = self.host();
         let octets: Vec<u8> = host.split('.').filter_map(|p| p.parse().ok()).collect();
         let private = octets.len() == 4
             && (octets[0] == 10
@@ -657,28 +674,65 @@ impl Ctx<'_> {
             || !host.contains('.')
     }
 
-    /// The server's own words for what to start it with, when it is known, else every server's. A hosted service has
-    /// no flags the user sets.
+    /// Whether the host is one of the well-known services that sell access to models, which have no settings of the user's.
+    fn known_service(&self) -> bool {
+        const SERVICES: &[&str] = &[
+            "openrouter.ai",
+            "openai.com",
+            "anthropic.com",
+            "groq.com",
+            "together.xyz",
+            "together.ai",
+            "fireworks.ai",
+            "deepseek.com",
+            "mistral.ai",
+            "x.ai",
+            "cerebras.ai",
+            "googleapis.com",
+            "huggingface.co",
+            "perplexity.ai",
+            "nvidia.com",
+            "z.ai",
+            "moonshot.ai",
+            "moonshot.cn",
+            "siliconflow.cn",
+            "azure.com",
+            "amazonaws.com",
+        ];
+        let host = self.host();
+        SERVICES
+            .iter()
+            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    }
+
+    /// The server's own words for what to start it with, when it is known, else every server's. A well-known service
+    /// has no flags the user sets; a public address that was not recognized may be either.
     fn server_advice(&self, per_kind: &[(Kind, &str)]) -> Vec<String> {
-        let kind = self
-            .server
-            .as_ref()
-            .map(|s| s.kind)
-            .filter(|k| *k != Kind::Other);
-        if kind.is_none() && !self.self_hosted() {
+        let kind = self.server.as_ref().map(|s| s.kind);
+        let each = |named: bool| -> Vec<String> {
+            per_kind
+                .iter()
+                .filter(|(k, _)| kind.is_none_or(|known| known == *k))
+                .map(|(k, text)| {
+                    if named {
+                        format!("{}: {text}", k.name())
+                    } else {
+                        text.to_string()
+                    }
+                })
+                .collect()
+        };
+        if kind.is_some() {
+            return each(false);
+        }
+        if self.known_service() {
             return vec!["This is a hosted service, which has no settings of yours to change: pick another model or provider.".into()];
         }
-        per_kind
-            .iter()
-            .filter(|(k, _)| kind.is_none_or(|known| known == *k))
-            .map(|(k, text)| {
-                if kind.is_some() {
-                    text.to_string()
-                } else {
-                    format!("{}: {text}", k.name())
-                }
-            })
-            .collect()
+        let mut out = each(true);
+        if !self.self_hosted() {
+            out.insert(0, "A hosted service has no settings of yours to change: pick another model or provider. If you run the server yourself, it was not recognized, so each server's setting follows.".into());
+        }
+        out
     }
 
     // ---- Text ----
@@ -729,7 +783,6 @@ impl Ctx<'_> {
             self.push(f);
             return;
         }
-        self.basic = Some(r.clone());
         let text = r.text();
         let thinking = r.thinking();
         let kinds = |r: &Reply| {
@@ -810,6 +863,20 @@ impl Ctx<'_> {
                 None => f.advice("Fix the chat template or the stop tokens of the model on the server (a GGUF's `eos` metadata, the Modelfile's `stop`, the tokenizer's `eos_token`)."),
             };
             self.push(f);
+        } else if r.stop.as_deref() == Some("max_tokens")
+            && thinking.is_empty()
+            && (text.trim().is_empty() || text.contains("<think>"))
+        {
+            // Reasoning the server does not show, or writes inline: the budget went to it, and a harness gives far more.
+            self.push(
+                Finding::new(
+                    G,
+                    "stop",
+                    Status::Info,
+                    "used its 1,024 tokens thinking before it wrote the answer",
+                )
+                .detail("A harness gives it far more room, so this alone is not a failure."),
+            );
         } else if r.stop.as_deref() == Some("max_tokens") && thinking.is_empty() {
             self.push(
                 Finding::new(G, "stop", Status::Fail, "does not stop: it hit 1,024 tokens on a 40 token answer")
@@ -860,7 +927,7 @@ impl Ctx<'_> {
                     Status::Info,
                     "sends no token counts in a stream, as the config drops `stream_options`",
                 )
-                .detail("mmate counts them itself."),
+                .detail("Claude Code's context meter and mmate's tokens per second and cost stay empty for this model."),
             );
         } else if !missing.is_empty() {
             let mut f = Finding::new(
@@ -869,7 +936,7 @@ impl Ctx<'_> {
                 Status::Warn,
                 format!("does not report {} in a stream", missing.join(" or ")),
             );
-            f = f.detail("Claude Code's context meter and mmate's tokens per second and cost work from them; mmate counts locally instead.");
+            f = f.detail("Claude Code's context meter and mmate's tokens per second and cost work from them, and stay empty for this model.");
             self.push(f);
         }
     }
@@ -1109,6 +1176,7 @@ impl Ctx<'_> {
             }
         }
         let mut forced_only = false;
+        let mut forced_reply: Option<Reply> = None;
         if let Verdict::NoCall(_) = verdict {
             // A model that answered in text may only need to be told to use a tool.
             let mut forced = request.clone();
@@ -1121,12 +1189,13 @@ impl Ctx<'_> {
                 forced_only = true;
                 verdict = Verdict::Good(again.calls()[0].clone());
                 shown = again;
+            } else {
+                forced_reply = Some(again);
             }
         }
         match verdict {
-            Verdict::Good(call) if forced_only => {
+            Verdict::Good(_) if forced_only => {
                 self.tools_work = true;
-                let _ = call;
                 self.push(
                     Finding::new(G, "tool-call", Status::Warn, "calls a tool only when it is forced to")
                         .detail(format!("Left to choose, it answered in text: {}", clip(&r.text(), 100)))
@@ -1174,12 +1243,29 @@ impl Ctx<'_> {
                 );
             }
             Verdict::NoCall(text) => {
+                let last = forced_reply.as_ref().unwrap_or(&r);
+                if last.ok() && last.stop.as_deref() == Some("max_tokens") && text.trim().is_empty()
+                {
+                    self.push(Finding::new(
+                        G,
+                        "tool-call",
+                        Status::Info,
+                        "ran out of tokens thinking, so tool calls were not tested",
+                    ));
+                    return;
+                }
                 let dropped = self.tools_dropped().await;
                 let mut f = Finding::new(
                     G,
                     "tool-call",
                     Status::Fail,
-                    "does not call a tool, even when forced",
+                    match &forced_reply {
+                        Some(again) if !again.ok() => format!(
+                            "does not call a tool, and refuses to be forced to: {}",
+                            again.why()
+                        ),
+                        _ => "does not call a tool, even when forced".into(),
+                    },
                 )
                 .detail(format!("It wrote: {}", clip(&text, 160)));
                 f = if dropped {
@@ -1622,9 +1708,24 @@ impl Ctx<'_> {
                     format!("refuses an image: {}", r.why())
                 },
             );
-            f = f
-                .detail("Set `vision: false`: mmate then puts a note in the place of an image, so a screenshot does not stop the session. `imageModel` names a model that takes the request instead.")
-                .fixed(Patch { vision: Some(false), ..Patch::default() });
+            f = f.detail("Set `vision: false`: mmate then puts a note in the place of an image, so a screenshot does not stop the session. `imageModel` names a model that takes the request instead.");
+            let blind = Patch {
+                vision: Some(false),
+                ..Patch::default()
+            };
+            let works = self
+                .solve(vec![blind.clone()], |t| {
+                    let request = request.clone();
+                    async move { t.ask(&request, true, Duration::from_secs(120)).await.ok() }
+                })
+                .await;
+            f = match works {
+                Some(p) => f.fixed_by(
+                    p,
+                    "tried: the request passes with a note in place of the image",
+                ),
+                None => f,
+            };
             self.push(f);
         }
     }
@@ -1679,25 +1780,49 @@ impl Ctx<'_> {
                     "{text}\nWhat are the first and the last code word of the message above? Write them and nothing else."
                 ),
             );
-            let r = self.t.ask(&request, true, Duration::from_secs(900)).await;
+            let mut r = self.t.ask(&request, true, Duration::from_secs(900)).await;
+            if r.status == 0 && !r.ok() {
+                // A dropped connection can be the network's: once more before it is held against the server.
+                r = self.t.ask(&request, true, Duration::from_secs(900)).await;
+            }
             if !r.ok() {
                 let (n, _) = limits_in(&r.why(), &r.raw);
+                let dropped = r.status == 0;
                 let mut f = Finding::new(
                     G,
                     "context",
-                    Status::Fail,
-                    format!(
-                        "refuses a prompt of about {} tokens: {}",
-                        fmt_tokens(size),
-                        r.why()
-                    ),
+                    // A hosted service's dropped connection is not a finding about the model.
+                    if dropped && !self.self_hosted() {
+                        Status::Warn
+                    } else {
+                        Status::Fail
+                    },
+                    if dropped {
+                        format!(
+                            "loses the connection on a prompt of about {} tokens: {}",
+                            fmt_tokens(size),
+                            r.why()
+                        )
+                    } else {
+                        format!(
+                            "refuses a prompt of about {} tokens: {}",
+                            fmt_tokens(size),
+                            r.why()
+                        )
+                    },
                 );
-                if let Some(n) = n.or(known) {
+                if let Some((n, proof)) = n
+                    .map(|n| (n, "the server's error says so"))
+                    .or(known.map(|n| (n, "the server reports it")))
+                {
                     f = f.detail(format!("Its context window is {} tokens.", fmt_tokens(n)));
-                    f = f.fixed(Patch {
-                        context: Some(n),
-                        ..Patch::default()
-                    });
+                    f = f.fixed_by(
+                        Patch {
+                            context: Some(n),
+                            ..Patch::default()
+                        },
+                        proof,
+                    );
                 }
                 stopped = Some(f.advices(self.server_advice(CONTEXT_UP)));
                 break;
@@ -1734,7 +1859,10 @@ impl Ctx<'_> {
                 if let Some(ok) = best {
                     f = f
                         .detail(format!("Up to {} tokens it worked: `context` makes Claude Code stay under that.", fmt_tokens(ok)))
-                        .fixed(Patch { context: Some(ok), ..Patch::default() });
+                        .fixed_by(
+                            Patch { context: Some(ok), ..Patch::default() },
+                            format!("a prompt of {} tokens worked and the next size did not: the real limit is between", fmt_tokens(ok)),
+                        );
                 }
                 stopped = Some(f.advices(self.server_advice(CONTEXT_UP)));
                 break;
@@ -1782,10 +1910,6 @@ impl Ctx<'_> {
                     "The server lists a context window of {} tokens.",
                     fmt_tokens(listed)
                 ));
-            }
-            if ok < 16_000 && assumed >= 64_000 {
-                f.status = Status::Warn;
-                f = f.detail(format!("mmate tells Claude Code the window is {} tokens, and Claude Code's own first request is about 13,000: set `context` to what the server really holds.", fmt_tokens(assumed)));
             }
             self.push(f);
         }
@@ -1847,29 +1971,33 @@ impl Ctx<'_> {
             None,
             "Count from 1 to 150, separated by single spaces, and write nothing else.",
         );
-        let t = self.t.clone();
-        let replies = futures_util::future::join_all(
-            (0..3).map(|_| t.ask(&request, true, Duration::from_secs(300))),
-        )
-        .await;
-        if !replies.iter().all(Reply::ok) {
-            let bad = replies
-                .iter()
-                .find(|r| !r.ok())
-                .map(Reply::why)
-                .unwrap_or_default();
-            self.push(
-                Finding::new(G, "parallel", Status::Warn, format!("failed when three requests came at once: {bad}"))
-                    .detail("Claude Code sends several requests at once: a title, a helper model, sub-agents.")
-                    .advices(self.server_advice(PARALLEL_UP)),
-            );
-            return;
+        // One sample can be a queue's jitter, so a server found serial is asked once more.
+        let mut seen = None;
+        for _ in 0..2 {
+            let t = self.t.clone();
+            let replies = futures_util::future::join_all(
+                (0..3).map(|_| t.ask(&request, true, Duration::from_secs(300))),
+            )
+            .await;
+            if let Some(bad) = replies.iter().find(|r| !r.ok()) {
+                self.push(
+                    Finding::new(G, "parallel", Status::Warn, format!("failed when three requests came at once: {}", bad.why()))
+                        .detail("Claude Code sends several requests at once: a title, a helper model, sub-agents.")
+                        .advices(self.server_advice(PARALLEL_UP)),
+                );
+                return;
+            }
+            // Answering one at a time shows as the last request starting to answer after the first one is done.
+            let latest_first = replies.iter().filter_map(|r| r.first_ms).max().unwrap_or(0);
+            let earliest_end = replies.iter().map(|r| r.total_ms).min().unwrap_or(0);
+            if latest_first <= earliest_end + 200 {
+                seen = None;
+                break;
+            }
+            seen = Some((latest_first, earliest_end));
         }
-        // Answering one at a time shows as the last request starting to answer after the first one is done.
-        let latest_first = replies.iter().filter_map(|r| r.first_ms).max().unwrap_or(0);
-        let earliest_end = replies.iter().map(|r| r.total_ms).min().unwrap_or(0);
-        if latest_first > earliest_end + 200 {
-            self.push(
+        match seen {
+            Some((latest_first, earliest_end)) => self.push(
                 Finding::new(
                     G,
                     "parallel",
@@ -1882,14 +2010,8 @@ impl Ctx<'_> {
                 )
                 .detail("Claude Code's helper requests and sub-agents wait behind the main one.")
                 .advices(self.server_advice(PARALLEL_UP)),
-            );
-        } else {
-            self.push(Finding::new(
-                G,
-                "parallel",
-                Status::Ok,
-                "answers several requests at once",
-            ));
+            ),
+            None => self.push(Finding::new(G, "parallel", Status::Ok, "answers several requests at once")),
         }
     }
 }
@@ -1934,7 +2056,7 @@ enum Verdict {
 fn judge(r: &Reply, name: &str, key: &str, contains: &str) -> Verdict {
     let text = r.text();
     if let Some(e) = &r.error
-        && e.contains("wrote a tool call into its text")
+        && e.contains(crate::translate::chat::LEAKED_TOOL_CALL)
     {
         let kind = LEAKED_CALLS
             .iter()
@@ -1945,12 +2067,11 @@ fn judge(r: &Reply, name: &str, key: &str, contains: &str) -> Verdict {
     if !r.ok() {
         return Verdict::Error(r.why());
     }
-    if let Some(call @ Block::Tool { name: n, args, .. }) = r
+    if let Some(call @ Block::Tool { args, .. }) = r
         .calls()
         .into_iter()
         .find(|c| matches!(c, Block::Tool { name: n, .. } if n == name))
     {
-        let _ = n;
         return match call.input() {
             Some(v)
                 if v[key]
@@ -1989,7 +2110,6 @@ pub async fn run(
         emit,
         cold_ms: None,
         cold_out: None,
-        basic: None,
         prefill: None,
         tools_work: false,
         server: None,
@@ -1999,5 +2119,31 @@ pub async fn run(
         handle: handle.to_string(),
         findings: cx.findings,
         fix: cx.fix,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limits_a_provider_names_in_its_error_are_read() {
+        // OpenRouter, vLLM and llama.cpp word the same limits differently.
+        let (ctx, out) = limits_in(
+            "This endpoint's maximum context length is 16384 tokens. However, you requested about 32083 tokens (31059 of text input, 1024 in the output).",
+            "",
+        );
+        assert_eq!((ctx, out), (Some(16384), None));
+        let (ctx, out) = limits_in(
+            "max_tokens must be less than or equal to 8192, but you asked for 32000",
+            "",
+        );
+        assert_eq!((ctx, out), (None, Some(8192)));
+        let (ctx, _) = limits_in(
+            "the request exceeds the available context size",
+            r#"{"n_prompt_tokens":9000,"n_ctx":4096}"#,
+        );
+        assert_eq!(ctx, Some(4096));
+        assert_eq!(limits_in("something else went wrong", ""), (None, None));
     }
 }
