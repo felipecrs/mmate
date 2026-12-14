@@ -22,7 +22,8 @@ A rate limit stops a turn. A model can name others to try:
 ```
 
 When `big` answers 429 (rate limited), 402 (out of quota) or a 5xx, cannot be reached, or does not
-start to answer within its provider's `timeoutSeconds` (default 300), the same request goes to
+start to answer within its provider's `timeoutSeconds` (default 300; for a request mmate translates to a chat
+or Responses API that counts to the first token, not only to the headers), the same request goes to
 `other`, then to `local`, and the session carries on without a pause. A failure after the reply has
 started cannot fall back: the client has already seen part of it.
 

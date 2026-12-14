@@ -82,7 +82,8 @@ turn takes. Lowering the effort cut the mean time of the same six whole tasks by
 }
 ```
 
-That is OpenRouter's own `reasoning` parameter, merged into every request of the model. A model's `reasoning`
+That is OpenRouter's own `reasoning` parameter, merged into every request of the model. It makes the model
+think less, which is a trade; [a slow model](/guides/speed/) lists what makes one wait less without that. A model's `reasoning`
 setting maps Claude Code's effort levels onto the model's own instead; the
 [reasoning effort guide](/guides/reasoning-effort/) has it. Twelve runs of six easy tasks is little: a model
 that thinks less can solve a harder task worse, and nobody measured that here. Try it on your own work.

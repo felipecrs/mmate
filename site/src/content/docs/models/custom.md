@@ -91,8 +91,11 @@ details.
 - `drop` names request fields that are never sent (default `safeguards` and `metadata`, which
   carry the working directory, git state and account ids), and `body` is JSON merged over every
   request body. A model's own `drop` and `body` override the provider's.
-- `timeoutSeconds` (default 300) is how long the provider may take to start answering. After that the
-  request ends as a 504, and a `fallback` takes over.
+- `timeoutSeconds` (default 300) is how long the provider may take to start answering: for a request mmate
+  translates to a chat or Responses API, to the first token of a streamed reply (or to the whole reply when it
+  is not streamed), since OpenRouter answers at once and only sends comments while it waits for a host. An
+  error or a clean end that comes before the first token ends the request at once. Either way it ends as an
+  error status, and a `fallback` takes over. A model that thinks for minutes before it streams anything needs more.
 
 ## Prompt caching and sessions
 
