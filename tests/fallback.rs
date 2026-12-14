@@ -18,6 +18,44 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
     if path.starts_with("/slow") {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+    if path.starts_with("/cut") {
+        // A stream that ends after its comment, with no token and no error.
+        let body = futures_util::stream::iter([Ok::<_, std::io::Error>(
+            axum::body::Bytes::from_static(b": PROCESSING\n\n"),
+        )]);
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(body))
+            .unwrap();
+    }
+    if path.starts_with("/failing") {
+        // What OpenRouter does when no host takes the request: a 200, a comment, then an error in the stream.
+        let parts = [
+            ": PROCESSING\n\n",
+            "data: {\"error\":{\"message\":\"No allowed providers are available\"}}\n\n",
+        ];
+        let body = futures_util::stream::iter(
+            parts.map(|p| Ok::<_, std::io::Error>(axum::body::Bytes::from_static(p.as_bytes()))),
+        );
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(body))
+            .unwrap();
+    }
+    if path.starts_with("/stall") {
+        // What OpenRouter does while no host takes the request: answers at once, then only comments.
+        let body = futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            Some((
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b": PROCESSING\n\n")),
+                (),
+            ))
+        });
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(body))
+            .unwrap();
+    }
     let status = if path.starts_with("/limited") {
         429
     } else if path.starts_with("/quota") {
@@ -147,4 +185,74 @@ async fn a_provider_that_never_answers_or_cannot_be_reached_hands_over() {
         text.contains("did not start to answer within 1 s"),
         "{text}"
     );
+}
+
+/// OpenRouter answers a streamed request at once and keeps the connection alive with comments while it waits
+/// for a host, so the headers say nothing: `timeoutSeconds` counts to the first token of a chat provider, and
+/// an error that comes before it is a failure.
+#[tokio::test]
+async fn a_chat_provider_that_never_sends_a_token_hands_over() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(upstream))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "stuck": {{ "api": "chat", "baseUrl": "{base}/stall", "timeoutSeconds": 1 }},
+              "failing": {{ "api": "chat", "baseUrl": "{base}/failing" }},
+              "cutting": {{ "api": "chat", "baseUrl": "{base}/cut" }},
+              "ok": {{ "api": "messages", "baseUrl": "{base}/ok" }} }}, "models": {{
+              "hung": {{ "provider": "stuck", "id": "h", "fallback": ["good"] }},
+              "broken": {{ "provider": "failing", "id": "b", "fallback": ["good"] }},
+              "cut": {{ "provider": "cutting", "id": "c", "fallback": ["good"] }},
+              "alone": {{ "provider": "stuck", "id": "a" }},
+              "good": {{ "provider": "ok", "id": "g" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let ask = |model: &'static str, stream: bool| async move {
+        let started = std::time::Instant::now();
+        let res = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://{addr}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(json!({ "model": model, "max_tokens": 5, "stream": stream, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let used = res
+            .headers()
+            .get("x-mmate-model")
+            .map(|v| v.to_str().unwrap().to_string());
+        (
+            res.status().as_u16(),
+            used,
+            res.text().await.unwrap(),
+            started.elapsed(),
+        )
+    };
+    let (status, used, text, took) = ask("hung", true).await;
+    assert_eq!((status, used.as_deref()), (200, Some("good")), "{text}");
+    assert!(took < std::time::Duration::from_secs(4), "took {took:?}");
+    // A 200 that holds only a comment and an error is a failure too, and it can still hand over.
+    let (status, used, text, _) = ask("broken", true).await;
+    assert_eq!((status, used.as_deref()), (200, Some("good")), "{text}");
+    // A stream that ends with no token and no error is a failure too.
+    let (status, used, text, _) = ask("cut", true).await;
+    assert_eq!((status, used.as_deref()), (200, Some("good")), "{text}");
+    let (status, _, text, _) = ask("alone", true).await;
+    assert_eq!(status, 504, "{text}");
+    assert!(
+        text.contains("did not start to answer within 1 s"),
+        "{text}"
+    );
+    // A reply that is not streamed has no first token: the whole of it has the time.
+    let (status, _, text, took) = ask("alone", false).await;
+    assert_eq!(status, 504, "{text}");
+    assert!(took < std::time::Duration::from_secs(4), "took {took:?}");
 }

@@ -346,7 +346,11 @@ struct Record {
     upstream_model: Option<String>,
     handle: Option<String>,
     status: u16,
+    /// Milliseconds until the first token (a content or thinking delta), not the first byte: a provider that
+    /// keeps the connection alive with comments, as OpenRouter does while it waits, sends bytes long before.
     ttfb_ms: Option<u128>,
+    /// The host that served the reply, when a router in front of the model says (OpenRouter's `provider`).
+    host: Option<String>,
     bytes: u64,
     error: Option<String>,
     session: Option<String>,
@@ -376,6 +380,7 @@ impl Record {
             handle: None,
             status: 0,
             ttfb_ms: None,
+            host: None,
             bytes: 0,
             error: None,
             session: None,
@@ -415,7 +420,7 @@ fn harness_of(headers: &HeaderMap, responses: bool) -> Option<&'static str> {
     }
 }
 
-/// Generation speed of one reply: output tokens over the time after the first byte. `None` for a reply too
+/// Generation speed of one reply: output tokens over the time after the first token. `None` for a reply too
 /// short to measure (a few tokens in a few milliseconds says nothing) or with no usage.
 fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<f64> {
     let generating = total_ms.saturating_sub(ttfb_ms.unwrap_or(0));
@@ -431,8 +436,8 @@ impl Drop for Record {
             "tokensPerSec": tokens_per_sec(self.usage.output, self.ttfb_ms, total),
             "at": iso(self.started_ms), "id": self.id, "method": self.method, "path": self.path,
             "model": self.model, "target": self.target, "upstreamModel": self.upstream_model, "handle": self.handle,
-            "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64,
-            "bytes": self.bytes, "error": self.error,
+            "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64, "host": self.host,
+            "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
@@ -444,6 +449,32 @@ impl Drop for Record {
 }
 
 use crate::translate::chat::LEAKED_TOOL_CALL as LEAKED;
+
+/// The events that carry the first token of a reply: Anthropic's, and Responses' (what Codex gets from a
+/// provider that speaks it, passed through as it is).
+const TOKEN_EVENTS: [&str; 7] = [
+    "content_block_delta",
+    "response.output_text.delta",
+    "response.reasoning_text.delta",
+    "response.reasoning_summary_text.delta",
+    "response.function_call_arguments.delta",
+    "response.custom_tool_call_input.delta",
+    "response.refusal.delta",
+];
+
+fn carries_token(chunk: &[u8]) -> bool {
+    TOKEN_EVENTS
+        .iter()
+        .any(|event| chunk.windows(event.len()).any(|w| w == event.as_bytes()))
+}
+
+/// The error a stream began with, when the provider failed before its first token: nothing has gone to the
+/// client yet, so it can still be an error status, which a `fallback` takes over.
+fn failed_before_a_token(held: &[Bytes]) -> Option<Value> {
+    let text: String = held.iter().map(|b| String::from_utf8_lossy(b)).collect();
+    let data = text.split("event: error\ndata: ").nth(1)?;
+    serde_json::from_str(data.lines().next()?).ok()
+}
 
 /// Streams a response body through unchanged while counting it for the audit record.
 struct Tracked {
@@ -458,6 +489,7 @@ impl Stream for Tracked {
         let polled = self.inner.as_mut().poll_next(cx);
         match &polled {
             Poll::Ready(Some(Ok(chunk))) => {
+                let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
                 self.scan.feed(chunk);
                 if self.record.error.is_none()
@@ -465,19 +497,23 @@ impl Stream for Tracked {
                 {
                     self.record.error = Some(LEAKED.into());
                 }
-                if self.record.ttfb_ms.is_none() {
+                if self.record.ttfb_ms.is_none() && carries_token(chunk) {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
-                    // A refusal carries its reason in the first chunk; the audit keeps it.
-                    if self.record.status >= 400 && self.record.error.is_none() {
-                        let text = String::from_utf8_lossy(chunk);
-                        self.record.error = Some(text.chars().take(400).collect());
-                    }
+                }
+                // A refusal carries its reason in the first chunk; the audit keeps it.
+                if first && self.record.status >= 400 && self.record.error.is_none() {
+                    let text = String::from_utf8_lossy(chunk);
+                    self.record.error = Some(text.chars().take(400).collect());
                 }
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(crate::upstream::why(e)),
             Poll::Ready(None) => {
                 let tokens = self.scan.finish();
                 self.record.usage = tokens;
+                // A reply that is not a stream (or ends before a token) has its first token at its end.
+                if self.record.ttfb_ms.is_none() && self.record.bytes > 0 {
+                    self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
+                }
             }
             _ => {}
         }
@@ -1336,6 +1372,12 @@ impl Translator {
             Translator::Responses(s) => s.feed(bytes),
         }
     }
+    fn host(&self) -> Option<String> {
+        match self {
+            Translator::Chat(s) => s.host(),
+            Translator::Responses(_) => None,
+        }
+    }
     fn pending(&self) -> Vec<crate::translate::chat::PendingCall> {
         match self {
             Translator::Chat(s) => s.pending(),
@@ -1379,6 +1421,7 @@ async fn chat_call(
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
     let limit = app.first_byte_limit(r.provider_name);
+    let deadline = tokio::time::Instant::now() + limit;
     let sent = app.client.post(&p.url).headers(headers).body(body).send();
     let res = match tokio::time::timeout(limit, sent).await {
         Ok(Ok(res)) => res,
@@ -1404,7 +1447,11 @@ async fn chat_call(
     }
     if !streaming {
         record.status = 200;
-        let bytes = res.bytes().await.unwrap_or_default();
+        // A reply that is not streamed has no first token to wait for: the whole of it has `timeoutSeconds`.
+        let bytes = match tokio::time::timeout_at(deadline, res.bytes()).await {
+            Ok(bytes) => bytes.unwrap_or_default(),
+            Err(_) => return timed_out(record, limit),
+        };
         record.bytes = bytes.len() as u64;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
         let parsed = if responses {
@@ -1421,7 +1468,10 @@ async fn chat_call(
                         record.error = e["error"]["message"].as_str().map(str::to_string);
                         return json_response(StatusCode::BAD_GATEWAY, &e);
                     }
-                    None => Ok(crate::translate::chat::response(&v, id)),
+                    None => {
+                        record.host = crate::translate::chat::host_of(&v);
+                        Ok(crate::translate::chat::response(&v, id))
+                    }
                 },
                 Err(e) => Err(e),
             }
@@ -1462,10 +1512,56 @@ async fn chat_call(
     }
     use futures_util::StreamExt;
     let translator = Arc::new(Mutex::new(Translator::new(responses, id, guard.is_some())));
-    let (live, last) = (translator.clone(), translator);
-    let chunks = res
-        .bytes_stream()
-        .map(move |c| c.map(|b| Bytes::from(live.lock().unwrap().feed(&b))));
+    let (live, last) = (translator.clone(), translator.clone());
+    let mut chunks = Box::pin(
+        res.bytes_stream()
+            .map(move |c| c.map(|b| Bytes::from(live.lock().unwrap().feed(&b)))),
+    );
+    // Hold the reply until its first token. OpenRouter answers at once and keeps the connection alive with
+    // comments while it waits for a host, so the headers say nothing: only the first token ends the wait
+    // that `timeoutSeconds` limits, and a stalled model fails (and falls back) instead of hanging.
+    let mut held: Vec<Bytes> = vec![];
+    let mut token = false;
+    loop {
+        match tokio::time::timeout_at(deadline, chunks.next()).await {
+            Err(_) => return timed_out(record, limit),
+            Ok(None) => break,
+            Ok(Some(Err(e))) => {
+                let why = crate::upstream::why(&e);
+                record.status = 502;
+                record.error = Some(why.clone());
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{} dropped the connection: {why}", r.provider_name),
+                );
+            }
+            Ok(Some(Ok(bytes))) => {
+                token = carries_token(&bytes);
+                // An error event ends the wait too: nothing will come after it.
+                let failed = bytes.windows(12).any(|w| w == b"event: error");
+                if !bytes.is_empty() {
+                    held.push(bytes);
+                }
+                if token || failed {
+                    break;
+                }
+            }
+        }
+    }
+    record.host = translator.lock().unwrap().host();
+    if !token {
+        // No token came: the stream ended, or failed. What it ends with says which: an error is an error
+        // status, nothing sent yet, which a `fallback` takes over.
+        held.push(Bytes::from(translator.lock().unwrap().finish()));
+        if let Some(e) = failed_before_a_token(&held) {
+            record.status = 502;
+            record.error = e["error"]["message"]
+                .as_str()
+                .map(|m| m.chars().take(400).collect());
+            return json_response(StatusCode::BAD_GATEWAY, &e);
+        }
+    }
+    let chunks = futures_util::stream::iter(held.into_iter().map(Ok)).chain(chunks);
     // The two tails share one type only as boxed futures, which `Once` then streams either way.
     type Tail = futures_util::future::BoxFuture<'static, Result<Bytes, reqwest::Error>>;
     let tail = match guard {

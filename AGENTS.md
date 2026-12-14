@@ -38,7 +38,9 @@ build, test and release details for everyone.
 - One word per concept ([ADR 0009](docs/adr/0009-names-tool-source-model.md), harness renamed by
   [ADR 0015](docs/adr/0015-harness-not-tool.md)): harness (never tool, client or agent, in anything a
   user reads; "tool" is only a model's tool call), source, provider, api, model, upstream id, name,
-  family, credential, route. In UI text: Choose, Check, Reload models.
+  family, credential, route, host (who serves a model behind a provider that is a router, such as
+  OpenRouter; [ADR 0025](docs/adr/0025-speed-is-less-waiting-not-less-work.md)). In UI text: Choose, Check,
+  Reload models.
 - The router does what it can for the extension: completions, next edit suggestions and the
   settings plan live in the router, so the extension stays small.
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the

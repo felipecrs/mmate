@@ -354,6 +354,20 @@ pub struct Stream {
     failed: bool,
     /// The text so far, to tell a leaked tool call at the end.
     text: String,
+    /// The host that served the stream, when the router in front of the model says (OpenRouter's `provider`).
+    host: Option<String>,
+}
+
+/// The host a router in front of the model says served a reply (OpenRouter's `provider`). It is shown in
+/// a terminal, so control characters are left out.
+pub fn host_of(reply: &Value) -> Option<String> {
+    let host: String = reply["provider"]
+        .as_str()?
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    (!host.is_empty()).then_some(host)
 }
 
 fn sse(out: &mut Vec<u8>, event: &str, data: Value) {
@@ -377,7 +391,12 @@ impl Stream {
             usage: Value::Null,
             failed: false,
             text: String::new(),
+            host: None,
         }
+    }
+
+    pub fn host(&self) -> Option<String> {
+        self.host.clone()
     }
 
     fn close(&mut self, out: &mut Vec<u8>) {
@@ -454,6 +473,9 @@ impl Stream {
         }
         if self.id.is_null() {
             self.id = v["id"].clone();
+        }
+        if self.host.is_none() {
+            self.host = host_of(&v);
         }
         if !v["usage"].is_null() {
             self.usage = usage(&v["usage"]);

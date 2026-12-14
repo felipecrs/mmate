@@ -161,6 +161,8 @@ struct Row {
     times: Vec<u64>,
     ttfb: Vec<u64>,
     speeds: Vec<f64>,
+    /// Requests and speeds by the host that served them, for a router that names it (OpenRouter).
+    hosts: BTreeMap<String, (u64, Vec<f64>)>,
     last_ms: u64,
     last_ok: bool,
     last_error: Option<String>,
@@ -183,6 +185,10 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
             continue;
         };
         if at.saturating_add(window_ms) < now_ms {
+            continue;
+        }
+        // A request the client left before any reply started (status 0) is neither a success nor a failure.
+        if r["status"].as_u64() == Some(0) {
             continue;
         }
         // A cheap token estimate, not a reply: it would inflate requests and drag p50 to zero.
@@ -213,6 +219,11 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
         if let Some(t) = r["tokensPerSec"].as_f64() {
             row.speeds.push(t);
         }
+        if let Some(host) = r["host"].as_str() {
+            let (n, speeds) = row.hosts.entry(host.to_string()).or_default();
+            *n += 1;
+            speeds.extend(r["tokensPerSec"].as_f64());
+        }
         // A line is whatever a router wrote, possibly damaged: a sum saturates, it does not wrap or abort.
         let n = |k: &str| r[k].as_u64().unwrap_or(0);
         row.input = row.input.saturating_add(n("inputTokens"));
@@ -238,7 +249,17 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
             r.times.sort_unstable();
             r.ttfb.sort_unstable();
             r.speeds.sort_by(f64::total_cmp);
+            let mut hosts: Vec<_> = r.hosts.into_iter().collect();
+            hosts.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
+            let hosts: Vec<Value> = hosts
+                .into_iter()
+                .map(|(host, (n, mut speeds))| {
+                    speeds.sort_by(f64::total_cmp);
+                    json!({ "host": host, "requests": n, "tokensPerSec": speeds.get(speeds.len() / 2) })
+                })
+                .collect();
             json!({
+                "hosts": hosts,
                 "ttfbMs": r.ttfb.get(r.ttfb.len() / 2),
                 "tokensPerSec": r.speeds.get(r.speeds.len() / 2),
                 "target": target,
@@ -375,6 +396,26 @@ pub fn table(rows: &[Value]) -> String {
                 .map(|e| format!("  FAILED: {e}"))
                 .unwrap_or_default(),
         );
+        // Which hosts answered, for a model reached through a router that sends its requests to several.
+        let hosts: Vec<String> = r["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(5)
+            .map(|h| {
+                let speed = h["tokensPerSec"]
+                    .as_f64()
+                    .map_or(String::new(), |t| format!(", {t:.0} tok/s"));
+                format!(
+                    "{} ({} req{speed})",
+                    h["host"].as_str().unwrap_or("?"),
+                    h["requests"]
+                )
+            })
+            .collect();
+        if !hosts.is_empty() {
+            out += &format!("{:<14} served by {}\n", "", hosts.join(", "));
+        }
     }
     out
 }
@@ -543,6 +584,35 @@ mod tests {
         assert_eq!(r["tokensPerSec"], 40.0);
         assert_eq!(r["ttfbMs"], 500);
         assert!(table(std::slice::from_ref(r)).contains("TOK/S"));
+    }
+
+    #[test]
+    fn rows_say_which_hosts_answered_and_how_fast() {
+        let line = |host: &str, tps: f64| {
+            format!(
+                r#"{{"at":"2026-12-08T19:59:00.000Z","target":"t","model":"m","status":200,"host":"{host}","totalMs":2000,"tokensPerSec":{tps},"error":null}}"#
+            )
+        };
+        let log = [
+            line("Slow", 100.0),
+            line("Fast", 480.0),
+            line("Fast", 500.0),
+        ]
+        .join("\n");
+        let now = parse_iso("2026-12-08T20:00:00.000Z").unwrap();
+        let r = &rows(&log, now, 3_600_000, None)[0];
+        assert_eq!(r["hosts"][0]["host"], "Fast");
+        assert_eq!(r["hosts"][0]["requests"], 2);
+        assert_eq!(r["hosts"][1]["host"], "Slow");
+        let text = table(std::slice::from_ref(r));
+        assert!(
+            text.contains("served by Fast (2 req, 500 tok/s), Slow (1 req, 100 tok/s)"),
+            "{text}"
+        );
+        // A model whose requests name no host has no such line.
+        let plain = r#"{"at":"2026-12-08T19:59:00.000Z","target":"t","model":"m","status":200,"totalMs":2000,"error":null}"#;
+        let r = &rows(plain, now, 3_600_000, None)[0];
+        assert!(!table(std::slice::from_ref(r)).contains("served by"));
     }
 
     #[test]

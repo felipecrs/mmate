@@ -172,7 +172,7 @@
           ]
         },
         "timeoutSeconds": {
-          "description": "Seconds to wait for the provider's reply to start. After that the request ends as a 504, which\na model's `fallback` treats as a failure. A reasoning model that thinks before it streams may need more.",
+          "description": "Seconds to wait for the provider's reply to start: its headers, and for a request translated to a\nchat or Responses API its first token too, or the whole reply when it is not streamed (OpenRouter\nanswers at once and sends only comments while it waits for a host). After that the request ends as\na 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it\nstreams anything needs more.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
