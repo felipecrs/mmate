@@ -51,6 +51,12 @@ struct Run {
     output_tokens: u64,
     cached_tokens: u64,
     subtype: String,
+    /// What the router's audit line says of each request of the run: host, first token, cache.
+    #[serde(default)]
+    requests: Vec<Value>,
+    /// `BENCH_PROVIDER`, the setting this run was made with (empty: none).
+    #[serde(default)]
+    setting: String,
 }
 
 fn load_tasks() -> Vec<Task> {
@@ -248,6 +254,24 @@ fn run_task(addr: SocketAddr, handle: &str, task: &Task, repeat: u32) -> Run {
     run
 }
 
+/// The audit lines written since the last call, cut down to what a comparison of hosts needs.
+fn new_lines(audit: &Path, seen: &mut usize) -> Vec<Value> {
+    let text = std::fs::read_to_string(audit).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    let fresh = lines.get(*seen..).unwrap_or_default();
+    *seen = lines.len();
+    fresh
+        .iter()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|v| v["path"] == "/v1/messages")
+        .map(|v| {
+            json!({ "host": v["host"], "status": v["status"], "ttfbMs": v["ttfbMs"], "totalMs": v["totalMs"],
+                "inputTokens": v["inputTokens"], "outputTokens": v["outputTokens"],
+                "cacheReadTokens": v["cacheReadTokens"], "tokensPerSec": v["tokensPerSec"] })
+        })
+        .collect()
+}
+
 fn slug(handle: &str) -> String {
     handle
         .chars()
@@ -302,6 +326,22 @@ fn report(handle: &str, variant: &str, runs: &[Run]) -> String {
         mean(&all, |r| r.input_tokens + r.cached_tokens),
         mean(&all, |r| r.output_tokens),
     );
+    out += &hosts(runs);
+    let (model_ms, output) = runs
+        .iter()
+        .flat_map(|r| &r.requests)
+        .fold((0.0, 0.0), |(t, o), v| {
+            (
+                t + v["totalMs"].as_f64().unwrap_or(0.0),
+                o + v["outputTokens"].as_f64().unwrap_or(0.0),
+            )
+        });
+    if output > 0.0 {
+        out += &format!(
+            "\nSeconds per 1,000 output tokens (the time of every request over what they wrote): {:.1}.",
+            model_ms / output
+        );
+    }
     for r in runs.iter().filter(|r| !r.ok) {
         out += &format!(
             "\n- `{}` #{} ({}): {}",
@@ -311,6 +351,67 @@ fn report(handle: &str, variant: &str, runs: &[Run]) -> String {
             r.detail.chars().take(240).collect::<String>()
         );
     }
+    out
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(v[n / 2]),
+        _ => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
+    }
+}
+
+/// Per host that served the requests: how many, the median wait for the first token, the median speed, and
+/// how much of the input came from the cache. The last line is the first request of each run, which sees
+/// the cache only if the provider keeps it from one session to the next.
+fn hosts(runs: &[Run]) -> String {
+    let all: Vec<&Value> = runs.iter().flat_map(|r| &r.requests).collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let mut names: Vec<String> = all
+        .iter()
+        .map(|v| v["host"].as_str().unwrap_or("(none named)").to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    let cached = |rs: &[&Value]| {
+        let (c, i) = rs.iter().fold((0.0, 0.0), |(c, i), v| {
+            (
+                c + v["cacheReadTokens"].as_f64().unwrap_or(0.0),
+                i + v["inputTokens"].as_f64().unwrap_or(0.0),
+            )
+        });
+        100.0 * c / i.max(1.0)
+    };
+    let nums = |rs: &[&Value], key: &str| {
+        rs.iter()
+            .filter_map(|v| v[key].as_f64())
+            .collect::<Vec<_>>()
+    };
+    let mut out = "\n\n| host | requests | first token ms (median) | tokens/s (median) | input from cache |\n|---|---|---|---|---|\n".to_string();
+    for name in names {
+        let rs: Vec<&Value> = all
+            .iter()
+            .copied()
+            .filter(|v| v["host"].as_str().unwrap_or("(none named)") == name)
+            .collect();
+        out += &format!(
+            "| {name} | {} | {:.0} | {:.0} | {:.0}% |\n",
+            rs.len(),
+            median(nums(&rs, "ttfbMs")).unwrap_or(0.0),
+            median(nums(&rs, "tokensPerSec")).unwrap_or(0.0),
+            cached(&rs)
+        );
+    }
+    let firsts: Vec<&Value> = runs.iter().filter_map(|r| r.requests.first()).collect();
+    out += &format!(
+        "\nFirst request of each run: {:.0}% of its input from the cache.",
+        cached(&firsts)
+    );
     out
 }
 
@@ -406,7 +507,10 @@ async fn bench_tasks() {
     // The harness settings name models by handles that depend on the build that wrote them; the run needs none.
     cfg.as_object_mut().map(|o| o.remove("harnesses"));
     if let Some(id) = handle.strip_prefix("openrouter/") {
-        let mut provider = json!({ "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } });
+        // Each run has its own session id: OpenRouter keeps a conversation on the host it first drew, keyed by the
+        // first system and user message, so two runs of one task would otherwise replay one draw for an hour.
+        let mut provider = json!({ "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" },
+            "sessionHeaders": ["x-session-id"] });
         if let Some(patch) = std::env::var("BENCH_PROVIDER")
             .ok()
             .filter(|v| !v.is_empty())
@@ -420,7 +524,10 @@ async fn bench_tasks() {
         cfg["models"][handle.as_str()] = json!({ "provider": "bench-openrouter", "id": id });
     }
     cfg["listen"] = json!({ "port": 0 });
-    cfg["auditLog"] = json!("");
+    // The audit log is the run's own, in the temp folder: each run reads the lines it added.
+    let audit = std::env::temp_dir().join(format!("mmate-task-bench-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    cfg["auditLog"] = json!(audit);
     let config = Config::parse(&cfg.to_string()).unwrap_or_else(|e| panic!("bench config: {e}"));
     let (addr, _server) = router::spawn(config).await.unwrap();
 
@@ -429,7 +536,7 @@ async fn bench_tasks() {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    let (mut asked, mut broken) = (0, 0);
+    let (mut asked, mut broken, mut seen) = (0, 0, 0);
     'all: for repeat in 0..repeats {
         for task in &tasks {
             if runs.iter().any(|r| r.task == task.id && r.repeat == repeat) {
@@ -447,9 +554,15 @@ async fn bench_tasks() {
                 files: task.files.clone(),
                 solution: BTreeMap::new(),
             };
-            let run = tokio::task::spawn_blocking(move || run_task(addr, &h, &owned, repeat))
+            let mut run = tokio::task::spawn_blocking(move || run_task(addr, &h, &owned, repeat))
                 .await
                 .unwrap();
+            // The line of a request is written when its reply ends, a moment after the client has it.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            run.requests = new_lines(&audit, &mut seen);
+            if handle.starts_with("openrouter/") {
+                run.setting = std::env::var("BENCH_PROVIDER").unwrap_or_default();
+            }
             eprintln!(
                 "bench: {t} #{repeat}: {} in {} s, {} turns {}",
                 if run.ok { "done" } else { "not done" },
@@ -468,5 +581,6 @@ async fn bench_tasks() {
             }
         }
     }
+    let _ = std::fs::remove_file(&audit);
     println!("{}", report(&handle, &variant, &runs));
 }

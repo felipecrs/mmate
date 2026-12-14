@@ -1,0 +1,864 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 14386,
+    "api_millis": 11751,
+    "input_tokens": 14084,
+    "output_tokens": 784,
+    "cached_tokens": 80960,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1384,
+        "totalMs": 1624,
+        "inputTokens": 12662,
+        "outputTokens": 72,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 300.0
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1271,
+        "totalMs": 1509,
+        "inputTokens": 12884,
+        "outputTokens": 89,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 373.9
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1096,
+        "totalMs": 1247,
+        "inputTokens": 13241,
+        "outputTokens": 61,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": null
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1190,
+        "totalMs": 1340,
+        "inputTokens": 13503,
+        "outputTokens": 51,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": null
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1089,
+        "totalMs": 2485,
+        "inputTokens": 13945,
+        "outputTokens": 331,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 237.1
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1121,
+        "totalMs": 1238,
+        "inputTokens": 14323,
+        "outputTokens": 42,
+        "cacheReadTokens": 14272,
+        "tokensPerSec": null
+      },
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1537,
+        "totalMs": 2185,
+        "inputTokens": 14486,
+        "outputTokens": 138,
+        "cacheReadTokens": 14336,
+        "tokensPerSec": 213.0
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 9555,
+    "api_millis": 8575,
+    "input_tokens": 6764,
+    "output_tokens": 1124,
+    "cached_tokens": 47040,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "AkashML",
+        "status": 200,
+        "ttfbMs": 1061,
+        "totalMs": 1439,
+        "inputTokens": 12672,
+        "outputTokens": 105,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 277.8
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1480,
+        "totalMs": 5222,
+        "inputTokens": 13040,
+        "outputTokens": 884,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 236.2
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 987,
+        "totalMs": 993,
+        "inputTokens": 13971,
+        "outputTokens": 24,
+        "cacheReadTokens": 13888,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 436,
+        "totalMs": 842,
+        "inputTokens": 14121,
+        "outputTokens": 111,
+        "cacheReadTokens": 13952,
+        "tokensPerSec": 273.4
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 8817,
+    "api_millis": 6929,
+    "input_tokens": 4266,
+    "output_tokens": 756,
+    "cached_tokens": 88448,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 791,
+        "totalMs": 1031,
+        "inputTokens": 12665,
+        "outputTokens": 84,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 350.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 419,
+        "totalMs": 644,
+        "inputTokens": 12812,
+        "outputTokens": 87,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 386.7
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 631,
+        "totalMs": 831,
+        "inputTokens": 13026,
+        "outputTokens": 227,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 1135.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1096,
+        "totalMs": 1787,
+        "inputTokens": 13348,
+        "outputTokens": 112,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 162.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 479,
+        "totalMs": 903,
+        "inputTokens": 13468,
+        "outputTokens": 110,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": 259.4
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 567,
+        "totalMs": 615,
+        "inputTokens": 13626,
+        "outputTokens": 39,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 511,
+        "totalMs": 989,
+        "inputTokens": 13769,
+        "outputTokens": 97,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 202.9
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 7241,
+    "api_millis": 5433,
+    "input_tokens": 4219,
+    "output_tokens": 637,
+    "cached_tokens": 61888,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 712,
+        "totalMs": 1046,
+        "inputTokens": 12663,
+        "outputTokens": 88,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 263.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 706,
+        "totalMs": 787,
+        "inputTokens": 12851,
+        "outputTokens": 58,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 493,
+        "totalMs": 1527,
+        "inputTokens": 13206,
+        "outputTokens": 306,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 295.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 592,
+        "totalMs": 626,
+        "inputTokens": 13605,
+        "outputTokens": 41,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 796,
+        "totalMs": 1331,
+        "inputTokens": 13782,
+        "outputTokens": 144,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 269.2
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 4768,
+    "api_millis": 3838,
+    "input_tokens": 3619,
+    "output_tokens": 569,
+    "cached_tokens": 49152,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 671,
+        "totalMs": 867,
+        "inputTokens": 12664,
+        "outputTokens": 85,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 455,
+        "totalMs": 1477,
+        "inputTokens": 13054,
+        "outputTokens": 352,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 344.4
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 597,
+        "totalMs": 641,
+        "inputTokens": 13455,
+        "outputTokens": 47,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 440,
+        "totalMs": 803,
+        "inputTokens": 13598,
+        "outputTokens": 85,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": 234.2
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 9841,
+    "api_millis": 8204,
+    "input_tokens": 4234,
+    "output_tokens": 1118,
+    "cached_tokens": 63232,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 703,
+        "totalMs": 905,
+        "inputTokens": 12678,
+        "outputTokens": 69,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 341.6
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 957,
+        "totalMs": 962,
+        "inputTokens": 12913,
+        "outputTokens": 90,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 521,
+        "totalMs": 3592,
+        "inputTokens": 13386,
+        "outputTokens": 731,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": 238.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 872,
+        "totalMs": 905,
+        "inputTokens": 14166,
+        "outputTokens": 21,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 524,
+        "totalMs": 1713,
+        "inputTokens": 14323,
+        "outputTokens": 207,
+        "cacheReadTokens": 14144,
+        "tokensPerSec": 174.1
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "fix-slugify",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 9475,
+    "api_millis": 6973,
+    "input_tokens": 4631,
+    "output_tokens": 745,
+    "cached_tokens": 89536,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 723,
+        "totalMs": 937,
+        "inputTokens": 12662,
+        "outputTokens": 69,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 322.4
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 785,
+        "totalMs": 1042,
+        "inputTokens": 12882,
+        "outputTokens": 101,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 393.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 515,
+        "totalMs": 593,
+        "inputTokens": 13077,
+        "outputTokens": 60,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 577,
+        "totalMs": 743,
+        "inputTokens": 13339,
+        "outputTokens": 55,
+        "cacheReadTokens": 13120,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 483,
+        "totalMs": 1566,
+        "inputTokens": 13786,
+        "outputTokens": 294,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": 271.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 751,
+        "totalMs": 776,
+        "inputTokens": 14128,
+        "outputTokens": 45,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 650,
+        "totalMs": 1211,
+        "inputTokens": 14293,
+        "outputTokens": 121,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 215.7
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 6902,
+    "api_millis": 5999,
+    "input_tokens": 4013,
+    "output_tokens": 975,
+    "cached_tokens": 49408,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 718,
+        "totalMs": 998,
+        "inputTokens": 12672,
+        "outputTokens": 107,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 382.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 559,
+        "totalMs": 3005,
+        "inputTokens": 13043,
+        "outputTokens": 678,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 277.2
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 850,
+        "totalMs": 886,
+        "inputTokens": 13768,
+        "outputTokens": 42,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 469,
+        "totalMs": 1040,
+        "inputTokens": 13938,
+        "outputTokens": 148,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 259.2
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 10,
+    "millis": 10211,
+    "api_millis": 8773,
+    "input_tokens": 5238,
+    "output_tokens": 1039,
+    "cached_tokens": 101888,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 674,
+        "totalMs": 979,
+        "inputTokens": 12665,
+        "outputTokens": 98,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 321.3
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 779,
+        "totalMs": 1104,
+        "inputTokens": 12826,
+        "outputTokens": 97,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 298.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 494,
+        "totalMs": 1208,
+        "inputTokens": 13050,
+        "outputTokens": 181,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 253.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 578,
+        "totalMs": 1032,
+        "inputTokens": 13336,
+        "outputTokens": 114,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": 251.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 581,
+        "totalMs": 1402,
+        "inputTokens": 13571,
+        "outputTokens": 184,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 224.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 607,
+        "totalMs": 616,
+        "inputTokens": 13774,
+        "outputTokens": 31,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 459,
+        "totalMs": 1113,
+        "inputTokens": 13835,
+        "outputTokens": 148,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": 226.3
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 556,
+        "totalMs": 1182,
+        "inputTokens": 14069,
+        "outputTokens": 186,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 297.1
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 6,
+    "millis": 6180,
+    "api_millis": 5227,
+    "input_tokens": 3856,
+    "output_tokens": 735,
+    "cached_tokens": 62144,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 670,
+        "totalMs": 935,
+        "inputTokens": 12663,
+        "outputTokens": 78,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 294.3
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 511,
+        "totalMs": 619,
+        "inputTokens": 12833,
+        "outputTokens": 43,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 455,
+        "totalMs": 1779,
+        "inputTokens": 13124,
+        "outputTokens": 446,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 336.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 752,
+        "totalMs": 777,
+        "inputTokens": 13618,
+        "outputTokens": 27,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 479,
+        "totalMs": 1055,
+        "inputTokens": 13762,
+        "outputTokens": 141,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 244.8
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 7,
+    "millis": 7038,
+    "api_millis": 5578,
+    "input_tokens": 4122,
+    "output_tokens": 706,
+    "cached_tokens": 62272,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 684,
+        "totalMs": 966,
+        "inputTokens": 12664,
+        "outputTokens": 119,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 422.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 609,
+        "totalMs": 819,
+        "inputTokens": 13058,
+        "outputTokens": 51,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 242.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 543,
+        "totalMs": 1905,
+        "inputTokens": 13199,
+        "outputTokens": 412,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 302.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 758,
+        "totalMs": 808,
+        "inputTokens": 13660,
+        "outputTokens": 21,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 591,
+        "totalMs": 977,
+        "inputTokens": 13813,
+        "outputTokens": 103,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 266.8
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 16597,
+    "api_millis": 14712,
+    "input_tokens": 4306,
+    "output_tokens": 2609,
+    "cached_tokens": 79360,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 749,
+        "totalMs": 1105,
+        "inputTokens": 12678,
+        "outputTokens": 100,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 280.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 621,
+        "totalMs": 634,
+        "inputTokens": 12929,
+        "outputTokens": 83,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 496,
+        "totalMs": 573,
+        "inputTokens": 13106,
+        "outputTokens": 62,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 535,
+        "totalMs": 9856,
+        "inputTokens": 13502,
+        "outputTokens": 2096,
+        "cacheReadTokens": 13120,
+        "tokensPerSec": 224.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 775,
+        "totalMs": 802,
+        "inputTokens": 15647,
+        "outputTokens": 39,
+        "cacheReadTokens": 15360,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 539,
+        "totalMs": 1612,
+        "inputTokens": 15804,
+        "outputTokens": 229,
+        "cacheReadTokens": 15552,
+        "tokensPerSec": 213.4
+      }
+    ],
+    "setting": "{\"body\":{\"session_id\":\"mmate-bench-pinned\"}}"
+  }
+]

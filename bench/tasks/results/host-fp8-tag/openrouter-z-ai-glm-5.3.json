@@ -1,0 +1,408 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 7890,
+    "api_millis": 6279,
+    "input_tokens": 5042,
+    "output_tokens": 648,
+    "cached_tokens": 75328,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 782,
+        "totalMs": 1063,
+        "inputTokens": 12688,
+        "outputTokens": 100,
+        "cacheReadTokens": 8832,
+        "tokensPerSec": 355.9
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 733,
+        "totalMs": 934,
+        "inputTokens": 12846,
+        "outputTokens": 94,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 467.7
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 498,
+        "totalMs": 659,
+        "inputTokens": 13191,
+        "outputTokens": 55,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 507,
+        "totalMs": 1780,
+        "inputTokens": 13619,
+        "outputTokens": 273,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": 214.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 833,
+        "totalMs": 857,
+        "inputTokens": 13939,
+        "outputTokens": 45,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 463,
+        "totalMs": 890,
+        "inputTokens": 14087,
+        "outputTokens": 81,
+        "cacheReadTokens": 13888,
+        "tokensPerSec": 189.7
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 6374,
+    "api_millis": 5203,
+    "input_tokens": 4658,
+    "output_tokens": 787,
+    "cached_tokens": 48576,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 698,
+        "totalMs": 939,
+        "inputTokens": 12698,
+        "outputTokens": 101,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 419.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 454,
+        "totalMs": 2447,
+        "inputTokens": 13063,
+        "outputTokens": 544,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 273.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 606,
+        "totalMs": 634,
+        "inputTokens": 13653,
+        "outputTokens": 41,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 683,
+        "totalMs": 1077,
+        "inputTokens": 13820,
+        "outputTokens": 101,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 256.3
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 10,
+    "millis": 24779,
+    "api_millis": 23110,
+    "input_tokens": 12652,
+    "output_tokens": 714,
+    "cached_tokens": 80192,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 4102,
+        "totalMs": 5096,
+        "inputTokens": 12684,
+        "outputTokens": 85,
+        "cacheReadTokens": 1280,
+        "tokensPerSec": 85.5
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 2173,
+        "totalMs": 2830,
+        "inputTokens": 12831,
+        "outputTokens": 91,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 138.5
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1561,
+        "totalMs": 4080,
+        "inputTokens": 13048,
+        "outputTokens": 243,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 96.5
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1716,
+        "totalMs": 4171,
+        "inputTokens": 13383,
+        "outputTokens": 136,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": 55.4
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1742,
+        "totalMs": 1865,
+        "inputTokens": 13530,
+        "outputTokens": 29,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1721,
+        "totalMs": 2083,
+        "inputTokens": 13610,
+        "outputTokens": 45,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 124.3
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1513,
+        "totalMs": 2821,
+        "inputTokens": 13758,
+        "outputTokens": 85,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 65.0
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 20670,
+    "api_millis": 19161,
+    "input_tokens": 5196,
+    "output_tokens": 748,
+    "cached_tokens": 61248,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 2102,
+        "totalMs": 3255,
+        "inputTokens": 12682,
+        "outputTokens": 86,
+        "cacheReadTokens": 8832,
+        "tokensPerSec": 74.6
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 2235,
+        "totalMs": 2998,
+        "inputTokens": 12867,
+        "outputTokens": 67,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 87.8
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1535,
+        "totalMs": 7262,
+        "inputTokens": 13230,
+        "outputTokens": 425,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 74.2
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 2050,
+        "totalMs": 2247,
+        "inputTokens": 13745,
+        "outputTokens": 41,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Nex AGI",
+        "status": 200,
+        "ttfbMs": 1500,
+        "totalMs": 3270,
+        "inputTokens": 13920,
+        "outputTokens": 129,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": 72.9
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 4764,
+    "api_millis": 3757,
+    "input_tokens": 4399,
+    "output_tokens": 501,
+    "cached_tokens": 48320,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 774,
+        "totalMs": 974,
+        "inputTokens": 12691,
+        "outputTokens": 72,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 360.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 509,
+        "totalMs": 1272,
+        "inputTokens": 13068,
+        "outputTokens": 295,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 386.6
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 615,
+        "totalMs": 640,
+        "inputTokens": 13411,
+        "outputTokens": 41,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 465,
+        "totalMs": 791,
+        "inputTokens": 13549,
+        "outputTokens": 93,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": 285.3
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 9823,
+    "api_millis": 8266,
+    "input_tokens": 4639,
+    "output_tokens": 2338,
+    "cached_tokens": 64832,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 932,
+        "totalMs": 1064,
+        "inputTokens": 12704,
+        "outputTokens": 70,
+        "cacheReadTokens": 8832,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 629,
+        "totalMs": 790,
+        "inputTokens": 12798,
+        "outputTokens": 88,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 589,
+        "totalMs": 4397,
+        "inputTokens": 13268,
+        "outputTokens": 1956,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 513.7
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 763,
+        "totalMs": 803,
+        "inputTokens": 15271,
+        "outputTokens": 21,
+        "cacheReadTokens": 15168,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 730,
+        "totalMs": 1115,
+        "inputTokens": 15430,
+        "outputTokens": 203,
+        "cacheReadTokens": 15232,
+        "tokensPerSec": 527.3
+      }
+    ],
+    "setting": "{\"baseUrl\":\"https://openrouter.ai/api/v1?via=anthropic.com\",\"body\":{\"provider\":{\"quantizations\":[\"fp8\"]}}}"
+  }
+]

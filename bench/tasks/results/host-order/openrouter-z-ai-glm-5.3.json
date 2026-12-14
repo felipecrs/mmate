@@ -1,0 +1,834 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 13586,
+    "api_millis": 9930,
+    "input_tokens": 28642,
+    "output_tokens": 900,
+    "cached_tokens": 67136,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1888,
+        "totalMs": 2227,
+        "inputTokens": 12690,
+        "outputTokens": 103,
+        "cacheReadTokens": 64,
+        "tokensPerSec": 303.8
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 966,
+        "totalMs": 1086,
+        "inputTokens": 12944,
+        "outputTokens": 82,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 833,
+        "totalMs": 941,
+        "inputTokens": 13292,
+        "outputTokens": 61,
+        "cacheReadTokens": 0,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1028,
+        "totalMs": 2619,
+        "inputTokens": 13553,
+        "outputTokens": 309,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 194.2
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 617,
+        "totalMs": 947,
+        "inputTokens": 14235,
+        "outputTokens": 177,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 536.4
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 509,
+        "totalMs": 557,
+        "inputTokens": 14459,
+        "outputTokens": 27,
+        "cacheReadTokens": 14400,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 849,
+        "totalMs": 1425,
+        "inputTokens": 14605,
+        "outputTokens": 141,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 244.8
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 7196,
+    "api_millis": 6138,
+    "input_tokens": 8852,
+    "output_tokens": 994,
+    "cached_tokens": 44736,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 899,
+        "totalMs": 1096,
+        "inputTokens": 12701,
+        "outputTokens": 103,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1004,
+        "totalMs": 3622,
+        "inputTokens": 13067,
+        "outputTokens": 720,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": 275.0
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 505,
+        "totalMs": 546,
+        "inputTokens": 13835,
+        "outputTokens": 25,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 460,
+        "totalMs": 799,
+        "inputTokens": 13985,
+        "outputTokens": 146,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 430.7
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 10,
+    "millis": 6831,
+    "api_millis": 5283,
+    "input_tokens": 4500,
+    "output_tokens": 631,
+    "cached_tokens": 88000,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 551,
+        "totalMs": 695,
+        "inputTokens": 12693,
+        "outputTokens": 87,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 456,
+        "totalMs": 591,
+        "inputTokens": 12842,
+        "outputTokens": 81,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 469,
+        "totalMs": 694,
+        "inputTokens": 13049,
+        "outputTokens": 108,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 480.0
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 1144,
+        "totalMs": 1483,
+        "inputTokens": 13261,
+        "outputTokens": 175,
+        "cacheReadTokens": 13120,
+        "tokensPerSec": 516.2
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 425,
+        "totalMs": 474,
+        "inputTokens": 13448,
+        "outputTokens": 29,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 489,
+        "totalMs": 558,
+        "inputTokens": 13529,
+        "outputTokens": 47,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 471,
+        "totalMs": 672,
+        "inputTokens": 13678,
+        "outputTokens": 104,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 517.4
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 6004,
+    "api_millis": 4328,
+    "input_tokens": 4546,
+    "output_tokens": 772,
+    "cached_tokens": 61952,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 665,
+        "totalMs": 897,
+        "inputTokens": 12691,
+        "outputTokens": 61,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 262.9
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 667,
+        "totalMs": 843,
+        "inputTokens": 12851,
+        "outputTokens": 94,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 467,
+        "totalMs": 1240,
+        "inputTokens": 13241,
+        "outputTokens": 446,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": 577.0
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 466,
+        "totalMs": 501,
+        "inputTokens": 13779,
+        "outputTokens": 22,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 458,
+        "totalMs": 752,
+        "inputTokens": 13936,
+        "outputTokens": 149,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 506.8
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 5007,
+    "api_millis": 3966,
+    "input_tokens": 8905,
+    "output_tokens": 859,
+    "cached_tokens": 44544,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 513,
+        "totalMs": 650,
+        "inputTokens": 12694,
+        "outputTokens": 81,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 468,
+        "totalMs": 1548,
+        "inputTokens": 13079,
+        "outputTokens": 624,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 577.8
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 715,
+        "totalMs": 911,
+        "inputTokens": 13750,
+        "outputTokens": 61,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 617,
+        "totalMs": 796,
+        "inputTokens": 13926,
+        "outputTokens": 93,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": null
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 10321,
+    "api_millis": 8365,
+    "input_tokens": 8909,
+    "output_tokens": 1131,
+    "cached_tokens": 71296,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 550,
+        "totalMs": 702,
+        "inputTokens": 12706,
+        "outputTokens": 81,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 848,
+        "totalMs": 925,
+        "inputTokens": 12796,
+        "outputTokens": 89,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 466,
+        "totalMs": 780,
+        "inputTokens": 12984,
+        "outputTokens": 63,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 200.6
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 632,
+        "totalMs": 3123,
+        "inputTokens": 13379,
+        "outputTokens": 654,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 262.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 943,
+        "totalMs": 961,
+        "inputTokens": 14082,
+        "outputTokens": 41,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 674,
+        "totalMs": 1756,
+        "inputTokens": 14258,
+        "outputTokens": 203,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 187.6
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "fix-slugify",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 10487,
+    "api_millis": 7751,
+    "input_tokens": 4931,
+    "output_tokens": 817,
+    "cached_tokens": 89344,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 1066,
+        "totalMs": 1315,
+        "inputTokens": 12690,
+        "outputTokens": 71,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": 285.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 755,
+        "totalMs": 784,
+        "inputTokens": 12912,
+        "outputTokens": 75,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 602,
+        "totalMs": 722,
+        "inputTokens": 13066,
+        "outputTokens": 60,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 464,
+        "totalMs": 1632,
+        "inputTokens": 13328,
+        "outputTokens": 277,
+        "cacheReadTokens": 13120,
+        "tokensPerSec": 237.2
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 597,
+        "totalMs": 1253,
+        "inputTokens": 13890,
+        "outputTokens": 186,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 283.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 570,
+        "totalMs": 572,
+        "inputTokens": 14124,
+        "outputTokens": 32,
+        "cacheReadTokens": 14016,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 838,
+        "totalMs": 1345,
+        "inputTokens": 14265,
+        "outputTokens": 116,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 228.8
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 6964,
+    "api_millis": 5307,
+    "input_tokens": 4334,
+    "output_tokens": 784,
+    "cached_tokens": 48896,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 682,
+        "totalMs": 945,
+        "inputTokens": 12700,
+        "outputTokens": 103,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": 391.6
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 450,
+        "totalMs": 2422,
+        "inputTokens": 13067,
+        "outputTokens": 532,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 269.8
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 889,
+        "totalMs": 936,
+        "inputTokens": 13646,
+        "outputTokens": 27,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 449,
+        "totalMs": 922,
+        "inputTokens": 13817,
+        "outputTokens": 122,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 257.9
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 11,
+    "millis": 8591,
+    "api_millis": 6638,
+    "input_tokens": 13368,
+    "output_tokens": 786,
+    "cached_tokens": 66432,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 694,
+        "totalMs": 1048,
+        "inputTokens": 12692,
+        "outputTokens": 91,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 257.1
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 559,
+        "totalMs": 813,
+        "inputTokens": 12846,
+        "outputTokens": 92,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 362.2
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 586,
+        "totalMs": 947,
+        "inputTokens": 13065,
+        "outputTokens": 259,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": 717.5
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 854,
+        "totalMs": 1691,
+        "inputTokens": 13511,
+        "outputTokens": 206,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 246.1
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 893,
+        "totalMs": 1131,
+        "inputTokens": 13771,
+        "outputTokens": 41,
+        "cacheReadTokens": 9664,
+        "tokensPerSec": 172.3
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 563,
+        "totalMs": 866,
+        "inputTokens": 13915,
+        "outputTokens": 97,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 320.1
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 7189,
+    "api_millis": 5495,
+    "input_tokens": 7672,
+    "output_tokens": 801,
+    "cached_tokens": 58944,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 550,
+        "totalMs": 735,
+        "inputTokens": 12691,
+        "outputTokens": 96,
+        "cacheReadTokens": 9664,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 733,
+        "totalMs": 928,
+        "inputTokens": 12886,
+        "outputTokens": 71,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 673,
+        "totalMs": 1915,
+        "inputTokens": 13254,
+        "outputTokens": 457,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 368.0
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 535,
+        "totalMs": 559,
+        "inputTokens": 13804,
+        "outputTokens": 41,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 746,
+        "totalMs": 1242,
+        "inputTokens": 13981,
+        "outputTokens": 136,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 274.2
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 5069,
+    "api_millis": 3960,
+    "input_tokens": 7861,
+    "output_tokens": 707,
+    "cached_tokens": 45248,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 535,
+        "totalMs": 666,
+        "inputTokens": 12694,
+        "outputTokens": 81,
+        "cacheReadTokens": 9664,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 713,
+        "totalMs": 1836,
+        "inputTokens": 13078,
+        "outputTokens": 458,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": 407.8
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 582,
+        "totalMs": 685,
+        "inputTokens": 13586,
+        "outputTokens": 52,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": null
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 453,
+        "totalMs": 699,
+        "inputTokens": 13751,
+        "outputTokens": 116,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 471.5
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 10277,
+    "api_millis": 8949,
+    "input_tokens": 9168,
+    "output_tokens": 1347,
+    "cached_tokens": 59072,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 602,
+        "totalMs": 1128,
+        "inputTokens": 12706,
+        "outputTokens": 110,
+        "cacheReadTokens": 9664,
+        "tokensPerSec": 209.1
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 515,
+        "totalMs": 654,
+        "inputTokens": 12979,
+        "outputTokens": 91,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 684,
+        "totalMs": 4739,
+        "inputTokens": 13451,
+        "outputTokens": 972,
+        "cacheReadTokens": 9216,
+        "tokensPerSec": 239.7
+      },
+      {
+        "host": "BaseTen",
+        "status": 200,
+        "ttfbMs": 638,
+        "totalMs": 649,
+        "inputTokens": 14473,
+        "outputTokens": 21,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Tenstorrent",
+        "status": 200,
+        "ttfbMs": 982,
+        "totalMs": 1671,
+        "inputTokens": 14631,
+        "outputTokens": 153,
+        "cacheReadTokens": 14336,
+        "tokensPerSec": 222.1
+      }
+    ],
+    "setting": "{\"body\":{\"provider\":{\"order\":[\"baseten/fast\",\"tenstorrent/fp8\"]}}}"
+  }
+]

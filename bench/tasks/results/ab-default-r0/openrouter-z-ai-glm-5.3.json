@@ -1,0 +1,448 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 16480,
+    "api_millis": 12038,
+    "input_tokens": 4688,
+    "output_tokens": 691,
+    "cached_tokens": 90304,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1711,
+        "totalMs": 2037,
+        "inputTokens": 12662,
+        "outputTokens": 57,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 174.8
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1122,
+        "totalMs": 1431,
+        "inputTokens": 12869,
+        "outputTokens": 89,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 288.0
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1383,
+        "totalMs": 1511,
+        "inputTokens": 13226,
+        "outputTokens": 61,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1088,
+        "totalMs": 2120,
+        "inputTokens": 13488,
+        "outputTokens": 176,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": 170.5
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1066,
+        "totalMs": 1826,
+        "inputTokens": 14054,
+        "outputTokens": 162,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 213.2
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1224,
+        "totalMs": 1372,
+        "inputTokens": 14263,
+        "outputTokens": 46,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Pearl Research",
+        "status": 200,
+        "ttfbMs": 1024,
+        "totalMs": 1624,
+        "inputTokens": 14430,
+        "outputTokens": 100,
+        "cacheReadTokens": 14272,
+        "tokensPerSec": 166.7
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 13864,
+    "api_millis": 12937,
+    "input_tokens": 13398,
+    "output_tokens": 1693,
+    "cached_tokens": 41472,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 1306,
+        "totalMs": 2039,
+        "inputTokens": 12672,
+        "outputTokens": 122,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 166.4
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 624,
+        "totalMs": 8887,
+        "inputTokens": 13057,
+        "outputTokens": 1373,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 166.2
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 702,
+        "totalMs": 726,
+        "inputTokens": 14483,
+        "outputTokens": 48,
+        "cacheReadTokens": 14208,
+        "tokensPerSec": null
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 427,
+        "totalMs": 1212,
+        "inputTokens": 14658,
+        "outputTokens": 150,
+        "cacheReadTokens": 14528,
+        "tokensPerSec": 191.1
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 11,
+    "millis": 23286,
+    "api_millis": 22829,
+    "input_tokens": 14301,
+    "output_tokens": 1760,
+    "cached_tokens": 108928,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 1793,
+        "totalMs": 2406,
+        "inputTokens": 12692,
+        "outputTokens": 92,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 150.1
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 1663,
+        "totalMs": 2230,
+        "inputTokens": 12846,
+        "outputTokens": 110,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 194.0
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 737,
+        "totalMs": 1896,
+        "inputTokens": 13082,
+        "outputTokens": 181,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 156.2
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 928,
+        "totalMs": 2321,
+        "inputTokens": 13367,
+        "outputTokens": 154,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 110.6
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 825,
+        "totalMs": 3950,
+        "inputTokens": 13528,
+        "outputTokens": 362,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 115.8
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 833,
+        "totalMs": 2300,
+        "inputTokens": 14045,
+        "outputTokens": 179,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 122.0
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 732,
+        "totalMs": 3042,
+        "inputTokens": 14344,
+        "outputTokens": 270,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 116.9
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 705,
+        "totalMs": 861,
+        "inputTokens": 14632,
+        "outputTokens": 32,
+        "cacheReadTokens": 14592,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 747,
+        "totalMs": 3658,
+        "inputTokens": 14693,
+        "outputTokens": 380,
+        "cacheReadTokens": 14592,
+        "tokensPerSec": 130.5
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 7,
+    "millis": 11237,
+    "api_millis": 10311,
+    "input_tokens": 4709,
+    "output_tokens": 799,
+    "cached_tokens": 61696,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 826,
+        "totalMs": 1427,
+        "inputTokens": 12690,
+        "outputTokens": 92,
+        "cacheReadTokens": 8896,
+        "tokensPerSec": 153.1
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 707,
+        "totalMs": 894,
+        "inputTokens": 12873,
+        "outputTokens": 32,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 765,
+        "totalMs": 4891,
+        "inputTokens": 13152,
+        "outputTokens": 506,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 122.6
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 870,
+        "totalMs": 1143,
+        "inputTokens": 13764,
+        "outputTokens": 46,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 168.5
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 1069,
+        "totalMs": 1874,
+        "inputTokens": 13926,
+        "outputTokens": 123,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 152.8
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 6195,
+    "api_millis": 5184,
+    "input_tokens": 3915,
+    "output_tokens": 355,
+    "cached_tokens": 48512,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1126,
+        "totalMs": 1500,
+        "inputTokens": 12676,
+        "outputTokens": 71,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 189.8
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1081,
+        "totalMs": 1364,
+        "inputTokens": 13051,
+        "outputTokens": 182,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 643.1
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1045,
+        "totalMs": 1174,
+        "inputTokens": 13281,
+        "outputTokens": 24,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 923,
+        "totalMs": 1080,
+        "inputTokens": 13419,
+        "outputTokens": 78,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": null
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 26622,
+    "api_millis": 24993,
+    "input_tokens": 16222,
+    "output_tokens": 2098,
+    "cached_tokens": 66996,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 1776,
+        "totalMs": 2252,
+        "inputTokens": 12705,
+        "outputTokens": 54,
+        "cacheReadTokens": 10,
+        "tokensPerSec": 113.4
+      },
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 1054,
+        "totalMs": 1577,
+        "inputTokens": 12909,
+        "outputTokens": 86,
+        "cacheReadTokens": 12704,
+        "tokensPerSec": 164.4
+      },
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 1214,
+        "totalMs": 1583,
+        "inputTokens": 13262,
+        "outputTokens": 63,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 170.7
+      },
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 1043,
+        "totalMs": 14663,
+        "inputTokens": 13658,
+        "outputTokens": 1557,
+        "cacheReadTokens": 12908,
+        "tokensPerSec": 114.3
+      },
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 1092,
+        "totalMs": 1205,
+        "inputTokens": 15263,
+        "outputTokens": 22,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Fireworks",
+        "status": 200,
+        "ttfbMs": 944,
+        "totalMs": 3600,
+        "inputTokens": 15421,
+        "outputTokens": 316,
+        "cacheReadTokens": 15262,
+        "tokensPerSec": 119.0
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  }
+]

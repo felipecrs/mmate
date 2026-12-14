@@ -1,0 +1,448 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 10767,
+    "api_millis": 8379,
+    "input_tokens": 4365,
+    "output_tokens": 653,
+    "cached_tokens": 89344,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1001,
+        "totalMs": 1470,
+        "inputTokens": 12674,
+        "outputTokens": 86,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 183.4
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 726,
+        "totalMs": 975,
+        "inputTokens": 12910,
+        "outputTokens": 81,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 325.3
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 856,
+        "totalMs": 1078,
+        "inputTokens": 13071,
+        "outputTokens": 61,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": 274.8
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 623,
+        "totalMs": 1068,
+        "inputTokens": 13333,
+        "outputTokens": 67,
+        "cacheReadTokens": 13120,
+        "tokensPerSec": 150.6
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 611,
+        "totalMs": 1430,
+        "inputTokens": 13701,
+        "outputTokens": 195,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": 238.1
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1059,
+        "totalMs": 1187,
+        "inputTokens": 13943,
+        "outputTokens": 50,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 751,
+        "totalMs": 1081,
+        "inputTokens": 14077,
+        "outputTokens": 113,
+        "cacheReadTokens": 13888,
+        "tokensPerSec": 342.4
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 26029,
+    "api_millis": 25053,
+    "input_tokens": 8078,
+    "output_tokens": 1241,
+    "cached_tokens": 45952,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Inceptron",
+        "status": 200,
+        "ttfbMs": 1070,
+        "totalMs": 2119,
+        "inputTokens": 12672,
+        "outputTokens": 124,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 118.2
+      },
+      {
+        "host": "Inceptron",
+        "status": 200,
+        "ttfbMs": 658,
+        "totalMs": 9002,
+        "inputTokens": 13059,
+        "outputTokens": 948,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 113.6
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 12154,
+        "totalMs": 12397,
+        "inputTokens": 14072,
+        "outputTokens": 30,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 123.5
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 970,
+        "totalMs": 1473,
+        "inputTokens": 14227,
+        "outputTokens": 139,
+        "cacheReadTokens": 14016,
+        "tokensPerSec": 276.3
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 11,
+    "millis": 21759,
+    "api_millis": 20288,
+    "input_tokens": 14650,
+    "output_tokens": 1356,
+    "cached_tokens": 80640,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 1695,
+        "totalMs": 2766,
+        "inputTokens": 12692,
+        "outputTokens": 180,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 168.1
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 3086,
+        "totalMs": 4115,
+        "inputTokens": 12934,
+        "outputTokens": 149,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 144.8
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 1227,
+        "totalMs": 2197,
+        "inputTokens": 13242,
+        "outputTokens": 216,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": 222.7
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 1207,
+        "totalMs": 3475,
+        "inputTokens": 13584,
+        "outputTokens": 418,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": 184.3
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 1331,
+        "totalMs": 2052,
+        "inputTokens": 14106,
+        "outputTokens": 130,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 180.3
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 3017,
+        "totalMs": 3029,
+        "inputTokens": 14292,
+        "outputTokens": 44,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Doubleword",
+        "status": 200,
+        "ttfbMs": 1307,
+        "totalMs": 2529,
+        "inputTokens": 14440,
+        "outputTokens": 219,
+        "cacheReadTokens": 14208,
+        "tokensPerSec": 179.2
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 10203,
+    "api_millis": 8879,
+    "input_tokens": 13335,
+    "output_tokens": 729,
+    "cached_tokens": 53056,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 988,
+        "totalMs": 1298,
+        "inputTokens": 12690,
+        "outputTokens": 71,
+        "cacheReadTokens": 64,
+        "tokensPerSec": 229.0
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 662,
+        "totalMs": 951,
+        "inputTokens": 12860,
+        "outputTokens": 59,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 204.2
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 648,
+        "totalMs": 3672,
+        "inputTokens": 13215,
+        "outputTokens": 418,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 138.2
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 615,
+        "totalMs": 882,
+        "inputTokens": 13725,
+        "outputTokens": 41,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 153.6
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 883,
+        "totalMs": 1995,
+        "inputTokens": 13901,
+        "outputTokens": 140,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 125.9
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 7050,
+    "api_millis": 6118,
+    "input_tokens": 13574,
+    "output_tokens": 506,
+    "cached_tokens": 39203,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Together",
+        "status": 200,
+        "ttfbMs": 1103,
+        "totalMs": 1398,
+        "inputTokens": 12693,
+        "outputTokens": 81,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 274.6
+      },
+      {
+        "host": "Together",
+        "status": 200,
+        "ttfbMs": 1189,
+        "totalMs": 2205,
+        "inputTokens": 13079,
+        "outputTokens": 306,
+        "cacheReadTokens": 12692,
+        "tokensPerSec": 301.2
+      },
+      {
+        "host": "Together",
+        "status": 200,
+        "ttfbMs": 1076,
+        "totalMs": 1110,
+        "inputTokens": 13434,
+        "outputTokens": 24,
+        "cacheReadTokens": 13078,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Together",
+        "status": 200,
+        "ttfbMs": 969,
+        "totalMs": 1337,
+        "inputTokens": 13571,
+        "outputTokens": 95,
+        "cacheReadTokens": 13433,
+        "tokensPerSec": 258.2
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": false,
+    "detail": "changed test/config.test.js",
+    "turns": 11,
+    "millis": 104370,
+    "api_millis": 102227,
+    "input_tokens": 4840,
+    "output_tokens": 11005,
+    "cached_tokens": 150528,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 933,
+        "totalMs": 1601,
+        "inputTokens": 12678,
+        "outputTokens": 63,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 94.3
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 574,
+        "totalMs": 886,
+        "inputTokens": 12770,
+        "outputTokens": 91,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 291.7
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 448,
+        "totalMs": 84480,
+        "inputTokens": 13243,
+        "outputTokens": 9109,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 108.4
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 656,
+        "totalMs": 952,
+        "inputTokens": 22400,
+        "outputTokens": 47,
+        "cacheReadTokens": 22336,
+        "tokensPerSec": 158.8
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 3246,
+        "totalMs": 3254,
+        "inputTokens": 22584,
+        "outputTokens": 400,
+        "cacheReadTokens": 22400,
+        "tokensPerSec": null
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 507,
+        "totalMs": 6756,
+        "inputTokens": 23139,
+        "outputTokens": 957,
+        "cacheReadTokens": 22976,
+        "tokensPerSec": 153.1
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 789,
+        "totalMs": 792,
+        "inputTokens": 24152,
+        "outputTokens": 27,
+        "cacheReadTokens": 23552,
+        "tokensPerSec": null
+      },
+      {
+        "host": "InferenceNet",
+        "status": 200,
+        "ttfbMs": 494,
+        "totalMs": 3391,
+        "inputTokens": 24402,
+        "outputTokens": 311,
+        "cacheReadTokens": 24128,
+        "tokensPerSec": 107.4
+      }
+    ],
+    "setting": "{\"sessionHeaders\":[\"x-session-id\"]}"
+  }
+]

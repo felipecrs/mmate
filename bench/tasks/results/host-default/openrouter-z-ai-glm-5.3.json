@@ -1,0 +1,844 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 17026,
+    "api_millis": 14260,
+    "input_tokens": 13586,
+    "output_tokens": 865,
+    "cached_tokens": 81600,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 2620,
+        "totalMs": 3057,
+        "inputTokens": 12662,
+        "outputTokens": 73,
+        "cacheReadTokens": 896,
+        "tokensPerSec": 167.0
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 851,
+        "totalMs": 1377,
+        "inputTokens": 12885,
+        "outputTokens": 83,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 157.8
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 771,
+        "totalMs": 1137,
+        "inputTokens": 13232,
+        "outputTokens": 61,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 166.7
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 818,
+        "totalMs": 1016,
+        "inputTokens": 13494,
+        "outputTokens": 36,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 887,
+        "totalMs": 4632,
+        "inputTokens": 13922,
+        "outputTokens": 446,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": 119.1
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 809,
+        "totalMs": 956,
+        "inputTokens": 14422,
+        "outputTokens": 27,
+        "cacheReadTokens": 14208,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 847,
+        "totalMs": 1968,
+        "inputTokens": 14569,
+        "outputTokens": 139,
+        "cacheReadTokens": 14400,
+        "tokensPerSec": 124.0
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 16141,
+    "api_millis": 15154,
+    "input_tokens": 16445,
+    "output_tokens": 1943,
+    "cached_tokens": 38912,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 4853,
+        "totalMs": 5672,
+        "inputTokens": 12672,
+        "outputTokens": 138,
+        "cacheReadTokens": 8832,
+        "tokensPerSec": 168.5
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 1543,
+        "totalMs": 7267,
+        "inputTokens": 13073,
+        "outputTokens": 1592,
+        "cacheReadTokens": 896,
+        "tokensPerSec": 278.1
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 936,
+        "totalMs": 953,
+        "inputTokens": 14711,
+        "outputTokens": 64,
+        "cacheReadTokens": 14464,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 768,
+        "totalMs": 1181,
+        "inputTokens": 14901,
+        "outputTokens": 149,
+        "cacheReadTokens": 14720,
+        "tokensPerSec": 360.8
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 12,
+    "millis": 14004,
+    "api_millis": 13463,
+    "input_tokens": 12973,
+    "output_tokens": 1331,
+    "cached_tokens": 108480,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1085,
+        "totalMs": 1649,
+        "inputTokens": 12677,
+        "outputTokens": 131,
+        "cacheReadTokens": 1280,
+        "tokensPerSec": 232.3
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 656,
+        "totalMs": 1089,
+        "inputTokens": 12870,
+        "outputTokens": 93,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 214.8
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 698,
+        "totalMs": 1307,
+        "inputTokens": 13088,
+        "outputTokens": 166,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 272.6
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1023,
+        "totalMs": 1488,
+        "inputTokens": 13358,
+        "outputTokens": 96,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 206.5
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 864,
+        "totalMs": 1139,
+        "inputTokens": 13468,
+        "outputTokens": 41,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 149.1
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 638,
+        "totalMs": 1171,
+        "inputTokens": 13664,
+        "outputTokens": 124,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 232.6
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 703,
+        "totalMs": 1654,
+        "inputTokens": 13933,
+        "outputTokens": 216,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": 227.1
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 724,
+        "totalMs": 774,
+        "inputTokens": 14167,
+        "outputTokens": 32,
+        "cacheReadTokens": 13888,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 664,
+        "totalMs": 2710,
+        "inputTokens": 14228,
+        "outputTokens": 432,
+        "cacheReadTokens": 14144,
+        "tokensPerSec": 211.1
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 13355,
+    "api_millis": 11825,
+    "input_tokens": 12400,
+    "output_tokens": 890,
+    "cached_tokens": 54144,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 2721,
+        "totalMs": 3173,
+        "inputTokens": 12663,
+        "outputTokens": 93,
+        "cacheReadTokens": 1280,
+        "tokensPerSec": 205.8
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1123,
+        "totalMs": 1592,
+        "inputTokens": 12855,
+        "outputTokens": 72,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 153.5
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1213,
+        "totalMs": 3956,
+        "inputTokens": 13223,
+        "outputTokens": 500,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 182.3
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 646,
+        "totalMs": 713,
+        "inputTokens": 13815,
+        "outputTokens": 42,
+        "cacheReadTokens": 13632,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1090,
+        "totalMs": 2279,
+        "inputTokens": 13988,
+        "outputTokens": 183,
+        "cacheReadTokens": 13760,
+        "tokensPerSec": 153.9
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 8828,
+    "api_millis": 7790,
+    "input_tokens": 29779,
+    "output_tokens": 588,
+    "cached_tokens": 23040,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "CoreWeave",
+        "status": 200,
+        "ttfbMs": 1607,
+        "totalMs": 1860,
+        "inputTokens": 12664,
+        "outputTokens": 77,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 304.3
+      },
+      {
+        "host": "Together",
+        "status": 200,
+        "ttfbMs": 1887,
+        "totalMs": 3296,
+        "inputTokens": 13045,
+        "outputTokens": 392,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 278.2
+      },
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 1122,
+        "totalMs": 1140,
+        "inputTokens": 13486,
+        "outputTokens": 26,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": null
+      },
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 1046,
+        "totalMs": 1411,
+        "inputTokens": 13624,
+        "outputTokens": 93,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": 254.8
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 40182,
+    "api_millis": 38295,
+    "input_tokens": 39781,
+    "output_tokens": 2849,
+    "cached_tokens": 45056,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 908,
+        "totalMs": 1290,
+        "inputTokens": 12678,
+        "outputTokens": 59,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 154.5
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 1164,
+        "totalMs": 1778,
+        "inputTokens": 12887,
+        "outputTokens": 92,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 149.8
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 1298,
+        "totalMs": 1581,
+        "inputTokens": 13250,
+        "outputTokens": 63,
+        "cacheReadTokens": 12928,
+        "tokensPerSec": 222.6
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 1237,
+        "totalMs": 21312,
+        "inputTokens": 13646,
+        "outputTokens": 2405,
+        "cacheReadTokens": 0,
+        "tokensPerSec": 119.8
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 704,
+        "totalMs": 870,
+        "inputTokens": 16099,
+        "outputTokens": 44,
+        "cacheReadTokens": 16000,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 1088,
+        "totalMs": 11364,
+        "inputTokens": 16277,
+        "outputTokens": 186,
+        "cacheReadTokens": 16128,
+        "tokensPerSec": 18.1
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "fix-slugify",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 14218,
+    "api_millis": 11871,
+    "input_tokens": 4566,
+    "output_tokens": 816,
+    "cached_tokens": 76800,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 1084,
+        "totalMs": 1772,
+        "inputTokens": 12662,
+        "outputTokens": 84,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 122.1
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 747,
+        "totalMs": 1259,
+        "inputTokens": 12911,
+        "outputTokens": 88,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 171.9
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 909,
+        "totalMs": 4169,
+        "inputTokens": 13249,
+        "outputTokens": 345,
+        "cacheReadTokens": 12864,
+        "tokensPerSec": 105.8
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 777,
+        "totalMs": 1992,
+        "inputTokens": 13985,
+        "outputTokens": 167,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 137.4
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 712,
+        "totalMs": 1047,
+        "inputTokens": 14206,
+        "outputTokens": 28,
+        "cacheReadTokens": 14016,
+        "tokensPerSec": 83.6
+      },
+      {
+        "host": "Decart",
+        "status": 200,
+        "ttfbMs": 793,
+        "totalMs": 1512,
+        "inputTokens": 14353,
+        "outputTokens": 104,
+        "cacheReadTokens": 14144,
+        "tokensPerSec": 144.6
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 14527,
+    "api_millis": 13474,
+    "input_tokens": 12327,
+    "output_tokens": 1954,
+    "cached_tokens": 43008,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 2303,
+        "totalMs": 4108,
+        "inputTokens": 12672,
+        "outputTokens": 104,
+        "cacheReadTokens": 896,
+        "tokensPerSec": 57.6
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 771,
+        "totalMs": 7054,
+        "inputTokens": 13039,
+        "outputTokens": 1641,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 261.2
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 826,
+        "totalMs": 963,
+        "inputTokens": 14726,
+        "outputTokens": 45,
+        "cacheReadTokens": 14656,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Mistral",
+        "status": 200,
+        "ttfbMs": 784,
+        "totalMs": 1263,
+        "inputTokens": 14898,
+        "outputTokens": 164,
+        "cacheReadTokens": 14720,
+        "tokensPerSec": 342.4
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 9620,
+    "api_millis": 9217,
+    "input_tokens": 3825,
+    "output_tokens": 734,
+    "cached_tokens": 74944,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 786,
+        "totalMs": 1184,
+        "inputTokens": 12677,
+        "outputTokens": 76,
+        "cacheReadTokens": 9664,
+        "tokensPerSec": 191.0
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 691,
+        "totalMs": 1048,
+        "inputTokens": 12815,
+        "outputTokens": 79,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 221.3
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 925,
+        "totalMs": 1658,
+        "inputTokens": 13020,
+        "outputTokens": 144,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 196.5
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 1153,
+        "totalMs": 1643,
+        "inputTokens": 13268,
+        "outputTokens": 78,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": 159.2
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 761,
+        "totalMs": 1555,
+        "inputTokens": 13353,
+        "outputTokens": 128,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 161.2
+      },
+      {
+        "host": "Cohere",
+        "status": 200,
+        "ttfbMs": 802,
+        "totalMs": 2011,
+        "inputTokens": 13636,
+        "outputTokens": 229,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": 189.4
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 11867,
+    "api_millis": 10405,
+    "input_tokens": 4184,
+    "output_tokens": 609,
+    "cached_tokens": 61888,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1003,
+        "totalMs": 1370,
+        "inputTokens": 12663,
+        "outputTokens": 75,
+        "cacheReadTokens": 9536,
+        "tokensPerSec": 204.4
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1112,
+        "totalMs": 1372,
+        "inputTokens": 12837,
+        "outputTokens": 59,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 226.9
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1517,
+        "totalMs": 3374,
+        "inputTokens": 13192,
+        "outputTokens": 327,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 176.1
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1604,
+        "totalMs": 1615,
+        "inputTokens": 13611,
+        "outputTokens": 23,
+        "cacheReadTokens": 13440,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Cloudflare",
+        "status": 200,
+        "ttfbMs": 1702,
+        "totalMs": 2565,
+        "inputTokens": 13769,
+        "outputTokens": 125,
+        "cacheReadTokens": 13504,
+        "tokensPerSec": 144.8
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 10893,
+    "api_millis": 9788,
+    "input_tokens": 4443,
+    "output_tokens": 878,
+    "cached_tokens": 48896,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 910,
+        "totalMs": 1482,
+        "inputTokens": 12664,
+        "outputTokens": 104,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 181.8
+      },
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 977,
+        "totalMs": 4902,
+        "inputTokens": 13072,
+        "outputTokens": 604,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 153.9
+      },
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 1035,
+        "totalMs": 1040,
+        "inputTokens": 13731,
+        "outputTokens": 28,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": null
+      },
+      {
+        "host": "ModelRun",
+        "status": 200,
+        "ttfbMs": 1168,
+        "totalMs": 2304,
+        "inputTokens": 13872,
+        "outputTokens": 142,
+        "cacheReadTokens": 13696,
+        "tokensPerSec": 125.0
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 15078,
+    "api_millis": 13470,
+    "input_tokens": 3924,
+    "output_tokens": 1186,
+    "cached_tokens": 63680,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 602,
+        "totalMs": 994,
+        "inputTokens": 12678,
+        "outputTokens": 69,
+        "cacheReadTokens": 9600,
+        "tokensPerSec": 176.0
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 700,
+        "totalMs": 1060,
+        "inputTokens": 12912,
+        "outputTokens": 91,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 252.8
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 609,
+        "totalMs": 8810,
+        "inputTokens": 13385,
+        "outputTokens": 791,
+        "cacheReadTokens": 12992,
+        "tokensPerSec": 96.5
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 632,
+        "totalMs": 810,
+        "inputTokens": 14224,
+        "outputTokens": 47,
+        "cacheReadTokens": 14144,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Wafer",
+        "status": 200,
+        "ttfbMs": 596,
+        "totalMs": 1695,
+        "inputTokens": 14405,
+        "outputTokens": 188,
+        "cacheReadTokens": 14208,
+        "tokensPerSec": 171.1
+      }
+    ],
+    "setting": ""
+  }
+]

@@ -1,0 +1,392 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 7,
+    "millis": 8656,
+    "api_millis": 6988,
+    "input_tokens": 4634,
+    "output_tokens": 447,
+    "cached_tokens": 60544,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 1136,
+        "totalMs": 1683,
+        "inputTokens": 12662,
+        "outputTokens": 37,
+        "cacheReadTokens": 8768,
+        "tokensPerSec": 67.6
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 588,
+        "totalMs": 953,
+        "inputTokens": 12716,
+        "outputTokens": 88,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 241.1
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 831,
+        "totalMs": 2233,
+        "inputTokens": 13054,
+        "outputTokens": 200,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 142.7
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 536,
+        "totalMs": 694,
+        "inputTokens": 13301,
+        "outputTokens": 24,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 540,
+        "totalMs": 1313,
+        "inputTokens": 13445,
+        "outputTokens": 98,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": 126.8
+      }
+    ]
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 11965,
+    "api_millis": 10948,
+    "input_tokens": 12921,
+    "output_tokens": 500,
+    "cached_tokens": 39616,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 4160,
+        "totalMs": 4611,
+        "inputTokens": 12672,
+        "outputTokens": 73,
+        "cacheReadTokens": 448,
+        "tokensPerSec": 161.9
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 459,
+        "totalMs": 3582,
+        "inputTokens": 13008,
+        "outputTokens": 299,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 95.7
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 530,
+        "totalMs": 686,
+        "inputTokens": 13353,
+        "outputTokens": 24,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 691,
+        "totalMs": 2007,
+        "inputTokens": 13504,
+        "outputTokens": 104,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 79.0
+      }
+    ]
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 10,
+    "millis": 9503,
+    "api_millis": 7903,
+    "input_tokens": 4172,
+    "output_tokens": 585,
+    "cached_tokens": 88000,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 809,
+        "totalMs": 1290,
+        "inputTokens": 12665,
+        "outputTokens": 75,
+        "cacheReadTokens": 9536,
+        "tokensPerSec": 155.9
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 565,
+        "totalMs": 1584,
+        "inputTokens": 12802,
+        "outputTokens": 111,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 108.9
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 481,
+        "totalMs": 1015,
+        "inputTokens": 13039,
+        "outputTokens": 108,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 202.2
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 480,
+        "totalMs": 1345,
+        "inputTokens": 13251,
+        "outputTokens": 107,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 123.7
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 486,
+        "totalMs": 706,
+        "inputTokens": 13369,
+        "outputTokens": 30,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": 136.4
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 469,
+        "totalMs": 665,
+        "inputTokens": 13450,
+        "outputTokens": 46,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 451,
+        "totalMs": 1152,
+        "inputTokens": 13596,
+        "outputTokens": 108,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": 154.1
+      }
+    ]
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 7,
+    "millis": 10739,
+    "api_millis": 9614,
+    "input_tokens": 4165,
+    "output_tokens": 452,
+    "cached_tokens": 61376,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 4406,
+        "totalMs": 4805,
+        "inputTokens": 12663,
+        "outputTokens": 71,
+        "cacheReadTokens": 9536,
+        "tokensPerSec": 177.9
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 574,
+        "totalMs": 681,
+        "inputTokens": 12830,
+        "outputTokens": 32,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 392,
+        "totalMs": 1705,
+        "inputTokens": 13109,
+        "outputTokens": 197,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 150.0
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 597,
+        "totalMs": 722,
+        "inputTokens": 13398,
+        "outputTokens": 28,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 625,
+        "totalMs": 1627,
+        "inputTokens": 13541,
+        "outputTokens": 124,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 123.8
+      }
+    ]
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 8212,
+    "api_millis": 7126,
+    "input_tokens": 3864,
+    "output_tokens": 415,
+    "cached_tokens": 48640,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 2874,
+        "totalMs": 3309,
+        "inputTokens": 12664,
+        "outputTokens": 80,
+        "cacheReadTokens": 9536,
+        "tokensPerSec": 183.9
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 586,
+        "totalMs": 1817,
+        "inputTokens": 13048,
+        "outputTokens": 231,
+        "cacheReadTokens": 12672,
+        "tokensPerSec": 187.7
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 462,
+        "totalMs": 548,
+        "inputTokens": 13327,
+        "outputTokens": 26,
+        "cacheReadTokens": 13184,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 753,
+        "totalMs": 1377,
+        "inputTokens": 13465,
+        "outputTokens": 78,
+        "cacheReadTokens": 13248,
+        "tokensPerSec": 125.0
+      }
+    ]
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 8522,
+    "api_millis": 6898,
+    "input_tokens": 4168,
+    "output_tokens": 492,
+    "cached_tokens": 61568,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 1071,
+        "totalMs": 1303,
+        "inputTokens": 12678,
+        "outputTokens": 36,
+        "cacheReadTokens": 9536,
+        "tokensPerSec": 155.2
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 575,
+        "totalMs": 939,
+        "inputTokens": 12743,
+        "outputTokens": 91,
+        "cacheReadTokens": 12608,
+        "tokensPerSec": 250.0
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 557,
+        "totalMs": 1797,
+        "inputTokens": 13216,
+        "outputTokens": 206,
+        "cacheReadTokens": 12736,
+        "tokensPerSec": 166.1
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 532,
+        "totalMs": 717,
+        "inputTokens": 13470,
+        "outputTokens": 23,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": null,
+        "status": 200,
+        "ttfbMs": 553,
+        "totalMs": 2047,
+        "inputTokens": 13629,
+        "outputTokens": 136,
+        "cacheReadTokens": 13376,
+        "tokensPerSec": 91.0
+      }
+    ]
+  }
+]

@@ -1,0 +1,824 @@
+[
+  {
+    "task": "fix-slugify",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 22476,
+    "api_millis": 20750,
+    "input_tokens": 5854,
+    "output_tokens": 913,
+    "cached_tokens": 89600,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1011,
+        "totalMs": 2167,
+        "inputTokens": 12663,
+        "outputTokens": 53,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 45.8
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2879,
+        "totalMs": 3290,
+        "inputTokens": 12867,
+        "outputTokens": 85,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 206.8
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2782,
+        "totalMs": 3055,
+        "inputTokens": 13219,
+        "outputTokens": 58,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 212.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 941,
+        "totalMs": 3669,
+        "inputTokens": 13479,
+        "outputTokens": 307,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 112.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1317,
+        "totalMs": 3563,
+        "inputTokens": 14158,
+        "outputTokens": 255,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 113.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1920,
+        "totalMs": 2288,
+        "inputTokens": 14460,
+        "outputTokens": 45,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 122.3
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1933,
+        "totalMs": 2606,
+        "inputTokens": 14608,
+        "outputTokens": 110,
+        "cacheReadTokens": 14336,
+        "tokensPerSec": 163.4
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 15144,
+    "api_millis": 14135,
+    "input_tokens": 5103,
+    "output_tokens": 1022,
+    "cached_tokens": 48384,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 909,
+        "totalMs": 2313,
+        "inputTokens": 12673,
+        "outputTokens": 87,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 62.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 965,
+        "totalMs": 6070,
+        "inputTokens": 13024,
+        "outputTokens": 735,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 144.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2348,
+        "totalMs": 2756,
+        "inputTokens": 13805,
+        "outputTokens": 52,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 127.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1155,
+        "totalMs": 2926,
+        "inputTokens": 13985,
+        "outputTokens": 148,
+        "cacheReadTokens": 13568,
+        "tokensPerSec": 83.6
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 17462,
+    "api_millis": 15971,
+    "input_tokens": 4620,
+    "output_tokens": 807,
+    "cached_tokens": 74496,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1008,
+        "totalMs": 2422,
+        "inputTokens": 12666,
+        "outputTokens": 98,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 69.3
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1026,
+        "totalMs": 2754,
+        "inputTokens": 12827,
+        "outputTokens": 149,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 86.2
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 908,
+        "totalMs": 2573,
+        "inputTokens": 13103,
+        "outputTokens": 154,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 92.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1005,
+        "totalMs": 2662,
+        "inputTokens": 13360,
+        "outputTokens": 126,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 76.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1065,
+        "totalMs": 2542,
+        "inputTokens": 13494,
+        "outputTokens": 86,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 58.2
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 922,
+        "totalMs": 2893,
+        "inputTokens": 13666,
+        "outputTokens": 194,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 98.4
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 7,
+    "millis": 13373,
+    "api_millis": 12457,
+    "input_tokens": 4566,
+    "output_tokens": 546,
+    "cached_tokens": 61184,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1018,
+        "totalMs": 2423,
+        "inputTokens": 12664,
+        "outputTokens": 87,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 61.9
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1920,
+        "totalMs": 2053,
+        "inputTokens": 12843,
+        "outputTokens": 30,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1061,
+        "totalMs": 3360,
+        "inputTokens": 13121,
+        "outputTokens": 270,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 117.4
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1848,
+        "totalMs": 2048,
+        "inputTokens": 13482,
+        "outputTokens": 43,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 215.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1866,
+        "totalMs": 2506,
+        "inputTokens": 13640,
+        "outputTokens": 116,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 181.3
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 12680,
+    "api_millis": 11564,
+    "input_tokens": 4586,
+    "output_tokens": 565,
+    "cached_tokens": 48128,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1374,
+        "totalMs": 2753,
+        "inputTokens": 12665,
+        "outputTokens": 79,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 57.3
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 940,
+        "totalMs": 3633,
+        "inputTokens": 13049,
+        "outputTokens": 334,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 124.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1918,
+        "totalMs": 2051,
+        "inputTokens": 13431,
+        "outputTokens": 25,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2127,
+        "totalMs": 3046,
+        "inputTokens": 13569,
+        "outputTokens": 127,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 138.2
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 0,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 19486,
+    "api_millis": 18356,
+    "input_tokens": 5796,
+    "output_tokens": 1348,
+    "cached_tokens": 61696,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1000,
+        "totalMs": 2334,
+        "inputTokens": 12679,
+        "outputTokens": 70,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 52.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1896,
+        "totalMs": 2276,
+        "inputTokens": 12782,
+        "outputTokens": 87,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 228.9
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 914,
+        "totalMs": 8572,
+        "inputTokens": 13252,
+        "outputTokens": 1020,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 133.2
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2074,
+        "totalMs": 2176,
+        "inputTokens": 14320,
+        "outputTokens": 22,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1874,
+        "totalMs": 2911,
+        "inputTokens": 14459,
+        "outputTokens": 149,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 143.7
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "fix-slugify",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 9,
+    "millis": 32235,
+    "api_millis": 29360,
+    "input_tokens": 5924,
+    "output_tokens": 750,
+    "cached_tokens": 89088,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1046,
+        "totalMs": 2339,
+        "inputTokens": 12663,
+        "outputTokens": 53,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 41.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1885,
+        "totalMs": 2226,
+        "inputTokens": 12867,
+        "outputTokens": 79,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 231.7
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1802,
+        "totalMs": 2279,
+        "inputTokens": 13209,
+        "outputTokens": 58,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 121.6
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 12121,
+        "totalMs": 14143,
+        "inputTokens": 13469,
+        "outputTokens": 192,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 95.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1178,
+        "totalMs": 3268,
+        "inputTokens": 14050,
+        "outputTokens": 208,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 99.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2075,
+        "totalMs": 2211,
+        "inputTokens": 14305,
+        "outputTokens": 22,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1956,
+        "totalMs": 2795,
+        "inputTokens": 14449,
+        "outputTokens": 138,
+        "cacheReadTokens": 14080,
+        "tokensPerSec": 164.5
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "add-truncate",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 16180,
+    "api_millis": 15009,
+    "input_tokens": 5316,
+    "output_tokens": 1259,
+    "cached_tokens": 48640,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 950,
+        "totalMs": 2358,
+        "inputTokens": 12673,
+        "outputTokens": 101,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 71.7
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 967,
+        "totalMs": 7244,
+        "inputTokens": 13038,
+        "outputTokens": 934,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 148.8
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1025,
+        "totalMs": 2531,
+        "inputTokens": 14018,
+        "outputTokens": 82,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 54.4
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2001,
+        "totalMs": 2810,
+        "inputTokens": 14227,
+        "outputTokens": 142,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 175.5
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "rename-across-files",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 10,
+    "millis": 18966,
+    "api_millis": 17213,
+    "input_tokens": 5056,
+    "output_tokens": 641,
+    "cached_tokens": 87296,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 997,
+        "totalMs": 2505,
+        "inputTokens": 12666,
+        "outputTokens": 90,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 59.7
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 948,
+        "totalMs": 2248,
+        "inputTokens": 12819,
+        "outputTokens": 77,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 59.2
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2170,
+        "totalMs": 2670,
+        "inputTokens": 13023,
+        "outputTokens": 105,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 210.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 945,
+        "totalMs": 2612,
+        "inputTokens": 13231,
+        "outputTokens": 136,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 81.6
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 870,
+        "totalMs": 2225,
+        "inputTokens": 13400,
+        "outputTokens": 81,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": 59.8
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1913,
+        "totalMs": 2133,
+        "inputTokens": 13533,
+        "outputTokens": 43,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 195.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1992,
+        "totalMs": 2687,
+        "inputTokens": 13680,
+        "outputTokens": 109,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 156.8
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "pagination-off-by-one",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 14324,
+    "api_millis": 12701,
+    "input_tokens": 4801,
+    "output_tokens": 571,
+    "cached_tokens": 61184,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 912,
+        "totalMs": 2304,
+        "inputTokens": 12664,
+        "outputTokens": 75,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 53.9
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 910,
+        "totalMs": 2146,
+        "inputTokens": 12839,
+        "outputTokens": 69,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 55.8
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 916,
+        "totalMs": 3265,
+        "inputTokens": 13205,
+        "outputTokens": 257,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 109.4
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1943,
+        "totalMs": 2135,
+        "inputTokens": 13553,
+        "outputTokens": 39,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1924,
+        "totalMs": 2750,
+        "inputTokens": 13724,
+        "outputTokens": 131,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 158.6
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "extend-cli-args",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 5,
+    "millis": 12326,
+    "api_millis": 11233,
+    "input_tokens": 4413,
+    "output_tokens": 563,
+    "cached_tokens": 48384,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1085,
+        "totalMs": 2580,
+        "inputTokens": 12665,
+        "outputTokens": 95,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 63.5
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 937,
+        "totalMs": 3760,
+        "inputTokens": 13065,
+        "outputTokens": 350,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 124.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1907,
+        "totalMs": 2065,
+        "inputTokens": 13463,
+        "outputTokens": 29,
+        "cacheReadTokens": 13056,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2242,
+        "totalMs": 2764,
+        "inputTokens": 13604,
+        "outputTokens": 89,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": 170.5
+      }
+    ],
+    "setting": ""
+  },
+  {
+    "task": "deep-merge-config",
+    "repeat": 1,
+    "ok": true,
+    "detail": "",
+    "turns": 8,
+    "millis": 16626,
+    "api_millis": 15334,
+    "input_tokens": 5102,
+    "output_tokens": 906,
+    "cached_tokens": 61952,
+    "subtype": "success",
+    "requests": [
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1046,
+        "totalMs": 2330,
+        "inputTokens": 12679,
+        "outputTokens": 68,
+        "cacheReadTokens": 9472,
+        "tokensPerSec": 53.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1805,
+        "totalMs": 2190,
+        "inputTokens": 12910,
+        "outputTokens": 87,
+        "cacheReadTokens": 12544,
+        "tokensPerSec": 226.0
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1006,
+        "totalMs": 5046,
+        "inputTokens": 13380,
+        "outputTokens": 545,
+        "cacheReadTokens": 12800,
+        "tokensPerSec": 134.9
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 2267,
+        "totalMs": 2396,
+        "inputTokens": 13973,
+        "outputTokens": 24,
+        "cacheReadTokens": 13312,
+        "tokensPerSec": null
+      },
+      {
+        "host": "Alibaba",
+        "status": 200,
+        "ttfbMs": 1933,
+        "totalMs": 3294,
+        "inputTokens": 14112,
+        "outputTokens": 182,
+        "cacheReadTokens": 13824,
+        "tokensPerSec": 133.7
+      }
+    ],
+    "setting": ""
+  }
+]
