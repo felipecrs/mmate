@@ -78,6 +78,10 @@ shim finds or starts the router, registers the session, and starts the original 
   can only say it when it can run `mmate`: it tries `MMATE_BIN`, which the shim set and this
   session lacks, then the `PATH` Claude Desktop started with. When Desktop's `PATH` has no `mmate`,
   the band stays empty, and `doctor` and `status` are the ones that tell you.
+- On macOS, `install` and `uninstall` sign `claude.app` again after the swap. The bundle's seal
+  covers the files in it, and macOS 27 kills anything run from a bundle whose seal does not
+  match. Desktop may log a signature warning for the swapped copy on every launch; it falls
+  back to the install and the session runs.
 - `install` is safe to repeat. When a running session still uses an old copy, it is moved aside to
   `.old` and removed once no session runs it: Windows can rename a running program but not replace
   it.

@@ -478,11 +478,42 @@ pub fn install(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
         return Err(cannot("replace", binary, &e));
     }
     sweep_asides(binary);
+    seal_bundle(binary)?;
     if !stand_in {
         record_bin()?;
         let _ = std::fs::remove_file(uninstalled_marker());
     }
     Ok(if already { "updated" } else { "installed" })
+}
+
+/// Signs the `.app` bundle `binary` is in again, so its seal covers the files it holds now. macOS 27
+/// kills anything run from a bundle whose seal does not match (the original beside the shim, or
+/// the original put back by `uninstall`). A binary outside a bundle (`--binary` stand-ins) and
+/// every other system have no seal.
+fn seal_bundle(binary: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(app) = binary
+        .ancestors()
+        .find(|a| a.extension().is_some_and(|e| e == "app"))
+    {
+        let signed = Command::new("codesign")
+            .args(["--force", "--deep", "-s", "-"])
+            .arg(app)
+            .output();
+        match signed {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                return Err(format!(
+                    "codesign of {} failed: {}",
+                    app.display(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ));
+            }
+            Err(e) => return Err(format!("cannot run codesign: {e}")),
+        }
+    }
+    let _ = binary;
+    Ok(())
 }
 
 /// Desktop's record of the binary it installed: `{"sha256", "size"}` of the decompressed file.
@@ -579,6 +610,7 @@ pub fn uninstall(binary: &Path, stand_in: bool) -> Result<&'static str, String> 
     if saved.is_file() {
         let _ = rename(&saved, &payload_of(binary));
     }
+    seal_bundle(binary)?;
     // So `doctor` and the band do not ask to reinstall what was removed on purpose.
     if !stand_in {
         let _ = std::fs::write(uninstalled_marker(), b"\n");
