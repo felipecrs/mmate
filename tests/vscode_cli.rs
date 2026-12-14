@@ -46,6 +46,9 @@ fn the_settings_are_printed_as_json_and_applied_to_a_file_with_its_comments_kept
         printed["github.copilot.chat.askAgent.model"],
         "Big · big (mmate)"
     );
+    // The utility settings read `<vendor>/<id>`, not the label the others use.
+    assert_eq!(printed["chat.utilityModel"], "mmate/quick");
+    assert_eq!(printed["chat.utilitySmallModel"], "mmate/quick");
     // The extension follows the router's role for these, so they are not pinned.
     assert!(printed.get("mmate.completions.model").is_none());
     assert!(printed.get("mmate.nextEdit.model").is_none());

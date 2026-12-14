@@ -387,7 +387,7 @@
           ]
         },
         "imageModel": {
-          "description": "The model that takes over a request whose last message carries an image, when this one has\n`vision: false`. Without it the image is replaced by a text note.",
+          "description": "The model that takes over a request whose current turn carries an image, when this one has\n`vision: false`. Without it the image is replaced by a text note.",
           "type": [
             "string",
             "null"
@@ -750,6 +750,13 @@
         },
         "execution": {
           "description": "The execution subagent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utility": {
+          "description": "Copilot Chat's utility features: commit messages, tool arguments, background classifiers.",
           "type": [
             "string",
             "null"

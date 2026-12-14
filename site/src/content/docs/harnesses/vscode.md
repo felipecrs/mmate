@@ -58,8 +58,8 @@ suggestions need mmate in `argv.json` (see the top of this page).
 
 ## Roles
 
-Copilot Chat has model settings for its Ask agent, implementation, and the Explore, search and
-execution subagents. mmate fills each, and its own completions and next edits, from one list of
+Copilot Chat has model settings for its Ask agent, implementation, the Explore, search and
+execution subagents, and its utility features. mmate fills each, and its own completions and next edits, from one list of
 roles. A role left out gets mmate's choice: the default model for `chat` and `implement`, a small,
 fast model for the others.
 
@@ -68,11 +68,31 @@ fast model for the others.
   "harnesses": {
     "vscode": {
       "roles": { "chat": "big", "implement": "big", "explore": "fast", "search": "fast",
-                 "execution": "fast", "completions": "fast", "nextEdit": "fast" }
+                 "execution": "fast", "utility": "fast", "completions": "fast", "nextEdit": "fast" }
     }
   }
 }
 ```
+
+### Utility features
+
+Since VS Code 1.150, Copilot Chat's utility features (the commit message button in Source Control,
+tool-argument extraction, background classifiers) never use the chat model or any other
+language model provider's model. They call Copilot's own endpoints, so without a Copilot token
+they stop without an error and nothing reaches mmate. The `utility` role fills the two settings
+that point them at a model of yours:
+
+```jsonc partial
+{
+  "chat.utilityModel": "mmate/fast",
+  "chat.utilitySmallModel": "mmate/fast"
+}
+```
+
+These two read `<vendor>/<id>`, where the id is the model's handle in the config. The
+`<name> (mmate)` form the other model settings use is ignored, with only a warning in the Copilot
+Chat log. **Use Recommended Models** and `mmate vscode settings --apply` write both, and `mmate
+doctor` names a setting that is missing, in the wrong form, or points at a model that is gone.
 
 **Use Recommended Models** writes the setting for each job, as the router computes it. To look at or
 change the models per job, open the dashboard: **Open Dashboard** runs `mmate` in an editor tab (the

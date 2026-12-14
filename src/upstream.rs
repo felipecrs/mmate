@@ -48,7 +48,9 @@ fn merge(into: &mut Value, over: &Value) {
     }
 }
 
-/// Whether the latest message (a user turn, tool results included) carries an image.
+/// Whether the current turn carries an image: the run of user messages after the last assistant one (tool
+/// results included). A hook's output arrives as a user message of its own after the pasted image, so
+/// the last message alone would miss it; an image from earlier history was already handled.
 pub fn has_new_image(request: &Value) -> bool {
     fn any(v: &Value) -> bool {
         match v {
@@ -57,10 +59,12 @@ pub fn has_new_image(request: &Value) -> bool {
             _ => false,
         }
     }
-    request["messages"]
-        .as_array()
-        .and_then(|m| m.last())
-        .is_some_and(any)
+    request["messages"].as_array().is_some_and(|m| {
+        m.iter()
+            .rev()
+            .take_while(|msg| msg["role"] != "assistant")
+            .any(any)
+    })
 }
 
 fn strip_images(v: &mut Value) {
@@ -539,6 +543,25 @@ mod tests {
     }
     fn req(effort: &str) -> Value {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
+    }
+
+    #[test]
+    fn an_image_of_the_current_turn_counts_even_with_a_hook_message_after_it() {
+        let image = json!({ "type": "image", "source": { "type": "base64", "data": "x" } });
+        let text = |t: &str| json!({ "role": "user", "content": [{ "type": "text", "text": t }] });
+        let with_image = json!({ "role": "user", "content": [image] });
+        let asked = |messages: Vec<Value>| has_new_image(&json!({ "messages": messages }));
+        assert!(asked(vec![with_image.clone()]));
+        assert!(asked(vec![with_image.clone(), text("<system-reminder>")]));
+        // An image from an earlier turn was already handled.
+        let answer = json!({ "role": "assistant", "content": "ok" });
+        assert!(!asked(vec![
+            with_image,
+            answer,
+            text("next"),
+            text("<system-reminder>")
+        ]));
+        assert!(!asked(vec![]));
     }
 
     fn prefixed_with(mut c: Config, text: &str) -> Config {

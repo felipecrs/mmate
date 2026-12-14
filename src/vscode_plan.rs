@@ -30,6 +30,8 @@ pub struct Roles {
     pub search: Option<String>,
     /// The execution subagent.
     pub execution: Option<String>,
+    /// Copilot Chat's utility features: commit messages, tool arguments, background classifiers.
+    pub utility: Option<String>,
     /// Inline code completions (ghost text).
     pub completions: Option<String>,
     /// Next edit suggestions.
@@ -38,13 +40,14 @@ pub struct Roles {
 
 impl Roles {
     /// Each role by its name in the config, and the model set for it.
-    pub fn each_mut(&mut self) -> [(&'static str, &mut Option<String>); 7] {
+    pub fn each_mut(&mut self) -> [(&'static str, &mut Option<String>); 8] {
         [
             ("chat", &mut self.chat),
             ("implement", &mut self.implement),
             ("explore", &mut self.explore),
             ("search", &mut self.search),
             ("execution", &mut self.execution),
+            ("utility", &mut self.utility),
             ("completions", &mut self.completions),
             ("nextEdit", &mut self.next_edit),
         ]
@@ -57,6 +60,7 @@ impl Roles {
             "explore" => self.explore.as_ref(),
             "search" => self.search.as_ref(),
             "execution" => self.execution.as_ref(),
+            "utility" => self.utility.as_ref(),
             "completions" => self.completions.as_ref(),
             "nextEdit" => self.next_edit.as_ref(),
             _ => None,
@@ -65,12 +69,13 @@ impl Roles {
 }
 
 /// The roles the extension can assign, and whether a small fast model or a large one suits them.
-const ROLES: [(&str, bool); 7] = [
+const ROLES: [(&str, bool); 8] = [
     ("chat", false),
     ("implement", false),
     ("explore", true),
     ("search", true),
     ("execution", true),
+    ("utility", true),
     ("completions", true),
     ("nextEdit", true),
 ];
@@ -161,6 +166,14 @@ pub fn describe(handle: &str, m: &Model) -> Value {
     })
 }
 
+pub const UTILITY_MODEL: &str = "chat.utilityModel";
+pub const UTILITY_SMALL_MODEL: &str = "chat.utilitySmallModel";
+
+/// How the utility settings name a model: `<vendor>/<id>`, where the extension's model id is the handle.
+pub fn utility_value(handle: &str) -> String {
+    format!("{VENDOR}/{handle}")
+}
+
 /// One VS Code setting mmate recommends, and what it is for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Setting {
@@ -224,6 +237,23 @@ pub fn settings(cfg: &Config) -> Vec<Setting> {
             detail: handle.clone(),
             value: json!(format!("{} ({VENDOR})", label(handle, model))),
         });
+    }
+    // Since VS Code 1.150 Copilot Chat's utility features call pinned Copilot endpoints and never consult the
+    // chat model, so without a Copilot token they fail silently. These two settings are the only way to
+    // reach a BYOK model, and they read `<vendor>/<id>`, not the `<name> (<vendor>)` of the others.
+    if let Some(handle) = roles.get("utility").filter(|h| cfg.models.contains_key(*h)) {
+        used.push(handle);
+        for (key, label) in [
+            (UTILITY_MODEL, "Utility model"),
+            (UTILITY_SMALL_MODEL, "Small utility model"),
+        ] {
+            out.push(Setting {
+                key,
+                label,
+                detail: handle.clone(),
+                value: json!(utility_value(handle)),
+            });
+        }
     }
     // `mmate.completions.model` and `mmate.nextEdit.model` stay unset: the extension then asks the
     // router for the role, so a later change to `harnesses.vscode.roles` reaches it.

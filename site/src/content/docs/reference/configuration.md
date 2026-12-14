@@ -97,7 +97,7 @@ other name is a new model and needs `provider` and `id`.
 | `context` | Context window in tokens. The shim hands it to Claude Code. Default: what the provider's model list says, else 128000 (shown as assumed by `mmate check`). |
 | `maxOutput` | The largest `max_tokens` the provider accepts: bigger requests are lowered to it. |
 | `vision` | `false` replaces images with a text note instead of failing. |
-| `imageModel` | The model that takes over a request whose last message carries an image, when this one has `vision: false`. Without it the image is replaced by a text note. |
+| `imageModel` | The model that takes over a request whose current turn carries an image, when this one has `vision: false`. Without it the image is replaced by a text note. |
 | `fallback` | Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or cannot be reached: the request goes on to the next one and the session carries on. |
 | `reasoning` |  |
 | `maxTokensParam` | Name of the output limit field, when it is not `max_tokens` (for example `max_completion_tokens`). |

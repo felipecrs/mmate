@@ -76,8 +76,8 @@ list exists is refused with "run `mmate refresh`".
 - `maxOutput` is the largest `max_tokens` the provider accepts. Requests are lowered to it.
   `maxTokensParam` names the field when it is not `max_tokens`.
 - `vision: false` replaces images with a text note instead of failing. With `imageModel`, a request
-  whose latest message carries an image (a pasted screenshot, a tool result) goes to that model
-  instead. Earlier images stay a text note, so the next turn returns to this model.
+  whose current turn carries an image (a pasted screenshot, a tool result, even with a hook's
+  message after it) goes to that model instead. Earlier images stay a text note, so the next turn returns to this model.
 
 ## Reasoning effort
 

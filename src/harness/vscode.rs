@@ -251,7 +251,7 @@ impl Harness for VsCode {
         outcomes
     }
 
-    fn doctor(&self, _cfg: Option<&Config>) -> Vec<Check> {
+    fn doctor(&self, cfg: Option<&Config>) -> Vec<Check> {
         let found = extension_in();
         if found.is_empty() {
             return vec![Check::info(
@@ -279,9 +279,63 @@ impl Harness for VsCode {
                     Check::fail(format!("{} does not list {EXTENSION} in enable-proposed-api. Fix: run 'mmate install vscode', then restart VS Code", f.display()))
                 }
             }));
+            if let Some(cfg) = cfg {
+                for f in settings_files() {
+                    let Ok(text) = std::fs::read_to_string(&f) else {
+                        continue;
+                    };
+                    let parsed = jsonc_parser::parse_to_serde_value(
+                        crate::config::without_bom(&text),
+                        &Default::default(),
+                    )
+                    .ok()
+                    .flatten()
+                    .unwrap_or(Value::Null);
+                    out.extend(utility_checks(&f, &parsed, cfg));
+                }
+            }
         }
         out
     }
+}
+
+/// Whether `settings` (a user's `settings.json`) point Copilot Chat's utility features at an mmate model.
+/// Without them the commit-message button and other utility features never reach mmate, and fail
+/// silently when there is no Copilot token.
+fn utility_checks(file: &Path, settings: &Value, cfg: &Config) -> Vec<Check> {
+    let wanted = roles(cfg)
+        .get("utility")
+        .map(|h| utility_value(h))
+        .unwrap_or_else(|| format!("{VENDOR}/<model>"));
+    [UTILITY_MODEL, UTILITY_SMALL_MODEL]
+        .into_iter()
+        .map(|key| {
+            let fix = format!(
+                "Fix: add \"{key}\": \"{wanted}\" to {}, or run 'mmate vscode settings --apply'",
+                file.display()
+            );
+            match settings.get(key).and_then(Value::as_str) {
+                // Only info: with a Copilot token the utility features still work, on Copilot's models.
+                None => Check::info(format!(
+                    "{key} is not set in {}: Copilot Chat's commit-message button and other utility features never reach mmate models, and fail without a Copilot token. {fix}",
+                    file.display()
+                )),
+                Some(v) => match v.strip_prefix(&format!("{VENDOR}/")) {
+                    Some(handle) if cfg.models.contains_key(handle) => {
+                        Check::ok(format!("{key} is {v}"))
+                    }
+                    Some(handle) => Check::fail(format!(
+                        "{key} is {v}, but mmate has no model {handle:?}. {fix}"
+                    )),
+                    // Another vendor's model is the user's own choice; the `name (vendor)` form is not read at all.
+                    None if v.ends_with(&format!("({VENDOR})")) => Check::fail(format!(
+                        "{key} is {v:?}, which VS Code ignores: these two settings read <vendor>/<id>, not \"<name> (<vendor>)\". {fix}"
+                    )),
+                    None => Check::info(format!("{key} is {v}, not an mmate model")),
+                },
+            }
+        })
+        .collect()
 }
 
 /// Each VS Code command line on the PATH, and whether the extension is installed in it. Asks each
@@ -359,6 +413,34 @@ mod tests {
         assert_eq!(overrides["big"]["family"], "claude-opus-4.8");
         assert_eq!(overrides["quick"]["family"], "claude-haiku-4.5");
         assert!(!overrides.contains_key("twin"));
+    }
+
+    #[test]
+    fn the_utility_settings_read_vendor_slash_id_and_doctor_names_each_mistake() {
+        let c = config();
+        let s = settings_json(&settings(&c));
+        // The role `utility` is a small model, written the way these two settings read it.
+        assert_eq!(s[UTILITY_MODEL], "mmate/quick");
+        assert_eq!(s[UTILITY_SMALL_MODEL], "mmate/quick");
+        let states = |v: Value| {
+            utility_checks(Path::new("settings.json"), &v, &c)
+                .into_iter()
+                .map(|k| (k.state, k.text))
+                .collect::<Vec<_>>()
+        };
+        let [(unset, text), _] = &states(json!({}))[..] else {
+            panic!()
+        };
+        assert!(*unset == super::super::State::Info && text.contains("\"mmate/quick\""));
+        let bad = states(
+            json!({ UTILITY_MODEL: "claude-haiku-4-5-20251001 · quick (mmate)", UTILITY_SMALL_MODEL: "mmate/gone" }),
+        );
+        assert!(bad[0].1.contains("<vendor>/<id>") && bad[1].1.contains("no model \"gone\""));
+        assert!(bad.iter().all(|(s, _)| *s == super::super::State::Fail));
+        let good = states(
+            json!({ UTILITY_MODEL: "mmate/big", UTILITY_SMALL_MODEL: "copilot/gpt-5-mini" }),
+        );
+        assert!(good[0].0 == super::super::State::Ok && good[1].0 == super::super::State::Info);
     }
 
     #[test]
@@ -458,7 +540,7 @@ mod tests {
         assert_eq!(r["implement"], "big");
         assert_eq!(r["completions"], "quick");
         assert_eq!(r["nextEdit"], "quick");
-        assert_eq!(r.len(), 7);
+        assert_eq!(r.len(), 8);
         let e = Config::parse(r#"{ "harnesses": { "vscode": { "roles": { "nes": "x" } } } }"#)
             .unwrap_err();
         assert!(

@@ -292,7 +292,7 @@ pub struct Model {
     /// `false` replaces images with a text note instead of failing.
     #[serde(default = "yes")]
     pub vision: bool,
-    /// The model that takes over a request whose last message carries an image, when this one has
+    /// The model that takes over a request whose current turn carries an image, when this one has
     /// `vision: false`. Without it the image is replaced by a text note.
     pub image_model: Option<String>,
     /// Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or
@@ -353,7 +353,7 @@ pub struct ModelInput {
     pub max_output: Option<u64>,
     /// `false` replaces images with a text note instead of failing.
     pub vision: Option<bool>,
-    /// The model that takes over a request whose last message carries an image, when this one has
+    /// The model that takes over a request whose current turn carries an image, when this one has
     /// `vision: false`. Without it the image is replaced by a text note.
     pub image_model: Option<String>,
     /// Models to try, in order, when this one answers 429 (rate limited), 402 (out of quota) or a 5xx, or
