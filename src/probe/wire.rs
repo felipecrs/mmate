@@ -2,8 +2,7 @@
 //!
 //! The request is the Anthropic one `upstream::prepare` turns into the provider's own, with the model's config
 //! applied, so a finding is about what Claude Code would get. A reply is turned into Anthropic events by the same
-//! translators the router uses, then read into blocks; the provider's own chunks stay in `raw` for what the
-//! translation hides (an empty tool call id, a reasoning field, a missing usage chunk).
+//! translators the router uses, then read into blocks. An error's own body stays in `raw`, for the limits it names.
 
 use crate::config::{Api, Config};
 use axum::http::HeaderMap;
@@ -244,15 +243,12 @@ impl Target {
             .handle(&self.handle)
             .map(|r| r.model.id.clone())
             .unwrap_or_default();
-        let mut req = self
-            .client
-            .post(&p.url)
-            .timeout(limit)
-            .header("content-type", "application/json")
-            .header("anthropic-version", "2023-06-01");
-        for (k, v) in &p.headers {
-            req = req.header(k, v);
-        }
+        // The provider's own headers replace these, as in the router: a second `anthropic-version` would be refused.
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().expect("header"));
+        headers.insert("anthropic-version", "2023-06-01".parse().expect("header"));
+        headers.extend(p.headers.clone());
+        let req = self.client.post(&p.url).timeout(limit).headers(headers);
         let started = Instant::now();
         let ms = |s: &Instant| s.elapsed().as_millis() as u64;
         let mut res = match req.body(p.body.to_string()).send().await {

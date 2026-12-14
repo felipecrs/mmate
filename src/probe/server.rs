@@ -156,9 +156,13 @@ pub async fn detect(t: &Target, model_id: &str, owned_by: Option<&str>) -> Optio
         if let Some(v) = json_of(ps)
             && let Some(models) = v["models"].as_array()
         {
-            let mine = models.iter().find(|m| {
-                m["name"].as_str() == Some(model_id) || m["model"].as_str() == Some(model_id)
-            });
+            // `qwen3` and `qwen3:latest` are the same model.
+            let tagged = format!("{model_id}:latest");
+            let named =
+                |m: &Value, k: &str| m[k].as_str().is_some_and(|n| n == model_id || n == tagged);
+            let mine = models
+                .iter()
+                .find(|m| named(m, "name") || named(m, "model"));
             s.loaded = Some(mine.is_some());
             s.context = mine.and_then(|m| m["context_length"].as_u64());
         }

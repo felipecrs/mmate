@@ -18,8 +18,8 @@ mmate probe big --quick  # without the long prompts
 
 It takes about a minute on a hosted model and longer on a slow server. It sends a few dozen requests. A full run
 reads about 100,000 tokens of prompt, most of it the long prompts (2,000 up to 32,000 tokens): cents on a cheap
-model, a dollar or more on a premium one. `--quick` leaves those out. `--context N` sets the largest prompt, from
-2,000 up to 128,000 and never above the model's `context`. With no model named it probes the models your harnesses
+model, a dollar or more on a premium one. `--quick` leaves those out. `--context N` sets the largest prompt: the prompts are 2,000, 8,000, 16,000, 32,000, 64,000 and
+128,000 tokens, up to the largest that fits in N and in the model's `context`. With no model named it probes the models your harnesses
 use, except those of opencode, which can be billed per request: name one to probe it.
 It writes no files and changes no config: it prints the config to paste.
 
@@ -35,7 +35,7 @@ Tools
         server: This is a hosted service, which has no settings of yours to change: pick another model or provider.
 Images
   WARN  vision        refuses an image: 404: No endpoints found that support image input
-        fix: `vision` = false (tried: the same request passes)
+        fix: `vision` = false (tried: the request passes with a note in place of the image)
 Limits
   FAIL  context       refuses a prompt of about 32,000 tokens: 400: This endpoint's maximum context length is 16384 tokens.
         fix: `context` = 16384 (the server's error says so)
@@ -73,7 +73,7 @@ Add this to your config:
 | `tool-choice`, `tool-schemas`, `tool-count` | A forced tool, Claude Code's kind of schemas, 64 tools | A refused `tool_choice` (fix: `drop`), a schema the server cannot take, a long list that confuses the model. |
 | `vision` | A red square | A model that refuses images, or takes them and does not see them (fix: `vision: false`). |
 | `context` | Prompts of growing size with a code word at each end | The real context window (fix: `context`), and a server that cuts the prompt without an error. |
-| `cache`, `prefill`, `parallel` | The same long prompt twice, then three requests at once | A server that reads the whole prompt again every turn, how fast it reads one, and one that answers a request at a time. |
+| `cold`, `cache`, `prefill`, `parallel` | The same long prompt twice, then three requests at once | A server that loads the model on first use, one that reads the whole prompt again every turn, how fast it reads one, and one that answers a request at a time. |
 | `fields` | The fields newer Claude Code versions put in a Messages request | A gateway that refuses `thinking`, `output_config` or `context_management` (fix: `drop`). |
 
 `--quick` leaves out the long prompts, `parallel` and `tool-count`.

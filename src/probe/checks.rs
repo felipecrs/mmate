@@ -284,6 +284,7 @@ fn limits_in(error: &str, raw: &str) -> (Option<u64>, Option<u64>) {
     (context, output)
 }
 
+#[derive(Clone)]
 struct Listed {
     id: String,
     /// What the list says about the context window.
@@ -295,6 +296,8 @@ struct Ctx<'a> {
     t: Target,
     base: Config,
     fix: Patch,
+    /// What `GET /models` listed, from the listing check.
+    listed: Option<Vec<Listed>>,
     opts: &'a Opts,
     findings: Vec<Finding>,
     emit: &'a mut dyn FnMut(Event<'_>),
@@ -330,12 +333,17 @@ impl Ctx<'_> {
         self.findings.push(f);
     }
 
-    /// The first of the fixes after which `test` passes, asked with it applied on top of the fixes so far.
+    /// The first of the fixes after which `test` passes, asked with it applied on top of the fixes so far. None when `test`
+    /// passes without one: the failure did not come back.
     async fn solve<F, Fut>(&self, candidates: Vec<Patch>, test: F) -> Option<Patch>
     where
         F: Fn(Target) -> Fut,
         Fut: Future<Output = bool>,
     {
+        // A request that fails once and then passes was a hiccup (a 503 while loading, a 429), not something to configure.
+        if test(self.t.clone()).await {
+            return None;
+        }
         for c in candidates {
             let mut merged = self.fix.clone();
             merged.merge(&c);
@@ -463,7 +471,7 @@ impl Ctx<'_> {
                 if let Some(p) = fixed {
                     f.status = Status::Warn;
                     f = f
-                        .detail(format!("`baseUrl` was {base}: the request works with {}.", p.base_url.clone().unwrap_or_default()))
+                        .detail(format!("`baseUrl` was {base}: the request works with {}.", crate::upstream::redacted(p.base_url.as_deref().unwrap_or_default())))
                         .fixed(p);
                 } else if let Some(listed) = self.model_ids().await {
                     f = f.detail(format!("The server lists these models: {}.", listed.iter().take(8).cloned().collect::<Vec<_>>().join(", ")));
@@ -596,6 +604,7 @@ impl Ctx<'_> {
             .map(|h| h.model.id.clone())
             .unwrap_or_default();
         let listed = self.models_listed().await;
+        self.listed = listed.clone();
         let owned_by = listed
             .as_ref()
             .and_then(|l| l.iter().find(|m| m.id == id).or(l.first()))
@@ -610,7 +619,7 @@ impl Ctx<'_> {
                 let mut f = Finding::new(
                     G,
                     "models",
-                    if mine.is_some() { Status::Ok } else { Status::Warn },
+                    if mine.is_some() { Status::Ok } else { Status::Info },
                     if mine.is_some() {
                         format!("lists {} models, this one among them", listed.len())
                     } else {
@@ -629,14 +638,17 @@ impl Ctx<'_> {
                 self.push(f);
             }
         }
-        self.server = server::detect(&self.t, &id, owned_by.as_deref()).await;
+        // A well-known service is not a server to recognize: its probes would be requests for nothing.
+        if !self.known_service() {
+            self.server = server::detect(&self.t, &id, owned_by.as_deref()).await;
+        }
         if let Some(s) = self.server.clone() {
             let mut f = Finding::new(G, "server", Status::Info, s.summary());
             if s.kind == Kind::LlamaCpp
                 && let (Some(n), Some(slots)) = (s.context, s.slots)
                 && slots > 1
             {
-                f = f.detail(format!("llama.cpp splits `-c` among its slots: one request here has {n} tokens, not {}.", n * slots));
+                f = f.detail(format!("With {slots} slots the context may be split among them: one request here has {n} tokens (`-c` is the sum, unless the server shares one cache)."));
             }
             self.push(f);
         }
@@ -645,13 +657,13 @@ impl Ctx<'_> {
     /// The host of `baseUrl`.
     fn host(&self) -> String {
         let base = &self.provider().base_url;
-        base.split("://")
-            .nth(1)
-            .unwrap_or(base)
-            .split(['/', ':', '?'])
-            .next()
-            .unwrap_or("")
-            .to_lowercase()
+        let rest = base.split("://").nth(1).unwrap_or(base);
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
+        let hostport = authority.rsplit('@').next().unwrap_or("");
+        match hostport.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or("").to_lowercase(),
+            None => hostport.split(':').next().unwrap_or("").to_lowercase(),
+        }
     }
 
     /// Whether the server is one the user runs: on this computer or a private network.
@@ -671,6 +683,10 @@ impl Ctx<'_> {
             || host.ends_with(".lan")
             || host.ends_with(".internal")
             || host.ends_with(".ts.net")
+            || host == "::1"
+            || host.starts_with("fe80:")
+            || host.starts_with("fc")
+            || host.starts_with("fd")
             || !host.contains('.')
     }
 
@@ -696,8 +712,6 @@ impl Ctx<'_> {
             "moonshot.ai",
             "moonshot.cn",
             "siliconflow.cn",
-            "azure.com",
-            "amazonaws.com",
         ];
         let host = self.host();
         SERVICES
@@ -797,8 +811,14 @@ impl Ctx<'_> {
         };
 
         // Does it stream, and how fast.
-        let buffered = r.total_ms > 1500
-            && (r.deltas.len() < 4 || r.first_ms.is_some_and(|f| f * 10 >= r.total_ms * 9));
+        // A buffered reply arrives all at once, in a read or two; the time to a first token cannot tell it from a model that
+        // thinks without showing it.
+        let reads = {
+            let mut d = r.deltas.clone();
+            d.dedup();
+            d.len()
+        };
+        let buffered = r.total_ms > 1500 && reads < 4;
         let speed = match (r.first_ms, r.tokens_per_sec()) {
             (Some(first), Some(tps)) => format!(
                 "first token after {}, then {tps:.0} tokens per second",
@@ -878,10 +898,25 @@ impl Ctx<'_> {
                 .detail("A harness gives it far more room, so this alone is not a failure."),
             );
         } else if r.stop.as_deref() == Some("max_tokens") && thinking.is_empty() {
+            // With the answer in it, the model went on past it. Without, it may be reasoning the server does not split off.
+            let answered = digits_ok;
             self.push(
-                Finding::new(G, "stop", Status::Fail, "does not stop: it hit 1,024 tokens on a 40 token answer")
-                    .detail(format!("It wrote: {}", clip(&text, 120)))
-                    .advice("The model never wrote its end-of-turn token, or the server does not stop on it: usually the wrong chat template, or a base model that was not tuned to chat."),
+                Finding::new(
+                    G,
+                    "stop",
+                    if answered { Status::Fail } else { Status::Warn },
+                    if answered {
+                        "does not stop: it hit 1,024 tokens on a 40 token answer"
+                    } else {
+                        "used its 1,024 tokens without finishing the answer"
+                    },
+                )
+                .detail(format!("It wrote: {}", clip(&text, 120)))
+                .advice(if answered {
+                    "The model never wrote its end-of-turn token, or the server does not stop on it: usually the wrong chat template, or a base model that was not tuned to chat."
+                } else {
+                    "Either the model reasons in its text and the server does not split that off (see `thinking`), or it never wrote its end-of-turn token: usually the wrong chat template, or a base model that was not tuned to chat."
+                }),
             );
         } else if r.stop.as_deref() == Some("max_tokens") {
             self.push(
@@ -1713,18 +1748,23 @@ impl Ctx<'_> {
                 vision: Some(false),
                 ..Patch::default()
             };
-            let works = self
-                .solve(vec![blind.clone()], |t| {
-                    let request = request.clone();
-                    async move { t.ask(&request, true, Duration::from_secs(120)).await.ok() }
-                })
-                .await;
-            f = match works {
-                Some(p) => f.fixed_by(
-                    p,
-                    "tried: the request passes with a note in place of the image",
-                ),
-                None => f,
+            f = if r.ok() {
+                // It answered, and not from the picture: there is nothing to ask again.
+                f.fixed_by(blind, "it answered without seeing the image")
+            } else {
+                let works = self
+                    .solve(vec![blind], |t| {
+                        let request = request.clone();
+                        async move { t.ask(&request, true, Duration::from_secs(120)).await.ok() }
+                    })
+                    .await;
+                match works {
+                    Some(p) => f.fixed_by(
+                        p,
+                        "tried: the request passes with a note in place of the image",
+                    ),
+                    None => f,
+                }
             };
             self.push(f);
         }
@@ -1748,9 +1788,9 @@ impl Ctx<'_> {
             .and_then(|r| r.model.context)
             .unwrap_or(128_000);
         let listed = self
-            .models_listed()
-            .await
-            .and_then(|l| l.into_iter().find(|m| m.id == id).and_then(|m| m.context));
+            .listed
+            .as_ref()
+            .and_then(|l| l.iter().find(|m| m.id == id).and_then(|m| m.context));
         let known = self.server.as_ref().and_then(|s| s.context);
         let ceiling = self.opts.context.min(assumed.max(2048));
         let mut sizes: Vec<u64> = [2_000u64, 8_000, 16_000, 32_000, 64_000, 128_000]
@@ -1811,9 +1851,9 @@ impl Ctx<'_> {
                         )
                     },
                 );
-                if let Some((n, proof)) = n
-                    .map(|n| (n, "the server's error says so"))
-                    .or(known.map(|n| (n, "the server reports it")))
+                if let Some((n, proof)) = n.map(|n| (n, "the server's error says so")).or(known
+                    .filter(|k| *k < size)
+                    .map(|n| (n, "the server reports it")))
                 {
                     f = f.detail(format!("Its context window is {} tokens.", fmt_tokens(n)));
                     f = f.fixed_by(
@@ -1856,13 +1896,23 @@ impl Ctx<'_> {
                 f = f
                     .detail(format!("Asked for the first and the last code word of the message, it wrote: {}", clip(&r.text(), 100)))
                     .detail("The server drops what does not fit, without an error, so what goes missing is the start of Claude Code's prompt: its instructions.");
-                if let Some(ok) = best {
+                // What the server counted of the prompt is what it kept: that is its window. Else the largest that worked.
+                let limit = if cut && got > 0 {
+                    Some((
+                        got,
+                        format!(
+                            "the server read only {} tokens of a prompt of about {}",
+                            fmt_tokens(got),
+                            fmt_tokens(size)
+                        ),
+                    ))
+                } else {
+                    best.map(|ok| (ok, format!("a prompt of {} tokens worked and the next size did not: the real limit is between", fmt_tokens(ok))))
+                };
+                if let Some((n, proof)) = limit {
                     f = f
-                        .detail(format!("Up to {} tokens it worked: `context` makes Claude Code stay under that.", fmt_tokens(ok)))
-                        .fixed_by(
-                            Patch { context: Some(ok), ..Patch::default() },
-                            format!("a prompt of {} tokens worked and the next size did not: the real limit is between", fmt_tokens(ok)),
-                        );
+                        .detail(format!("Up to about {} tokens it worked: `context` makes Claude Code stay under that.", fmt_tokens(n)))
+                        .fixed_by(Patch { context: Some(n), ..Patch::default() }, proof);
                 }
                 stopped = Some(f.advices(self.server_advice(CONTEXT_UP)));
                 break;
@@ -2105,6 +2155,7 @@ pub async fn run(
         t: Target::new(cfg.clone(), handle.to_string()),
         base: cfg,
         fix: Patch::default(),
+        listed: None,
         opts,
         findings: vec![],
         emit,

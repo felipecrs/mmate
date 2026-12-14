@@ -413,6 +413,13 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
     }
     chunks.push((0, "data: [DONE]\n\n".into()));
     let buffered = q.buffered_ms;
+    if let Some(ms) = buffered {
+        // A proxy that holds the reply sends it in one piece.
+        chunks = vec![(
+            ms,
+            chunks.iter().map(|(_, c)| c.as_str()).collect::<String>(),
+        )];
+    }
     let body = futures_util::stream::unfold(
         (chunks.into_iter(), buffered),
         |(mut it, buffered)| async move {
@@ -791,7 +798,7 @@ async fn a_model_that_cannot_see_is_given_vision_false() {
     assert_eq!(status(&r, "vision"), Status::Warn);
     assert_eq!(r.fix.vision, Some(false));
     let vision = r.findings.iter().find(|f| f.id == "vision").unwrap();
-    assert!(vision.proof.starts_with("tried:"), "{}", vision.proof);
+    assert_eq!(vision.proof, "it answered without seeing the image");
     assert_eq!(
         r.fix.fragment(&cfg, "m")["models"]["m"]["vision"],
         json!(false)
@@ -840,7 +847,8 @@ async fn a_prompt_silently_cut_is_found_by_the_code_word_and_the_token_count() {
         f.title
     );
     // 2,000 tokens went through, 8,000 did not: the config says so.
-    assert_eq!(r.fix.context, Some(2000));
+    // The server counted 4096 tokens of the prompt it was sent: what it kept is its window.
+    assert_eq!(r.fix.context, Some(4096));
 }
 
 #[tokio::test]
@@ -1070,4 +1078,23 @@ async fn a_redirect_is_named_and_not_followed() {
     assert_eq!(reach.status, Status::Fail);
     assert!(reach.title.contains("redirects"), "{}", reach.title);
     assert_eq!(r.findings.len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_that_reads_the_prompt_again_is_told_so_when_it_is_the_users_own() {
+    let (r, _) = probe_of(
+        Quirks {
+            no_cache: true,
+            ..Quirks::default()
+        },
+        Opts {
+            quick: false,
+            context: 8000,
+        },
+    )
+    .await;
+    // The mock listens on 127.0.0.1, a server of the user's: a warning, with the setting of each server.
+    let cache = r.findings.iter().find(|f| f.id == "cache").unwrap();
+    assert_eq!(cache.status, Status::Warn);
+    assert!(!cache.advice.is_empty());
 }

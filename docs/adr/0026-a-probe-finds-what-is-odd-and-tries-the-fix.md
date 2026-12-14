@@ -27,7 +27,7 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
 
 - **The requests are Anthropic requests through `upstream::prepare`**, sent straight to the provider, as `mmate debug effort`
   does. A finding is about what Claude Code would get with this config, and the reply is read by the same translators
-  the router uses. The provider's own bytes are kept for what translation hides.
+  the router uses. The provider's own error body is kept too, for the limits it names.
 - **A fix is tried before it is offered.** A check that fails asks again with each candidate applied to a copy of the
   config (`drop`, `body`, `maxTokensParam`, `maxOutput`, `context`, `vision`, `baseUrl`), and keeps the first that makes the
   same request pass. A fix that cannot be tried says how it is known (`the server's error says so`). Fixes found so far apply to the checks after, so one oddity does not hide the next. What the
@@ -59,6 +59,10 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
   and the probe says what it did not recognize rather than guessing.
 
 ## Not done
+
+- **Time to a first token includes the time a model spends thinking without showing it.** The prefill speed, the three-minute
+  guard and `parallel` read that time, so a reasoning model shows a slow prefill. `parallel` asks twice before it warns; the speed
+  is a figure to compare between runs, not a measurement of the server.
 
 - **Tool calls written as text are not parsed into calls.** The right fix is the server's parser. A fallback for known tag
   formats (`<tool_call>`, `<function=`) would hide a server that is set up wrong, and a wrong parse runs a command the model
