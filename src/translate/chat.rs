@@ -287,7 +287,9 @@ pub fn response(chat: &Value, model: &str) -> Value {
     }
     for c in m["tool_calls"].as_array().into_iter().flatten() {
         let input = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
-            .unwrap_or_else(|_| json!({}));
+            .ok()
+            .filter(|v: &Value| !v.is_null())
+            .unwrap_or_else(|| json!({}));
         content.push(json!({ "type": "tool_use", "id": c["id"], "name": c["function"]["name"], "input": input }));
     }
     json!({ "id": message_id(&chat["id"]), "type": "message", "role": "assistant", "model": model, "content": content,
@@ -572,7 +574,13 @@ impl Stream {
                 .as_str()
                 .filter(|a| !a.is_empty())
             {
-                if let Some(call) = self.calls.iter_mut().rev().find(|c| c.n == n) {
+                let call = self.calls.iter_mut().rev().find(|c| c.n == n);
+                // A tool that takes nothing gets `null` from some models, where the harness wants an object.
+                let args = match &call {
+                    Some(call) if call.args.is_empty() && args.trim() == "null" => "{}",
+                    _ => args,
+                };
+                if let Some(call) = call {
                     call.args.push_str(args);
                 }
                 sse(
@@ -1085,5 +1093,30 @@ mod tests {
             (calls[0].id.as_str(), calls[1].name.as_str()),
             ("t1", "Read")
         );
+    }
+
+    #[test]
+    fn a_tool_that_takes_nothing_gets_an_empty_object_when_the_model_writes_null() {
+        let mut s = Stream::new("m", false);
+        let mut out = vec![];
+        for chunk in [
+            r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"get_time","arguments":""}}]}}]}"#,
+            r#"{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"null"}}]}}]}"#,
+            r#"{"id":"c1","choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            out.extend(s.feed(format!("data: {chunk}\n\n").as_bytes()));
+        }
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains(r#""partial_json":"{}""#) && !text.contains("null\""),
+            "{text}"
+        );
+        assert_eq!(s.pending()[0].input, json!({}));
+        let reply = response(
+            &json!({ "choices": [{ "message": { "tool_calls": [{ "id": "c", "function": { "name": "t", "arguments": "null" } }] }, "finish_reason": "tool_calls" }] }),
+            "m",
+        );
+        assert_eq!(reply["content"][0]["input"], json!({}));
     }
 }

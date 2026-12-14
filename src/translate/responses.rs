@@ -214,7 +214,9 @@ pub fn response(r: &Value, model: &str) -> Value {
             }
             "function_call" => {
                 let input = serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                    .unwrap_or_else(|_| json!({}));
+                    .ok()
+                    .filter(|v: &Value| !v.is_null())
+                    .unwrap_or_else(|| json!({}));
                 content.push(json!({ "type": "tool_use", "id": item["call_id"], "name": item["name"], "input": input }));
             }
             _ => {}
