@@ -49,6 +49,7 @@ script it prints this list.
 |---------|--------------|
 | `models [--json]` | Every model: its provider, upstream id, context window and whether its key is there. Then the Claude Code mappings. |
 | `check [MODEL]... [--all] [--json]` | A short request to each model the config points at, or to the models named (short names work), with the latency or the reason it failed. `--all` checks every model. |
+| `probe [MODEL]... [--quick] [--context TOKENS] [--json]` | Find what is odd about a model: a few dozen small requests shaped like Claude Code's, with the config that fixes each finding, tried before it is offered. See [An odd model](/guides/odd-model/). `--quick` leaves out the long prompts. Exit 1 when a check failed. |
 | `status [--json] [--minutes N] [--session ID] [--model ID]` | Requests per model over the last N minutes (default 60), with tokens per second, the route, and the problems the last `doctor` found. |
 | `doctor [--models] [--quiet] [--json]` | Check the setup and say how to repair each problem. `--models` also checks each model; `--quiet` prints nothing when all is well. |
 | `logs [-n N] [-f] [--json]` | The last N requests (default 20), as a table or as JSON lines. `-f` follows. |

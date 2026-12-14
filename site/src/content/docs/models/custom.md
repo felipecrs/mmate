@@ -31,6 +31,9 @@ After `mmate refresh`, a key that is the name of a discovered model changes it:
 { "models": { "provider/ollama/qwen3:8b": { "vision": false, "imageModel": "big" } } }
 ```
 
+A model or server you do not know yet: `mmate probe NAME` finds what is odd about it and the config that
+fixes it ([An odd model](/guides/odd-model/)).
+
 The quickest way is [the dashboard](/guides/dashboard/#providers-and-keys): `mmate`, the **Providers**
 tab, `a`, OpenRouter, paste the key. By hand, store the key once with `mmate auth add openrouter`,
 then run `mmate refresh`. The [configuration reference](/reference/configuration/) lists every key.

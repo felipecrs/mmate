@@ -198,6 +198,20 @@ enum Command {
         #[arg(long, conflicts_with = "models")]
         all: bool,
     },
+    /// Find what is odd about a model: a battery of small requests, and the config that fixes each finding
+    Probe {
+        #[arg(value_name = "MODEL")]
+        models: Vec<String>,
+        /// Print the findings as JSON
+        #[arg(long)]
+        json: bool,
+        /// Leave out the checks that send a lot of text or take long
+        #[arg(long)]
+        quick: bool,
+        /// The most tokens of prompt to try when finding the context window
+        #[arg(long, value_name = "TOKENS", default_value_t = 32000)]
+        context: u64,
+    },
     /// The last requests the router handled
     Logs {
         /// How many
@@ -237,7 +251,9 @@ const GROUPS: [(&str, &[&str]); 4] = [
     ),
     (
         "Inspect",
-        &["status", "doctor", "models", "check", "logs", "debug"],
+        &[
+            "status", "doctor", "models", "check", "probe", "logs", "debug",
+        ],
     ),
 ];
 
@@ -584,6 +600,12 @@ fn run(command: Command) -> Result<ExitCode, String> {
         } => doctor(models, quiet, json),
         Command::Models { json } => models(json),
         Command::Check { models, json, all } => check(models, json, all),
+        Command::Probe {
+            models,
+            json,
+            quick,
+            context,
+        } => probe_models(models, json, quick, context),
         Command::Logs { n, follow, json } => logs(n, follow, json),
         Command::Debug { command } => debug(command),
     }

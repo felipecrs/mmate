@@ -122,6 +122,9 @@ mmate claude --model big
 [Your first run](https://mmate.felipecrs.com/getting-started/first-run/) goes through it step by
 step, Claude Desktop included.
 
+A model you host yourself, or know little about: `mmate probe big` finds what is odd about it (tool calls written as
+text, a prompt cut without an error, a refused field) and the config that fixes it.
+
 Then run `mmate` with no command for a dashboard: which model answers which session of which
 harness, how each model is doing, and keys to switch routes, check models and pick defaults. Its
 Providers tab adds a provider and stores its key (typed or pasted, never drawn), so the key and the

@@ -657,3 +657,98 @@ pub(super) fn effort(cfg: &Config, a: EffortArgs) -> Result<ExitCode, String> {
     runtime().block_on(probe::effort(cfg, args, |row| println!("{}", row.line())))?;
     Ok(ExitCode::SUCCESS)
 }
+
+/// `mmate probe`: the battery against each model named, or the ones the config points at.
+pub(super) fn probe_models(
+    names: Vec<String>,
+    json: bool,
+    quick: bool,
+    context: u64,
+) -> Result<ExitCode, String> {
+    use mmate::probe;
+    let cfg = load()?;
+    let mut handles = vec![];
+    for name in &names {
+        let h = cfg.canonical(name).ok_or_else(|| cfg.no_model(name))?;
+        if !handles.iter().any(|x| x == h) {
+            handles.push(h.to_string());
+        }
+    }
+    if handles.is_empty() {
+        handles = pointed_at(&cfg);
+    }
+    if handles.is_empty() {
+        return Err(no_models());
+    }
+    let opts = probe::Opts { quick, context };
+    let mut failed = false;
+    let mut reports = vec![];
+    for handle in handles {
+        let r = cfg.handle(&handle).ok_or_else(|| cfg.no_model(&handle))?;
+        let credential = r.provider.auth.credential.as_deref();
+        if matches!(
+            credential,
+            Some(mmate::config::CLAUDE_CODE | mmate::config::CODEX | mmate::config::CODEX_API_KEY)
+        ) {
+            eprintln!(
+                "mmate: {handle} runs on a subscription sign-in, which a probe cannot use: there is nothing to configure about it."
+            );
+            continue;
+        }
+        if !json {
+            println!(
+                "Probing {handle}: {:?} API at {}\n",
+                r.provider.api,
+                mmate::upstream::redacted(&r.provider.base_url)
+            );
+        }
+        let mut group = "";
+        let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+        let report =
+            runtime().block_on(probe::battery(cfg.clone(), &handle, &opts, &mut |event| {
+                if json {
+                    return;
+                }
+                match event {
+                    // The line a slow check waits behind, shown only where it can be erased again.
+                    probe::Event::Start(what) if tty => eprint!("  ... {what}\r"),
+                    probe::Event::Start(_) => {}
+                    probe::Event::Done(f) => {
+                        if tty {
+                            eprint!("\x1b[2K\r");
+                        }
+                        if f.group != group {
+                            group = f.group;
+                            println!("{group}");
+                        }
+                        for line in probe::report::lines(f) {
+                            println!("{line}");
+                        }
+                    }
+                }
+            }));
+        failed |= report
+            .findings
+            .iter()
+            .any(|f| f.status == probe::Status::Fail);
+        if json {
+            reports.push(probe::report::to_json(&report, &cfg));
+        } else {
+            println!("\n{}", probe::report::summary(&report));
+            if let Some(text) = probe::report::config_text(&report, &cfg) {
+                println!(
+                    "\nThis config is what the probe found works (each change was tried):\n{text}"
+                );
+            }
+            println!();
+        }
+    }
+    if json {
+        println!("{}", Value::Array(reports));
+    }
+    Ok(if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}

@@ -40,7 +40,7 @@ build, test and release details for everyone.
   user reads; "tool" is only a model's tool call), source, provider, api, model, upstream id, name,
   family, credential, route, host (who serves a model behind a provider that is a router, such as
   OpenRouter; [ADR 0025](docs/adr/0025-speed-is-less-waiting-not-less-work.md)). In UI text: Choose, Check,
-  Reload models.
+  Probe, Reload models.
 - The router does what it can for the extension: completions, next edit suggestions and the
   settings plan live in the router, so the extension stays small.
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the

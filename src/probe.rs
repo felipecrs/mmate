@@ -3,6 +3,15 @@
 //! answer next month. Nothing about a gateway lives here: models, endpoints and headers come from
 //! the user's config.
 
+mod checks;
+mod fix;
+mod fixtures;
+pub mod report;
+mod server;
+mod wire;
+
+pub use checks::{Event, Finding, Opts, Report, Status, run as battery};
+
 use crate::config::{Api, Config, Resolved};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};

@@ -23,6 +23,7 @@ mmate status            # requests per model over the last hour, the route, and 
 mmate status --minutes 10 --model big
 mmate logs -n 50        # the last requests
 mmate check             # a short request to each model the config points at, with the reason for a failure
+mmate probe big         # what is odd about a model, and the config that fixes it
 ```
 
 `mmate status` is quick: it asks the router and does not check the setup again. It has a TOK/S
