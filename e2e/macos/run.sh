@@ -27,7 +27,7 @@ dockur_image="mmate-macos-unattended:${dockur_ref:0:7}"
 built="$image/mmate-e2e-built-$version"
 
 ssh_opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-    -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=15 -o BatchMode=yes)
+    -o LogLevel=ERROR -o ConnectTimeout=5 -o ServerAliveInterval=15 -o BatchMode=yes -o IdentitiesOnly=yes)
 vm() { ssh "${ssh_opts[@]}" -p "$ssh_port" "$user@127.0.0.1" "$@"; }
 
 boot() { # boot [docker args...]
@@ -86,7 +86,7 @@ setup() {
             exit 1 ;;
     esac
     echo "macOS installs itself, and nobody needs to click: http://localhost:$web_port shows it."
-    start=$SECONDS staged=0 fromdisk=0
+    start=$SECONDS
     until vm true 2> /dev/null; do
         [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] ||
             { echo "The VM stopped: docker logs $name" >&2; exit 1; }
@@ -95,21 +95,6 @@ setup() {
                 "the first boot's, in the guest: /var/log/macos-unattended-firstboot.log." >&2
             exit 1
         }
-        # TODO: unproven, and not reported to dockur yet. On one attempt the guest never restarted into the installer
-        # after dockur's Recovery installed its first stage (another attempt did restart, six times). A plain
-        # `docker restart` boots Recovery again and starts over, so this deletes the Recovery image first, which
-        # leaves OpenCore to boot the installer that is on the disk. Report it to dockur/macos and link it here once
-        # it is seen to work, or delete this block.
-        if (( ! fromdisk )) &&
-            docker exec "$name" grep -q 'releasing startosinstall reboot delay' /dev/shm/installstate/install.log 2> /dev/null; then
-            (( staged )) || staged=$SECONDS
-            if (( SECONDS - staged > 600 )) && [ "$(docker logs "$name" 2>&1 | grep -c 'HANDOFF TO XNU')" -eq 1 ]; then
-                echo "The installer did not restart the VM: booting the installer on the disk."
-                rm -f "$image/$version/setup.dmg"
-                docker restart --time 10 "$name" > /dev/null
-                fromdisk=1
-            fi
-        fi
         sleep 20
     done
     echo "Ready after $(( (SECONDS - start) / 60 )) minutes."
@@ -139,7 +124,7 @@ run() {
     boot --env ARGUMENTS=-snapshot
     echo "Waiting for the VM (http://localhost:$web_port)..."
     for _ in $(seq 120); do vm true 2> /dev/null && break || sleep 5; done
-    vm true || { echo "No SSH after 10 minutes: docker logs $name" >&2; exit 1; }
+    vm true || { echo "The VM does not answer on SSH: docker logs $name" >&2; exit 1; }
     vm 'rm -rf e2e && mkdir e2e'
     scp "${ssh_opts[@]}" -P "$ssh_port" -r "$here/tests" "$work/mmate" "$user@127.0.0.1:e2e/" > /dev/null
     status=0

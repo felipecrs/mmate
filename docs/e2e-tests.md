@@ -45,10 +45,9 @@ without a display, so the Apple logo and its bar stay put for hours. What the in
 `HANDOFF TO XNU` in `docker logs mmate-e2e`.
 
 Do not `docker restart` the VM while it installs: dockur boots Recovery again and starts the install over, erasing
-the disk. If the guest never restarts after its first stage (it happened on one attempt, and `run.sh` waits ten
-minutes for it), the setup deletes `setup.dmg` from the image folder and restarts, so that the installer on the disk
-boots instead. That path has never run. If SSH never comes up, the first boot's log is in the guest, at
-`/var/log/macos-unattended-firstboot.log`.
+the disk. If SSH never comes up, the installer's log says how far it got, and the first boot's log is in the guest, at
+`/var/log/macos-unattended-firstboot.log`. The setup gives up after three hours; start over with
+`docker rm mmate-e2e; rm -rf ~/.cache/mmate-e2e/macos`.
 
 ## Adding a test
 
@@ -59,7 +58,8 @@ own mmate folders. Make an app the test needs from scratch: a stand-in `claude.a
 
 ## Limitations
 
-- x86_64 only: the OpenCore boot chain dockur uses is Intel. Nothing tests Apple Silicon: CI's arm64 macOS runners only build mmate and run `--version`.
+- x86_64 only: the OpenCore boot chain dockur uses is Intel. CI's macOS runners are arm64 and run mmate's own tests, but none of those builds an app
+  bundle and checks the requirement macOS holds for it, so nothing tests that on Apple Silicon.
 - It tests one macOS version, 14 (`E2E_MACOS`): dockur's unattended install fails on 15 and 13, see the TODO in `run.sh`.
 - No test grants anything through the privacy prompts. They check the identity macOS keeps the grant against, which
   is the part mmate controls.
