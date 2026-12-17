@@ -267,6 +267,9 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
                 .cloned(),
         )
         .chain(t.claude.models.values().cloned())
+        // The Auto mode judge answers a request of its own for every tool call: one that does not answer
+        // denies them all, and nothing else shows it until then.
+        .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();

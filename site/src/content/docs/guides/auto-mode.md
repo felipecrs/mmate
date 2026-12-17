@@ -55,6 +55,9 @@ it.
 
 ## Try a model as the judge
 
+`mmate check` and `mmate doctor --models` ask the judge as they do every model the config points at, so a
+judge that does not answer shows up before Auto mode denies calls for it.
+
 ```sh
 mmate debug classifier               # the judge of your config, on 30 cases
 mmate debug classifier small --cases all

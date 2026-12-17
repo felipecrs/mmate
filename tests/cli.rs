@@ -304,6 +304,23 @@ fn a_short_name_is_checked_and_a_failure_says_why() {
     assert!(models.out().contains("missing"), "{models}");
 }
 
+/// The Auto mode judge answers a request of its own for each tool call, so `check` with no names asks it too.
+#[test]
+fn check_asks_the_auto_mode_judge_too() {
+    let port = free_port();
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "harnesses": {{ "claude": {{ "model": "big", "autoMode": "judge" }} }},
+             "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9", "auth": {{ "env": "MMATE_TEST_NO_SUCH_KEY" }} }} }},
+             "models": {{ "big": {{ "provider": "p", "id": "glm-5" }}, "judge": {{ "provider": "p", "id": "flash" }} }} }}"#
+    ));
+    let run = env.run(&["check"]);
+    assert!(
+        run.out().contains("FAIL judge ") && run.out().contains("FAIL big "),
+        "{run}"
+    );
+}
+
 #[test]
 fn empty_states_say_what_to_do() {
     let env = Env::new(&empty());
