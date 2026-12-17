@@ -79,6 +79,22 @@ Add this to your config:
 
 `--quick` leaves out the long prompts, the reasoning levels, `parallel` and `tool-count`.
 
+## Compare the APIs of a gateway
+
+A gateway often serves one model through more than one API, and the same model can behave differently through
+each. `compare` runs the battery once per API and puts the findings in one table:
+
+```sh
+mmate compare big --with messages=https://openrouter.ai/api --quick
+```
+
+The first column is the API the config gives the model. Each `--with API=BASEURL` adds a column: the model is
+asked through that API at that address, with the provider's key, headers, `body` and `drop` as they are
+(`chat`, `messages` or `responses`; each once). A cell is the status of a check (`-`: it did not run, usually
+because `reach` failed), and the last row says how fast the stream was. A check that fails in one column and
+passes in another is the finding: it points at the API to use for that model. [Reasoning levels](/guides/reasoning-effort/)
+are compared too, without `--quick`.
+
 ## What a failure usually means
 
 These are the oddities the probe knows, from the issues people open against servers and gateways. Which

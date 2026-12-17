@@ -212,6 +212,21 @@ enum Command {
         #[arg(long, value_name = "TOKENS", default_value_t = 32000)]
         context: u64,
     },
+    /// Run the probe through each API a gateway serves a model with, and compare them in one table
+    Compare {
+        /// The model, as the config names it: through its own API first
+        #[arg(value_name = "MODEL")]
+        model: String,
+        /// Another API of the gateway and where it is served: `messages=https://host/api`. Repeat for each
+        #[arg(long = "with", value_name = "API=BASEURL", required = true)]
+        with: Vec<String>,
+        /// Leave out the checks that send a lot of text or take long
+        #[arg(long)]
+        quick: bool,
+        /// The largest prompt to try, in tokens
+        #[arg(long, value_name = "TOKENS", default_value_t = 32000)]
+        context: u64,
+    },
     /// The last requests the router handled
     Logs {
         /// How many
@@ -252,7 +267,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
     (
         "Inspect",
         &[
-            "status", "doctor", "models", "check", "probe", "logs", "debug",
+            "status", "doctor", "models", "check", "probe", "compare", "logs", "debug",
         ],
     ),
 ];
@@ -621,6 +636,12 @@ fn run(command: Command) -> Result<ExitCode, String> {
             quick,
             context,
         } => probe_models(models, json, quick, context),
+        Command::Compare {
+            model,
+            with,
+            quick,
+            context,
+        } => compare_model(model, with, quick, context),
         Command::Logs { n, follow, json } => logs(n, follow, json),
         Command::Debug { command } => debug(command),
     }

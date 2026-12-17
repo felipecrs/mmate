@@ -4,6 +4,7 @@
 //! the user's config.
 
 mod checks;
+pub mod compare;
 mod fix;
 mod fixtures;
 pub mod report;
@@ -95,16 +96,32 @@ async fn call_once(
         .map_err(|e| crate::upstream::why(&e))?;
     let status = res.status();
     let text = res.text().await.map_err(|e| crate::upstream::why(&e))?;
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|_| format!("{status}: {}", text.chars().take(120).collect::<String>()))?;
-    if !status.is_success() || v.get("error").is_some() {
-        return Err(format!(
+    let refused = |text: &str| {
+        let v: Value = serde_json::from_str(text).unwrap_or_default();
+        format!(
             "{status}: {}",
-            v["error"]["message"].as_str().unwrap_or(&text)
+            v["error"]["message"].as_str().unwrap_or(text)
         )
         .chars()
         .take(160)
-        .collect());
+        .collect::<String>()
+    };
+    if !status.is_success() {
+        return Err(refused(&text));
+    }
+    // The Responses API is streamed whatever was asked: the finished response is the last event.
+    let v: Value = if p.api == Api::Responses {
+        crate::translate::responses::completed(&text).map_err(|e| {
+            e["error"]["message"]
+                .as_str()
+                .unwrap_or("it failed")
+                .to_string()
+        })?
+    } else {
+        serde_json::from_str(&text).map_err(|_| refused(&text))?
+    };
+    if v.get("error").is_some_and(|e| !e.is_null()) {
+        return Err(refused(&text));
     }
     let seconds = started.elapsed().as_secs_f64();
     match p.api {
@@ -113,9 +130,11 @@ async fn call_once(
             reasoning: v["usage"]["completion_tokens_details"]["reasoning_tokens"].as_u64(),
             seconds,
         }),
-        Api::Responses => Err(
-            "'mmate debug effort' cannot measure a provider with \"api\": \"responses\" yet".into(),
-        ),
+        Api::Responses => Ok(Sample {
+            output_tokens: v["usage"]["output_tokens"].as_u64().ok_or("no usage")?,
+            reasoning: v["usage"]["output_tokens_details"]["reasoning_tokens"].as_u64(),
+            seconds,
+        }),
         Api::Messages => Ok(Sample {
             output_tokens: v["usage"]["output_tokens"].as_u64().ok_or("no usage")?,
             reasoning: Some(
@@ -160,10 +179,10 @@ impl Row {
             .collect();
         let outs: Vec<u64> = ok.iter().map(|s| s.output_tokens).collect();
         let reasons: Vec<u64> = ok.iter().filter_map(|s| s.reasoning).collect();
-        let unit = if self.api == Api::Chat {
-            "tok"
-        } else {
+        let unit = if self.api == Api::Messages {
             "chars"
+        } else {
+            "tok"
         };
         let mut line = format!(
             "{:<12} {:<9} {:<7} -> {:<7} n={} out(min/med/max)={}/{}/{} reasoning({unit}) med={}",

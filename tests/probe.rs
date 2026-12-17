@@ -1205,6 +1205,59 @@ async fn a_server_that_takes_any_level_cannot_confirm_the_declared_ones() {
     assert!(f.fix.is_none());
 }
 
+/// `mmate debug effort` reads the reasoning of a Responses provider, whose reply is a stream, as it does the others.
+#[tokio::test]
+async fn effort_is_measured_through_the_responses_api_too() {
+    let mock = vidaimock::MockServer::builder()
+        .bind("127.0.0.1:0")
+        .start()
+        .await
+        .expect("vidaimock");
+    let cfg = Config::parse(&format!(
+        r#"{{ "sources": {{ "codex": false }}, "providers": {{ "resp": {{ "api": "responses", "baseUrl": "{}/v1" }} }},
+            "models": {{ "r": {{ "provider": "resp", "id": "gpt-4o", "reasoning": {{ "levels": ["low", "high"] }} }} }} }}"#,
+        mock.base_url()
+    ))
+    .unwrap();
+    let r = cfg.handle("r").unwrap();
+    let client = reqwest::Client::new();
+    let sample = probe::call(&client, &r, "high", "Count to three.", 256)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(sample.output_tokens > 0, "{sample:?}");
+}
+
+#[tokio::test]
+async fn one_model_through_two_apis_is_one_table() {
+    let (base, _) = serve(Quirks::default()).await;
+    let cfg = config(&format!("{base}/v1"), "");
+    // The fake server speaks chat only, so the same model through `messages` fails where chat passes.
+    let shapes = [probe::compare::parse_shape(&format!("messages={base}/")).unwrap()];
+    let runs = probe::compare::run(&cfg, "m", &shapes, &quick(), &mut |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        runs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["chat", "messages"]
+    );
+    let table = probe::compare::matrix(&runs);
+    assert!(table.starts_with("| check | chat | messages |"), "{table}");
+    assert!(table.contains("| reach | ok | FAIL |"), "{table}");
+    assert!(
+        table.contains("| speed | streams: first token after"),
+        "{table}"
+    );
+    // Each API once, and an API the config's model already speaks is not another column.
+    let again = [probe::compare::parse_shape(&format!("chat={base}/v1")).unwrap()];
+    assert!(
+        probe::compare::run(&cfg, "m", &again, &quick(), &mut |_, _| {})
+            .await
+            .is_err()
+    );
+    assert!(probe::compare::parse_shape("grpc=http://x").is_err());
+    assert!(probe::compare::parse_shape("nonsense").is_err());
+}
+
 #[tokio::test]
 async fn the_value_that_switches_thinking_off_is_never_offered_as_a_level() {
     // `none` is accepted, and it is what `off` sends: as a level it would turn Claude Code's `low` into no thinking.

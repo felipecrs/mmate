@@ -698,6 +698,47 @@ pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
+/// `mmate compare`: the probe through each API a gateway serves the model with, in one table.
+pub(super) fn compare_model(
+    model: String,
+    with: Vec<String>,
+    quick: bool,
+    context: u64,
+) -> Result<ExitCode, String> {
+    use mmate::probe::{self, Event, compare};
+    let cfg = load()?;
+    let handle = cfg
+        .canonical(&model)
+        .ok_or_else(|| cfg.no_model(&model))?
+        .to_string();
+    let shapes = with
+        .iter()
+        .map(|w| compare::parse_shape(w))
+        .collect::<Result<Vec<_>, _>>()?;
+    println!(
+        "Comparing {handle} through its own API and {}: each is probed in turn, which takes a while.\n",
+        shapes
+            .iter()
+            .map(|s| compare::api_name(s.api))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let opts = probe::Opts { quick, context };
+    let runs = runtime().block_on(compare::run(
+        &cfg,
+        &handle,
+        &shapes,
+        &opts,
+        &mut |api, event| {
+            if let Event::Start(what) = event {
+                eprintln!("[{api}] {what}...");
+            }
+        },
+    ))?;
+    print!("{}", compare::matrix(&runs));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `mmate probe`: the battery against each model named, or the ones the config points at.
 pub(super) fn probe_models(
     names: Vec<String>,
