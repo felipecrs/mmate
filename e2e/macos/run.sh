@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# The macOS end-to-end tests (docs/e2e-tests.md). Run it in WSL or on Linux with Docker and /dev/kvm.
+#
+#   e2e/macos/run.sh [TEST...]   run tests/*.sh (or the named ones) in a fresh macOS VM
+#   e2e/macos/run.sh setup       make the image: macOS installs itself, nobody clicks (about an hour)
+#
+# The mmate that is tested is E2E_MMATE (an x86_64 macOS binary), else the newest release.
+# E2E_USER is the account in the image (`admin`, which dockur makes).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cache="${E2E_CACHE:-$HOME/.cache/mmate-e2e}"
+image="$cache/macos"
+key="$cache/id_ed25519"
+name=mmate-e2e
+user="${E2E_USER:-admin}"
+ssh_port="${E2E_SSH_PORT:-2223}"
+web_port="${E2E_WEB_PORT:-8007}"
+# TODO: use dockurr/macos once a release after v3.12 has the unattended install (`MANUAL=N`, added by
+# https://github.com/dockur/macos/commit/90725f8): it is only on master, so the image is built from it.
+dockur_ref=16a5b470cdd601bae8b05b02d748d7edfb36c12e
+# TODO: default to 15 once https://github.com/dockur/macos/issues/587 is fixed: the unattended install patches the
+# Recovery image and fails on 15 ("Expected exactly one rc.cdrom.sh bootstrap"), and on 13 (#589, #590).
+version="${E2E_MACOS:-14}"
+dockur_image=mmate-macos-unattended
+
+ssh_opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes)
+vm() { ssh "${ssh_opts[@]}" -p "$ssh_port" "$user@127.0.0.1" "$@"; }
+
+boot() { # boot [docker args...]
+    docker rm --force "$name" > /dev/null 2>&1 || true
+    docker run --detach --name "$name" \
+        --env VERSION="$version" --env RAM_SIZE=4G --env CPU_CORES=4 --env DISK_SIZE=64G \
+        --publish "127.0.0.1:$web_port:8006" --publish "127.0.0.1:$ssh_port:22" \
+        --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN \
+        --volume "$image:/storage" --stop-timeout 120 "$@" "$dockur_image" > /dev/null
+}
+
+# Builds dockur's image, makes the two scripts it runs inside the VM, and boots the unattended install.
+make_vm() {
+    if ! docker image inspect "$dockur_image" > /dev/null 2>&1; then
+        docker build --tag "$dockur_image" "https://github.com/dockur/macos.git#$dockur_ref"
+    fi
+    # dockur's own first-boot script (it makes the `admin` account), then ours.
+    {
+        echo '#!/bin/bash'
+        echo '('
+        docker run --rm --entrypoint cat "$dockur_image" /run/install/firstboot/launch.sh | tail -n +2
+        echo ')'
+        echo 'rc=$?'
+        sed "s|@KEY@|$(cat "$key.pub")|" "$here/firstboot.sh"
+        echo 'exit $rc'
+    } > "$cache/firstboot.sh"
+    # TODO: drop this once https://github.com/dockur/macos/issues/589 is fixed: Recovery has no /usr/bin/cmp, which
+    # dockur's script checks the staged first-boot files with, and a failed check cancels the install.
+    {
+        echo '#!/bin/bash'
+        cat << 'SH'
+same() {
+    if [ -x /usr/bin/cmp ]; then /usr/bin/cmp -s "$1" "$2"
+    elif [ -x /sbin/md5 ]; then [ "$(/sbin/md5 -q "$1")" = "$(/sbin/md5 -q "$2")" ]
+    else [ "$(/usr/bin/wc -c < "$1")" = "$(/usr/bin/wc -c < "$2")" ]
+    fi
+}
+SH
+        docker run --rm --entrypoint cat "$dockur_image" /run/install/recovery/launch.sh | tail -n +2 |
+            sed 's|/usr/bin/cmp -s|same|g'
+    } > "$cache/recovery.sh"
+    boot --env MANUAL=N --volume "$cache/firstboot.sh:/run/install/firstboot/launch.sh:ro" \
+        --volume "$cache/recovery.sh:/run/install/recovery/launch.sh:ro"
+}
+
+setup() {
+    mkdir -p "$image"
+    [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -C mmate-e2e -f "$key"
+    # Run again after an interruption, the VM that is installing is waited for, not made twice.
+    [ "$(docker inspect --format '{{.State.Running}}' "$name" 2> /dev/null)" = true ] || make_vm
+    echo "macOS installs itself, and nobody needs to click: http://localhost:$web_port shows it."
+    start=$SECONDS
+    disk="$image/$version/data.img"
+    stamp() { stat -c %Y "$disk" 2> /dev/null || echo 0; }
+    seen="$(stamp)" quiet=$SECONDS restarts=0 staged=0 fromdisk=0
+    until vm true 2> /dev/null; do
+        [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] ||
+            { echo "The VM stopped: docker logs $name" >&2; exit 1; }
+        (( SECONDS - start < 10800 )) || { echo "No SSH after 3 hours: docker logs $name" >&2; exit 1; }
+        # Dockur's Recovery installs the first stage and is meant to restart the VM into the installer. It stays where it
+        # is (seen on both VMs made so far), and restarting the container would start the whole install over, since
+        # dockur boots the Recovery again. Without the recovery image it attaches nothing, and OpenCore boots the
+        # installer that is on the disk.
+        if (( ! fromdisk )) &&
+            docker exec "$name" grep -q 'releasing startosinstall reboot delay' /dev/shm/installstate/install.log 2> /dev/null; then
+            (( staged )) || staged=$SECONDS
+            if (( SECONDS - staged > 600 )) && [ "$(docker logs "$name" 2>&1 | grep -c 'HANDOFF TO XNU')" -le 1 ]; then
+                echo "The installer did not restart the VM: booting the installer on the disk."
+                rm -f "$image/$version/setup.dmg"
+                docker restart --time 10 "$name" > /dev/null
+                fromdisk=1 quiet=$SECONDS
+            fi
+        fi
+        # Any other hang: the disk goes quiet while the CPU stays busy.
+        now="$(stamp)"
+        if [ "$now" != "$seen" ]; then
+            seen=$now quiet=$SECONDS
+        elif [ "$seen" != 0 ] && (( SECONDS - quiet > 1800 )); then
+            (( restarts++ < 3 )) || { echo "The install hangs again: docker logs $name" >&2; exit 1; }
+            echo "The disk has been idle for 30 minutes: restarting the VM to get the install going."
+            docker restart --time 10 "$name" > /dev/null
+            quiet=$SECONDS
+        fi
+        sleep 20
+    done
+    echo "Ready after $(( (SECONDS - start) / 60 )) minutes."
+    docker stop "$name" > /dev/null
+    docker rm "$name" > /dev/null
+    touch "$image/mmate-e2e-built"
+}
+
+fetch_mmate() {
+    if [ -n "${E2E_MMATE:-}" ]; then
+        cp "$E2E_MMATE" "$work/mmate"
+    else
+        curl -fsSL "https://github.com/felipecrs/mmate/releases/latest/download/mmate-x86_64-apple-darwin.tar.gz" |
+            tar -xz -C "$work" mmate
+    fi
+}
+
+run() {
+    [ -f "$image/mmate-e2e-built" ] || { echo "No image yet: $0 setup" >&2; exit 2; }
+    work="$(mktemp -d)"
+    trap 'docker rm --force "$name" > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
+    fetch_mmate
+    # -snapshot: whatever a run writes to the disk is thrown away, so every run starts clean.
+    boot --env ARGUMENTS=-snapshot
+    echo "Waiting for the VM (http://localhost:$web_port)..."
+    for _ in $(seq 120); do vm true 2> /dev/null && break || sleep 5; done
+    vm true
+    vm 'rm -rf e2e && mkdir e2e'
+    scp "${ssh_opts[@]}" -P "$ssh_port" -r "$here/tests" "$work/mmate" "$user@127.0.0.1:e2e/" > /dev/null
+    status=0
+    tests=("$@")
+    [ ${#tests[@]} -gt 0 ] || tests=($(cd "$here/tests" && ls *.sh))
+    for t in "${tests[@]}"; do
+        t="${t%.sh}.sh"
+        echo "=== $t"
+        vm "cd e2e && MMATE=\$PWD/mmate sh tests/$t" || status=1
+    done
+    exit "$status"
+}
+
+case "${1:-}" in
+    setup) setup ;;
+    *) run "$@" ;;
+esac
