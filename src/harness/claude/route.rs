@@ -83,7 +83,7 @@ fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> V
                     json!(
                         CLAUDE_LEVELS
                             .iter()
-                            .map(|l| (*l, re.level_for(l)))
+                            .map(|l| (*l, re.sent_for(l)))
                             .collect::<BTreeMap<_, _>>()
                     )
                 });

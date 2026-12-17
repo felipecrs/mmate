@@ -487,6 +487,13 @@
               "type": "null"
             }
           ]
+        },
+        "effort": {
+          "description": "Pins the effort of every request to this model, whatever it asks for: a level of the model's own, one of\nClaude Code's (resolved through `levels` and `map`), or `off`, which sends what `off` says. The model is\nthen this model at this effort and its effort menu is not shown, for the harness slots that take a model\nname and nothing else (VS Code's `chat.utilityModel`, Auto mode's judge).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

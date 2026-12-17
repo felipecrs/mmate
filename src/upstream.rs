@@ -462,7 +462,9 @@ pub fn prepare(
             body
         }
     };
-    if let (Some(rs), Some(l)) = (&m.reasoning, level.as_deref()) {
+    // A pinned effort is sent whatever the request asked, and also when it asked nothing.
+    let pinned = m.reasoning.as_ref().and_then(|r| r.effort.as_deref());
+    if let (Some(rs), Some(l)) = (&m.reasoning, pinned.or(level.as_deref())) {
         apply_reasoning(&mut body, rs, p.api, Some(l));
     } else if p.api == Api::Messages
         && let Some(l) = level.as_deref().filter(|l| *l != "off")
@@ -682,6 +684,59 @@ mod tests {
             prepare(&r, &req("off"), &client, &env, &no_credential, false).body["reasoning_effort"],
             "none"
         );
+    }
+
+    #[test]
+    fn a_pinned_effort_is_sent_whatever_the_request_asks() {
+        let c = cfg(
+            r#"{ "low": { "provider": "o", "id": "v/m", "reasoning": { "levels": ["low", "high"], "off": "none", "effort": "low" } },
+                 "off": { "provider": "o", "id": "v/m", "reasoning": { "levels": ["low", "high"], "off": "none", "effort": "off" } },
+                 "claude": { "provider": "o", "id": "v/m", "reasoning": { "levels": ["low", "high"], "effort": "max" } },
+                 "free": { "provider": "o", "id": "v/m", "reasoning": { "levels": ["low", "high"] } } }"#,
+            "",
+        );
+        let sent = |model: &str, mut request: Value| {
+            if request["output_config"]["effort"] == "none" {
+                request.as_object_mut().unwrap().remove("output_config");
+            }
+            prepare(
+                &c.handle(model).unwrap(),
+                &request,
+                &HeaderMap::new(),
+                &env,
+                &no_credential,
+                false,
+            )
+            .body["reasoning_effort"]
+                .clone()
+        };
+        // A request that carries no level (a slot with no effort picker), and one that carries another.
+        assert_eq!(sent("low", req("none")), "low");
+        assert_eq!(sent("low", req("max")), "low");
+        assert_eq!(sent("off", req("none")), "none");
+        assert_eq!(sent("off", req("high")), "none");
+        // One of Claude Code's levels goes through the model's levels, as an asked one does.
+        assert_eq!(sent("claude", req("none")), "high");
+        assert_eq!(sent("free", req("none")), Value::Null);
+        // The pin is checked when the config loads.
+        let bad = |reasoning: &str| {
+            Config::parse(&format!(
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "o": {{ "api": "chat", "baseUrl": "http://o" }} }}, "models": {{ "m": {{ "provider": "o", "id": "m", "reasoning": {reasoning} }} }} }}"#
+            ))
+            .err()
+        };
+        assert!(
+            bad(r#"{ "levels": ["low"], "effort": "off" }"#)
+                .unwrap()
+                .contains("needs \"off\"")
+        );
+        assert!(
+            bad(r#"{ "levels": ["low"], "effort": "turbo" }"#)
+                .unwrap()
+                .contains("neither")
+        );
+        assert!(bad(r#"{ "levels": ["low"], "effort": "low" }"#).is_none());
+        assert!(bad(r#"{ "effort": "turbo" }"#).is_none());
     }
 
     #[test]

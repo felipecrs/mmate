@@ -243,9 +243,19 @@ pub struct Reasoning {
     #[serde(default)]
     pub map: HashMap<String, String>,
     pub off: Option<Off>,
+    /// Pins the effort of every request to this model, whatever it asks for: a level of the model's own, one of
+    /// Claude Code's (resolved through `levels` and `map`), or `off`, which sends what `off` says. The model is
+    /// then this model at this effort and its effort menu is not shown, for the harness slots that take a model
+    /// name and nothing else (VS Code's `chat.utilityModel`, Auto mode's judge).
+    pub effort: Option<String>,
 }
 
 impl Reasoning {
+    /// What a request that asked for `asked` is sent: the pinned effort, else the model's level for it.
+    pub fn sent_for(&self, asked: &str) -> String {
+        self.effort.clone().unwrap_or_else(|| self.level_for(asked))
+    }
+
     /// The model's level for what the caller asked: one of Claude Code's levels, or a level of the
     /// model's own that VS Code's effort menu picked.
     pub fn level_for(&self, asked: &str) -> String {
@@ -1018,6 +1028,22 @@ impl Config {
                 ));
             }
             if let Some(r) = &m.reasoning {
+                if let Some(e) = &r.effort {
+                    if e == "off" {
+                        if r.off.is_none() {
+                            return Err(format!(
+                                "{key}.reasoning.effort: \"off\" needs \"off\" to say what switches thinking off"
+                            ));
+                        }
+                    } else if !r.levels.is_empty()
+                        && !r.levels.contains(e)
+                        && !CLAUDE_LEVELS.contains(&e.as_str())
+                    {
+                        return Err(format!(
+                            "{key}.reasoning.effort: \"{e}\" is neither \"off\", one of its \"levels\" nor a Claude Code level"
+                        ));
+                    }
+                }
                 for v in r.map.values() {
                     if !r.levels.is_empty() && !r.levels.contains(v) {
                         return Err(format!(

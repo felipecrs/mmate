@@ -20,9 +20,31 @@ API only, and with levels of their own. A model's `reasoning` says how to transl
 | `map` | Overrides for single levels: `{"high": "medium"}`. |
 | `off` | What switches thinking off: a value for the same parameter, or `{param, value}`. |
 | `param` | A dotted path in the request body. Default `output_config.effort` for the `messages` API, `reasoning_effort` for `chat` and `reasoning.effort` for `responses`. |
+| `effort` | Pins the effort of every request, whatever it asks for (see below). |
 
 With no `levels` and no `map`, Claude Code's names are sent as they are. With no `off`, a request
 that asks for no thinking simply leaves the level out.
+
+## Pin the effort
+
+Some slots take a model name and nothing else: VS Code's `chat.utilityModel` and
+`chat.utilitySmallModel`, opencode's build agent, Auto mode's judge. Whatever effort the request
+carries is what runs, and a slot with no picker carries none. A model with `effort` is sent that effort
+on every request, so a second entry for the same upstream model is "this model, always at low effort"
+or "never thinking", and a model of its own in every picker:
+
+```jsonc partial
+"big-low": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5 low",
+  "reasoning": { "levels": ["low", "medium", "high"], "effort": "low" } },
+"big-off": { "provider": "openrouter", "id": "z-ai/glm-5", "name": "GLM-5 off",
+  "reasoning": { "off": "none", "effort": "off" } }
+```
+
+- `effort` is a level of the model's own or one of Claude Code's (translated through `levels` and
+  `map`), or `off`, which sends what `off` says and needs `off` to be set.
+- It wins over the level a request carries, and the effort menu is not shown for the model.
+- A provider with no way to switch thinking off ignores `off`: pin `low` for it instead. Sweep the
+  levels of the base model with [`mmate debug effort`](#measure-it), since a pinned entry sends one.
 
 ## For `chat` providers
 

@@ -162,7 +162,7 @@ pub fn describe(handle: &str, m: &Model) -> Value {
     json!({
         "handle": handle, "id": m.id, "name": m.name, "label": label(handle, m), "family": m.family(), "provider": m.provider,
         "context": m.context, "maxOutput": m.max_output, "vision": m.vision,
-        "reasoning": m.reasoning.as_ref().map(|r| json!({ "levels": r.levels, "off": r.off.is_some() })),
+        "reasoning": m.reasoning.as_ref().filter(|r| r.effort.is_none()).map(|r| json!({ "levels": r.levels, "off": r.off.is_some() })),
     })
 }
 
