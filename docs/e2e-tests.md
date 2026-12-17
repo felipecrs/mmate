@@ -16,13 +16,16 @@ allows macOS on Apple hardware only: do not run this in CI. CI covers macOS on G
   Recovery patch fails on 15 ([dockur/macos#587](https://github.com/dockur/macos/issues/587)), and a Recovery script that
   does not need `cmp` ([#589](https://github.com/dockur/macos/issues/589))), then boots it. macOS downloads itself
   (about 16 GB), installs, creates the `admin` account and logs in, and nobody clicks. A first-boot block of ours
-  (`e2e/macos/firstboot.sh`) is appended to dockur's own first-boot script: it turns SSH on for a key the setup makes,
-  lets `admin` use `sudo` without a password, and keeps the Mac awake. It takes one to three hours and about 35 GB of
-  disk in `~/.cache/mmate-e2e`. Run again after an interruption, it waits for the VM that is installing.
+  (`e2e/macos/firstboot.sh`) is appended to dockur's own first-boot script: it turns SSH on for a key the setup makes
+  and keeps the Mac awake. It takes one to three hours and about 35 GB of disk in `~/.cache/mmate-e2e`. Run again while
+  the VM is installing, it waits for it. It refuses to start a stopped one: dockur may boot Recovery again and start
+  the install over.
 - `e2e/macos/run.sh` boots that image with QEMU's `-snapshot`, so whatever a run writes to the disk is thrown away
   and every run starts clean. It waits for SSH, copies in the mmate to test and `tests/`, runs each `tests/*.sh`
   there, and exits with their status. Each test is a shell script that prints `ok: …` or `FAIL: …`.
-- The mmate tested is the newest release, or `E2E_MMATE`: a path to an x86_64 macOS binary.
+- The mmate tested is the newest release, or `E2E_MMATE`: a path to an x86_64 macOS binary or to the `.tar.gz` of one
+  (a release's, or the artifact of CI's `build` job). So this checks a release, or a build made on a Mac; the default
+  does not test your checkout.
 
 ## Running them
 
@@ -42,8 +45,10 @@ without a display, so the Apple logo and its bar stay put for hours. What the in
 `HANDOFF TO XNU` in `docker logs mmate-e2e`.
 
 Do not `docker restart` the VM while it installs: dockur boots Recovery again and starts the install over, erasing
-the disk. If the guest never restarts after its first stage (`run.sh` waits ten minutes for it), the setup deletes
-`setup.dmg` from the image folder and restarts, so that the installer on the disk boots instead.
+the disk. If the guest never restarts after its first stage (it happened on one attempt, and `run.sh` waits ten
+minutes for it), the setup deletes `setup.dmg` from the image folder and restarts, so that the installer on the disk
+boots instead. That path has never run. If SSH never comes up, the first boot's log is in the guest, at
+`/var/log/macos-unattended-firstboot.log`.
 
 ## Adding a test
 
@@ -54,10 +59,11 @@ own mmate folders. Make an app the test needs from scratch: a stand-in `claude.a
 
 ## Limitations
 
-- x86_64 only: the OpenCore boot chain dockur uses is Intel. Apple Silicon behaviour is checked by CI's runners.
+- x86_64 only: the OpenCore boot chain dockur uses is Intel. Nothing tests Apple Silicon: CI's arm64 macOS runners only build mmate and run `--version`.
 - It tests one macOS version, 14 (`E2E_MACOS`): dockur's unattended install fails on 15 and 13, see the TODO in `run.sh`.
 - No test grants anything through the privacy prompts. They check the identity macOS keeps the grant against, which
   is the part mmate controls.
-- dockur's unattended install is new: it is built from a pinned `master` commit until a release has it.
+- dockur's unattended install is new: it is built from a pinned `master` commit until a release has it. Its base image
+  (`qemux/qemu-macos`) and the `air-dis` it downloads are not pinned.
 - Status: `wrapper.sh` was run, and passed, in a macOS 15 VM made by hand (the evidence of ADR 0029). `run.sh setup`
-  and the snapshot run have not yet completed end to end; see the pull request that adds them.
+  and the snapshot run have not completed end to end yet.
