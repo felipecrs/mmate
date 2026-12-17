@@ -55,6 +55,7 @@ script it prints this list.
 | `logs [-n N] [-f] [--json]` | The last N requests (default 20), as a table or as JSON lines. `-f` follows. |
 | `debug on\|off\|clear` | Save every request sent to a provider under `dumps/` in the state folder, stop saving, or delete the dumps. |
 | `debug effort` | Measure how each effort level changes a model's output ([Reasoning effort](/guides/reasoning-effort/#measure-it)). |
+| `debug classifier [MODEL] [--cases N\|all] [--jobs N]` | Try a model as the Auto mode judge on cases with known answers ([Auto mode](/guides/auto-mode/#try-a-model-as-the-judge)). |
 
 `mmate --version` prints the version.
 

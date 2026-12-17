@@ -1,7 +1,9 @@
 //! Claude Desktop's Code tab and Claude Code: a shim replaces the `claude` binary Desktop launches,
 //! runs a router for the session and points Claude Code at it.
 
+pub mod cases;
 pub mod classifier;
+pub mod fit;
 pub mod route;
 pub use crate::options::claude as settings;
 pub mod shim;

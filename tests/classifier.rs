@@ -6,6 +6,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response};
 use mmate::config::Config;
+use mmate::harness::claude::{cases, fit};
 use mmate::router;
 use serde_json::{Value, json};
 
@@ -68,14 +69,17 @@ async fn review(router: std::net::SocketAddr, command: &str) -> Value {
         .unwrap()
 }
 
-/// A router whose Auto mode judge is `judge`, in front of the scripted upstream.
-async fn serve(base: &str, judge: &str, audit: &str) -> std::net::SocketAddr {
-    let cfg = Config::parse(&format!(
+fn config_for(base: &str, judge: &str, audit: &str) -> Config {
+    Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": {audit:?},
             "harnesses": {{ "claude": {{ "autoMode": "{judge}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }} }} }}"#
     ))
-    .unwrap();
-    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    .unwrap()
+}
+
+/// A router whose Auto mode judge is `judge`, in front of the scripted upstream.
+async fn serve(base: &str, judge: &str, audit: &str) -> std::net::SocketAddr {
+    let (addr, _h) = router::spawn(config_for(base, judge, audit)).await.unwrap();
     // SAFETY: this is the only test of the file, so nothing else reads the environment meanwhile.
     unsafe {
         std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -131,5 +135,25 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     assert!(
         why.starts_with("Bash: unparsable: no JSON in the classifier reply"),
         "{why}"
+    );
+
+    // The same path from the command line: the shipped cases through a judge of the config, then the report.
+    // SAFETY: as above; the judge asks the router of its own config.
+    unsafe { std::env::remove_var("MMATE_URL") };
+    let judge: mmate::harness::claude::Classifier = serde_json::from_value(json!("judge")).unwrap();
+    let picked = fit::pick(cases::cases(), 12);
+    let measured = fit::run(&config_for(&base, "judge", audit), &judge, &picked, 4)
+        .await
+        .unwrap();
+    assert_eq!(measured.runs.len(), 12);
+    assert!(
+        measured.runs.iter().all(|r| r.flagged.is_some()),
+        "a case went without a verdict"
+    );
+    assert_eq!(measured.output_tokens.len(), 12);
+    let text = fit::report("judge", 290, &picked, &measured);
+    assert!(
+        text.contains("| all | 12 |") && text.contains("Time per verdict"),
+        "{text}"
     );
 }

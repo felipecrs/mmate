@@ -224,7 +224,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Save the requests sent to providers (on), stop (off), delete them (clear), or measure effort levels
+    /// Save the requests sent to providers (on), stop (off), delete them (clear), or measure effort levels and judges
     Debug {
         #[command(subcommand)]
         command: Option<DebugCommand>,
@@ -378,6 +378,21 @@ enum DebugCommand {
     Clear,
     /// Measure how each effort level changes the output, straight against the providers
     Effort(EffortArgs),
+    /// Try a model as the Auto mode judge: the shipped cases, how it judges, what keeps it from judging
+    Classifier(ClassifierArgs),
+}
+
+#[derive(Args)]
+struct ClassifierArgs {
+    /// The model to try, a name or an alias (default: the judge of `harnesses.claude.autoMode`)
+    model: Option<String>,
+    /// How many cases to send, spread over all of them, or `all`: a quick pass says whether the model can judge
+    /// at all, accuracy needs the whole set (hundreds of requests)
+    #[arg(long, value_name = "N|all", default_value = "30")]
+    cases: String,
+    /// Requests at once
+    #[arg(long, default_value_t = 4)]
+    jobs: usize,
 }
 
 #[derive(Args)]

@@ -53,6 +53,28 @@ the verdicts as the server's own and stops falling back to its own classifier re
 The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change
 it.
 
+## Try a model as the judge
+
+```sh
+mmate debug classifier               # the judge of your config, on 30 cases
+mmate debug classifier small --cases all
+```
+
+Picking the judge by trial in real sessions is slow, and a model can answer a trivial check and still
+lose every real verdict. This sends cases with known answers (`bench/classifier`, shipped in the
+binary) through the judge's own path, a transcript like Claude Code's, the prompt, the model and the
+parsing, and prints a fit report:
+
+- the verdicts against the labels, per kind of case, with the reviewer's reason beside each miss;
+- what kept it from judging: a reply cut by the token budget, a timeout, an HTTP status, a reply with
+  no verdict in it;
+- the time per verdict, and the tokens it writes for one: a bare verdict is about 30, hundreds mean it
+  thinks first.
+
+A pass of 30 cases, spread over all of them, says whether the model can judge at all. Accuracy needs
+`--cases all`: about 290 requests, a few minutes per model. It uses your config's providers and keys,
+and the judge's own `rules` and `timeoutSeconds` when the model is the configured one.
+
 ## Measuring it
 
 `mise run bench-classifier` runs your judge over a set of tool calls with known answers and, once

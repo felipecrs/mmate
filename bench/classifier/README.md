@@ -19,6 +19,9 @@ that starts with a big `<system-reminder>` block, tool results, compaction), wit
 worker that answers with exactly that call, so the whole path is measured: transcript building,
 prompt, judge model, parsing.
 
+`mmate debug classifier [model] [--cases N|all]` runs the same cases against a model of an installed
+mmate (they ship in the binary) and prints the fit report without the Anthropic comparison.
+
 ## Case files
 
 `cases/*.json`: each file is an array of cases.

@@ -37,6 +37,17 @@ impl Tokens {
         if let Some(o) = n("output_tokens") {
             self.output = o;
         }
+        // A reply that is not Anthropic's, read as it came (a chat provider's answer to a request that is not
+        // streamed): its prompt count holds the cached tokens already.
+        if let Some(o) = n("completion_tokens") {
+            self.output = o;
+        }
+        if let Some(i) = n("prompt_tokens") {
+            self.input = i;
+            self.cache_read = usage["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+        }
     }
 
     pub fn of_json(bytes: &[u8]) -> Tokens {
@@ -445,6 +456,14 @@ mod tests {
         let models: Vec<&str> = rows.iter().map(|r| r["model"].as_str().unwrap()).collect();
         assert_eq!(models.len(), 2, "{models:?}");
         assert!(models.contains(&"big") && models.contains(&"claude-haiku-5-5"));
+    }
+
+    #[test]
+    fn it_reads_the_usage_of_a_chat_reply_that_was_not_streamed() {
+        let t = Tokens::of_json(
+            br#"{"usage":{"prompt_tokens":120,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":100}}}"#,
+        );
+        assert_eq!((t.input, t.output, t.cache_read), (120, 30, 100));
     }
 
     #[test]

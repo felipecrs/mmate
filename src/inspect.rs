@@ -599,6 +599,7 @@ pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
             println!("deleted the saved requests in {}", dumps.display());
         }
         Some(DebugCommand::Effort(a)) => return effort(&cfg, a),
+        Some(DebugCommand::Classifier(a)) => return classifier(&cfg, a),
         None => {
             println!(
                 "debug {}",
@@ -655,6 +656,46 @@ pub(super) fn effort(cfg: &Config, a: EffortArgs) -> Result<ExitCode, String> {
     };
     println!("levels are Claude Code's; `->` is what the model gets; `-` leaves the effort out");
     runtime().block_on(probe::effort(cfg, args, |row| println!("{}", row.line())))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `mmate debug classifier`: a model tried as the Auto mode judge, on cases with known answers.
+pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, String> {
+    use mmate::harness::claude::{cases, fit};
+    let configured = cfg.harnesses.claude.auto_mode.clone();
+    let model = match a.model {
+        Some(m) => cfg
+            .canonical(&m)
+            .ok_or_else(|| cfg.no_model(&m))?
+            .to_string(),
+        None => configured.as_ref().map(|c| c.model.clone()).ok_or(
+            "no judge to try: name a model, or set harnesses.claude.autoMode in the config",
+        )?,
+    };
+    // Its own rules and time limit when it is the configured judge's, the defaults otherwise.
+    let mut judge = configured.unwrap_or_else(|| {
+        serde_json::from_value(serde_json::json!(model)).expect("a model name is a judge")
+    });
+    judge.model = model.clone();
+    let all = cases::cases();
+    let total = all.len();
+    let wanted = match a.cases.as_str() {
+        "all" => total,
+        n => n
+            .parse()
+            .map_err(|_| format!("--cases takes a number or `all`, not \"{n}\""))?,
+    };
+    let picked = fit::pick(all, wanted);
+    println!(
+        "Trying `{model}` as the Auto mode judge on {} of {total} cases, {} at a time: one request each, two when a reply has no verdict.\n",
+        picked.len(),
+        a.jobs
+    );
+    // The judge asks the router at MMATE_URL when a harness set it; this one asks its own.
+    // SAFETY: single-threaded here, before any runtime starts.
+    unsafe { std::env::remove_var("MMATE_URL") };
+    let measured = runtime().block_on(fit::run(cfg, &judge, &picked, a.jobs))?;
+    print!("{}", fit::report(&model, total, &picked, &measured));
     Ok(ExitCode::SUCCESS)
 }
 
