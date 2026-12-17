@@ -376,6 +376,10 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
         _ => 12,
     };
     let mut usage = json!({ "prompt_tokens": prompt, "completion_tokens": written });
+    if rank.is_some() && !q.flat_effort {
+        // Half of what it wrote was thinking.
+        usage["completion_tokens_details"] = json!({ "reasoning_tokens": written / 2 });
+    }
     if repeated && !q.no_cache {
         usage["prompt_tokens_details"] = json!({ "cached_tokens": prompt });
     }
@@ -1233,11 +1237,11 @@ async fn one_model_through_two_apis_is_one_table() {
     let cfg = config(&format!("{base}/v1"), "");
     // The fake server speaks chat only, so the same model through `messages` fails where chat passes.
     let shapes = [probe::compare::parse_shape(&format!("messages={base}/")).unwrap()];
-    let runs = probe::compare::run(&cfg, "m", &shapes, &quick(), &mut |_, _| {})
+    let runs = probe::compare::run(&cfg, "m", &shapes, &quick(), None, &mut |_, _| {})
         .await
         .unwrap();
     assert_eq!(
-        runs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        runs.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["chat", "messages"]
     );
     let table = probe::compare::matrix(&runs);
@@ -1250,12 +1254,42 @@ async fn one_model_through_two_apis_is_one_table() {
     // Each API once, and an API the config's model already speaks is not another column.
     let again = [probe::compare::parse_shape(&format!("chat={base}/v1")).unwrap()];
     assert!(
-        probe::compare::run(&cfg, "m", &again, &quick(), &mut |_, _| {})
+        probe::compare::run(&cfg, "m", &again, &quick(), None, &mut |_, _| {})
             .await
             .is_err()
     );
     assert!(probe::compare::parse_shape("grpc=http://x").is_err());
     assert!(probe::compare::parse_shape("nonsense").is_err());
+}
+
+/// `--effort`: what each level of the model's own did to the output, a row per level and a cell per API.
+#[tokio::test]
+async fn the_effort_of_each_level_is_a_row_of_the_table() {
+    let (base, _) = serve(Quirks::default()).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }},
+            "models": {{ "m": {{ "provider": "p", "id": "mock", "reasoning": {{ "levels": ["low", "high"] }} }} }} }}"#
+    ))
+    .unwrap();
+    let shapes = [probe::compare::parse_shape(&format!("messages={base}")).unwrap()];
+    let runs = probe::compare::run(&cfg, "m", &shapes, &quick(), Some(1), &mut |_, _| {})
+        .await
+        .unwrap();
+    let table = probe::compare::matrix(&runs);
+    // The server writes more at a higher level (see `written`); the Messages side of it does not exist.
+    assert!(
+        table.contains("| effort low | 30 tok, thinks 15 tok | error:"),
+        "{table}"
+    );
+    assert!(
+        table.contains("| effort high | 50 tok, thinks 25 tok | error:"),
+        "{table}"
+    );
+    // Without `--effort` no level is asked.
+    let plain = probe::compare::run(&cfg, "m", &shapes, &quick(), None, &mut |_, _| {})
+        .await
+        .unwrap();
+    assert!(!probe::compare::matrix(&plain).contains("| effort"));
 }
 
 #[tokio::test]

@@ -226,6 +226,10 @@ enum Command {
         /// The largest prompt to try, in tokens
         #[arg(long, value_name = "TOKENS", default_value_t = 32000)]
         context: u64,
+        /// Also ask each effort level of the model this many times per API and show what it wrote and thought
+        /// (a counting puzzle, up to 8000 tokens a request)
+        #[arg(long, value_name = "SAMPLES")]
+        effort: Option<usize>,
     },
     /// The last requests the router handled
     Logs {
@@ -641,7 +645,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
             with,
             quick,
             context,
-        } => compare_model(model, with, quick, context),
+            effort,
+        } => compare_model(model, with, quick, context, effort),
         Command::Logs { n, follow, json } => logs(n, follow, json),
         Command::Debug { command } => debug(command),
     }

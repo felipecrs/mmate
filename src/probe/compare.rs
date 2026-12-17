@@ -1,7 +1,7 @@
 //! One model asked through each API shape of its gateway, side by side: the probe battery runs once per shape and
 //! the findings go into one table, so "does this gateway do better on messages or on chat?" has an answer.
 
-use super::{Event, Opts, Report, battery};
+use super::{DEFAULT_PROMPT, EffortArgs, Event, Opts, Report, Row, battery, effort};
 use crate::config::{Api, Config};
 
 /// An API and where it lives: a gateway serves each under its own base URL.
@@ -56,14 +56,26 @@ fn through(cfg: &Config, handle: &str, shape: &Shape) -> Option<(Config, String)
     Some((cfg, name))
 }
 
-/// The battery for the model as configured, then for each of `others`. A column is named by its API.
+/// What was asked of the model through one API.
+pub struct Column {
+    /// The API, which names the column.
+    pub name: String,
+    pub report: Report,
+    /// What each effort level did to the output, when it was measured.
+    pub effort: Vec<Row>,
+}
+
+/// The battery for the model as configured, then for each of `others`. A column is named by its API. With `samples`,
+/// each level of the model's `reasoning` (`low` and `high` when it declares none) is also asked that many times, as
+/// `mmate debug effort` does: it costs a few thousand tokens a request.
 pub async fn run(
     cfg: &Config,
     handle: &str,
     others: &[Shape],
     opts: &Opts,
+    samples: Option<usize>,
     emit: &mut dyn FnMut(&str, Event<'_>),
-) -> Result<Vec<(String, Report)>, String> {
+) -> Result<Vec<Column>, String> {
     let own = cfg.handle(handle).ok_or_else(|| cfg.no_model(handle))?;
     let mut columns = vec![(
         api_name(own.provider.api).to_string(),
@@ -80,18 +92,44 @@ pub async fn run(
         }
         columns.push((name, c, h));
     }
+    let levels: Vec<String> = Some(
+        own.model
+            .reasoning
+            .as_ref()
+            .map(|r| r.levels.clone())
+            .unwrap_or_default(),
+    )
+    .filter(|l| !l.is_empty())
+    .unwrap_or_else(|| vec!["low".into(), "high".into()]);
     let mut out = vec![];
     for (name, c, h) in columns {
-        let report = battery(c, &h, opts, &mut |e| emit(&name, e)).await;
-        out.push((name, report));
+        let report = battery(c.clone(), &h, opts, &mut |e| emit(&name, e)).await;
+        let mut rows = vec![];
+        if let Some(samples) = samples {
+            emit(&name, Event::Start("each effort level"));
+            let args = EffortArgs {
+                models: vec![h],
+                levels: levels.clone(),
+                samples,
+                parallel: 2,
+                max_tokens: 8000,
+                prompt: DEFAULT_PROMPT.to_string(),
+            };
+            rows = effort(&c, args, |_| {}).await?;
+        }
+        out.push(Column {
+            name,
+            report,
+            effort: rows,
+        });
     }
     Ok(out)
 }
 
 /// The findings of every run in one table: a row per check, a column per API. A check that did not run is `-`.
-pub fn matrix(runs: &[(String, Report)]) -> String {
+pub fn matrix(runs: &[Column]) -> String {
     let mut ids: Vec<(&str, &str)> = vec![];
-    for (_, r) in runs {
+    for Column { report: r, .. } in runs {
         for f in &r.findings {
             if !ids.iter().any(|(id, _)| *id == f.id) {
                 ids.push((f.id, f.group));
@@ -104,26 +142,49 @@ pub fn matrix(runs: &[(String, Report)]) -> String {
             .find(|f| f.id == id)
             .map_or("-".to_string(), |f| f.status.word().to_string())
     };
-    let names: Vec<&str> = runs.iter().map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = runs.iter().map(|c| c.name.as_str()).collect();
     let mut out = format!(
         "| check | {} |\n|---|{}\n",
         names.join(" | "),
         "---|".repeat(names.len())
     );
     for (id, _) in &ids {
-        let cells: Vec<String> = runs.iter().map(|(_, r)| cell(r, id)).collect();
+        let cells: Vec<String> = runs.iter().map(|c| cell(&c.report, id)).collect();
         out += &format!("| {id} | {} |\n", cells.join(" | "));
     }
     // What the stream check says is how fast it answered: the first token and the pace.
     let speed: Vec<String> = runs
         .iter()
-        .map(|(_, r)| {
-            r.findings
+        .map(|c| {
+            c.report
+                .findings
                 .iter()
                 .find(|f| f.id == "stream")
                 .map_or("-".into(), |f| f.title.clone())
         })
         .collect();
     out += &format!("| speed | {} |\n", speed.join(" | "));
+    // What each effort level did, a row per level: the same levels in every column, since the model is the same.
+    let levels: Vec<&str> = runs
+        .iter()
+        .flat_map(|c| c.effort.iter().map(|r| r.effort.as_str()))
+        .fold(vec![], |mut seen, l| {
+            if !seen.contains(&l) {
+                seen.push(l);
+            }
+            seen
+        });
+    for level in levels {
+        let cells: Vec<String> = runs
+            .iter()
+            .map(|c| {
+                c.effort
+                    .iter()
+                    .find(|r| r.effort == level)
+                    .map_or("-".into(), Row::cell)
+            })
+            .collect();
+        out += &format!("| effort {level} | {} |\n", cells.join(" | "));
+    }
     out
 }

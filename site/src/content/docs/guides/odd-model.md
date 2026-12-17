@@ -95,6 +95,11 @@ because `reach` failed), and the last row says how fast the stream was. A check 
 passes in another is the finding: it points at the API to use for that model. [Reasoning levels](/guides/reasoning-effort/)
 are compared too, without `--quick`.
 
+`--effort 3` also asks each level of the model's `reasoning` (`low` and `high` when it declares none) three times
+per API, as [`mmate debug effort`](/guides/reasoning-effort/) does, and adds a row per level: the tokens the model
+wrote and, when the API says, how much of that was thinking. A level that does nothing through one API and
+something through another shows in the same table. It costs a few thousand tokens a request.
+
 ## What a failure usually means
 
 These are the oddities the probe knows, from the issues people open against servers and gateways. Which

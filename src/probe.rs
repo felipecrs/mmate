@@ -166,6 +166,32 @@ fn median(mut v: Vec<u64>) -> Option<u64> {
 }
 
 impl Row {
+    /// The row in one table cell (`mmate compare`): the median of the tokens the model wrote and, when it says, of
+    /// its thinking (tokens, or characters for a Messages provider), or why there is none.
+    pub fn cell(&self) -> String {
+        let ok: Vec<&Sample> = self
+            .outcomes
+            .iter()
+            .filter_map(|o| o.as_ref().ok())
+            .collect();
+        let Some(out) = median(ok.iter().map(|s| s.output_tokens).collect()) else {
+            return self
+                .outcomes
+                .iter()
+                .find_map(|o| o.as_ref().err())
+                .map_or("-".into(), |e| format!("error: {e}"));
+        };
+        let unit = if self.api == Api::Messages {
+            "chars"
+        } else {
+            "tok"
+        };
+        match median(ok.iter().filter_map(|s| s.reasoning).collect()) {
+            Some(r) => format!("{out} tok, thinks {r} {unit}"),
+            None => format!("{out} tok"),
+        }
+    }
+
     pub fn line(&self) -> String {
         let ok: Vec<&Sample> = self
             .outcomes

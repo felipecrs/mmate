@@ -707,6 +707,7 @@ pub(super) fn compare_model(
     with: Vec<String>,
     quick: bool,
     context: u64,
+    effort: Option<usize>,
 ) -> Result<ExitCode, String> {
     use mmate::probe::{self, Event, compare};
     let cfg = load()?;
@@ -732,6 +733,7 @@ pub(super) fn compare_model(
         &handle,
         &shapes,
         &opts,
+        effort,
         &mut |api, event| {
             if let Event::Start(what) = event {
                 eprintln!("[{api}] {what}...");
