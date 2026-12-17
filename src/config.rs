@@ -308,6 +308,9 @@ pub struct Model {
     pub body: Option<Value>,
     /// Replaces the provider's `instructions` for this model; empty turns them off.
     pub instructions: Option<String>,
+    /// Replaces the provider's `timeoutSeconds` for this model: a small model with a `fallback` wants a faster
+    /// switch-over than a large patient one on the same provider.
+    pub timeout_seconds: Option<u64>,
 }
 
 impl Model {
@@ -368,6 +371,9 @@ pub struct ModelInput {
     pub body: Option<Value>,
     /// Replaces the provider's `instructions` for this model; empty turns them off.
     pub instructions: Option<String>,
+    /// Replaces the provider's `timeoutSeconds` for this model: a small model with a `fallback` wants a faster
+    /// switch-over than a large patient one on the same provider.
+    pub timeout_seconds: Option<u64>,
 }
 
 impl Model {
@@ -388,6 +394,7 @@ impl Model {
             drop: None,
             body: None,
             instructions: None,
+            timeout_seconds: None,
         };
         m.apply(input);
         m
@@ -410,6 +417,7 @@ impl Model {
         set(&mut self.drop, &input.drop);
         set(&mut self.body, &input.body);
         set(&mut self.instructions, &input.instructions);
+        set(&mut self.timeout_seconds, &input.timeout_seconds);
         if let Some(v) = input.vision {
             self.vision = v;
         }

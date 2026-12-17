@@ -439,6 +439,15 @@
             "string",
             "null"
           ]
+        },
+        "timeoutSeconds": {
+          "description": "Replaces the provider's `timeoutSeconds` for this model: a small model with a `fallback` wants a faster\nswitch-over than a large patient one on the same provider.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "additionalProperties": false

@@ -317,7 +317,17 @@ impl Ctx<'_> {
     }
 
     fn limit(&self) -> Duration {
-        Duration::from_secs(self.provider().timeout_seconds.clamp(60, 900))
+        let own = self
+            .t
+            .cfg
+            .handle(&self.t.handle)
+            .expect("model")
+            .model
+            .timeout_seconds;
+        Duration::from_secs(
+            own.unwrap_or(self.provider().timeout_seconds)
+                .clamp(60, 900),
+        )
     }
 
     fn begin(&mut self, what: &str) {

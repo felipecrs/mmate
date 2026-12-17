@@ -104,6 +104,7 @@ other name is a new model and needs `provider` and `id`.
 | `drop` | Replaces the provider's `drop` for this model. |
 | `body` | Merged over the provider's `body`. |
 | `instructions` | Replaces the provider's `instructions` for this model; empty turns them off. |
+| `timeoutSeconds` | Replaces the provider's `timeoutSeconds` for this model: a small model with a `fallback` wants a faster switch-over than a large patient one on the same provider. |
 <!-- /generated -->
 
 ## `sources`

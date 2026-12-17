@@ -563,14 +563,17 @@ impl App {
         *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
-    /// How long a provider may take to start answering.
-    fn first_byte_limit(&self, provider: &str) -> Duration {
-        Duration::from_secs(
-            self.cfg()
-                .providers
+    /// How long a model may take to start answering: its own `timeoutSeconds`, else its provider's.
+    fn first_byte_limit(&self, provider: &str, handle: Option<&str>) -> Duration {
+        let cfg = self.cfg();
+        let own = handle
+            .and_then(|h| cfg.handle(h))
+            .and_then(|r| r.model.timeout_seconds);
+        Duration::from_secs(own.unwrap_or_else(|| {
+            cfg.providers
                 .get(provider)
-                .map_or(300, |p| p.timeout_seconds),
-        )
+                .map_or(300, |p| p.timeout_seconds)
+        }))
     }
 
     pub fn new(cfg: Config) -> App {
@@ -607,7 +610,7 @@ impl App {
         headers: HeaderMap,
         body: reqwest::Body,
     ) -> Response<Body> {
-        let limit = self.first_byte_limit(&record.target);
+        let limit = self.first_byte_limit(&record.target, record.handle.as_deref());
         let sent = self
             .client
             .request(method, url)
@@ -633,7 +636,7 @@ impl App {
 /// The reply of a provider that did not start answering in time.
 fn timed_out(mut record: Record, limit: Duration) -> Response<Body> {
     let message = format!(
-        "{} did not start to answer within {} s (providers.<name>.timeoutSeconds)",
+        "{} did not start to answer within {} s (timeoutSeconds of the model or its provider)",
         record.target,
         limit.as_secs()
     );
@@ -1428,7 +1431,7 @@ async fn chat_call(
     );
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
-    let limit = app.first_byte_limit(r.provider_name);
+    let limit = app.first_byte_limit(r.provider_name, record.handle.as_deref());
     let deadline = tokio::time::Instant::now() + limit;
     let sent = app.client.post(&p.url).headers(headers).body(body).send();
     let res = match tokio::time::timeout(limit, sent).await {

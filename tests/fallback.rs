@@ -187,6 +187,32 @@ async fn a_provider_that_never_answers_or_cannot_be_reached_hands_over() {
     );
 }
 
+/// A model's own `timeoutSeconds` replaces its provider's, so two models of one provider switch over at their own
+/// pace: the patient one is still waiting when the quick one has handed over.
+#[tokio::test]
+async fn a_model_has_its_own_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(upstream))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "slow": {{ "api": "messages", "baseUrl": "{base}/slow", "timeoutSeconds": 60 }},
+              "ok": {{ "api": "messages", "baseUrl": "{base}/ok" }} }}, "models": {{
+              "quick": {{ "provider": "slow", "id": "q", "timeoutSeconds": 1, "fallback": ["good"] }},
+              "good": {{ "provider": "ok", "id": "g" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let started = std::time::Instant::now();
+    let (status, used, text) = ask(addr, "quick").await;
+    assert_eq!((status, used.as_deref()), (200, Some("good")), "{text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
 /// OpenRouter answers a streamed request at once and keeps the connection alive with comments while it waits
 /// for a host, so the headers say nothing: `timeoutSeconds` counts to the first token of a chat provider, and
 /// an error that comes before it is a failure.
