@@ -1,5 +1,6 @@
 #!/bin/sh
-# Runs in the macOS VM, as the test account (e2e/macos/run.sh copies it there with the mmate to test).
+# Runs on a macOS runner in CI (.github/workflows/ci.yaml), and in the macOS VM, as the test account (e2e/macos/run.sh
+# copies it there with the mmate to test).
 # What `mmate install desktop` makes of a Claude Code app, and whether macOS still sees the same app
 # once it is installed again. macOS ties each privacy grant (Documents, Chrome's data, Full Disk
 # Access) to the app's designated requirement; when that changes, the grant stops working (issue #12).

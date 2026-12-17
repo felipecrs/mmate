@@ -6,8 +6,10 @@ keeps a privacy grant (Documents, Chrome's data, Full Disk Access) against the c
 that asked for it, and only a real macOS says whether the identity of the app mmate installs stays the same
 ([ADR 0029](adr/0029-a-macos-grant-follows-the-identifier-not-the-hash.md)).
 
-They are local only. [dockur/macos](https://github.com/dockur/macos) runs macOS in a container, and Apple's licence
-allows macOS on Apple hardware only: do not run this in CI. CI covers macOS on GitHub's own macOS runners.
+`wrapper.sh` needs nothing but `codesign`, so CI also runs it, on GitHub's own macOS runners (Apple hardware), against
+the mmate every push builds. The VM below is for what a runner cannot do, such as a test that answers a privacy
+prompt, and it is local only: [dockur/macos](https://github.com/dockur/macos) runs macOS in a container, and Apple's
+licence allows macOS on Apple hardware only, so do not run the VM in CI.
 
 ## How it works
 
@@ -58,8 +60,8 @@ own mmate folders. Make an app the test needs from scratch: a stand-in `claude.a
 
 ## Limitations
 
-- x86_64 only: the OpenCore boot chain dockur uses is Intel. CI's macOS runners are arm64 and run mmate's own tests, but none of those builds an app
-  bundle and checks the requirement macOS holds for it, so nothing tests that on Apple Silicon.
+- x86_64 only: the OpenCore boot chain dockur uses is Intel. The VM does not test Apple Silicon, but CI does:
+  `wrapper.sh` runs on its arm64 macOS runner.
 - It tests one macOS version, 14 (`E2E_MACOS`): dockur's unattended install fails on 15 and 13, see the TODO in `run.sh`.
 - No test grants anything through the privacy prompts. They check the identity macOS keeps the grant against, which
   is the part mmate controls.

@@ -56,7 +56,8 @@ It needs Docker with `/dev/kvm` (in WSL, with a `wsl.exe` process kept open), 4 
 It is local only: [dockur/macos](https://github.com/dockur/macos) runs macOS, whose licence allows it on Apple
 hardware only. `e2e/macos/run.sh setup` makes the image once (macOS installs itself, in one to three hours: see
 [docs/e2e-tests.md](docs/e2e-tests.md)), and every run boots it with QEMU's `-snapshot`, so nothing a run writes
-survives. It tests the newest release, or the mmate in `E2E_MMATE`.
+survives. It tests the newest release, or the mmate in `E2E_MMATE`. CI runs `wrapper.sh` on its macOS runners too,
+against the build of each push.
 
 The extension's tests: `bun run test` for the unit tests, and `bun run test:e2e` inside a VS Code
 host against a fake router (`VSCODE_TEST_EXECUTABLE` names an installed VS Code to use).
