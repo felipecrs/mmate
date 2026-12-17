@@ -10,7 +10,7 @@ pub mod shim;
 pub mod window;
 
 pub use route::{Route, route};
-pub use settings::{Breakaway, Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS};
+pub use settings::{Classifier, ClaudeIds, ClaudeSettings, DELEGATE_IDS};
 
 use super::{Check, Harness, Outcome};
 use crate::config::Config;

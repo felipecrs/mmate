@@ -624,8 +624,9 @@
           "default": "https://api.anthropic.com"
         },
         "breakaway": {
-          "description": "Windows, Claude Desktop from the Microsoft Store: `on` starts Claude Code outside the package's\nprivate copy of AppData, as a child of Explorer, because every process the package runs leaks\nkernel memory (until the next restart) when it opens a path through a link under AppData, as\nuv's Python and nvm's Node do. Claude Code then sees the real AppData, as in a terminal. `off`\nstarts it as Desktop does. `mmate mode off` leaves it alone either way. Ignored elsewhere.",
-          "$ref": "#/$defs/Breakaway"
+          "description": "Windows, Claude Desktop from the Microsoft Store: start Claude Code outside the package's private\ncopy of AppData, as a child of Explorer. Every process the package runs leaks kernel memory (until\nthe next restart) when it opens a path through a link under AppData, as uv's Python and nvm's\nNode do. Claude Code then sees the real AppData, as in a terminal. `false` starts it as Desktop\ndoes. `mmate mode off` leaves it alone either way. Ignored elsewhere.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false
@@ -683,14 +684,6 @@
         }
       },
       "additionalProperties": false
-    },
-    "Breakaway": {
-      "description": "`harnesses.claude.breakaway`: not a mode (ADR 0017), since `native` has no meaning for it.",
-      "type": "string",
-      "enum": [
-        "on",
-        "off"
-      ]
     },
     "CodexSettings": {
       "type": "object",

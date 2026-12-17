@@ -69,21 +69,25 @@ shim finds or starts the router, registers the session, and starts the original 
 
 ### Windows: Claude Desktop from the Microsoft Store
 
-The Store build runs the engine and everything it starts (bash, git, python, hooks) in the package's context, which gives them a private
+The Store build runs Claude Code and everything it starts (bash, git, python, hooks) in the package's context, which gives them a private
 copy of AppData. A Windows bug there leaks kernel memory, until the next restart, each time one of them opens a path through a link under
-`%LOCALAPPDATA%` or `%APPDATA%`: uv's Python, nvm's Node and pnpm's globals all do. The shim starts the engine outside that context, as a
-child of Explorer, with 0 blocks leaked where the same session leaked one per open
+`%LOCALAPPDATA%` or `%APPDATA%`: uv's Python, nvm's Node and pnpm's globals all do. The shim starts Claude Code outside that context, as a
+child of Explorer, where the same session leaked one block per open and now leaks none
 ([ADR 0030](https://github.com/felipecrs/mmate/blob/master/docs/adr/0030-claude-code-starts-outside-the-store-package.md),
 [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870)).
 
-- The engine then sees the real `%LOCALAPPDATA%` and `%APPDATA%`, as in a terminal. Files that sessions wrote there before are in
+- Claude Code then sees the real `%LOCALAPPDATA%` and `%APPDATA%`, as in a terminal. Files that sessions wrote there before are in
   `Packages\Claude_…\LocalCache` and are not seen any more; the tools write them again. Nothing is deleted.
-- Desktop's own processes stay in the package. `mmate mode off` leaves the engine alone too.
-- `harnesses.claude.breakaway` is `on` by default; `"off"` starts the engine as Desktop does. When the shim cannot do it (no Explorer
-  of your user, say) it starts the engine as before and says why on stderr.
+- A setting that points into that private copy (`CLAUDE_CONFIG_DIR` under `%APPDATA%`, say) would show Claude Code an empty folder. The shim
+  then starts it as Desktop does, and says why on stderr.
+- If the shim is ended abruptly (Desktop kills it), Claude Code and what it started end with it. When Claude Code ends by itself, what it
+  left running (a server, an app a tool opened) keeps running, as before.
+- Desktop's own processes stay in the package. `mmate mode off` leaves Claude Code alone too.
+- `harnesses.claude.breakaway` is `true` by default; `false` starts Claude Code as Desktop does. When the shim cannot do it (no Explorer
+  of your user, say) it starts Claude Code as before and says why on stderr.
 
 ```jsonc partial
-{ "harnesses": { "claude": { "breakaway": "off" } } }
+{ "harnesses": { "claude": { "breakaway": false } } }
 ```
 
 ### When Desktop updates Claude Code

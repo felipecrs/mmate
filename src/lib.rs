@@ -25,6 +25,8 @@ pub mod launch;
 #[cfg(feature = "native")]
 pub mod opencode;
 #[cfg(feature = "native")]
+pub mod outside;
+#[cfg(feature = "native")]
 pub mod probe;
 #[cfg(feature = "native")]
 pub mod process;

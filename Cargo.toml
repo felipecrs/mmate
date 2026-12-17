@@ -43,9 +43,9 @@ libc = "0.2.191"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
-# The test of `process::outside` looks up the parent of a process.
+# The tests of `outside` look up the parent of a process, and the probe of ADR 0030 (examples/ntfc-probe.rs) opens files and asks for a package name.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Diagnostics_ToolHelp"] }
 
 [lib]
 name = "mmate"

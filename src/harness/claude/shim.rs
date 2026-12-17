@@ -6,6 +6,8 @@ use super::window;
 #[cfg(windows)]
 use crate::config::local_app_data;
 use crate::config::{Config, default_config_path, state_dir};
+#[cfg(windows)]
+use crate::outside;
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -223,11 +225,9 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
     let mode = crate::mode::at_launch("claude");
-    let mut outside = false;
-    if mode != crate::mode::Mode::Off {
+    let start_outside = if mode != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
-        outside = shim && breakaway(&cfg, &real);
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         command
             .env("ANTHROPIC_BASE_URL", &url)
@@ -244,16 +244,16 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
             .auto_compact_at
             .filter(|_| mode == crate::mode::Mode::On);
         context_env(&mut command, boundary, |k| std::env::var(k).ok());
+        shim && breakaway(&cfg, &real)
     } else {
         context_env(&mut command, None, |k| std::env::var(k).ok());
-    }
+        false
+    };
 
     command.args(rest);
-    #[cfg(windows)]
-    if outside {
+    if start_outside {
         supervise_outside(&command, &real);
     }
-    let _ = outside;
     supervise(command, &real)
 }
 
@@ -262,8 +262,8 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
 fn breakaway(cfg: &Config, real: &Path) -> bool {
     #[cfg(windows)]
     {
-        cfg.harnesses.claude.breakaway == super::Breakaway::On
-            && local_app_data().is_some_and(|local| process::in_store_data(real, &local))
+        cfg.harnesses.claude.breakaway
+            && local_app_data().is_some_and(|local| outside::in_store_data(real, &local))
     }
     #[cfg(not(windows))]
     {
@@ -276,15 +276,19 @@ fn breakaway(cfg: &Config, real: &Path) -> bool {
 /// which leaves the session to start as Desktop would: working, but leaking where it did before.
 #[cfg(windows)]
 fn supervise_outside(command: &Command, real: &Path) {
-    match process::outside(command) {
+    match outside::outside(command) {
         // Started: whatever happens now, a second copy is never started.
         Ok(child) => std::process::exit(child.wait().map_or(1, |code| code as i32)),
         Err(error) => eprintln!(
-            "{MARKER}: cannot start {} outside Claude Desktop's package ({error}); starting it inside, as Desktop does (ADR 0030, or set harnesses.claude.breakaway to off)",
+            "{MARKER}: cannot start {} outside Claude Desktop's package ({error}); starting it inside, as Desktop does (ADR 0030, or set harnesses.claude.breakaway to false)",
             real.display()
         ),
     }
 }
+
+/// Nothing is outside a package on other systems: `breakaway` is never true there.
+#[cfg(not(windows))]
+fn supervise_outside(_command: &Command, _real: &Path) {}
 
 /// The variable that says the shim set the window limits of a session, and to what. A session that starts another
 /// (a subagent's `claude`, a session launched from a session) inherits them; one that is not limited this time
@@ -387,7 +391,9 @@ fn data_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         // The data folder of the Store package is `Claude-Data`, with a folder per package, and
-        // `Claude-3p` is the one of Desktop's other distribution. Not every computer has each.
+        // `Claude-3p` is the one of Desktop's `-3p` variant: its code names the data folder `Claude`,
+        // `Claude-Data` or `Claude-3p`, and the Store package leaves both of the last two out of its private
+        // copy of AppData (ADR 0030). Not every computer has each.
         let Some(local) = local_app_data() else {
             return vec![];
         };
