@@ -72,11 +72,12 @@ Add this to your config:
 | `tool-result`, `tool-batch` | A conversation with tool results, as Claude Code sends it | A strict template that refuses two results and a note in one turn. |
 | `tool-choice`, `tool-schemas`, `tool-count` | A forced tool, Claude Code's kind of schemas, 64 tools | A refused `tool_choice` (fix: `drop`), a schema the server cannot take, a long list that confuses the model. |
 | `vision` | A red square | A model that refuses images, or takes them and does not see them (fix: `vision: false`). |
+| `reasoning`, `reasoning-effect` | One small task at each declared `reasoning.levels`, at the usual ones next to them, and at a level no model has | A declared level the server refuses, or one it takes that the config lacks (fix: `reasoning.levels`). A server that takes the made-up level checks nothing, so the levels are not judged. A top level that writes no more than the lowest is `info`. |
 | `context` | Prompts of growing size with a code word at each end | The real context window (fix: `context`), and a server that cuts the prompt without an error. |
 | `cold`, `cache`, `prefill`, `parallel` | The same long prompt twice, then three requests at once | A server that loads the model on first use, one that reads the whole prompt again every turn, how fast it reads one, and one that answers a request at a time. |
 | `fields` | The fields newer Claude Code versions put in a Messages request | A gateway that refuses `thinking`, `output_config` or `context_management` (fix: `drop`). |
 
-`--quick` leaves out the long prompts, `parallel` and `tool-count`.
+`--quick` leaves out the long prompts, the reasoning levels, `parallel` and `tool-count`.
 
 ## What a failure usually means
 

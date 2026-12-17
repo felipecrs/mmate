@@ -2,7 +2,7 @@
 //! sources other models come from, and what each harness adds on top.
 
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -219,7 +219,7 @@ pub struct Replace {
 }
 
 /// What switches thinking off.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Off {
     /// This value in the effort parameter (for example `none`).
@@ -228,25 +228,28 @@ pub enum Off {
     Param { param: String, value: Value },
 }
 
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reasoning {
     /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`
     /// for the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub param: Option<String>,
     /// The model's levels, lowest reasoning first. A level that names one of them is sent as it is;
     /// Claude Code's other levels are spread over them by position. Empty: Claude Code's level
     /// names are sent as they are.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<String>,
     /// Overrides for single Claude Code levels (`{"high": "medium"}`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub map: HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub off: Option<Off>,
     /// Pins the effort of every request to this model, whatever it asks for: a level of the model's own, one of
     /// Claude Code's (resolved through `levels` and `map`), or `off`, which sends what `off` says. The model is
     /// then this model at this effort and its effort menu is not shown, for the harness slots that take a model
     /// name and nothing else (VS Code's `chat.utilityModel`, Auto mode's judge).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
 

@@ -15,6 +15,8 @@ pub struct Patch {
     pub max_output: Option<u64>,
     pub context: Option<u64>,
     pub vision: Option<bool>,
+    /// The model's `reasoning.levels`, the whole list.
+    pub reasoning_levels: Option<Vec<String>>,
     /// The provider's.
     pub base_url: Option<String>,
 }
@@ -57,6 +59,10 @@ impl Patch {
         self.max_output = other.max_output.or(self.max_output);
         self.context = other.context.or(self.context);
         self.vision = other.vision.or(self.vision);
+        self.reasoning_levels = other
+            .reasoning_levels
+            .clone()
+            .or(self.reasoning_levels.take());
         self.base_url = other.base_url.clone().or(self.base_url.take());
     }
 
@@ -116,6 +122,9 @@ impl Patch {
         if let Some(v) = self.vision {
             model.vision = v;
         }
+        if let Some(levels) = &self.reasoning_levels {
+            model.reasoning.get_or_insert_with(Default::default).levels = levels.clone();
+        }
         if let Some(u) = &self.base_url
             && let Some(p) = cfg.providers.get_mut(&provider)
         {
@@ -147,6 +156,12 @@ impl Patch {
         }
         if let Some(v) = self.vision {
             m.insert("vision".into(), json!(v));
+        }
+        if let Some(levels) = &self.reasoning_levels {
+            // The whole `reasoning` object: an entry that sets one replaces the model's, so `off` and `map` come along.
+            let mut r = model.reasoning.clone().unwrap_or_default();
+            r.levels = levels.clone();
+            m.insert("reasoning".into(), json!(r));
         }
         let mut p = Map::new();
         if let Some(u) = &self.base_url {

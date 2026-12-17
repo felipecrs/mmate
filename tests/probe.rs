@@ -47,6 +47,10 @@ struct Quirks {
     hides_reasoning: bool,
     /// Every request is answered with a redirect.
     redirect: bool,
+    /// The `reasoning_effort` values it takes; any other is a 400. None: it takes any, as a server that ignores it.
+    levels: Option<&'static [&'static str]>,
+    /// A level that changes nothing about how much it writes.
+    flat_effort: bool,
 }
 
 struct State {
@@ -253,6 +257,15 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
             json!({}),
         );
     }
+    if let (Some(levels), Some(level)) = (q.levels, req["reasoning_effort"].as_str())
+        && !levels.contains(&level)
+    {
+        return error(
+            400,
+            &format!("Invalid value: '{level}'. Supported values are: {levels:?}."),
+            json!({}),
+        );
+    }
     let asked = req["max_tokens"]
         .as_u64()
         .or(req["max_completion_tokens"].as_u64())
@@ -347,7 +360,15 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
         .lock()
         .unwrap()
         .insert(req["messages"].to_string());
-    let mut usage = json!({ "prompt_tokens": prompt, "completion_tokens": 12 });
+    // A model that thinks more at a higher level writes more.
+    let rank = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        .iter()
+        .position(|l| Some(*l) == req["reasoning_effort"].as_str());
+    let written = match rank {
+        Some(r) if !q.flat_effort => 10 * (r as u64 + 1),
+        _ => 12,
+    };
+    let mut usage = json!({ "prompt_tokens": prompt, "completion_tokens": written });
     if repeated && !q.no_cache {
         usage["prompt_tokens_details"] = json!({ "cached_tokens": prompt });
     }
@@ -1097,4 +1118,77 @@ async fn a_server_that_reads_the_prompt_again_is_told_so_when_it_is_the_users_ow
     let cache = r.findings.iter().find(|f| f.id == "cache").unwrap();
     assert_eq!(cache.status, Status::Warn);
     assert!(!cache.advice.is_empty());
+}
+
+/// The battery against a model that declares `levels` of reasoning, on a server that quirks says what it takes.
+async fn reasoning_of(q: Quirks, levels: &str) -> (Report, Config) {
+    let (base, _) = serve(q).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }},
+            "models": {{ "m": {{ "provider": "p", "id": "mock", "reasoning": {{ "levels": {levels}, "off": "none" }} }} }} }}"#
+    ))
+    .unwrap();
+    let opts = Opts {
+        quick: false,
+        context: 2000,
+    };
+    let report = probe::battery(cfg.clone(), "m", &opts, &mut |_: probe::Event| {}).await;
+    (report, cfg)
+}
+
+#[tokio::test]
+async fn reasoning_levels_that_drifted_from_the_server_are_found_and_fixed() {
+    let (r, cfg) = reasoning_of(
+        Quirks {
+            levels: Some(&["minimal", "low", "medium", "high"]),
+            ..Quirks::default()
+        },
+        r#"["low", "medium", "high", "xhigh"]"#,
+    )
+    .await;
+    let f = find(&r, "reasoning");
+    assert_eq!(f.status, Status::Warn, "{}", f.title);
+    assert!(
+        f.title.contains("`xhigh`") && f.title.contains("`minimal`"),
+        "{}",
+        f.title
+    );
+    // The refused level goes, the new one takes its place by rank, and `off` stays in what is pasted.
+    let fix = f.fix.as_ref().expect("a fix");
+    assert_eq!(
+        fix.reasoning_levels.as_deref(),
+        Some(&["minimal", "low", "medium", "high"].map(String::from)[..])
+    );
+    let text = probe::report::config_text(&r, &cfg).expect("a config to paste");
+    assert!(
+        text.contains(r#""levels""#) && text.contains(r#""off": "none""#),
+        "{text}"
+    );
+    // More at a higher level: nothing to say about it.
+    assert!(r.findings.iter().all(|f| f.id != "reasoning-effect"));
+}
+
+#[tokio::test]
+async fn reasoning_levels_the_server_takes_are_ok_and_a_flat_level_is_noted() {
+    let (r, _) = reasoning_of(
+        Quirks {
+            levels: Some(&["low", "medium", "high"]),
+            flat_effort: true,
+            ..Quirks::default()
+        },
+        r#"["low", "medium", "high"]"#,
+    )
+    .await;
+    assert_eq!(status(&r, "reasoning"), Status::Ok);
+    assert_eq!(status(&r, "reasoning-effect"), Status::Info);
+    assert!(r.fix.is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_takes_any_level_cannot_confirm_the_declared_ones() {
+    let (r, _) = reasoning_of(Quirks::default(), r#"["low", "high"]"#).await;
+    let f = find(&r, "reasoning");
+    assert_eq!(f.status, Status::Info, "{}", f.title);
+    assert!(f.title.contains("takes any effort level"), "{}", f.title);
+    assert!(f.fix.is_none());
 }

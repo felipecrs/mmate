@@ -467,16 +467,14 @@
           "type": "array",
           "items": {
             "type": "string"
-          },
-          "default": []
+          }
         },
         "map": {
           "description": "Overrides for single Claude Code levels (`{\"high\": \"medium\"}`).",
           "type": "object",
           "additionalProperties": {
             "type": "string"
-          },
-          "default": {}
+          }
         },
         "off": {
           "anyOf": [

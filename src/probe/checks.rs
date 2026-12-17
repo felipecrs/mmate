@@ -218,6 +218,12 @@ const TOOL_RESULTS: &[(Kind, &str)] = &[
     ),
 ];
 
+/// The effort levels providers use, lowest first: the ones tried next to those a model declares.
+const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// A small task that is worth a moment's thought.
+const LEVEL_TASK: &str = "How many integers from 10 to 99 have digits that sum to 9? Work it out, then answer with the count.";
+
 const BASICS: &str = "Count from 1 to 20, separated by single spaces, and write nothing else.";
 
 fn secs(ms: u64) -> String {
@@ -378,6 +384,7 @@ impl Ctx<'_> {
         self.tools().await;
         self.vision().await;
         if !self.opts.quick {
+            self.reasoning().await;
             self.context().await;
             self.concurrency().await;
         }
@@ -1777,6 +1784,184 @@ impl Ctx<'_> {
                 }
             };
             self.push(f);
+        }
+    }
+
+    // ---- Reasoning ----
+
+    /// One small request at an effort level, with the model's `levels` holding it, so that it goes as it is.
+    async fn at_level(&self, level: &str) -> Reply {
+        let mut levels = self
+            .t
+            .cfg
+            .handle(&self.t.handle)
+            .and_then(|r| r.model.reasoning.as_ref().map(|r| r.levels.clone()))
+            .unwrap_or_default();
+        if !levels.iter().any(|l| l == level) {
+            levels.push(level.to_string());
+        }
+        let t = self.t.with(
+            Patch {
+                reasoning_levels: Some(levels),
+                ..Patch::default()
+            }
+            .applied(&self.t.cfg, &self.t.handle),
+        );
+        let mut request = ask(2048, None, LEVEL_TASK);
+        request["thinking"] = json!({ "type": "adaptive" });
+        request["output_config"] = json!({ "effort": level });
+        t.ask(&request, false, self.limit()).await
+    }
+
+    /// Whether the `reasoning.levels` of the config are the ones the server takes: each declared level is sent, and
+    /// so are the usual ones next to them. A server that takes a level no model has checks nothing, so that is asked
+    /// first.
+    async fn reasoning(&mut self) {
+        const G: &str = "Reasoning";
+        let Some(rs) = self
+            .t
+            .cfg
+            .handle(&self.t.handle)
+            .and_then(|r| r.model.reasoning.clone())
+            .filter(|r| !r.levels.is_empty() && r.effort.is_none())
+        else {
+            return;
+        };
+        self.begin("each reasoning level");
+        // A level the server refuses is a client error: a 5xx, a timeout or a 429 says nothing about the level.
+        let refused = |r: &Reply| (400..500).contains(&r.status) && r.status != 429;
+        let control = self.at_level("mmate-not-a-level").await;
+        if control.ok() {
+            self.push(
+                Finding::new(G, "reasoning", Status::Info, "takes any effort level, so the declared ones cannot be checked")
+                    .detail("It accepted a level no model has: it ignores the value or passes it on unchecked. `mmate debug effort` shows whether a level changes how much the model thinks."),
+            );
+            return;
+        }
+        if !refused(&control) {
+            self.push(Finding::new(
+                G,
+                "reasoning",
+                Status::Info,
+                format!("reasoning levels were not tested: {}", control.why()),
+            ));
+            return;
+        }
+        let mut accepted: Vec<(String, Option<u64>)> = vec![];
+        let mut refusing: Vec<(String, String)> = vec![];
+        let tried = rs.levels.iter().map(String::as_str).chain(
+            LEVELS
+                .iter()
+                .copied()
+                .filter(|l| !rs.levels.iter().any(|d| d == l)),
+        );
+        for level in tried {
+            let r = self.at_level(level).await;
+            if r.ok() {
+                accepted.push((level.to_string(), r.output_tokens));
+            } else if refused(&r) {
+                refusing.push((level.to_string(), r.why()));
+            }
+        }
+        let declared = |l: &str| rs.levels.iter().any(|d| d == l);
+        let dropped: Vec<&(String, String)> =
+            refusing.iter().filter(|(l, _)| declared(l)).collect();
+        let extra: Vec<&str> = accepted
+            .iter()
+            .map(|(l, _)| l.as_str())
+            .filter(|l| !declared(l))
+            .collect();
+        let rank = |l: &str| LEVELS.iter().position(|k| *k == l);
+        if !dropped.is_empty() || !extra.is_empty() {
+            let mut says = vec![];
+            if !dropped.is_empty() {
+                says.push(format!(
+                    "declares {} the server refuses",
+                    dropped
+                        .iter()
+                        .map(|(l, _)| format!("`{l}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if !extra.is_empty() {
+                says.push(format!(
+                    "takes {} that the config does not declare",
+                    extra
+                        .iter()
+                        .map(|l| format!("`{l}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            let mut f = Finding::new(G, "reasoning", Status::Warn, says.join(" and "));
+            if let Some((l, why)) = dropped.first() {
+                f = f.detail(format!("`{l}`: {why}"));
+            }
+            // The levels the server took, lowest first: a new one goes before the first declared level above it.
+            let mut levels: Vec<String> = rs
+                .levels
+                .iter()
+                .filter(|l| !dropped.iter().any(|(d, _)| d == *l))
+                .cloned()
+                .collect();
+            for level in &extra {
+                let at = levels
+                    .iter()
+                    .position(|l| rank(l).zip(rank(level)).is_some_and(|(a, b)| a > b))
+                    .unwrap_or(levels.len());
+                levels.insert(at, level.to_string());
+            }
+            let kept_by_map = dropped.iter().any(|(l, _)| rs.map.values().any(|v| v == l));
+            f = if kept_by_map {
+                f.detail("`reasoning.map` still points at a refused level: change it before dropping the level.")
+            } else if levels.is_empty() {
+                f
+            } else {
+                f.fixed_by(
+                    Patch {
+                        reasoning_levels: Some(levels),
+                        ..Patch::default()
+                    },
+                    "tried: the server took each of these levels, and refused the others",
+                )
+            };
+            self.push(f);
+        } else {
+            self.push(Finding::new(
+                G,
+                "reasoning",
+                Status::Ok,
+                format!(
+                    "takes each declared reasoning level ({})",
+                    rs.levels.join(", ")
+                ),
+            ));
+        }
+        // One sample each: enough to see a model that does not think more at a higher level, not to measure it.
+        let tokens: Vec<(&str, u64)> = rs
+            .levels
+            .iter()
+            .filter_map(|l| {
+                accepted
+                    .iter()
+                    .find(|(a, _)| a == l)
+                    .and_then(|(a, t)| t.map(|t| (a.as_str(), t)))
+            })
+            .collect();
+        if let (Some((low, few)), Some((high, many))) = (tokens.first(), tokens.last())
+            && tokens.len() > 1
+            && many <= few
+        {
+            self.push(
+                Finding::new(
+                    G,
+                    "reasoning-effect",
+                    Status::Info,
+                    format!("wrote no more at `{high}` than at `{low}` ({many} against {few} tokens, one sample each)"),
+                )
+                .detail("The level may not change how much it thinks. `mmate debug effort --level low --level high --samples 3` measures it properly."),
+            );
         }
     }
 
