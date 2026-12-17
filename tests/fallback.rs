@@ -56,6 +56,21 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .body(Body::from_stream(body))
             .unwrap();
     }
+    if path.starts_with("/gateway") || path.starts_with("/refused") {
+        // A gateway whose vendor failed: a 424 around the vendor's own status, as in the report of issue 21.
+        let vendor = if path.starts_with("/gateway") {
+            503
+        } else {
+            401
+        };
+        let body = json!({ "detail": { "error": "Vendor request failed", "vendor_status_code": vendor,
+            "vendor_response": "{ \"error\": { \"message\": \"Service unavailable\" } }" } });
+        return Response::builder()
+            .status(424)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+    }
     let status = if path.starts_with("/limited") {
         429
     } else if path.starts_with("/quota") {
@@ -292,4 +307,60 @@ async fn a_chat_provider_that_never_sends_a_token_hands_over() {
     let (status, _, text, took) = ask("alone", false).await;
     assert_eq!(status, 504, "{text}");
     assert!(took < std::time::Duration::from_secs(4), "took {took:?}");
+}
+
+/// A gateway answers 424 when its vendor failed, and Claude Code takes that as the final answer: it retries only 408,
+/// 409, 429 and 5xx. The harness is told 503 instead (the gateway's status stays in a header), a `fallback` takes
+/// over, and a vendor that refused the request is still a 424, for retrying it would only delay the error.
+#[tokio::test]
+async fn a_gateway_failure_is_told_as_a_503_so_the_harness_retries() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(upstream))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
+              "gateway": {{ "api": "messages", "baseUrl": "{base}/gateway" }},
+              "gateway-chat": {{ "api": "chat", "baseUrl": "{base}/gateway" }},
+              "refused": {{ "api": "messages", "baseUrl": "{base}/refused" }},
+              "ok": {{ "api": "messages", "baseUrl": "{base}/ok" }} }}, "models": {{
+              "down": {{ "provider": "gateway", "id": "d" }},
+              "down-chat": {{ "provider": "gateway-chat", "id": "dc" }},
+              "backed": {{ "provider": "gateway", "id": "b", "fallback": ["good"] }},
+              "no": {{ "provider": "refused", "id": "r" }},
+              "good": {{ "provider": "ok", "id": "g" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    let call = |model: &'static str| async move {
+        let res = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://{addr}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(json!({ "model": model, "max_tokens": 5, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let sent = res
+            .headers()
+            .get("x-mmate-upstream-status")
+            .map(|v| v.to_str().unwrap().to_string());
+        (res.status().as_u16(), sent, res.text().await.unwrap())
+    };
+    // Passed through and translated from a chat API: both say what the gateway said, in the body.
+    for model in ["down", "down-chat"] {
+        let (status, sent, text) = call(model).await;
+        assert_eq!((status, sent.as_deref()), (503, Some("424")), "{model}");
+        assert!(text.contains("Vendor request failed"), "{model}: {text}");
+    }
+    let (status, _, text) = call("backed").await;
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("answered by g"), "{text}");
+    let (status, sent, text) = call("no").await;
+    assert_eq!((status, sent), (424, None), "{text}");
 }

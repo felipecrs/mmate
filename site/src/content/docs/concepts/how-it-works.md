@@ -36,7 +36,8 @@ Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few 
 2. applies the model's settings: the output limit, vision, the reasoning level, dropped fields;
 3. translates the request to the provider's API and sends it with the provider's key and headers;
 4. translates the reply back, streaming as it arrives, and writes one audit line;
-5. on a 429, a 402, a 5xx or a failed connection, tries the model's `fallback` list.
+5. on a 429, a 402, a 5xx or a failed connection, tries the model's `fallback` list. A gateway's failure
+   under an odd status (424, 425, 423, 421, 499) is told as a 503, so the harness retries it.
 
 A model the router does not have is not sent anywhere else, with one exception: Claude Code's
 requests for a Claude model (`claude-…`) go to Anthropic unchanged, with your own Claude login.

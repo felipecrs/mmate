@@ -28,6 +28,10 @@ or Responses API that counts to the first token, not only to the headers), the s
 started cannot fall back: the client has already seen part of it.
 
 - A 400 is the request's fault and is returned as it is.
+- A gateway that answers 424, 425, 423, 421 or 499 because its vendor failed counts as down: those are told as a
+  503 (the status the gateway sent is in the `x-mmate-upstream-status` header and in `mmate logs`), so Claude Code retries
+  them as it does any outage, and a `fallback` takes over. A gateway that says its vendor refused the request
+  (`vendor_status_code` 4xx in the body) is returned as it is.
 - The reply's `x-mmate-model` header names the model that answered.
 - The failed attempts show in `mmate logs`.
 - A fallback can use another provider, another API, or another source: `"fallback":

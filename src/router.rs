@@ -650,6 +650,36 @@ fn worth_a_fallback(status: StatusCode) -> bool {
     matches!(status.as_u16(), 402 | 429 | 500..=599)
 }
 
+/// Statuses a gateway answers with when the vendor behind it failed: 424 Failed Dependency around the vendor's 503,
+/// 425, 423, 421, and 499 for a vendor that hung up. Claude Code retries only 408, 409, 429 and 5xx and takes any other
+/// status as the final answer (measured with Claude Code 2.1.349: all five end the turn, 503 is retried until it works).
+const GATEWAY_FAILURES: [u16; 5] = [421, 423, 424, 425, 499];
+
+/// A gateway failure told as a 503, so the harness retries it like any other outage and a `fallback` can take over.
+/// The status the provider sent stays in the audit log and in `x-mmate-upstream-status`. A gateway that says its
+/// vendor refused the request (`detail.vendor_status_code` 4xx, as in a 401 wrapped in a 424) is final: retrying
+/// would only delay the error.
+async fn retryable(res: Response<Body>) -> Response<Body> {
+    let status = res.status().as_u16();
+    if !GATEWAY_FAILURES.contains(&status) {
+        return res;
+    }
+    let (mut head, body) = res.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return error_response(StatusCode::BAD_GATEWAY, "cannot read the provider's error");
+    };
+    let refused = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| v["detail"]["vendor_status_code"].as_u64())
+        .is_some_and(|code| (400..500).contains(&code) && ![408, 409, 429].contains(&code));
+    if !refused {
+        head.status = StatusCode::SERVICE_UNAVAILABLE;
+        head.headers
+            .insert("x-mmate-upstream-status", HeaderValue::from(status));
+    }
+    Response::from_parts(head, Body::from(bytes))
+}
+
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
@@ -684,13 +714,15 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         _ => vec![],
     };
     if chain.is_empty() {
-        return serve(State(app), again(bytes)).await;
+        return retryable(serve(State(app), again(bytes)).await).await;
     }
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
         parsed["model"] = json!(handle);
-        let mut res = serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await;
+        let mut res =
+            retryable(serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await)
+                .await;
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
