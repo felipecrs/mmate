@@ -133,6 +133,22 @@ pub struct ClaudeSettings {
     /// Where requests for Claude models go, with your Claude login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
+    /// Windows, Claude Desktop from the Microsoft Store: `on` starts Claude Code outside the package's
+    /// private copy of AppData, as a child of Explorer, because every process the package runs leaks
+    /// kernel memory (until the next restart) when it opens a path through a link under AppData, as
+    /// uv's Python and nvm's Node do. Claude Code then sees the real AppData, as in a terminal. `off`
+    /// starts it as Desktop does. `mmate mode off` leaves it alone either way. Ignored elsewhere.
+    #[serde(default)]
+    pub breakaway: Breakaway,
+}
+
+/// `harnesses.claude.breakaway`: not a mode (ADR 0017), since `native` has no meaning for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Breakaway {
+    #[default]
+    On,
+    Off,
 }
 
 impl Default for ClaudeSettings {
@@ -144,6 +160,7 @@ impl Default for ClaudeSettings {
             native: ClaudeIds::default(),
             fallback_to_native: false,
             anthropic: default_anthropic(),
+            breakaway: Breakaway::default(),
         }
     }
 }
@@ -186,6 +203,17 @@ mod tests {
             with("{ \"model\": \"m\", \"timeoutSeconds\": 5 }").timeout_seconds,
             5
         );
+    }
+
+    #[test]
+    fn breakaway_is_on_unless_off_and_has_no_native() {
+        use super::Breakaway;
+        assert_eq!(claude("{}").unwrap().breakaway, Breakaway::On);
+        assert_eq!(
+            claude(r#"{ "breakaway": "off" }"#).unwrap().breakaway,
+            Breakaway::Off
+        );
+        assert!(claude(r#"{ "breakaway": "native" }"#).is_err());
     }
 
     #[test]

@@ -194,12 +194,16 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-    launch(original_of(&exe), &args[0], args[1..].to_vec())
+    start(original_of(&exe), &args[0], args[1..].to_vec(), true)
 }
 
 /// Runs Claude Code from `real` under the router: the shim does it for the binary it replaced,
 /// `mmate claude` for the one found on the PATH.
 pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
+    start(real, name, rest, false)
+}
+
+fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
     let mut command = Command::new(&real);
     #[cfg(unix)]
     {
@@ -219,9 +223,11 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
     let mode = crate::mode::at_launch("claude");
+    let mut outside = false;
     if mode != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
+        outside = shim && breakaway(&cfg, &real);
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         command
             .env("ANTHROPIC_BASE_URL", &url)
@@ -243,7 +249,41 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     }
 
     command.args(rest);
+    #[cfg(windows)]
+    if outside {
+        supervise_outside(&command, &real);
+    }
+    let _ = outside;
     supervise(command, &real)
+}
+
+/// Whether the shim starts Claude Code outside the Store package of Claude Desktop (ADR 0030): on Windows,
+/// for a binary in the data folder of that package, unless the config says `off`.
+fn breakaway(cfg: &Config, real: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        cfg.harnesses.claude.breakaway == super::Breakaway::On
+            && local_app_data().is_some_and(|local| process::in_store_data(real, &local))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cfg, real);
+        false
+    }
+}
+
+/// Runs the command outside the package and exits with its status. Returns only when that could not be done,
+/// which leaves the session to start as Desktop would: working, but leaking where it did before.
+#[cfg(windows)]
+fn supervise_outside(command: &Command, real: &Path) {
+    match process::outside(command) {
+        // Started: whatever happens now, a second copy is never started.
+        Ok(child) => std::process::exit(child.wait().map_or(1, |code| code as i32)),
+        Err(error) => eprintln!(
+            "{MARKER}: cannot start {} outside Claude Desktop's package ({error}); starting it inside, as Desktop does (ADR 0030, or set harnesses.claude.breakaway to off)",
+            real.display()
+        ),
+    }
 }
 
 /// The variable that says the shim set the window limits of a session, and to what. A session that starts another
