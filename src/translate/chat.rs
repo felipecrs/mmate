@@ -261,13 +261,25 @@ fn message_id(id: &Value) -> String {
 /// What the harness is told when a chat model wrote its tool call into its text.
 pub const LEAKED_TOOL_CALL: &str = "mmate: the model wrote a tool call into its text instead of calling the tool, so the turn is not ended; retry";
 
+/// The markers of GLM's arguments, `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`
+/// ([the template](https://huggingface.co/zai-org/GLM-4.5/blob/main/chat_template.jinja)).
+const ARG_MARKERS: [&str; 4] = ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"];
+
 /// Some open chat models leave a Qwen-style `<tool_call>` tag in their text instead of calling the tool. Ended as a
 /// normal turn, the harness stops with no error to read. A tag that closes the text, or never closes, is that;
-/// one followed by more prose is a model talking about the tag.
+/// one followed by more prose is a model talking about the tag. So is a call whose head the provider ate (GLM, issue 22):
+/// its arguments, or its closing tag, reach the text with no opening tag before them. A model writing about the
+/// format has written the opening tag first.
 pub fn leaked_call(text: &str) -> bool {
     let text = text.trim_end();
-    text.rfind("<tool_call")
-        .is_some_and(|i| text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"))
+    let before_a_tag = &text[..text.find("<tool_call").unwrap_or(text.len())];
+    if ARG_MARKERS.iter().any(|m| before_a_tag.contains(m)) {
+        return true;
+    }
+    match text.rfind("<tool_call") {
+        Some(i) => text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"),
+        None => text.ends_with("</tool_call>"),
+    }
 }
 
 /// Anthropic message for a non-streaming chat response.
@@ -797,6 +809,31 @@ mod tests {
             "The <tool_call>x</tool_call> tag is Qwen's, and it is not used here."
         ));
         assert!(!leaked_call("a plain answer"));
+    }
+
+    /// GLM writes a call as `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`; when its head
+    /// was eaten upstream only the arguments reach the text, with no opening tag before them (issue 22).
+    #[test]
+    fn a_call_whose_head_was_eaten_is_a_leak_too() {
+        // The reply of the report: prose, then the tail of the call.
+        assert!(leaked_call(concat!(
+            "Checking the page.</arg_key><arg_value>(() => 1)()</arg_value><arg_key>options</arg_key>",
+            "<arg_value>{\"timeout_ms\": 120000}</arg_value></tool_call>"
+        )));
+        assert!(leaked_call("Now.<arg_value>ls -la</arg_value>"));
+        assert!(leaked_call("Now.</arg_key>"));
+        assert!(leaked_call("Now.</tool_call>\n"));
+        // A model that talks about the format writes the opening tag too, or none of the markers.
+        assert!(!leaked_call(
+            "GLM writes <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>."
+        ));
+        assert!(!leaked_call(
+            "Each tool call is wrapped in a tool call tag."
+        ));
+        // A marker after an opening tag is the existing check's to judge, as before.
+        assert!(!leaked_call(
+            "The <tool_call>x</tool_call> tag is GLM's, and <arg_key> is not used here."
+        ));
     }
 
     #[test]

@@ -49,3 +49,8 @@ session store of the router. A feature that needs memory gets an ADR first.
   `overloaded_error`, which harnesses retry (a `529` when not streamed, an `error` event when streamed). The router
   does not retry by itself: the text has already reached the harness by then, and buffering every stream to be
   able to would delay all of them.
+- 2026-12-17 ([#22](https://github.com/felipecrs/mmate/issues/22)): a GLM call whose head the provider ate leaves no
+  `<tool_call` in the text, only the arguments (`<arg_key>`, `<arg_value>`, their closers) or the closing tag, and slipped
+  past the check above. Those markers with no opening tag before them are a leak too. The call itself cannot be rebuilt:
+  the tool's name went with the head, so an error to retry is all there is. A model writing about the format has
+  written the opening tag first, and is not flagged.
