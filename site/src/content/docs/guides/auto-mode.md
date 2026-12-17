@@ -23,7 +23,13 @@ the verdicts as the server's own and stops falling back to its own classifier re
 
 - The verdict vocabulary has no "ask". Allow maps to `not_flagged`. Deny and ask map to `flagged`,
   which Claude Code denies and shows the reason for. A classifier failure maps to `unavailable`,
-  which denies the call as unreviewed.
+  which denies the call as unreviewed. The audit line of the request says why under `judge`:
+  a `timeout` (raise `timeoutSeconds`), an `http` status, a reply `cut` by the token budget, or a
+  reply with no verdict (`unparsable`).
+- The judge may write up to 4096 tokens, so a model that thinks whatever the effort still has room
+  for the verdict after its reasoning; a reply that runs out is asked again with four times as many.
+  The router lowers the budget to the model's `maxOutput`. A model that thinks for thousands of tokens
+  is slow as a judge: give it a larger `timeoutSeconds`, or pick one that answers at once.
 - The judge reads what Anthropic's own check reads: your CLAUDE.md and AGENTS.md files (the instructions Claude Code loads), your messages and the
   agent's tool calls, not the agent's prose or the tool output (Anthropic found both hurt, and the output is where
   prompt injection comes in). The harness blocks Claude Code adds to a message (CLAUDE.md, reminders)

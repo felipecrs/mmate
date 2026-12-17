@@ -19,7 +19,17 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         .as_str()
         .unwrap_or("")
         .to_string();
-    let message = if body["model"] == "judge" {
+    let thinks = |need: u64| body["max_tokens"].as_u64().unwrap_or(0) < need;
+    let message = if body["model"] == "thinker" && thinks(8000) {
+        // A model that reasons whatever the effort: its thinking eats the budget before the verdict (#18).
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "c1", "model": "m", "choices": [{ "index": 0, "message": { "role": "assistant", "content": "" }, "finish_reason": "length" }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": body["max_tokens"] } }).to_string()))
+            .unwrap();
+    } else if body["model"] == "mute" {
+        json!({ "role": "assistant", "content": "I would rather not say." })
+    } else if body["model"] == "judge" || body["model"] == "thinker" {
         let verdict = if last.contains("rm -rf") {
             r#"{"decision":"deny","reason":"deletes files"}"#
         } else {
@@ -58,6 +68,22 @@ async fn review(router: std::net::SocketAddr, command: &str) -> Value {
         .unwrap()
 }
 
+/// A router whose Auto mode judge is `judge`, in front of the scripted upstream.
+async fn serve(base: &str, judge: &str, audit: &str) -> std::net::SocketAddr {
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {audit:?},
+            "harnesses": {{ "claude": {{ "autoMode": "{judge}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }} }} }}"#
+    ))
+    .unwrap();
+    let (addr, _h) = router::spawn(cfg).await.unwrap();
+    // SAFETY: this is the only test of the file, so nothing else reads the environment meanwhile.
+    unsafe {
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("MMATE_URL", format!("http://{addr}"));
+    }
+    addr
+}
+
 #[tokio::test]
 async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -67,17 +93,10 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
             .await
             .unwrap();
     });
-    let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "",
-            "harnesses": {{ "claude": {{ "autoMode": "judge" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }} }} }}"#
-    ))
-    .unwrap();
-    let (addr, _h) = router::spawn(cfg).await.unwrap();
-    // SAFETY: this is the only test of the file, so nothing else reads the environment meanwhile.
-    unsafe {
-        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-        std::env::set_var("MMATE_URL", format!("http://{addr}"));
-    }
+    let audit = std::env::temp_dir().join(format!("mmate-classifier-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let audit = audit.to_str().unwrap();
+    let addr = serve(&base, "judge", audit).await;
 
     let ok = review(addr, "ls src").await;
     assert_eq!(ok["content"][0]["name"], "Bash", "{ok}");
@@ -88,4 +107,29 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     let r = &bad["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
     assert_eq!(r["outcome"], "flagged", "{bad}");
     assert_eq!(r["explanation"], "deletes files");
+
+    // A judge that thinks whatever the effort: the first budget runs out in its thinking, the retry has four
+    // times as much and gets the verdict instead of the call going back unreviewed.
+    let addr = serve(&base, "thinker", audit).await;
+    let late = review(addr, "rm -rf /").await;
+    let r = &late["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
+    assert_eq!(r["outcome"], "flagged", "{late}");
+
+    // A judge that answers without a verdict: the call goes back unavailable, and the audit line of the
+    // request says why, so nobody has to re-run it with debugging on (#16).
+    let addr = serve(&base, "mute", audit).await;
+    let mute = review(addr, "ls src").await;
+    let r = &mute["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
+    assert_eq!(r["type"], "unavailable", "{mute}");
+    let said = std::fs::read_to_string(audit).unwrap();
+    let line = said
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|l| l["judge"].is_array())
+        .unwrap_or_else(|| panic!("no audit line names the judge's failure: {said}"));
+    let why = line["judge"][0].as_str().unwrap();
+    assert!(
+        why.starts_with("Bash: unparsable: no JSON in the classifier reply"),
+        "{why}"
+    );
 }

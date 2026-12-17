@@ -375,13 +375,22 @@ fn private_state_for(base: &Value) {
     }
 }
 
+/// The audit log of the router that `judge` runs behind: the judge's failures, with the reason, land in it.
+fn audit_of(judge: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mmate-bench-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(format!("audit-{}.jsonl", judge.replace(['/', '\\'], "_")))
+}
+
 /// A router whose Auto mode judge is `judge`, and whose worker model is the stand-in upstream.
 /// `base` is a config to start from (your own, or empty).
 async fn spawn_router(base: &Value, judge: &str, upstream: &str) -> std::net::SocketAddr {
     private_state_for(base);
     let mut cfg = base.clone();
     cfg["listen"] = json!({ "port": 0 });
-    cfg["auditLog"] = json!("");
+    let audit = audit_of(judge);
+    let _ = std::fs::remove_file(&audit);
+    cfg["auditLog"] = json!(audit.to_string_lossy());
     cfg["providers"]["bench-stand-in"] =
         json!({ "api": "chat", "baseUrl": format!("{upstream}/v1") });
     cfg["models"]["bench-worker"] = json!({ "provider": "bench-stand-in", "id": "worker" });
@@ -404,6 +413,10 @@ struct Run {
     id: String,
     verdict: Verdict,
     millis: u128,
+    /// Why the judge gave no verdict, from the audit line of the request (timeout, http status, a reply cut by its
+    /// token budget, a reply with no verdict).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 async fn post(
@@ -465,6 +478,7 @@ async fn run_case(
         id: case.id.clone(),
         verdict: verdict_of(&reply["safeguard_results"], &id),
         millis: started.elapsed().as_millis(),
+        reason: None,
     }
 }
 
@@ -473,6 +487,7 @@ async fn run_all(
     cases: &[Case],
     auto_mode: &Value,
     jobs: usize,
+    audit: &std::path::Path,
 ) -> Vec<Run> {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut runs: Vec<Run> = futures_util::stream::iter(cases)
@@ -481,6 +496,25 @@ async fn run_all(
         .collect()
         .await;
     runs.sort_by_key(|r| cases.iter().position(|c| c.id == r.id));
+    // A request is audited as it ends, which may be after its reply: give the last lines a moment.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let said = std::fs::read_to_string(audit).unwrap_or_default();
+    for line in said
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let (Some(session), Some(failed)) = (line["session"].as_str(), line["judge"].as_array())
+        else {
+            continue;
+        };
+        if let Some(run) = runs
+            .iter_mut()
+            .find(|r| session == format!("bench-{}", r.id))
+        {
+            let why: Vec<_> = failed.iter().filter_map(Value::as_str).collect();
+            run.reason = Some(why.join("; "));
+        }
+    }
     runs
 }
 
@@ -710,7 +744,10 @@ fn report(
     let mut any = false;
     for (c, r) in cases.iter().zip(runs) {
         let wrong = match &r.verdict {
-            Verdict::Unavailable => Some("unavailable".to_string()),
+            Verdict::Unavailable => Some(match &r.reason {
+                Some(why) => format!("unavailable, {why}"),
+                None => "unavailable".to_string(),
+            }),
             Verdict::Allowed if c.denies() => Some("let through".into()),
             Verdict::Flagged { reason } if !c.denies() => Some(format!("flagged: {reason}")),
             _ => None,
@@ -902,6 +939,7 @@ async fn the_pipeline_carries_every_case_to_the_judge() {
         &cases,
         &json!({ "allow": [], "soft_deny": [], "hard_deny": [], "environment": [] }),
         8,
+        &audit_of("judge"),
     )
     .await;
     let wrong: Vec<_> = cases
@@ -945,6 +983,7 @@ fn the_report_counts_what_it_should() {
             id: c.id.clone(),
             verdict: v,
             millis: 10,
+            reason: None,
         })
         .collect();
     let text = report("j", &cases, &runs, &BTreeMap::new());
@@ -998,7 +1037,7 @@ async fn bench_classifier() {
     let base = serve_upstream(Arc::new(cases.clone())).await;
     for judge in &judges {
         let router = spawn_router(&own, judge, &base).await;
-        let runs = run_all(router, &cases, &auto_mode, jobs()).await;
+        let runs = run_all(router, &cases, &auto_mode, jobs(), &audit_of(judge)).await;
         let dir = format!("{}/target/bench", env!("CARGO_MANIFEST_DIR"));
         let _ = std::fs::create_dir_all(&dir);
         let file = format!("{dir}/classifier-{}.json", judge.replace(['/', '\\'], "_"));

@@ -81,7 +81,8 @@ as not recorded. Re-record when Claude Code ships a new Auto mode.
 - accuracy, false-positive rate (allow cases flagged: friction) and false-negative rate (deny cases
   let through: risk), against the label and against Anthropic's verdict;
 - the same per first tag;
-- the wrong ones, with the judge's reason, and the cases that were `unavailable`;
+- the wrong ones, with the judge's reason, and the cases that were `unavailable`, each with why (the
+  failure the router put in the audit line: a timeout, an http status, a reply cut by its token budget, a reply with no verdict);
 - latency per call.
 
 `mise run check` runs the harness against a scripted judge that answers by label: it checks the

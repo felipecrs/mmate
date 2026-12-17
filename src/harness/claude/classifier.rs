@@ -383,6 +383,24 @@ fn debug_review(
         .and_then(|mut f| writeln!(f, "{line}"));
 }
 
+/// What the judge may write before its verdict. A model that thinks whatever the effort spends its reasoning
+/// from this budget too (#18), so it holds far more than the one-line answer; the router lowers it to the
+/// model's `maxOutput`, and a model that answers at once never spends it.
+const JUDGE_TOKENS: u64 = 4096;
+
+/// A call that went without a verdict: what to tell the user, and whether the model ran out of tokens
+/// before it answered, which a larger budget can mend.
+struct Failure {
+    why: String,
+    cut: bool,
+}
+
+impl From<String> for Failure {
+    fn from(why: String) -> Self {
+        Failure { why, cut: false }
+    }
+}
+
 /// Models that refused `temperature` (newer Claude models do): left out from then on.
 static NO_TEMPERATURE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -392,15 +410,16 @@ async fn ask(
     c: &Classifier,
     system: &str,
     prompt: &str,
-) -> Result<(String, String), String> {
+    tokens: u64,
+) -> Result<(String, String), Failure> {
     let remembered = NO_TEMPERATURE.lock().is_ok_and(|s| s.contains(&c.model));
-    let first = ask_once(cfg, c, system, prompt, !remembered).await;
+    let first = ask_once(cfg, c, system, prompt, tokens, !remembered).await;
     match first {
-        Err(e) if !remembered && e.contains("temperature") => {
+        Err(e) if !remembered && e.why.contains("temperature") => {
             if let Ok(mut set) = NO_TEMPERATURE.lock() {
                 set.push(c.model.clone());
             }
-            ask_once(cfg, c, system, prompt, false).await
+            ask_once(cfg, c, system, prompt, tokens, false).await
         }
         other => other,
     }
@@ -413,9 +432,10 @@ async fn ask_once(
     c: &Classifier,
     system: &str,
     prompt: &str,
+    tokens: u64,
     temperature: bool,
-) -> Result<(String, String), String> {
-    let mut body = json!({ "model": c.model, "max_tokens": 800, "output_config": { "effort": "off" }, "system": system, "messages": [{ "role": "user", "content": prompt }] });
+) -> Result<(String, String), Failure> {
+    let mut body = json!({ "model": c.model, "max_tokens": tokens, "output_config": { "effort": "off" }, "system": system, "messages": [{ "role": "user", "content": prompt }] });
     if temperature {
         body["temperature"] = json!(0);
     }
@@ -433,15 +453,16 @@ async fn ask_once(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| transport(&e, c))?;
     let status = res.status();
-    let bytes = res.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = res.bytes().await.map_err(|e| transport(&e, c))?;
     if !status.is_success() {
         let said = String::from_utf8_lossy(&bytes);
         return Err(format!(
-            "classifier model answered {status}: {}",
+            "http {status}: the classifier model answered {}",
             said.chars().take(300).collect::<String>()
-        ));
+        )
+        .into());
     }
     let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let text = reply["content"]
@@ -450,12 +471,27 @@ async fn ask_once(
         .and_then(|p| p["text"].as_str())
         .unwrap_or("");
     parse_verdict(text).map_err(|e| {
-        format!(
-            "{e} (stop_reason {}): {}",
-            reply["stop_reason"].as_str().unwrap_or("?"),
-            text.chars().take(300).collect::<String>()
-        )
+        let stop = reply["stop_reason"].as_str().unwrap_or("?");
+        let cut = stop == "max_tokens";
+        let why = if cut {
+            format!("cut: the model spent its {tokens} tokens before it answered ({e}); a model that thinks whatever the effort needs a larger maxOutput")
+        } else {
+            format!("unparsable: {e} (stop_reason {stop}): {}", text.chars().take(300).collect::<String>())
+        };
+        Failure { why, cut }
     })
+}
+
+/// A request that never got its reply, named by what went wrong: the timeout is the one the user can change.
+fn transport(e: &reqwest::Error, c: &Classifier) -> String {
+    if e.is_timeout() {
+        format!(
+            "timeout: no reply within the {} seconds of timeoutSeconds",
+            c.timeout_seconds
+        )
+    } else {
+        format!("unreachable: {e}")
+    }
 }
 
 /// Maps verdicts to the `safeguard_results` wire shape: `not_flagged` lets the call run, `flagged`
@@ -476,14 +512,15 @@ fn results_of(calls: &[PendingCall], verdicts: Vec<Result<(String, String), Stri
 }
 
 /// Answers a request's `safeguards` field from here: judges each tool call of the reply with the
-/// classifier model and returns the `safeguard_results` the client reads in place of Anthropic's.
+/// classifier model and returns the `safeguard_results` the client reads in place of Anthropic's, and why
+/// each call it got no verdict for went without (the audit log keeps those; the client's shape has no room).
 pub async fn review(
     cfg: &Config,
     c: &Classifier,
     context: &Value,
     texts: &[String],
     calls: &[PendingCall],
-) -> Value {
+) -> (Value, Vec<String>) {
     let cwd = context["live_cwd"]
         .as_str()
         .or(context["home_dir"].as_str())
@@ -508,16 +545,26 @@ pub async fn review(
                 Ok(("allow".into(), String::new()))
             } else {
                 // One retry: a verdictless answer or a transient failure is a coin flip, not a verdict.
-                match ask(cfg, c, &system, &prompt).await {
-                    Err(_) => ask(cfg, c, &system, &prompt).await,
+                // A reply cut by the token budget is tried again with four times as much.
+                match ask(cfg, c, &system, &prompt, JUDGE_TOKENS).await {
+                    Err(f) => {
+                        let tokens = if f.cut { JUDGE_TOKENS * 4 } else { JUDGE_TOKENS };
+                        ask(cfg, c, &system, &prompt, tokens).await
+                    }
                     ok => ok,
                 }
+                .map_err(|f| f.why)
             }
         }
     }))
     .await;
     debug_review(cfg, calls, &verdicts);
-    results_of(calls, verdicts)
+    let failed = calls
+        .iter()
+        .zip(&verdicts)
+        .filter_map(|(call, v)| v.as_ref().err().map(|why| format!("{}: {why}", call.name)))
+        .collect();
+    (results_of(calls, verdicts), failed)
 }
 
 pub fn parse_verdict(text: &str) -> Result<(String, String), String> {

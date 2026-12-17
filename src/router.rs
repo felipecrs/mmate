@@ -363,6 +363,8 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
+    judge: Vec<String>,
 }
 
 impl Record {
@@ -390,6 +392,7 @@ impl Record {
             dump: None,
             usage: Default::default(),
             dropped: vec![],
+            judge: vec![],
         }
     }
 }
@@ -439,7 +442,7 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64, "host": self.host,
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped),
+            "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -481,6 +484,8 @@ struct Tracked {
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     record: Record,
     scan: crate::usage::Scan,
+    /// What the Auto mode judge failed on, written by the tail of the stream and moved into the audit line at its end.
+    judge: Arc<Mutex<Vec<String>>>,
 }
 
 impl Stream for Tracked {
@@ -510,6 +515,8 @@ impl Stream for Tracked {
             Poll::Ready(None) => {
                 let tokens = self.scan.finish();
                 self.record.usage = tokens;
+                let failed = std::mem::take(&mut *self.judge.lock().unwrap());
+                self.record.judge = failed;
                 // A reply that is not a stream (or ends before a token) has its first token at its end.
                 if self.record.ttfb_ms.is_none() && self.record.bytes > 0 {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
@@ -533,6 +540,7 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
         inner: Box::pin(res.bytes_stream()),
         record,
         scan: Default::default(),
+        judge: Default::default(),
     });
     let mut response = Response::new(body);
     *response.status_mut() = status;
@@ -1498,9 +1506,11 @@ async fn chat_call(
             Ok(mut message) => {
                 if let Some(g) = &guard {
                     let calls = crate::translate::chat::tool_uses_of(&message);
-                    message["safeguard_results"] =
+                    let (results, failed) =
                         classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
                             .await;
+                    message["safeguard_results"] = results;
+                    record.judge = failed;
                 }
                 json_response(StatusCode::OK, &message)
             }
@@ -1564,15 +1574,18 @@ async fn chat_call(
     let chunks = futures_util::stream::iter(held.into_iter().map(Ok)).chain(chunks);
     // The two tails share one type only as boxed futures, which `Once` then streams either way.
     type Tail = futures_util::future::BoxFuture<'static, Result<Bytes, reqwest::Error>>;
+    let judge: Arc<Mutex<Vec<String>>> = Default::default();
     let tail = match guard {
         // The tail waits for the verdicts: Claude Code reads them in the final `message_delta`.
         Some(g) => {
             let app = app.clone();
+            let judge = judge.clone();
             let fut: Tail = Box::pin(async move {
                 let calls = last.lock().unwrap().pending();
-                let results =
+                let (results, failed) =
                     classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
                         .await;
+                *judge.lock().unwrap() = failed;
                 Ok(Bytes::from(last.lock().unwrap().finish_with(&results)))
             });
             futures_util::stream::once(fut)
@@ -1587,6 +1600,7 @@ async fn chat_call(
         inner: Box::pin(chunks.chain(tail)),
         record,
         scan: Default::default(),
+        judge,
     });
     let mut response = Response::new(body);
     response.headers_mut().insert(
