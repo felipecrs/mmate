@@ -51,6 +51,8 @@ struct Quirks {
     levels: Option<&'static [&'static str]>,
     /// A level that changes nothing about how much it writes.
     flat_effort: bool,
+    /// A level that gets a 503, as a server that is busy answers.
+    unwell: Option<&'static str>,
 }
 
 struct State {
@@ -256,6 +258,11 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
             "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
             json!({}),
         );
+    }
+    if let (Some(bad), Some(level)) = (q.unwell, req["reasoning_effort"].as_str())
+        && bad == level
+    {
+        return error(503, "the model is busy", json!({}));
     }
     if let (Some(levels), Some(level)) = (q.levels, req["reasoning_effort"].as_str())
         && !levels.contains(&level)
@@ -1122,10 +1129,15 @@ async fn a_server_that_reads_the_prompt_again_is_told_so_when_it_is_the_users_ow
 
 /// The battery against a model that declares `levels` of reasoning, on a server that quirks says what it takes.
 async fn reasoning_of(q: Quirks, levels: &str) -> (Report, Config) {
+    reasoning_with(q, levels, "").await
+}
+
+/// The same, with more keys in the model's `reasoning`.
+async fn reasoning_with(q: Quirks, levels: &str, more: &str) -> (Report, Config) {
     let (base, _) = serve(q).await;
     let cfg = Config::parse(&format!(
         r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }},
-            "models": {{ "m": {{ "provider": "p", "id": "mock", "reasoning": {{ "levels": {levels}, "off": "none" }} }} }} }}"#
+            "models": {{ "m": {{ "provider": "p", "id": "mock", "reasoning": {{ "levels": {levels}, "off": "none" {more} }} }} }} }}"#
     ))
     .unwrap();
     let opts = Opts {
@@ -1191,4 +1203,55 @@ async fn a_server_that_takes_any_level_cannot_confirm_the_declared_ones() {
     assert_eq!(f.status, Status::Info, "{}", f.title);
     assert!(f.title.contains("takes any effort level"), "{}", f.title);
     assert!(f.fix.is_none());
+}
+
+#[tokio::test]
+async fn the_value_that_switches_thinking_off_is_never_offered_as_a_level() {
+    // `none` is accepted, and it is what `off` sends: as a level it would turn Claude Code's `low` into no thinking.
+    let (r, _) = reasoning_of(
+        Quirks {
+            levels: Some(&["none", "minimal", "low", "medium", "high"]),
+            ..Quirks::default()
+        },
+        r#"["low", "medium", "high"]"#,
+    )
+    .await;
+    let levels = find(&r, "reasoning")
+        .fix
+        .as_ref()
+        .and_then(|f| f.reasoning_levels.clone())
+        .expect("a fix");
+    assert_eq!(levels, ["minimal", "low", "medium", "high"]);
+}
+
+#[tokio::test]
+async fn a_map_does_not_hide_which_level_the_server_refuses() {
+    // `xhigh` is sent as `high` by the map, which the server takes: the probe asks for `xhigh` itself.
+    let (r, _) = reasoning_with(
+        Quirks {
+            levels: Some(&["low", "high"]),
+            ..Quirks::default()
+        },
+        r#"["low", "high"]"#,
+        r#", "map": { "xhigh": "high" }"#,
+    )
+    .await;
+    assert_eq!(status(&r, "reasoning"), Status::Ok);
+    assert!(r.fix.is_empty());
+}
+
+#[tokio::test]
+async fn a_level_the_server_would_not_answer_is_not_called_fine() {
+    let (r, _) = reasoning_of(
+        Quirks {
+            levels: Some(&["low", "medium", "high"]),
+            unwell: Some("high"),
+            ..Quirks::default()
+        },
+        r#"["low", "medium", "high"]"#,
+    )
+    .await;
+    let f = find(&r, "reasoning");
+    assert_eq!(f.status, Status::Info, "{}", f.title);
+    assert!(f.title.contains("`high`"), "{}", f.title);
 }

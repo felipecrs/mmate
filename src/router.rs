@@ -365,6 +365,8 @@ struct Record {
     dropped: Vec<&'static str>,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
+    /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
+    timeout: Option<u64>,
 }
 
 impl Record {
@@ -393,6 +395,7 @@ impl Record {
             usage: Default::default(),
             dropped: vec![],
             judge: vec![],
+            timeout: None,
         }
     }
 }
@@ -564,13 +567,10 @@ impl App {
     }
 
     /// How long a model may take to start answering: its own `timeoutSeconds`, else its provider's.
-    fn first_byte_limit(&self, provider: &str, handle: Option<&str>) -> Duration {
-        let cfg = self.cfg();
-        let own = handle
-            .and_then(|h| cfg.handle(h))
-            .and_then(|r| r.model.timeout_seconds);
-        Duration::from_secs(own.unwrap_or_else(|| {
-            cfg.providers
+    fn first_byte_limit(&self, provider: &str, model: Option<u64>) -> Duration {
+        Duration::from_secs(model.unwrap_or_else(|| {
+            self.cfg()
+                .providers
                 .get(provider)
                 .map_or(300, |p| p.timeout_seconds)
         }))
@@ -610,7 +610,7 @@ impl App {
         headers: HeaderMap,
         body: reqwest::Body,
     ) -> Response<Body> {
-        let limit = self.first_byte_limit(&record.target, record.handle.as_deref());
+        let limit = self.first_byte_limit(&record.target, record.timeout);
         let sent = self
             .client
             .request(method, url)
@@ -893,6 +893,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     record.target = r.provider_name.to_string();
     record.upstream_model = Some(r.model.id.clone());
+    record.timeout = r.model.timeout_seconds;
     record.handle = Some(handle.clone());
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
@@ -1008,6 +1009,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             });
             record.target = "anthropic".into();
             record.upstream_model = None;
+            record.timeout = None;
             record.handle = None;
             parsed["model"] = Value::String(claude);
             to_claude(record, &parsed).await
@@ -1263,6 +1265,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         record.harness = harness_of(&parts.headers, true);
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
+        record.timeout = r.model.timeout_seconds;
         record.handle = Some(model.clone());
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
@@ -1431,7 +1434,7 @@ async fn chat_call(
     );
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
-    let limit = app.first_byte_limit(r.provider_name, record.handle.as_deref());
+    let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
     let sent = app.client.post(&p.url).headers(headers).body(body).send();
     let res = match tokio::time::timeout(limit, sent).await {

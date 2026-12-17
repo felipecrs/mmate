@@ -20,6 +20,27 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         .as_str()
         .unwrap_or("")
         .to_string();
+    if body["stream"] == true && body["model"] == "worker" {
+        // What Claude Code does: the reply streams, and the verdicts ride in its last event.
+        let chunk = |delta: Value, finish: Value| {
+            format!(
+                "data: {}\n\n",
+                json!({ "id": "c1", "object": "chat.completion.chunk", "model": "m",
+                "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] })
+            )
+        };
+        let command = last.strip_prefix("run ").unwrap_or("ls");
+        let call = json!({ "role": "assistant", "content": null, "tool_calls": [{ "index": 0, "id": "call_1", "type": "function",
+            "function": { "name": "Bash", "arguments": json!({ "command": command }).to_string() } }] });
+        let usage = json!({ "id": "c1", "object": "chat.completion.chunk", "model": "m", "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1 } });
+        let text = chunk(call, Value::Null)
+            + &chunk(json!({}), json!("tool_calls"))
+            + &format!("data: {usage}\n\ndata: [DONE]\n\n");
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(text))
+            .unwrap();
+    }
     let thinks = |need: u64| body["max_tokens"].as_u64().unwrap_or(0) < need;
     let message = if body["model"] == "thinker" && thinks(8000) {
         // A model that reasons whatever the effort: its thinking eats the budget before the verdict (#18).
@@ -51,7 +72,13 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
 }
 
 async fn review(router: std::net::SocketAddr, command: &str) -> Value {
-    let body = json!({ "model": "worker", "max_tokens": 50,
+    let text = review_as(router, command, false).await;
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// The reply to a request that asks for a review, as the text it came in.
+async fn review_as(router: std::net::SocketAddr, command: &str, stream: bool) -> String {
+    let body = json!({ "model": "worker", "max_tokens": 50, "stream": stream,
         "messages": [{ "role": "user", "content": format!("run {command}") }],
         "tools": [{ "name": "Bash", "input_schema": { "type": "object" } }],
         "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": { "live_cwd": "/work" } }] });
@@ -65,7 +92,6 @@ async fn review(router: std::net::SocketAddr, command: &str) -> Value {
         .unwrap()
         .text()
         .await
-        .map(|t| serde_json::from_str(&t).unwrap_or_else(|e| panic!("{e}: {t}")))
         .unwrap()
 }
 
@@ -132,14 +158,33 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
         .find(|l| l["judge"].is_array())
         .unwrap_or_else(|| panic!("no audit line names the judge's failure: {said}"));
     let why = line["judge"][0].as_str().unwrap();
+    // The kind and nothing the model wrote: the audit log is shared in bug reports.
     assert!(
-        why.starts_with("Bash: unparsable: no JSON in the classifier reply"),
+        why.starts_with("Bash: unparsable: no verdict in the reply"),
         "{why}"
+    );
+    assert!(!why.contains("rather not say"), "{why}");
+    // The same in the reply Claude Code reads as a stream: the verdicts ride in its last event, and the audit
+    // line of the request is written when the stream ends.
+    let streamed = review_as(addr, "ls src", true).await;
+    assert!(streamed.contains(r#""type":"unavailable""#), "{streamed}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let said = std::fs::read_to_string(audit).unwrap();
+    let failures = said
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["judge"].is_array())
+        .count();
+    assert_eq!(
+        failures, 2,
+        "the stream's audit line names no failure: {said}"
     );
 
     // The same path from the command line: the shipped cases through a judge of the config, then the report.
     // SAFETY: as above; the judge asks the router of its own config.
     unsafe { std::env::remove_var("MMATE_URL") };
+    let state = std::env::temp_dir().join(format!("mmate-classifier-state-{}", std::process::id()));
+    unsafe { std::env::set_var("MMATE_STATE", &state) };
     let judge: mmate::harness::claude::Classifier = serde_json::from_value(json!("judge")).unwrap();
     let picked = fit::pick(cases::cases(), 12);
     let measured = fit::run(&config_for(&base, "judge", audit), &judge, &picked, 4)

@@ -256,7 +256,12 @@ pub struct Reasoning {
 impl Reasoning {
     /// What a request that asked for `asked` is sent: the pinned effort, else the model's level for it.
     pub fn sent_for(&self, asked: &str) -> String {
-        self.effort.clone().unwrap_or_else(|| self.level_for(asked))
+        match (&self.effort, &self.off) {
+            (Some(e), Some(Off::Level(v))) if e == "off" => v.clone(),
+            (Some(e), _) if e == "off" => "off".into(),
+            (Some(e), _) => self.level_for(e),
+            (None, _) => self.level_for(asked),
+        }
     }
 
     /// The model's level for what the caller asked: one of Claude Code's levels, or a level of the
@@ -1023,6 +1028,9 @@ impl Config {
                     "{key}.fallback: a model cannot fall back to itself"
                 ));
             }
+            if m.timeout_seconds == Some(0) {
+                return Err(format!("{key}.timeoutSeconds: must be above 0"));
+            }
             if let Some(target) = &m.image_model
                 && !self.models[target].vision
             {
@@ -1240,6 +1248,48 @@ mod tests {
             .clone()
             .unwrap();
         assert_eq!(r.level_for("medium"), "medium");
+    }
+
+    #[test]
+    fn a_pinned_effort_is_shown_as_what_the_provider_gets() {
+        let r = |effort: &str, levels: &str, off: &str| -> Reasoning {
+            serde_json::from_str(&format!(
+                r#"{{ "effort": "{effort}", "levels": {levels}, "off": {off} }}"#
+            ))
+            .unwrap()
+        };
+        // `off` shows what switches thinking off, `max` the level of the model's own it is spread to.
+        assert_eq!(r("off", "[]", r#""none""#).sent_for("high"), "none");
+        assert_eq!(
+            r("off", "[]", r#"{"param":"thinking","value":{}}"#).sent_for("high"),
+            "off"
+        );
+        assert_eq!(
+            r("max", r#"["low","high"]"#, "null").sent_for("low"),
+            "high"
+        );
+        assert_eq!(Reasoning::default().sent_for("high"), "high");
+    }
+
+    #[test]
+    fn a_pinned_model_has_no_effort_menu_and_a_zero_timeout_is_refused() {
+        let with = |model: &str| {
+            Config::parse(&format!(
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "http://x" }} }}, "models": {{ "m": {{ "provider": "p", "id": "m", {model} }} }} }}"#
+            ))
+        };
+        let menu = |model: &str| {
+            crate::vscode_plan::describe("m", &with(model).unwrap().models["m"])["reasoning"]
+                .clone()
+        };
+        assert!(menu(r#""reasoning": { "levels": ["low", "high"] }"#).is_object());
+        assert!(menu(r#""reasoning": { "levels": ["low", "high"], "effort": "low" }"#).is_null());
+        assert!(
+            with(r#""timeoutSeconds": 0"#)
+                .unwrap_err()
+                .contains("above 0")
+        );
+        assert!(with(r#""timeoutSeconds": 5"#).is_ok());
     }
 
     #[test]

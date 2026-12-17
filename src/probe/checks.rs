@@ -219,7 +219,8 @@ const TOOL_RESULTS: &[(Kind, &str)] = &[
 ];
 
 /// The effort levels providers use, lowest first: the ones tried next to those a model declares.
-const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// The one that switches thinking off is `off`'s business, not a level.
+const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// A small task that is worth a moment's thought.
 const LEVEL_TASK: &str = "How many integers from 10 to 99 have digits that sum to 9? Work it out, then answer with the count.";
@@ -1800,13 +1801,20 @@ impl Ctx<'_> {
         if !levels.iter().any(|l| l == level) {
             levels.push(level.to_string());
         }
-        let t = self.t.with(
-            Patch {
-                reasoning_levels: Some(levels),
-                ..Patch::default()
-            }
-            .applied(&self.t.cfg, &self.t.handle),
-        );
+        let mut cfg = Patch {
+            reasoning_levels: Some(levels),
+            ..Patch::default()
+        }
+        .applied(&self.t.cfg, &self.t.handle);
+        // `map` would turn the level asked for into another: the level itself is what is being tried.
+        if let Some(r) = cfg
+            .models
+            .get_mut(&self.t.handle)
+            .and_then(|m| m.reasoning.as_mut())
+        {
+            r.map.clear();
+        }
+        let t = self.t.with(cfg);
         let mut request = ask(2048, None, LEVEL_TASK);
         request["thinking"] = json!({ "type": "adaptive" });
         request["output_config"] = json!({ "effort": level });
@@ -1849,11 +1857,17 @@ impl Ctx<'_> {
         }
         let mut accepted: Vec<(String, Option<u64>)> = vec![];
         let mut refusing: Vec<(String, String)> = vec![];
+        // A declared level that is neither taken nor refused (a 503, a timeout) is not known either way.
+        let mut unknown: Vec<&str> = vec![];
+        let off = match &rs.off {
+            Some(crate::config::Off::Level(v)) => Some(v.as_str()),
+            _ => None,
+        };
         let tried = rs.levels.iter().map(String::as_str).chain(
             LEVELS
                 .iter()
                 .copied()
-                .filter(|l| !rs.levels.iter().any(|d| d == l)),
+                .filter(|l| !rs.levels.iter().any(|d| d == l) && Some(*l) != off),
         );
         for level in tried {
             let r = self.at_level(level).await;
@@ -1861,6 +1875,8 @@ impl Ctx<'_> {
                 accepted.push((level.to_string(), r.output_tokens));
             } else if refused(&r) {
                 refusing.push((level.to_string(), r.why()));
+            } else if rs.levels.iter().any(|d| d == level) {
+                unknown.push(level);
             }
         }
         let declared = |l: &str| rs.levels.iter().any(|d| d == l);
@@ -1923,10 +1939,23 @@ impl Ctx<'_> {
                         reasoning_levels: Some(levels),
                         ..Patch::default()
                     },
-                    "tried: the server took each of these levels, and refused the others",
+                    "tried: the levels the server refused are gone and the ones it took are in",
                 )
             };
             self.push(f);
+        } else if !unknown.is_empty() {
+            self.push(
+                Finding::new(
+                    G,
+                    "reasoning",
+                    Status::Info,
+                    format!(
+                        "could not tell whether it takes {}: the replies were not an answer or a refusal",
+                        unknown.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ")
+                    ),
+                )
+                .detail("Run the probe again when the server is not busy."),
+            );
         } else {
             self.push(Finding::new(
                 G,

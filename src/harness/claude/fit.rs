@@ -35,8 +35,7 @@ pub fn pick(all: Vec<Case>, n: usize) -> Vec<Case> {
         return all;
     }
     let len = all.len();
-    let mut keep: Vec<usize> = (0..n).map(|i| i * len / n).collect();
-    keep.dedup();
+    let keep: Vec<usize> = (0..n).map(|i| i * len / n).collect();
     all.into_iter()
         .enumerate()
         .filter(|(i, _)| keep.contains(i))
@@ -85,7 +84,8 @@ pub async fn run(
     cases: &[Case],
     jobs: usize,
 ) -> Result<Measured, String> {
-    let audit = std::env::temp_dir().join(format!("mmate-judge-{}.jsonl", std::process::id()));
+    // In the state folder, which is the user's own: a predictable name in a shared temp folder is one to plant a link at.
+    let audit = crate::config::state_dir().join(format!("judge-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&audit);
     let mut own = cfg.clone();
     own.listen.port = 0;
@@ -108,6 +108,7 @@ pub async fn run(
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|l| l["outputTokens"].as_u64())
+        .filter(|n| *n > 0)
         .collect();
     let _ = std::fs::remove_file(&audit);
     Ok(Measured {

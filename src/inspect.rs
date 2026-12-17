@@ -672,11 +672,10 @@ pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, St
             "no judge to try: name a model, or set harnesses.claude.autoMode in the config",
         )?,
     };
-    // Its own rules and time limit when it is the configured judge's, the defaults otherwise.
-    let mut judge = configured.unwrap_or_else(|| {
+    // Its own rules and time limit when it is the configured judge, the defaults otherwise.
+    let judge = configured.filter(|c| c.model == model).unwrap_or_else(|| {
         serde_json::from_value(serde_json::json!(model)).expect("a model name is a judge")
     });
-    judge.model = model.clone();
     let all = cases::cases();
     let total = all.len();
     let wanted = match a.cases.as_str() {
