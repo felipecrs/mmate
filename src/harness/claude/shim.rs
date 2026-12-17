@@ -496,24 +496,37 @@ fn seal_bundle(binary: &Path) -> Result<(), String> {
         .ancestors()
         .find(|a| a.extension().is_some_and(|e| e == "app"))
     {
-        let signed = Command::new("codesign")
-            .args(["--force", "--deep", "-s", "-"])
-            .arg(app)
-            .output();
-        match signed {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => {
-                return Err(format!(
-                    "codesign of {} failed: {}",
-                    app.display(),
-                    String::from_utf8_lossy(&o.stderr).trim()
-                ));
-            }
-            Err(e) => return Err(format!("cannot run codesign: {e}")),
-        }
+        codesign(&["--force", "--deep", "-s", "-"], app)?;
+        // macOS keeps each privacy grant (Documents, Chrome's data, Full Disk Access) against the app's
+        // designated requirement, which for an ad hoc signature is the hash of its files: every
+        // reinstall and every Desktop update was a new app, and the grant stopped working. Pinned to the
+        // bundle's identifier it is the same app each time (ADR 0029). Shallow: the files inside keep theirs.
+        let said = codesign(&["-d", "-v"], app)?;
+        let id = said
+            .lines()
+            .find_map(|l| l.strip_prefix("Identifier="))
+            .ok_or_else(|| format!("{} has no code signing identifier", app.display()))?;
+        let requirement = format!("-r=designated => identifier \"{id}\"");
+        codesign(&["--force", "-s", "-", &requirement], app)?;
     }
     let _ = binary;
     Ok(())
+}
+
+/// Runs `codesign` on `app` and returns what it said (it reports `-d` on stderr).
+#[cfg(target_os = "macos")]
+fn codesign(args: &[&str], app: &Path) -> Result<String, String> {
+    let out = Command::new("codesign")
+        .args(args)
+        .arg(app)
+        .output()
+        .map_err(|e| format!("cannot run codesign: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if out.status.success() {
+        Ok(said)
+    } else {
+        Err(format!("codesign of {} failed: {said}", app.display()))
+    }
 }
 
 /// Desktop's record of the binary it installed: `{"sha256", "size"}` of the decompressed file.

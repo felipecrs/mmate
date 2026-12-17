@@ -82,6 +82,13 @@ shim finds or starts the router, registers the session, and starts the original 
   covers the files in it, and macOS 27 kills anything run from a bundle whose seal does not
   match. Desktop may log a signature warning for the swapped copy on every launch; it falls
   back to the install and the session runs.
+- On macOS the signature is ad hoc, with a designated requirement of the app's identifier
+  (`com.anthropic.claude-code`) instead of a hash of its files. macOS keeps a privacy grant (Documents,
+  Chrome's data, Full Disk Access) against that requirement, so a grant stays valid through every
+  reinstall and Desktop update
+  ([ADR 0029](https://github.com/felipecrs/mmate/blob/master/docs/adr/0029-a-macos-grant-follows-the-identifier-not-the-hash.md)).
+  Grants made before this are kept against the old hash: after updating mmate, run `tccutil reset All
+  com.anthropic.claude-code` once (`sudo` for the ones in the system database) and allow them again.
 - `install` is safe to repeat. When a running session still uses an old copy, it is moved aside to
   `.old` and removed once no session runs it: Windows can rename a running program but not replace
   it.
