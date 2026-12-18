@@ -155,9 +155,9 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     // binary's new modification time and hands over its listener.
     //
     // The new binary is staged under another name and renamed into place complete, with the time it
-    // is to be seen with. Written in place and touched afterwards, the router's check could see it in
-    // between and hand over to a file the test then cannot open (a running program's file is locked),
-    // and the successor idled out before the test went on.
+    // is to be seen with. Written in place and touched afterwards, the router's check could see it
+    // in between and hand over to a file the test then cannot open (a running program's file is
+    // locked), and the successor idled out before the test went on.
     let staged = setup.dir.join("staged");
     put(&staged, std::fs::read(BUILT).unwrap());
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
