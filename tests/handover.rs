@@ -161,7 +161,7 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     let staged = setup.dir.join("staged");
     put(&staged, std::fs::read(BUILT).unwrap());
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
-    // a sharing violation, to the open and to the rename after it.
+    // a sharing violation.
     let mut file = None;
     within(Duration::from_secs(60), "the new binary opening", || {
         file = std::fs::OpenOptions::new().write(true).open(&staged).ok();
@@ -174,17 +174,7 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     drop(file);
     let old = setup.dir.join("replaced");
     std::fs::rename(&exe, &old).unwrap();
-    let mut attempts = 0;
-    let t0 = Instant::now();
-    within(
-        Duration::from_secs(60),
-        "the new binary taking its place",
-        || {
-            attempts += 1;
-            std::fs::rename(&staged, &exe).is_ok()
-        },
-    );
-    eprintln!("RENAME attempts={attempts} took={:?}", t0.elapsed());
+    std::fs::rename(&staged, &exe).unwrap();
 
     // The port stays served while the old router steps aside, and the sessions re-register. The
     // old router holds the port until the successor has run for a moment, so any successor that
