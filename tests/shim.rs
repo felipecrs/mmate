@@ -358,20 +358,26 @@ fn args() -> &'static [&'static str] {
 }
 
 /// The shim of a Store build of Claude Desktop (ADR 0030): a copy of mmate in a `Claude-Data` folder under a
-/// `%LOCALAPPDATA%` of its own, a stand-in Claude Code (`cmd.exe`) beside it, and a router of its own.
+/// `%LOCALAPPDATA%` of its own, a stand-in Claude Code (`cmd.exe`) beside it, and a router of its own. No test
+/// can be started from a Store app, so `MMATE_TEST_PACKAGE` says the shim's parent is one (in a debug build).
 #[cfg(windows)]
 mod store {
     use super::{MMATE, report};
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+    /// The package the shim's parent is, for a test.
+    const PACKAGE: &str = "Claude_test";
 
     /// Every process: its id, its parent's, and the name of its program.
     fn processes() -> Vec<(u32, u32, String)> {
@@ -400,7 +406,7 @@ mod store {
     /// The file a process runs from, so that a stand-in is told from the ones other tests start.
     fn image(pid: u32) -> Option<PathBuf> {
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
         };
         // SAFETY: the handle is closed, and the buffer is as long as the length given.
         unsafe {
@@ -416,13 +422,195 @@ mod store {
         }
     }
 
-    /// The process of the Windows shell, when this session has one (a desktop does, a service does not).
+    fn kill(pid: u32) {
+        // SAFETY: the handle is closed.
+        unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !process.is_null() {
+                TerminateProcess(process, 1);
+                CloseHandle(process);
+            }
+        }
+    }
+
+    /// The process of the Windows shell, when this session has one (a desktop does, a service does not). A CI
+    /// runner without one fails the test, so that a green run is never a run that checked nothing.
     fn shell() -> Option<u32> {
         let mut pid = 0;
         // SAFETY: both calls only read; pid is writable.
-        unsafe {
+        let shell = unsafe {
             let window = GetShellWindow();
             (!window.is_null() && GetWindowThreadProcessId(window, &mut pid) != 0).then_some(pid)
+        };
+        if shell.is_none() {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "this CI runner has no Windows shell window to be the parent: mark these tests #[ignore], to run where there is one"
+            );
+            eprintln!("SKIPPED: this session has no Windows shell window to be the parent");
+        }
+        shell
+    }
+
+    /// A folder with a shim, a stand-in Claude Code (`claude.exe.real`) and a tool (`tool.exe`, another copy
+    /// of `cmd.exe`) in it, and a config with a router port of its own. What still runs from it is ended, and
+    /// it is removed, when it is dropped: a router started by the shim holds its copy of mmate.
+    struct Store {
+        dir: PathBuf,
+        local: PathBuf,
+        data: PathBuf,
+        port: u16,
+    }
+
+    impl Store {
+        fn new(config: &str) -> Store {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let stamp = NEXT.fetch_add(1, Ordering::SeqCst);
+            let dir =
+                std::env::temp_dir().join(format!("mmate store {}-{stamp}", std::process::id()));
+            let local = dir.join("Local");
+            let data = local.join("Claude-Data/claude_test/claude-code/1/abc");
+            std::fs::create_dir_all(&data).unwrap();
+            // What the package keeps for itself of the config folder in `Roaming`.
+            let copy = local.join(format!("Packages/{PACKAGE}/LocalCache/Roaming/claude"));
+            std::fs::create_dir_all(copy).unwrap();
+            std::fs::copy(MMATE, data.join("claude.exe")).unwrap();
+            let cmd = Path::new(&std::env::var("WINDIR").unwrap()).join("System32/cmd.exe");
+            std::fs::copy(&cmd, data.join("claude.exe.real")).unwrap();
+            std::fs::copy(&cmd, data.join("tool.exe")).unwrap();
+            let port = {
+                let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                free.local_addr().unwrap().port()
+            };
+            std::fs::write(
+                dir.join("config.jsonc"),
+                format!(
+                    r#"{{ "listen": {{ "port": {port} }}, "sources": {{ "codex": false }},
+                    "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
+                    "models": {{ "m": {{ "provider": "g", "id": "x" }} }}{config} }}"#
+                ),
+            )
+            .unwrap();
+            Store {
+                dir,
+                local,
+                data,
+                port,
+            }
+        }
+
+        /// A file of the data folder as Windows names the file of a process: with backslashes only.
+        fn path(&self, name: &str) -> String {
+            self.data.join(name).to_string_lossy().replace('/', "\\")
+        }
+
+        /// The shim, run in the data folder, with `package` as the one its parent is (none: a parent that is
+        /// no Store app) and `env` (paths below the store's folder) added to its environment.
+        fn command(
+            &self,
+            args: &[&str],
+            package: Option<&str>,
+            env: &[(&str, PathBuf)],
+        ) -> Command {
+            let mut command = Command::new(self.path("claude.exe"));
+            command
+                .args(args)
+                .current_dir(&self.data)
+                .env("LOCALAPPDATA", &self.local)
+                .env("APPDATA", self.dir.join("Roaming"))
+                .env("MMATE_STATE", self.dir.join("state"))
+                .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
+                .env("MMATE_MODE", "on")
+                .env_remove("CLAUDE_CONFIG_DIR")
+                // Written with other letters than the shim's, which it still replaces.
+                .env("Anthropic_Base_Url", "http://elsewhere.invalid");
+            match package {
+                Some(package) => command.env("MMATE_TEST_PACKAGE", package),
+                None => command.env_remove("MMATE_TEST_PACKAGE"),
+            };
+            for (name, value) in env {
+                command.env(name, self.dir.join(value));
+            }
+            command
+        }
+
+        /// The id and the parent of the process of this folder that runs the program `name`. Other tests run
+        /// programs of the same name from folders of their own. A program a process started from its working
+        /// folder is named with the long form of the folder, and the one this test started with the short
+        /// form (`FELIPE~1`) its path has: both are compared as the file system names the file.
+        fn find(&self, name: &str) -> Option<(u32, u32)> {
+            let path = std::fs::canonicalize(self.path(name)).ok()?;
+            processes()
+                .into_iter()
+                .find(|(pid, _, n)| {
+                    n.eq_ignore_ascii_case(name)
+                        && image(*pid)
+                            .and_then(|p| std::fs::canonicalize(p).ok())
+                            .as_ref()
+                            == Some(&path)
+                })
+                .map(|(pid, parent, _)| (pid, parent))
+        }
+
+        /// Whoever started it, it shows within the router's start-up time.
+        fn wait_for(&self, name: &str) -> (u32, u32) {
+            let wait = Instant::now();
+            loop {
+                if let Some(found) = self.find(name) {
+                    return found;
+                }
+                assert!(
+                    wait.elapsed() < Duration::from_secs(30),
+                    "{name} never started"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        /// Whether the programs named have all ended, within `limit`.
+        fn ended(&self, names: &[&str], limit: Duration) -> bool {
+            let wait = Instant::now();
+            while names.iter().any(|name| self.find(name).is_some()) {
+                if wait.elapsed() > limit {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            true
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let Ok(under) = std::fs::canonicalize(&self.dir) else {
+                return;
+            };
+            for _ in 0..100 {
+                // The router and the shim are `claude.exe`, the stand-in and the tool the other two. What they
+                // started (a `ping`) holds the folder as its working folder until it ends.
+                let all = processes();
+                let ours: Vec<u32> = all
+                    .iter()
+                    .filter(|(pid, _, name)| {
+                        ["claude.exe", "claude.exe.real", "tool.exe"]
+                            .iter()
+                            .any(|n| name.eq_ignore_ascii_case(n))
+                            && image(*pid)
+                                .and_then(|p| std::fs::canonicalize(p).ok())
+                                .is_some_and(|p| p.starts_with(&under))
+                    })
+                    .map(|(pid, ..)| *pid)
+                    .collect();
+                for (pid, parent, _) in &all {
+                    if ours.contains(pid) || ours.contains(parent) {
+                        kill(*pid);
+                    }
+                }
+                if std::fs::remove_dir_all(&self.dir).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 
@@ -434,90 +622,34 @@ mod store {
         port: u16,
     }
 
-    /// Runs the shim with `config` added to the config and `env` added to its environment, stdin "hello".
-    /// The stand-in echoes its stdin, prints `ANTHROPIC_BASE_URL`, waits a few seconds so that its parent can
-    /// be looked at, and exits 42.
-    fn run(config: &str, env: &[(&str, PathBuf)]) -> Run {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("mmate store {}-{stamp}", std::process::id()));
-        let local = dir.join("Local");
-        let data = local.join("Claude-Data/claude_test/claude-code/1/abc");
-        std::fs::create_dir_all(&data).unwrap();
-        let shim = data.join("claude.exe");
-        std::fs::copy(MMATE, &shim).unwrap();
-        let cmd = Path::new(&std::env::var("WINDIR").unwrap()).join("System32/cmd.exe");
-        let stand_in = data.join("claude.exe.real");
-        std::fs::copy(cmd, &stand_in).unwrap();
-        // As Windows names the file of a process: with backslashes only.
-        let stand_in = stand_in.to_string_lossy().replace('/', "\\");
-        let port = {
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            free.local_addr().unwrap().port()
-        };
-        std::fs::write(
-            dir.join("config.jsonc"),
-            format!(
-                r#"{{ "listen": {{ "port": {port} }}, "sources": {{ "codex": false }},
-                "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
-                "models": {{ "m": {{ "provider": "g", "id": "x" }} }}{config} }}"#
-            ),
-        )
-        .unwrap();
-        let mut command = Command::new(&shim);
-        command
-            .args([
+    /// Runs the shim with `config` added to the config, stdin "hello". The stand-in echoes its stdin, prints
+    /// `ANTHROPIC_BASE_URL`, waits a few seconds so that its parent can be looked at, and exits 42.
+    fn run(config: &str, package: Option<&str>, env: &[(&str, PathBuf)]) -> Run {
+        let store = Store::new(config);
+        let mut command = store.command(
+            &[
                 "/d",
                 "/c",
                 "more & echo url=%ANTHROPIC_BASE_URL% & ping -n 4 127.0.0.1 >nul & exit 42",
-            ])
-            .env("LOCALAPPDATA", &local)
-            .env("APPDATA", dir.join("Roaming"))
-            .env("MMATE_STATE", dir.join("state"))
-            .env("MMATE_CONFIG", dir.join("config.jsonc"))
-            .env("MMATE_MODE", "on")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            // Written with other letters than the shim's, which it still replaces.
-            .env("Anthropic_Base_Url", "http://elsewhere.invalid")
+            ],
+            package,
+            env,
+        );
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for (name, value) in env {
-            command.env(name, dir.join(value));
-        }
         let mut child = command.spawn().unwrap();
-        let shim_pid = child.id();
+        let shim = child.id();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"hello\r\n").unwrap();
         drop(stdin);
-        // Whoever started the stand-in, it shows within the router's start-up time. Other tests start
-        // stand-ins of the same name at the same time: this one is the one that runs from this folder.
-        let wait = Instant::now();
-        let parent = loop {
-            let seen = processes()
-                .into_iter()
-                .find(|(pid, _, name)| {
-                    name == "claude.exe.real"
-                        && image(*pid)
-                            .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&stand_in))
-                })
-                .map(|(_, parent, _)| parent);
-            if let Some(parent) = seen {
-                break parent;
-            }
-            assert!(
-                wait.elapsed() < Duration::from_secs(30),
-                "the stand-in never started"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let output = child.wait_with_output().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_, stand_in_parent) = store.wait_for("claude.exe.real");
         Run {
-            output,
-            stand_in_parent: parent,
-            shim: shim_pid,
-            port,
+            output: child.wait_with_output().unwrap(),
+            stand_in_parent,
+            shim,
+            port: store.port,
         }
     }
 
@@ -539,10 +671,9 @@ mod store {
     #[test]
     fn the_shim_starts_claude_code_as_a_child_of_the_shell() {
         let Some(shell) = shell() else {
-            eprintln!("SKIPPED: this session has no Windows shell window to be the parent");
             return;
         };
-        let run = run("", &[]);
+        let run = run("", Some(PACKAGE), &[]);
         works(&run);
         assert_eq!(run.stand_in_parent, shell);
         assert_ne!(run.stand_in_parent, run.shim);
@@ -552,8 +683,17 @@ mod store {
     fn breakaway_off_starts_claude_code_as_before() {
         let run = run(
             r#", "harnesses": { "claude": { "breakaway": false } }"#,
+            Some(PACKAGE),
             &[],
         );
+        works(&run);
+        assert_eq!(run.stand_in_parent, run.shim);
+    }
+
+    #[test]
+    fn a_shim_that_no_store_app_started_starts_claude_code_as_before() {
+        // Desktop outside a package (the exe installer's) has no private copy of AppData to leave.
+        let run = run("", None, &[]);
         works(&run);
         assert_eq!(run.stand_in_parent, run.shim);
     }
@@ -562,11 +702,84 @@ mod store {
     fn a_config_folder_in_the_private_copy_keeps_claude_code_inside() {
         let run = run(
             "",
+            Some(PACKAGE),
             &[("CLAUDE_CONFIG_DIR", PathBuf::from("Roaming/claude"))],
         );
         works(&run);
         assert_eq!(run.stand_in_parent, run.shim);
         let stderr = String::from_utf8_lossy(&run.output.stderr);
         assert!(stderr.contains("CLAUDE_CONFIG_DIR"), "{stderr}");
+        assert!(stderr.contains("LocalCache"), "{stderr}");
+    }
+
+    #[test]
+    fn a_path_both_views_see_does_not_keep_claude_code_inside() {
+        let Some(shell) = shell() else {
+            return;
+        };
+        // A per-user Git for Windows: the package's processes read the real file through their copy.
+        let run = run(
+            "",
+            Some(PACKAGE),
+            &[(
+                "CLAUDE_CODE_GIT_BASH_PATH",
+                PathBuf::from("Local/Programs/Git/bin/bash.exe"),
+            )],
+        );
+        works(&run);
+        assert_eq!(run.stand_in_parent, shell);
+    }
+
+    /// Runs a stand-in Claude Code that starts the tool (`tool.exe`, which waits 20 seconds) and then `script`.
+    fn with_tool(store: &Store, script: &str) -> std::process::Child {
+        store
+            .command(
+                &[
+                    "/d",
+                    "/c",
+                    &format!("start /b tool.exe /d /c ping -n 20 127.0.0.1 >nul & {script}"),
+                ],
+                Some(PACKAGE),
+                &[],
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn killing_the_shim_ends_claude_code_and_what_it_started() {
+        if shell().is_none() {
+            return;
+        }
+        let store = Store::new("");
+        let mut shim = with_tool(&store, "ping -n 20 127.0.0.1 >nul");
+        store.wait_for("claude.exe.real");
+        store.wait_for("tool.exe");
+        // A crash, or `taskkill /T /F`: nothing runs the shim's own clean-up.
+        shim.kill().unwrap();
+        shim.wait().unwrap();
+        assert!(
+            store.ended(&["claude.exe.real", "tool.exe"], Duration::from_secs(15)),
+            "Claude Code or its tool still runs after the shim was killed"
+        );
+    }
+
+    #[test]
+    fn what_claude_code_started_outlives_it_when_it_ends_by_itself() {
+        if shell().is_none() {
+            return;
+        }
+        let store = Store::new("");
+        let mut shim = with_tool(&store, "exit 5");
+        // Claude Code's own exit code is the shim's, and the shim leaves the tool running.
+        assert_eq!(shim.wait().unwrap().code(), Some(5));
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(
+            store.find("tool.exe").is_some(),
+            "the tool ended with Claude Code"
+        );
     }
 }

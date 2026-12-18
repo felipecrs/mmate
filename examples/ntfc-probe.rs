@@ -6,6 +6,8 @@
 //! cargo build --example ntfc-probe
 //! ntfc-probe count                        the tag's allocations, frees and bytes in use
 //! ntfc-probe id                           this process's package identity and job limits
+//! ntfc-probe package [PID]                the package of a process (this one): what a Store app has
+//! ntfc-probe parent                       the package of this process's parent, which decides the shim
 //! ntfc-probe open TAG PATH N              N opens of PATH (a junction under %LOCALAPPDATA%), and the blocks left
 //! ntfc-probe launch METHOD TAG PATH N     the same in a child started by METHOD, then in its grandchild
 //!                                         METHOD: plain, jobbreak, policy:<1|2|4|5>, outside
@@ -290,6 +292,19 @@ mod probe {
                 );
                 Ok(())
             }
+            // What the shim asks to decide whether to start Claude Code outside the package: the package of
+            // a process (this one by default), and of this process's parent.
+            Some("package") => {
+                let pid = n(1).unwrap_or_else(|| unsafe { GetCurrentProcessId() });
+                let family = mmate::outside::package_of(pid);
+                println!("pid={pid} package={}", family.as_deref().unwrap_or("none"));
+                Ok(())
+            }
+            Some("parent") => {
+                let family = mmate::outside::parent_package();
+                println!("parent package={}", family.as_deref().unwrap_or("none"));
+                Ok(())
+            }
             Some("open") if args.len() == 4 && n(3).is_some() => {
                 let role = std::env::var("NTFC_ROLE").unwrap_or_else(|_| "self".into());
                 open(&args[1], &role, &args[2], n(3).unwrap())
@@ -308,7 +323,10 @@ mod probe {
                 })
             }
             Some("launch") if args.len() == 5 && n(4).is_some() => launch(&args[1], &args[2..]),
-            _ => Err("usage: count | id | open TAG PATH N | launch METHOD TAG PATH N".into()),
+            _ => Err(
+                "usage: count | id | package [PID] | parent | open TAG PATH N | launch METHOD TAG PATH N"
+                    .into(),
+            ),
         };
         if let Err(error) = result {
             eprintln!("ntfc-probe: {error}");

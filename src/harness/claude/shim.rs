@@ -6,7 +6,6 @@ use super::window;
 #[cfg(windows)]
 use crate::config::local_app_data;
 use crate::config::{Config, default_config_path, state_dir};
-#[cfg(windows)]
 use crate::outside;
 use crate::process;
 use std::ffi::OsString;
@@ -244,7 +243,7 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
             .auto_compact_at
             .filter(|_| mode == crate::mode::Mode::On);
         context_env(&mut command, boundary, |k| std::env::var(k).ok());
-        shim && breakaway(&cfg, &real)
+        shim && breakaway(&cfg)
     } else {
         context_env(&mut command, None, |k| std::env::var(k).ok());
         false
@@ -257,19 +256,14 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
     supervise(command, &real)
 }
 
-/// Whether the shim starts Claude Code outside the Store package of Claude Desktop (ADR 0030): on Windows,
-/// for a binary in the data folder of that package, unless the config says `off`.
-fn breakaway(cfg: &Config, real: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        cfg.harnesses.claude.breakaway
-            && local_app_data().is_some_and(|local| outside::in_store_data(real, &local))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (cfg, real);
-        false
-    }
+/// Whether the shim starts Claude Code outside the Store package of a Claude Desktop (ADR 0030): when the
+/// process that started the shim is an app of a package, unless the config says `false`. On other systems
+/// it never is.
+// TODO: remove this, with `outside`, once https://github.com/anthropics/claude-code/issues/96870 is closed and
+// the fix (a Windows update for bindflt.sys, or a Desktop that stops the package's file system
+// virtualization for Claude Code) has reached the Windows build in use.
+fn breakaway(cfg: &Config) -> bool {
+    cfg.harnesses.claude.breakaway && outside::parent_package().is_some()
 }
 
 /// Runs the command outside the package and exits with its status. Returns only when that could not be done,

@@ -139,7 +139,6 @@ pub struct ClaudeSettings {
     /// Node do. Claude Code then sees the real AppData, as in a terminal. `false` starts it as Desktop
     /// does. `mmate mode off` leaves it alone either way. Ignored elsewhere.
     #[serde(default = "default_breakaway")]
-    #[schemars(default = "default_breakaway")]
     pub breakaway: bool,
 }
 

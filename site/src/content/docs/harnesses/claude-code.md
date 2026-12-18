@@ -71,18 +71,24 @@ shim finds or starts the router, registers the session, and starts the original 
 
 The Store build runs Claude Code and everything it starts (bash, git, python, hooks) in the package's context, which gives them a private
 copy of AppData. A Windows bug there leaks kernel memory, until the next restart, each time one of them opens a path through a link under
-`%LOCALAPPDATA%` or `%APPDATA%`: uv's Python, nvm's Node and pnpm's globals all do. The shim starts Claude Code outside that context, as a
-child of Explorer, where the same session leaked one block per open and now leaks none
+`%LOCALAPPDATA%` or `%APPDATA%`: uv's Python, nvm's Node and pnpm's globals all do. When Claude Desktop from the Store started the shim, the
+shim starts Claude Code outside that context, as a child of Explorer. With a stand-in Claude Code in a copy of the shim, the opens that
+leaked one block each inside leaked none outside; this has not been tried on a real Desktop session yet
 ([ADR 0030](https://github.com/felipecrs/mmate/blob/master/docs/adr/0030-claude-code-starts-outside-the-store-package.md),
 [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870)).
 
+- It applies only when the shim's parent process is an app of a Store package, which Windows tells. A Desktop from the exe installer has no
+  package and no private copy: nothing changes there.
+
 - Claude Code then sees the real `%LOCALAPPDATA%` and `%APPDATA%`, as in a terminal. Files that sessions wrote there before are in
   `Packages\Claude_…\LocalCache` and are not seen any more; the tools write them again. Nothing is deleted.
-- A setting that points into that private copy (`CLAUDE_CONFIG_DIR` under `%APPDATA%`, say) would show Claude Code an empty folder. The shim
-  then starts it as Desktop does, and says why on stderr.
+- A setting that points to something the package keeps its own copy of (a `CLAUDE_CONFIG_DIR` under `%APPDATA%` that sessions have used,
+  say) would show Claude Code an empty folder. The shim then starts it as Desktop does, and says why on stderr. A path both views see
+  (a per-user Git for Windows under `%LOCALAPPDATA%\Programs`) does not count.
 - If the shim is ended abruptly (Desktop kills it), Claude Code and what it started end with it. When Claude Code ends by itself, what it
   left running (a server, an app a tool opened) keeps running, as before.
-- Desktop's own processes stay in the package. `mmate mode off` leaves Claude Code alone too.
+- Desktop's own processes (its git polling, the MCP servers it runs for chat) are not Claude Code: they stay in the package and still
+  leak. `mmate mode off` leaves Claude Code alone too.
 - `harnesses.claude.breakaway` is `true` by default; `false` starts Claude Code as Desktop does. When the shim cannot do it (no Explorer
   of your user, say) it starts Claude Code as before and says why on stderr.
 

@@ -1,6 +1,6 @@
 # ADR 0030: The shim starts Claude Code outside Claude Desktop's Store package
 
-Status: accepted (2026-12-17). Refs [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870).
+Status: accepted, with the default (`true`) not yet tested on a real Desktop (2026-12-17). Refs [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870).
 
 ## Context
 
@@ -56,7 +56,8 @@ Of those, only `PARENT_PROCESS` takes Claude Code's standard handles, which Desk
 shell COM object and Task Scheduler start a process with none of the creator's handles.
 
 **Through the real shim**, a copy of the build in a fake `…\Claude-Data\<package>\claude-code\1\abc\claude.exe` with a stand-in as
-`claude.exe.real`, on a private port and state, run from the Bash tool (inside the package's context):
+`claude.exe.real`, on a private port and state, run from the Bash tool (inside the package's context), with `MMATE_TEST_PACKAGE` naming
+the package that the shim's parent is in (it is the Bash tool's own `bash.exe`, which has none):
 
 | `harnesses.claude.breakaway` | Claude Code, 100 opens | What it started, 100 opens |
 |---|---|---|
@@ -90,15 +91,32 @@ In a prototype, `PROC_THREAD_ATTRIBUTE_JOB_LIST` together with `PARENT_PROCESS` 
 with the shell as its parent (a hard kill of the spawner ended it and its tool). That makes it unnecessary to start the child
 suspended and put it in the job afterwards, where a shim that dies in between leaves it running outside the job.
 
+**Who starts the shim.** The shim is installed where Desktop keeps Claude Code, and Desktop starts it the way it starts Claude Code.
+The process tree of a Code session on this computer, with `GetPackageFullName` of each process:
+
+| Process | Package |
+|---|---|
+| `explorer.exe` (the shell) | none |
+| Desktop's main process, `…\WindowsApps\Claude_19.28495.1.0_x64__pzs8sxrjxfjjc\app\Claude.exe` | `Claude_19.28495.1.0_x64__pzs8sxrjxfjjc` |
+| its utility process, `Claude.exe --type=utility --utility-sub-type=node.mojom.NodeService`, the **parent of Claude Code** | `Claude_19.28495.1.0_x64__pzs8sxrjxfjjc` |
+| Claude Code, `…\Claude-Data\claude_pzs8sxrjxfjjc\claude-code\2.1.347\…\claude.exe` | none |
+| the Bash tool's `bash.exe`, and what it starts | none |
+
+So Claude Code and what it starts have no identity, and are still in the leaking context (the Bash tool's processes leak): the context is
+not the identity but what a process inherits from its creator. What tells that a shim was started from a package is that its **parent** has
+an identity. This session's Claude Code was started directly by Desktop, with no shim; a shim takes its place with the same parent.
+`ntfc-probe package PID` asks Windows the same question as the shim (`GetPackageFamilyName`): it answers `Claude_pzs8sxrjxfjjc` for
+Desktop's main and utility processes and `none` for Claude Code, `explorer.exe` and the probe itself. `ntfc-probe parent` asks it of the
+probe's parent, as the shim does: `none` from the Bash tool, whose parent is `bash.exe`. The family is the folder of the private copy,
+`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\{Local,Roaming}`, which holds what sessions wrote there (pnpm's store, zig's
+cache, Playwright's browsers, NuGet).
+
 **Who owns `Claude-3p`.** The `AppxManifest.xml` of the Store package lists four `ExcludedDirectories`: `Microsoft\Office\16.0\WEF`,
 `Claude-3p`, `Claude-Data` and `Claude\logs`. Desktop's code (`app.asar`) says "The app's own data folder (it is named Claude-Data,
-Claude-3p or Claude, under %LOCALAPPDATA% or %APPDATA% on Windows …)", and builds the names from `Claude` and a `-3p` suffix, next to
-`AnthropicClaude`, the folder of the older exe installer. On this computer, where the Store package is the only Desktop installed (no
-exe installer folders, no uninstall entries), `Claude-3p` holds a full Electron profile, created 2026-11-20, with a Claude Code of its own
-(`claude-code\2.1.326`); its README says the folder is shared by installs. So `Claude-3p` is a data folder of Desktop's `-3p` variant,
-which the Store package runs and leaves out of its private copy as it does `Claude-Data`. What this does not show is which Desktop
-started that Claude Code a month ago. The exe installer's own folder is `Claude`. Counting a `Claude-3p` of an exe installer as the
-Store's costs nothing: there the shim starts Claude Code as a child of the shell where that was not needed.
+Claude-3p or Claude, under %LOCALAPPDATA% or %APPDATA% on Windows …)". On this computer, where the Store package is the only Desktop
+installed (no exe installer folders, no uninstall entries), `Claude-3p` holds a full Electron profile, created 2026-11-20, with a Claude
+Code of its own (`claude-code\2.1.326`). So a Store Desktop has a `Claude-3p` too, and a folder name does not tell a Store Desktop from
+an exe installer's in third-party mode, which has no package, no private copy and no leak. That is why a folder name is not the trigger.
 
 **What Desktop gives Claude Code.** Environment variables with an AppData path: `APPDATA`, `LOCALAPPDATA`, `CLAUDE_CODE_EXECPATH`
 (`Claude-Data`), `CLAUDE_CODE_CHILD_NOTES_DIR` (`Temp`); `CLAUDE_CODE_MESSAGING_SOCKET` is a pipe. Arguments: `--add-dir` (`Claude-Data`),
@@ -107,19 +125,28 @@ Store's costs nothing: there the shim starts Claude Code as a child of the shell
 
 ## Decision
 
-On Windows, when the shim runs from `…\Claude-Data\…` or `…\Claude-3p\…` (compared without regard to case) and the mode is not `off`, it
-starts Claude Code with `CreateProcessW`, as a child of the shell:
+On Windows, when the process that started the shim has a package identity (`GetPackageFamilyName` of its parent, which only an app of a
+package has) and the mode is not `off`, the shim starts Claude Code with `CreateProcessW`, as a child of the shell. A shim started from
+anywhere else, by a Desktop that is not a Store app, or through a process that has no identity in between, runs Claude Code as before.
+In a debug build, `MMATE_TEST_PACKAGE` names the package of the parent, as no test can be started from a Store app; a release build does
+not read it.
 
 - The parent is the process of the shell window (`GetShellWindow`), taken only when it runs as the same user and at the same elevation
   as the shim. The window is on the shim's own desktop, so it is in the shim's session. The child takes the parent's token, so a shell
   of another user or elevation is never used.
 - The child is in the shim's kill-on-close job from its first instruction (`PROC_THREAD_ATTRIBUTE_JOB_LIST`). When Claude Code exits by
-  itself, the shim clears the job's kill-on-close before it exits, so what Claude Code left running keeps running, as it did.
+  itself, the shim clears the job's kill-on-close before it exits, so what Claude Code left running keeps running, as it did. That is
+  best effort: if clearing fails, the shim still exits with Claude Code's exit code, and the tools end with it. A shim killed between
+  Claude Code's exit and the clearing still ends them, which is what a kill is for.
 - The shim's three standard handles are copied into the shell for the creation, listed as the only ones to inherit, and closed there
   at once. A handle that cannot be copied is no reason to start without it: nothing is started, and the shim falls back.
-- A command that names the package's private copy of AppData is not started outside: a `CLAUDE…` or `ANTHROPIC…` variable, or an argument
-  (or the value of `--name=value`), that is a path below `%LOCALAPPDATA%` or `%APPDATA%` outside `Claude-Data`, `Claude-3p`, `Temp` and
-  `Claude\logs`. Started outside, Claude Code would read the real, empty folder.
+- A command that names something the package keeps its own copy of is not started outside: a `CLAUDE…` or `ANTHROPIC…` variable, or an
+  argument (or the value of `--name=value`), that is a path below `%LOCALAPPDATA%` or `%APPDATA%` for which
+  `Packages\<family>\LocalCache\Local\…` (or `Roaming`) exists, `<family>` being the parent's package. Started outside, Claude Code
+  would read the real folder, which has something else or nothing. A path both views see is read through to the real file, so it does
+  not count: a per-user Git for Windows in `%LOCALAPPDATA%\Programs` (`CLAUDE_CODE_GIT_BASH_PATH`) starts outside, and so do Desktop's own
+  `Claude-Data` and `Temp` paths, which have no copy. This does not see an argument that holds a path inside JSON (`--settings '{…}'`), a
+  path spelled `\\?\C:\…` or with 8.3 names (`FELIPE~1`), or a variable that is not Claude Code's own (`HOME`, `PATH`).
 - The environment is the shim's with the command's changes, matched without regard to case, as Windows reads names: a variable written
   `Anthropic_Base_Url` is replaced by `ANTHROPIC_BASE_URL`, not kept beside it.
 - Anything that fails or is refused (no shell, another user, a handle that cannot be copied, the guard above) starts Claude Code as
@@ -151,9 +178,12 @@ there for a Desktop or a security product that does not like it. The default is 
   long ones.
 - Starting a process under another parent is a technique malware uses, so a security product may report it. `breakaway: false` is the
   answer to that.
-- Not tested: a real Desktop session; a shell of another user or elevation; a computer with no shell window (the `tests/shim.rs` and
-  `src/outside.rs` tests that need one say so and skip). A stand-in Claude Code through a fake Store folder, and the real
-  `claude.exe --version`, were. To test it on the real Desktop:
+- The tests of the job (`tests/shim.rs`, `store::`) start a stand-in Claude Code that starts a tool, kill the shim (both end), and let Claude
+  Code exit by itself (the tool stays), so a change to the job, or to its clearing, fails them. They and the other tests that need a shell
+  window skip with a message when there is none, and fail on a runner that sets `CI`.
+- Not tested: a real Desktop session, so the default stays unproven there; the real shim's parent (only that of Claude Code, above); a
+  shell of another user or elevation; a computer with no shell window. A stand-in Claude Code through a fake Store folder, with the parent
+  named by `MMATE_TEST_PACKAGE`, and the real `claude.exe --version`, were. To test it on the real Desktop:
   1. `cargo build --example ntfc-probe`, and install this build with `mmate install desktop`; restart Desktop and open a Code session.
   2. In the session's Bash tool, run `target\debug\examples\ntfc-probe.exe id`: the job should say kill on close yes (before: no).
   3. Run `target\debug\examples\ntfc-probe.exe open t "%LOCALAPPDATA%\Microsoft\Windows\Temporary Internet Files" 200`: blocks 0 (before: 200,

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Components, Path};
+use std::path::{Components, Path, PathBuf};
 
 /// What `rest` holds below `root`, when it is below it: Windows paths do not differ by case, which
 /// `Path::strip_prefix` does.
@@ -18,53 +18,46 @@ fn below<'a>(path: &'a Path, root: &Path) -> Option<Components<'a>> {
     Some(rest)
 }
 
-fn is(part: Option<Component>, name: &str) -> bool {
-    part.is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(name))
+/// Where the package's private copy of `path` would be: below `%LOCALAPPDATA%`, a path is also
+/// `Packages\<family>\LocalCache\Local\…` for the package's own processes, and below `%APPDATA%` it is
+/// `…\LocalCache\Roaming\…`. Only when that copy exists: a path both views see is read through to the real
+/// file, which is why a Git for Windows under `%LOCALAPPDATA%\Programs` does not count.
+// shortcut: a path spelled with 8.3 names (`FELIPE~1`) or as `\\?\C:\…` is not recognized, nor one inside a
+// JSON argument (`--settings '{"x": "…"}'`); Desktop passes long, plain ones.
+fn private_copy(path: &Path, local: &Path, roaming: &Path, family: &str) -> Option<PathBuf> {
+    let cache = local.join("Packages").join(family).join("LocalCache");
+    [(local, "Local"), (roaming, "Roaming")]
+        .into_iter()
+        .find_map(|(root, side)| {
+            let rest: PathBuf = below(path, root)?.collect();
+            let copy = cache.join(side).join(&rest);
+            (!rest.as_os_str().is_empty() && copy.symlink_metadata().is_ok()).then_some(copy)
+        })
 }
 
-/// Whether `binary` sits in a data folder of Claude Desktop's Store package: under `local`
-/// (`%LOCALAPPDATA%`), `Claude-Data`, or `Claude-3p`, the two folders its manifest leaves out of the
-/// package's private copy of AppData. A Claude Code run from there is started by a Desktop whose
-/// processes that copy applies to (ADR 0030).
-pub fn in_store_data(binary: &Path, local: &Path) -> bool {
-    below(binary, local).is_some_and(|mut rest| {
-        let first = rest.next();
-        is(first, "Claude-Data") || is(first, "Claude-3p")
-    })
-}
-
-/// Whether a path is somewhere only the package sees: below `%LOCALAPPDATA%` or `%APPDATA%`, except
-/// the folders both views share (its data folders, `Temp`, and `Claude\logs`).
-// shortcut: a path spelled with 8.3 names (`FELIPE~1`) is not recognized; Desktop passes long ones.
-fn private_path(path: &Path, local: &Path, roaming: &Path) -> bool {
-    if let Some(mut rest) = below(path, local) {
-        let first = rest.next();
-        return first.is_some()
-            && !(is(first, "Claude-Data") || is(first, "Claude-3p") || is(first, "Temp"))
-            && !(is(first, "Claude") && is(rest.next(), "logs"));
-    }
-    below(path, roaming).is_some_and(|mut rest| rest.next().is_some())
-}
-
-/// The first thing in what the Claude Code about to start is given that points into the package's
-/// private copy of AppData (`CLAUDE_CONFIG_DIR` there, say): started outside, it would read the real,
-/// empty folder instead. A variable of Claude Code's (`CLAUDE…`, `ANTHROPIC…`), or an argument, or
-/// the value of `--name=value`.
+/// The first thing in what the Claude Code about to start is given that the package keeps a private copy
+/// of (`CLAUDE_CONFIG_DIR` there, say): started outside, it would read the real folder instead, which has
+/// something else, or nothing. A variable of Claude Code's (`CLAUDE…`, `ANTHROPIC…`), or an argument, or
+/// the value of `--name=value`. `family` is the package's (`Claude_…`).
 pub fn private_appdata_use(
     env: &[(OsString, OsString)],
     args: &[OsString],
     local: &Path,
     roaming: &Path,
+    family: &str,
 ) -> Option<String> {
-    let private = |v: &OsStr| private_path(Path::new(v), local, roaming);
+    let copy = |v: &OsStr| private_copy(Path::new(v), local, roaming, family);
     for (name, value) in env {
         let upper = name.to_ascii_uppercase();
         let upper = upper.to_string_lossy();
-        if (upper.starts_with("CLAUDE") || upper.starts_with("ANTHROPIC")) && private(value) {
+        if (upper.starts_with("CLAUDE") || upper.starts_with("ANTHROPIC"))
+            && let Some(copy) = copy(value)
+        {
             return Some(format!(
-                "{} is {}",
+                "{} is {}, and the package's processes see their own copy of it ({})",
                 name.to_string_lossy(),
-                value.to_string_lossy()
+                value.to_string_lossy(),
+                copy.display()
             ));
         }
     }
@@ -77,8 +70,11 @@ pub fn private_appdata_use(
             Some((_, value)) => value,
             None => &text,
         };
-        if private(OsStr::new(value)) {
-            return Some(format!("the argument {text}"));
+        if let Some(copy) = copy(OsStr::new(value)) {
+            return Some(format!(
+                "the argument {text} names a place the package's processes see their own copy of ({})",
+                copy.display()
+            ));
         }
     }
     None
@@ -165,7 +161,13 @@ fn environment_block(vars: &[(Vec<u16>, Vec<u16>)]) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-pub use imp::{Outside, outside};
+pub use imp::{Outside, outside, package_of, parent_package};
+
+/// Claude Code starts outside a package only on Windows.
+#[cfg(not(windows))]
+pub fn parent_package() -> Option<String> {
+    None
+}
 
 #[cfg(windows)]
 mod imp {
@@ -176,6 +178,7 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::process::Command;
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
     use windows_sys::Win32::Foundation::{
         DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE,
         INVALID_HANDLE_VALUE,
@@ -184,6 +187,7 @@ mod imp {
         GetLengthSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
         TokenElevation, TokenUser,
     };
+    use windows_sys::Win32::Storage::Packaging::Appx::GetPackageFamilyName;
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
@@ -192,9 +196,9 @@ mod imp {
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
         GetExitCodeProcess, GetProcessId, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
         OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_DUP_HANDLE,
-        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES,
-        STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+        PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_BASIC_INFORMATION, PROCESS_CREATE_PROCESS,
+        PROCESS_DUP_HANDLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
@@ -209,8 +213,10 @@ mod imp {
 
         /// Waits for it to end and returns its exit code. Whatever it left running is left running: the
         /// job that ends everything in it when this process dies, however it dies, stops doing that once
-        /// this process ends on purpose, as a tool started from a session and meant to outlive it would
-        /// otherwise be ended with it.
+        /// Claude Code has ended by itself, as a tool started from a session and meant to outlive it would
+        /// otherwise be ended with it. A shim killed between the two still ends those tools, which is
+        /// what a kill is for. If the job cannot be released the tools are ended with the shim: the
+        /// exit code of Claude Code is returned all the same.
         pub fn wait(&self) -> io::Result<u32> {
             let process = self.0.as_raw_handle() as HANDLE;
             let mut code = 0;
@@ -222,8 +228,62 @@ mod imp {
                     return Err(io::Error::last_os_error());
                 }
             }
-            crate::process::release()?;
+            let _ = crate::process::release();
             Ok(code)
+        }
+    }
+
+    /// The family of the package (`Claude_pzs8sxrjxfjjc`) the process `pid` has the identity of, when it
+    /// has one: a Microsoft Store app, as Claude Desktop is, and not what it starts.
+    pub fn package_of(pid: u32) -> Option<String> {
+        // SAFETY: the handle is owned at once; the buffer is as long as the length given (a family name
+        // is at most 64 characters, with the NUL that the length counts).
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let process = OwnedHandle::from_raw_handle(process);
+            let mut name = [0u16; 128];
+            let mut len = name.len() as u32;
+            let found = GetPackageFamilyName(
+                process.as_raw_handle() as HANDLE,
+                &mut len,
+                name.as_mut_ptr(),
+            );
+            (found == 0)
+                .then(|| String::from_utf16_lossy(&name[..(len as usize).saturating_sub(1)]))
+        }
+    }
+
+    /// The package of the process that started this one, when it is a Store app: Claude Desktop starts the
+    /// shim from a process of its package, and what that starts leaks kernel memory (ADR 0030). Claude Code
+    /// itself has no identity, which is why its parent is asked and not itself. In a debug build,
+    /// `MMATE_TEST_PACKAGE` names the answer, as no test can be started from a Store app.
+    pub fn parent_package() -> Option<String> {
+        if cfg!(debug_assertions)
+            && let Ok(family) = std::env::var("MMATE_TEST_PACKAGE")
+        {
+            return Some(family);
+        }
+        package_of(parent_id()?)
+    }
+
+    /// The id of the process that started this one.
+    // shortcut: the id is not checked against reuse; a shim whose parent has already gone is about to be
+    // ended by Desktop anyway.
+    pub(super) fn parent_id() -> Option<u32> {
+        // SAFETY: a zeroed PROCESS_BASIC_INFORMATION is a valid buffer for the call to fill in.
+        unsafe {
+            let mut info: PROCESS_BASIC_INFORMATION = std::mem::zeroed();
+            let status = NtQueryInformationProcess(
+                GetCurrentProcess(),
+                ProcessBasicInformation,
+                (&raw mut info).cast(),
+                std::mem::size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            );
+            (status >= 0).then_some(info.InheritedFromUniqueProcessId as u32)
         }
     }
 
@@ -404,13 +464,12 @@ mod imp {
             .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)));
         let vars = environment(std::env::vars_os(), changes);
         let var = |name: &str| vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(name));
-        if let (Some((_, local)), Some((_, roaming))) = (var("LOCALAPPDATA"), var("APPDATA"))
+        if let (Some((_, local)), Some((_, roaming)), Some(family)) =
+            (var("LOCALAPPDATA"), var("APPDATA"), parent_package())
             && let Some(found) =
-                private_appdata_use(&vars, &args, Path::new(local), Path::new(roaming))
+                private_appdata_use(&vars, &args, Path::new(local), Path::new(roaming), &family)
         {
-            return Err(io::Error::other(format!(
-                "{found}, which only the package's processes see"
-            )));
+            return Err(io::Error::other(found));
         }
         let mut line = command_line(&program, &args.iter().map(|a| wide(a)).collect::<Vec<_>>());
         line.push(0);
@@ -603,91 +662,128 @@ mod tests {
         assert_eq!(environment_block(&[]), [0, 0]);
     }
 
-    #[test]
-    fn only_the_data_folders_of_the_store_package_count() {
-        let local = Path::new("/u/AppData/Local");
-        let at = |p: &str| in_store_data(Path::new(p), local);
-        assert!(at(
-            "/u/AppData/Local/Claude-Data/claude_x/claude-code/2/h/claude.exe"
-        ));
-        assert!(at("/u/AppData/Local/Claude-3p/claude-code/2/h/claude.exe"));
-        // Windows paths differ in case, which `strip_prefix` does not forgive.
-        assert!(at(
-            "/U/appdata/local/claude-data/claude_x/claude-code/2/h/claude.exe"
-        ));
-        assert!(at("/u/AppData/Local/CLAUDE-3P/claude-code/2/h/claude.exe"));
-        // The exe installer's folder, and a folder of the same name elsewhere.
-        assert!(!at("/u/AppData/Local/Claude/claude-code/2/h/claude.exe"));
-        assert!(!at("/elsewhere/Claude-Data/claude.exe"));
-        assert!(!at("/u/AppData/Local/Claude-Data-old/claude.exe"));
-        assert!(!at("/u/AppData/Local"));
+    /// A folder of its own for one test, removed when the test is over.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Tree {
+            let dir =
+                std::env::temp_dir().join(format!("mmate outside {name} {}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Tree(dir)
+        }
+
+        fn file(&self, rel: &str) -> PathBuf {
+            let path = self.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            path
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An AppData with the private copy of a package `Claude_x`, which holds a Claude Code config and a cache.
+    fn app_data(tree: &Tree) -> (PathBuf, PathBuf) {
+        tree.file("Local/Packages/Claude_x/LocalCache/Roaming/claude/settings.json");
+        tree.file("Local/Packages/Claude_x/LocalCache/Local/claude-cli-nodejs/cache");
+        // Both views have these: a per-user Git for Windows, and the folders the manifest leaves out.
+        tree.file("Local/Programs/Git/bin/bash.exe");
+        tree.file("Local/Claude-Data/p/claude.exe");
+        (tree.0.join("Local"), tree.0.join("Roaming"))
     }
 
     #[test]
-    fn what_only_the_package_sees_is_told_from_what_both_see() {
-        let (local, roaming) = (
-            Path::new("/u/AppData/Local"),
-            Path::new("/u/AppData/Roaming"),
+    fn a_path_the_package_keeps_a_copy_of_is_told_from_one_both_views_see() {
+        let tree = Tree::new("copy");
+        let (local, roaming) = app_data(&tree);
+        let copy = |p: &Path| private_copy(p, &local, &roaming, "Claude_x");
+        assert_eq!(
+            copy(&roaming.join("claude")),
+            Some(local.join("Packages/Claude_x/LocalCache/Roaming/claude"))
         );
-        let private = |p: &str| private_path(Path::new(p), local, roaming);
-        assert!(private("/u/AppData/Roaming/claude"));
-        assert!(private("/U/APPDATA/ROAMING/claude"));
-        assert!(private("/u/AppData/Local/claude-cli-nodejs"));
-        assert!(private("/u/AppData/Local/Claude/cache"));
-        // The folders both views share, and anything outside AppData.
-        assert!(!private("/u/AppData/Local/Claude-Data/claude_x/session"));
-        assert!(!private("/u/AppData/Local/Claude-3p/configLibrary"));
-        assert!(!private("/u/AppData/Local/Temp/claude/s/1"));
-        assert!(!private("/u/AppData/Local/Claude/logs/main.log"));
-        assert!(!private("/u/.claude"));
-        assert!(!private("/u/AppData/Local"));
+        assert!(copy(&roaming.join("claude/settings.json")).is_some());
+        assert!(copy(&local.join("claude-cli-nodejs")).is_some());
+        // Windows does not tell `Local` from `local`, whatever the rest of the path is.
+        let loud = tree.0.join("LOCAL/claude-cli-nodejs");
+        assert!(copy(&loud).is_some());
+        // Read through to the real file: a Git for Windows under `Programs`, and what the manifest leaves out.
+        assert!(copy(&local.join("Programs/Git/bin/bash.exe")).is_none());
+        assert!(copy(&local.join("Claude-Data/p/claude.exe")).is_none());
+        // Nothing below AppData, nothing of another package, and AppData itself.
+        assert!(copy(&tree.0.join("home/.claude")).is_none());
+        assert!(private_copy(&roaming.join("claude"), &local, &roaming, "Claude_y").is_none());
+        assert!(copy(&local).is_none());
+        assert!(copy(&roaming).is_none());
     }
 
     #[test]
-    fn a_config_folder_in_the_private_copy_stops_the_breakaway() {
-        let (local, roaming) = (
-            PathBuf::from("/u/AppData/Local"),
-            PathBuf::from("/u/AppData/Roaming"),
-        );
-        let find = |env: &[(&str, &str)], args: &[&str]| {
-            let env: Vec<_> = env.iter().map(|(k, v)| (os(k), os(v))).collect();
-            let args: Vec<_> = args.iter().map(|a| os(a)).collect();
-            private_appdata_use(&env, &args, &local, &roaming)
+    fn a_config_folder_the_package_keeps_a_copy_of_stops_the_breakaway() {
+        let tree = Tree::new("guard");
+        let (local, roaming) = app_data(&tree);
+        let find = |env: &[(&str, PathBuf)], args: &[PathBuf]| {
+            let env: Vec<_> = env
+                .iter()
+                .map(|(k, v)| (os(k), v.as_os_str().into()))
+                .collect();
+            let args: Vec<_> = args.iter().map(|a| a.as_os_str().into()).collect();
+            private_appdata_use(&env, &args, &local, &roaming, "Claude_x")
         };
-        // Desktop's own variables and arguments are in folders both views share.
+        let arg = |flag: &str, path: PathBuf| PathBuf::from(format!("{flag}{}", path.display()));
+        // What Desktop gives it, and a per-user Git for Windows, are in places both views see.
         assert_eq!(
             find(
                 &[
                     (
                         "CLAUDE_CODE_EXECPATH",
-                        "/u/AppData/Local/Claude-Data/p/claude.exe"
+                        local.join("Claude-Data/p/claude.exe")
                     ),
                     (
-                        "CLAUDE_CODE_CHILD_NOTES_DIR",
-                        "/u/AppData/Local/Temp/claude/n"
+                        "CLAUDE_CODE_GIT_BASH_PATH",
+                        local.join("Programs/Git/bin/bash.exe")
                     ),
-                    ("OTHER", "/u/AppData/Roaming/x"),
+                    ("OTHER", roaming.join("claude")),
                 ],
                 &[
-                    "--add-dir=/u/AppData/Local/Claude-Data/p/notes",
-                    "--model=big"
+                    arg("--add-dir=", local.join("Claude-Data/p/notes")),
+                    arg("--model=", "big".into())
                 ]
             ),
             None
         );
-        let by_variable = find(&[("Claude_Config_Dir", "/u/AppData/Roaming/claude")], &[]);
-        assert!(by_variable.unwrap().starts_with("Claude_Config_Dir is "));
-        assert!(find(&[], &["--settings=/u/AppData/Roaming/s.json"]).is_some());
-        assert!(find(&[], &["/u/AppData/Local/claude-cli-nodejs/x"]).is_some());
+        let by_variable = find(&[("Claude_Config_Dir", roaming.join("claude"))], &[]).unwrap();
+        assert!(
+            by_variable.starts_with("Claude_Config_Dir is "),
+            "{by_variable}"
+        );
+        assert!(by_variable.contains("LocalCache"), "{by_variable}");
+        assert!(
+            find(
+                &[],
+                &[arg("--settings=", roaming.join("claude/settings.json"))]
+            )
+            .is_some()
+        );
+        assert!(find(&[], &[local.join("claude-cli-nodejs/cache")]).is_some());
     }
 
     /// Whether this session has a Windows shell to start a child of, which a desktop has and a service does not.
+    /// A CI runner without one fails the test, so that a green run is never a run that checked nothing.
     #[cfg(windows)]
     fn has_shell() -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetShellWindow;
         // SAFETY: only reads.
         let has = !unsafe { GetShellWindow() }.is_null();
         if !has {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "this CI runner has no Windows shell window to be the parent: mark the tests that need one #[ignore]"
+            );
             eprintln!("SKIPPED: this session has no Windows shell window to be the parent");
         }
         has
@@ -764,16 +860,18 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn outside_refuses_a_command_that_would_read_the_private_copy() {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap();
-        let mut command = Command::new("cmd.exe");
-        command
-            .args(["/c", "exit 0"])
-            .env("CLAUDE_CONFIG_DIR", local.join("private-claude-config"));
-        let refused = outside(&command).err().expect("nothing was started");
-        assert!(
-            refused.to_string().contains("CLAUDE_CONFIG_DIR"),
-            "{refused}"
-        );
+    fn a_process_that_is_no_store_app_has_no_package() {
+        // `MMATE_TEST_PACKAGE` is the way a test says otherwise.
+        if std::env::var_os("MMATE_TEST_PACKAGE").is_some() {
+            return;
+        }
+        assert_eq!(package_of(std::process::id()), None);
+        assert_eq!(parent_package(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_parent_is_the_one_toolhelp_names() {
+        assert_eq!(imp::parent_id(), parent_of(std::process::id()));
     }
 }
