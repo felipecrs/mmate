@@ -49,7 +49,7 @@ fn setup() -> Setup {
     ));
     let state = dir.join("state");
     std::fs::create_dir_all(&state).unwrap();
-    put(&dir, std::fs::read(BUILT).unwrap());
+    put(&dir.join(router_name()), std::fs::read(BUILT).unwrap());
 
     // Freed right away, so the router can take it.
     let port = TcpListener::bind("127.0.0.1:0")
@@ -71,17 +71,15 @@ fn setup() -> Setup {
     }
 }
 
-/// Writes `bytes` as the router at its path.
-fn put(dir: &Path, bytes: Vec<u8>) -> PathBuf {
-    let exe = dir.join(router_name());
-    std::fs::write(&exe, bytes).unwrap();
+/// Writes `bytes` as a router program at `exe`.
+fn put(exe: &Path, bytes: Vec<u8>) {
+    std::fs::write(exe, bytes).unwrap();
     // A program file, which only matters where the system checks before running it.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    exe
 }
 
 fn start(setup: &Setup) -> Child {
@@ -155,22 +153,28 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     // `cargo install` on a running router: Windows will not overwrite a running program's file,
     // so the old one is renamed away and the new one takes its path. The router notices the
     // binary's new modification time and hands over its listener.
-    let old = setup.dir.join("replaced");
-    std::fs::rename(&exe, &old).unwrap();
-    let fresh = put(&setup.dir, std::fs::read(BUILT).unwrap());
-    assert_eq!(fresh, exe);
+    //
+    // The new binary is staged under another name and renamed into place complete, with the time it
+    // is to be seen with. Written in place and touched afterwards, the router's check could see it
+    // in between and hand over to a file the test then cannot open (a running program's file is
+    // locked), and the successor idled out before the test went on.
+    let staged = setup.dir.join("staged");
+    put(&staged, std::fs::read(BUILT).unwrap());
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
     // a sharing violation.
     let mut file = None;
     within(Duration::from_secs(60), "the new binary opening", || {
-        file = std::fs::OpenOptions::new().write(true).open(&exe).ok();
+        file = std::fs::OpenOptions::new().write(true).open(&staged).ok();
         file.is_some()
     });
     let file = file.unwrap();
-    // A copy keeps its source's modification time, which is the one the router started with.
+    // A minute ahead, which is not the time the router started with.
     file.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
         .unwrap();
     drop(file);
+    let old = setup.dir.join("replaced");
+    std::fs::rename(&exe, &old).unwrap();
+    std::fs::rename(&staged, &exe).unwrap();
 
     // The port stays served while the old router steps aside, and the sessions re-register. The
     // old router holds the port until the successor has run for a moment, so any successor that
@@ -189,8 +193,7 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
         unserved += usize::from(!answers(port) && !answers(port));
         std::thread::sleep(Duration::from_millis(50));
     }
-    // The successor is the copied binary, run for the first time: a virus scanner on Windows CI can
-    // hold it for much longer than a second, as it held the file open above.
+    // The successor is the copied binary, run for the first time, which may take a while on CI.
     within(Duration::from_secs(60), "the successor answering", || {
         answers(port)
     });
