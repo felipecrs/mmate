@@ -2,7 +2,8 @@
 # The macOS end-to-end tests (docs/e2e-tests.md). Run it in WSL or on Linux with Docker and /dev/kvm.
 #
 #   e2e/macos/run.sh [TEST...]   run tests/*.sh (or the named ones) in a fresh macOS VM
-#   e2e/macos/run.sh setup       make the image: macOS installs itself, nobody clicks (one to three hours)
+#   e2e/macos/run.sh setup       make the image: macOS installs itself (one to three hours)
+#   e2e/macos/run.sh finish      after Setup Assistant is done by hand (dockur/macos#590): SSH key, no sleep, shut down
 #
 # The mmate that is tested is E2E_MMATE (an x86_64 macOS binary, or the .tar.gz of one), else the newest release.
 set -euo pipefail
@@ -85,14 +86,15 @@ setup() {
         *) echo "$name is stopped. Starting it again may start the install over: docker rm $name; rm -rf $image" >&2
             exit 1 ;;
     esac
-    echo "macOS installs itself, and nobody needs to click: http://localhost:$web_port shows it."
+    echo "macOS installs itself (the viewer, http://localhost:$web_port, shows nothing until it restarts); it ends at Setup Assistant: docs/e2e-tests.md."
     start=$SECONDS
     until vm true 2> /dev/null; do
         [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] ||
             { echo "The VM stopped: docker logs $name" >&2; exit 1; }
         (( SECONDS - start < 10800 )) || {
-            echo "No SSH after 3 hours. The installer's log: docker exec $name cat /dev/shm/installstate/install.log;" \
-                "the first boot's, in the guest: /var/log/macos-unattended-firstboot.log." >&2
+            echo "No SSH after 3 hours. If http://localhost:$web_port shows Setup Assistant, macOS is installed and only" \
+                "dockur's first boot was lost (dockur/macos#590): finish it by hand, see docs/e2e-tests.md." \
+                "The installer's log: docker exec $name cat /dev/shm/installstate/install.log." >&2
             exit 1
         }
         sleep 20
@@ -101,6 +103,32 @@ setup() {
     docker stop "$name" > /dev/null
     docker rm "$name" > /dev/null
     touch "$built"
+}
+
+# TODO: drop this, and make `setup` end by itself, once https://github.com/dockur/macos/issues/590 is fixed: the
+# account, the skipped Setup Assistant and the first-boot daemon dockur stages in Recovery are not in the installed
+# system (on macOS 14.8.9 /Library/LaunchDaemons is empty and install.log never mentions them), so the install ends
+# at Setup Assistant and nothing turns SSH on. After finishing Setup Assistant by hand (docs/e2e-tests.md) and
+# `sudo launchctl load -w /system/library/launchdaemons/ssh.plist` in Terminal, this does the rest over SSH with
+# the account's password, which is dockur's default for the throwaway account of this VM.
+finish() {
+    [ "$(docker inspect --format '{{.State.Running}}' "$name" 2> /dev/null)" = true ] ||
+        { echo "The VM is not running: finish it while $name is up (docs/e2e-tests.md)." >&2; exit 1; }
+    askpass="$(mktemp)"
+    trap 'rm -f "$askpass"' EXIT
+    printf '#!/bin/sh\necho admin\n' > "$askpass"
+    chmod 700 "$askpass"
+    SSH_ASKPASS="$askpass" SSH_ASKPASS_REQUIRE=force setsid -w ssh -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o PreferredAuthentications=password \
+        -o PubkeyAuthentication=no -p "$ssh_port" "$user@127.0.0.1" \
+        'mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys &&
+         k="$(cat)" && { grep -qF "$k" ~/.ssh/authorized_keys || echo "$k" >> ~/.ssh/authorized_keys; }' < "$key.pub"
+    vm 'echo admin | sudo -S -p "" pmset -a sleep 0 displaysleep 0 disablesleep 1'
+    vm 'echo admin | sudo -S -p "" shutdown -h now' || true
+    timeout 180 docker wait "$name" > /dev/null || { echo "The VM did not shut down: docker logs $name" >&2; exit 1; }
+    docker rm "$name" > /dev/null
+    touch "$built"
+    echo "The image is made: run $0"
 }
 
 fetch_mmate() {
@@ -140,5 +168,6 @@ run() {
 
 case "${1:-}" in
     setup) setup ;;
+    finish) finish ;;
     *) run "$@" ;;
 esac

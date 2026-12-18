@@ -17,11 +17,13 @@ licence allows macOS on Apple hardware only, so do not run the VM in CI.
   `MANUAL=N`, is not in a release yet, and needs two workarounds, both marked `TODO` in `run.sh`: macOS 14, because the
   Recovery patch fails on 15 ([dockur/macos#587](https://github.com/dockur/macos/issues/587)), and a Recovery script that
   does not need `cmp` ([#589](https://github.com/dockur/macos/issues/589))), then boots it. macOS downloads itself
-  (about 16 GB), installs, creates the `admin` account and logs in, and nobody clicks. A first-boot block of ours
-  (`e2e/macos/firstboot.sh`) is appended to dockur's own first-boot script: it turns SSH on for a key the setup makes
-  and keeps the Mac awake. It takes one to three hours and about 35 GB of disk in `~/.cache/mmate-e2e`. Run again while
-  the VM is installing, it waits for it. It refuses to start a stopped one: dockur may boot Recovery again and start
-  the install over.
+  (about 16 GB) and installs without a click. It then stops at Setup Assistant: what dockur stages in Recovery (the
+  `admin` account, the skipped Setup Assistant, the first-boot daemon, and a block of ours in
+  `e2e/macos/firstboot.sh` that turns SSH on) is not in the installed system
+  ([dockur/macos#590](https://github.com/dockur/macos/issues/590)). So the last part is by hand, see
+  [Finishing by hand](#finishing-by-hand), and `run.sh finish` does the rest. The install takes one to three hours
+  and about 35 GB of disk in `~/.cache/mmate-e2e`. Run again while the VM is installing, `setup` waits for it. It
+  refuses to start a stopped one: dockur may boot Recovery again and start the install over.
 - `e2e/macos/run.sh` boots that image with QEMU's `-snapshot`, so whatever a run writes to the disk is thrown away
   and every run starts clean. It waits for SSH, copies in the mmate to test and `tests/`, runs each `tests/*.sh`
   there, and exits with their status. Each test is a shell script that prints `ok: …` or `FAIL: …`.
@@ -51,6 +53,25 @@ the disk. If SSH never comes up, the installer's log says how far it got, and th
 `/var/log/macos-unattended-firstboot.log`. The setup gives up after three hours; start over with
 `docker rm mmate-e2e; rm -rf ~/.cache/mmate-e2e/macos`.
 
+## Finishing by hand
+
+Until dockur#590 is fixed. In the viewer at <http://localhost:8007>, where each screen takes 5 to 20 seconds to show
+and creating the account takes a few minutes. This is what worked on macOS 14.8.9:
+
+1. Country: any one with a US keyboard (Micronesia, say), then Continue twice (languages).
+2. Accessibility: Not Now. Data & Privacy: Continue. Migration Assistant: Not Now. Apple ID: Set Up Later, then Skip.
+3. Terms and Conditions: Apple's macOS licence. Read it and Agree.
+4. Create a Computer Account: full name `admin`, account name `admin`, password `admin` twice.
+5. Location Services: Continue, then Don't Use. Time zone: Continue. Analytics: untick, Continue. Screen Time: Set Up
+   Later. Look: Continue.
+6. When the desktop shows, quit Keyboard Setup Assistant, open Terminal from the Spotlight icon in the menu bar, and
+   run `sudo launchctl load -w /system/library/launchdaemons/ssh.plist` (the password is `admin`). The lowercase path
+   works because the disk is not case sensitive, and it is the one that types without Shift.
+
+Then `bash e2e/macos/run.sh finish` puts the setup's SSH key on the account, keeps the Mac awake, shuts the VM down and
+marks the image as made. The account's password is dockur's default for a throwaway account on a VM that only this
+computer can reach (port 2223 is bound to 127.0.0.1).
+
 ## Adding a test
 
 Add `e2e/macos/tests/<name>.sh`. It runs in the VM as `admin` with `MMATE` set to the binary under test. Keep
@@ -67,5 +88,7 @@ own mmate folders. Make an app the test needs from scratch: a stand-in `claude.a
   is the part mmate controls.
 - dockur's unattended install is new: it is built from a pinned `master` commit until a release has it. Its base image
   (`qemux/qemu-macos`) and the `air-dis` it downloads are not pinned.
-- Status: `wrapper.sh` was run, and passed, in a macOS 15 VM made by hand (the evidence of ADR 0029). `run.sh setup`
-  and the snapshot run have not completed end to end yet.
+- Status: on macOS 14.8.9 the install ran unattended to Setup Assistant, the hand-finished image booted as a snapshot
+  for `run.sh`, and `wrapper.sh` passed in it against the v0.13.3 release. `run.sh finish` ran against that image.
+  The first-boot block in `firstboot.sh` has never run, because dockur#590 loses it; nobody has seen the setup end by
+  itself.

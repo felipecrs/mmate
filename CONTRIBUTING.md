@@ -54,8 +54,8 @@ against the opencode installed here. Both send a few small requests.
 Code app there, and whether macOS still sees the same app after a reinstall (a privacy grant is kept against that).
 It needs Docker with `/dev/kvm` (in WSL, with a `wsl.exe` process kept open), 4 GB of RAM and about 35 GB of disk.
 It is local only: [dockur/macos](https://github.com/dockur/macos) runs macOS, whose licence allows it on Apple
-hardware only. `e2e/macos/run.sh setup` makes the image once (macOS installs itself, in one to three hours: see
-[docs/e2e-tests.md](docs/e2e-tests.md)), and every run boots it with QEMU's `-snapshot`, so nothing a run writes
+hardware only. `e2e/macos/run.sh setup` makes the image once (macOS installs itself in one to three hours, and
+Setup Assistant is finished by hand: see [docs/e2e-tests.md](docs/e2e-tests.md)), and every run boots it with QEMU's `-snapshot`, so nothing a run writes
 survives. It tests the newest release, or the mmate in `E2E_MMATE`. CI runs `wrapper.sh` on its macOS runners too,
 against the build of each push.
 
