@@ -174,11 +174,17 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     drop(file);
     let old = setup.dir.join("replaced");
     std::fs::rename(&exe, &old).unwrap();
+    let mut attempts = 0;
+    let t0 = Instant::now();
     within(
         Duration::from_secs(60),
         "the new binary taking its place",
-        || std::fs::rename(&staged, &exe).is_ok(),
+        || {
+            attempts += 1;
+            std::fs::rename(&staged, &exe).is_ok()
+        },
     );
+    eprintln!("RENAME attempts={attempts} took={:?}", t0.elapsed());
 
     // The port stays served while the old router steps aside, and the sessions re-register. The
     // old router holds the port until the successor has run for a moment, so any successor that
