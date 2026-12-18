@@ -154,10 +154,10 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     // so the old one is renamed away and the new one takes its path. The router notices the
     // binary's new modification time and hands over its listener.
     //
-    // The new binary is staged under another name and renamed into place complete, with the time it is to
-    // be seen with. Written in place and touched afterwards, the router's check could see it in between
-    // and hand over to a file the test then cannot open (a running program's file is locked), and the
-    // successor idled out before the test went on.
+    // The new binary is staged under another name and renamed into place complete, with the time it
+    // is to be seen with. Written in place and touched afterwards, the router's check could see it in
+    // between and hand over to a file the test then cannot open (a running program's file is locked),
+    // and the successor idled out before the test went on.
     let staged = setup.dir.join("staged");
     put(&staged, std::fs::read(BUILT).unwrap());
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
@@ -193,8 +193,7 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
         unserved += usize::from(!answers(port) && !answers(port));
         std::thread::sleep(Duration::from_millis(50));
     }
-    // The successor is the copied binary, run for the first time: a virus scanner on Windows CI can
-    // hold it for much longer than a second, as it held the file open above.
+    // The successor is the copied binary, run for the first time, which may take a while on CI.
     within(Duration::from_secs(60), "the successor answering", || {
         answers(port)
     });
