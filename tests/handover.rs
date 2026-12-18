@@ -99,7 +99,11 @@ fn start(setup: &Setup) -> Child {
 // TRACE-TEMP
 fn mark(m: &str) {
     if let Some(p) = std::env::var_os("MMATE_TRACE") {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
             let ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()

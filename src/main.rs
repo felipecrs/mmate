@@ -690,7 +690,10 @@ fn serve(on_demand: bool) -> ExitCode {
                 Err(e) => return fail(&format!("cannot listen on {host_port}: {e}")),
             },
         };
-        trace(&format!("serve start on_demand={on_demand} args={:?}", &args[1..]));
+        trace(&format!(
+            "serve start on_demand={on_demand} args={:?}",
+            &args[1..]
+        ));
         let shared = match owned.try_clone() {
             Ok(l) => l,
             Err(e) => return fail(&format!("cannot share the listener: {e}")),
@@ -785,12 +788,21 @@ async fn supervise(
             empty_since = None;
         }
         let now = exe();
-        trace(&format!("tick clients={} exe={now:?} started={started:?}", state.clients.load(std::sync::atomic::Ordering::SeqCst)));
+        trace(&format!(
+            "tick clients={} exe={now:?} started={started:?}",
+            state.clients.load(std::sync::atomic::Ordering::SeqCst)
+        ));
         if now != started {
             // Whatever happens, this build is not tried again: a new binary changes `now` again.
             started = now;
             let handed = process::hand_over(&listener);
-            trace(&format!("hand_over -> {}", match &handed { Ok(c) => format!("ok child={}", c.id()), Err(e) => format!("err {e}") }));
+            trace(&format!(
+                "hand_over -> {}",
+                match &handed {
+                    Ok(c) => format!("ok child={}", c.id()),
+                    Err(e) => format!("err {e}"),
+                }
+            ));
             if let Ok(mut child) = handed {
                 // The old router keeps serving, and accepting next to its successor on the same socket, until
                 // the successor has answered a request itself: macOS kills an exec of a binary rewritten in
@@ -828,7 +840,11 @@ async fn supervise(
 fn trace(m: &str) {
     if let Some(p) = std::env::var_os("MMATE_TRACE") {
         use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
             let ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
