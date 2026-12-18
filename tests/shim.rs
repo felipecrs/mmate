@@ -363,10 +363,11 @@ fn args() -> &'static [&'static str] {
 #[cfg(windows)]
 mod store {
     use super::{MMATE, report};
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -614,9 +615,57 @@ mod store {
         }
     }
 
+    /// How long a test waits for a shim to end. A run takes seconds: a shim that is still there after this
+    /// is stuck, and a stuck test must fail instead of holding the job until it is cancelled.
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// Waits for the shim to end, at most `LIMIT`. When it does not, it is killed, which ends Claude Code and
+    /// what it started (the job the shim holds closes with it), and the test fails.
+    fn ends(shim: &mut Child) -> ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = shim.try_wait().unwrap() {
+                return status;
+            }
+            if started.elapsed() > LIMIT {
+                let _ = shim.kill();
+                let _ = shim.wait();
+                panic!("the shim did not end within {LIMIT:?}: it was killed");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// `Child::wait_with_output` with the same limit, for the shim and for the pipes: a copy of one that stays
+    /// open somewhere would otherwise keep reading for ever.
+    fn finish(mut shim: Child) -> Output {
+        let read = |pipe: Box<dyn Read + Send>| {
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut pipe = pipe;
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                let _ = sender.send(bytes);
+            });
+            receiver
+        };
+        let stdout = read(Box::new(shim.stdout.take().unwrap()));
+        let stderr = read(Box::new(shim.stderr.take().unwrap()));
+        let status = ends(&mut shim);
+        let drained = |pipe: mpsc::Receiver<Vec<u8>>, name: &str| {
+            pipe.recv_timeout(Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("the shim ended but its {name} is still open"))
+        };
+        Output {
+            status,
+            stdout: drained(stdout, "stdout"),
+            stderr: drained(stderr, "stderr"),
+        }
+    }
+
     /// What a run showed: the shim's output, and the parent of the stand-in while it ran.
     struct Run {
-        output: std::process::Output,
+        output: Output,
         stand_in_parent: u32,
         shim: u32,
         port: u16,
@@ -646,7 +695,7 @@ mod store {
         drop(stdin);
         let (_, stand_in_parent) = store.wait_for("claude.exe.real");
         Run {
-            output: child.wait_with_output().unwrap(),
+            output: finish(child),
             stand_in_parent,
             shim,
             port: store.port,
@@ -775,7 +824,7 @@ mod store {
         let store = Store::new("");
         let mut shim = with_tool(&store, "exit 5");
         // Claude Code's own exit code is the shim's, and the shim leaves the tool running.
-        assert_eq!(shim.wait().unwrap().code(), Some(5));
+        assert_eq!(ends(&mut shim).code(), Some(5));
         std::thread::sleep(Duration::from_secs(2));
         assert!(
             store.find("tool.exe").is_some(),
