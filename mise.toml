@@ -25,6 +25,10 @@ run = "cargo test --test classifier_bench bench_classifier -- --ignored --nocapt
 description = "Tool call benchmark: how well the models of BENCH_MODELS=handle,handle make Claude Code's own tool calls (bench/toolcalls/README.md). Asks at most BENCH_MAX_REQUESTS (60) requests per model, and only what it has no recorded answer for"
 run = "node bench/toolcalls/capture.mjs && cargo test --test toolcall_bench bench_toolcalls -- --ignored --nocapture"
 
+[tasks.e2e-macos]
+description = "e2e/macos/tests in a macOS VM, booted from a snapshot of the image `e2e/macos/run.sh setup` makes (Linux or WSL with Docker and /dev/kvm; the mmate tested is the newest release, or E2E_MMATE)"
+run = "bash e2e/macos/run.sh"
+
 [tasks.canary]
 description = "The Claude Code on the PATH, answered by a stand-in model through the router (what the daily canary runs)"
 run = "cargo test --test canary -- --ignored"

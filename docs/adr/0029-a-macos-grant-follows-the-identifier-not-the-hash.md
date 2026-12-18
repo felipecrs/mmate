@@ -11,16 +11,16 @@ the same bundle id, so a grant stopped working and `tccd` logged "Failed to matc
 
 ## Evidence
 
-A stand-in app with the bundle id `com.anthropic.claude-code` that reads `~/Documents`, on macOS 15.8.4 (the dockur/macos VM of
-[the e2e tests](../e2e-tests.md)), built twice at the same path, grants reset between the two rows, the prompts answered in the
-viewer:
+A stand-in app with the bundle id `com.anthropic.claude-code` that reads `~/Documents`, on macOS 15.8.4 (a dockur/macos
+VM made by hand; [the e2e tests](../e2e-tests.md) use a macOS 14 one that installs itself up to Setup Assistant), built
+twice at the same path, grants reset between the two rows, the prompts answered in the viewer:
 
 | Signed | Build 1 | The same app rebuilt |
 |---|---|---|
 | `codesign -s -` (what mmate did) | prompt, Allow: reads Documents | prompt again; "Don't Allow" is the only way on (EPERM) |
 | `codesign -s - -r='designated => identifier "com.anthropic.claude-code"'` | prompt, Allow: reads Documents | no prompt, reads Documents |
 
-mmate's own build of the change, in the same VM (`e2e/macos/tests/wrapper.sh`): the app's requirement is
+mmate's own build of the change, in the same VM (`e2e/macos/tests/wrapper.sh` is that check): the app's requirement is
 `identifier "com.anthropic.claude-code"` before and after a reinstall, `codesign --verify -R` of the saved requirement passes after it, and
 `codesign --verify --deep --strict` passes after `install` and `uninstall`.
 
