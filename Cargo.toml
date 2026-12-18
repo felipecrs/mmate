@@ -41,7 +41,11 @@ zstd = { version = "0.14.5", optional = true }
 libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Packaging_Appx", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+# The tests of `outside` look up the parent of a process, and the probe of ADR 0030 (examples/ntfc-probe.rs) opens files.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp"] }
 
 [lib]
 name = "mmate"
@@ -50,6 +54,11 @@ path = "src/lib.rs"
 [[bin]]
 name = "mmate"
 path = "src/main.rs"
+required-features = ["native"]
+
+# It starts a child with the library's `outside`, which is there with `native`.
+[[example]]
+name = "ntfc-probe"
 required-features = ["native"]
 
 [profile.release]

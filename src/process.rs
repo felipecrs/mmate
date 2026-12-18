@@ -219,6 +219,9 @@ pub fn hand_over(listener: &TcpListener) -> io::Result<Child> {
 }
 
 #[cfg(windows)]
+pub(crate) use windows::{job, release};
+
+#[cfg(windows)]
 mod windows {
     //! A socket cannot be inherited the way a descriptor is: the successor recreates it from a
     //! `WSAPROTOCOL_INFOW` describing this socket *as seen by that process*, so it can only be
@@ -228,6 +231,7 @@ mod windows {
     use std::io::{self, Read, Write};
     use std::os::windows::io::{AsRawSocket, FromRawSocket, RawSocket};
     use std::process::{Child, Command, Stdio};
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, SOCKET, SOCKET_ERROR,
         WSA_FLAG_NO_HANDLE_INHERIT, WSADATA, WSADuplicateSocketW, WSAGetLastError,
@@ -262,47 +266,72 @@ mod windows {
         }
     }
 
-    /// One job for the whole process, kept open until it exits: when the last handle closes, Windows
-    /// ends everything in it.
     pub(super) fn bind(child: &Child) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: both handles are valid: the job lives for the process, the child is borrowed.
+        if unsafe { AssignProcessToJobObject(job()?, child.as_raw_handle() as HANDLE) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// The one job of this process, made on first use and kept open until it exits: when the last handle
+    /// closes, Windows ends everything in it.
+    pub(crate) fn job() -> io::Result<HANDLE> {
         use std::sync::OnceLock;
-        use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-            SetInformationJobObject,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         };
         static JOB: OnceLock<usize> = OnceLock::new();
-        let job = match JOB.get() {
-            Some(job) => *job,
-            None => {
-                // SAFETY: a fresh unnamed job, configured through a zeroed plain C struct, whose
-                // handle is stored for the life of the process and never closed.
-                let handle = unsafe {
-                    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                    if job.is_null() {
-                        return Err(io::Error::last_os_error());
-                    }
-                    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                    if SetInformationJobObject(
-                        job,
-                        JobObjectExtendedLimitInformation,
-                        (&raw const limits).cast(),
-                        std::mem::size_of_val(&limits) as u32,
-                    ) == 0
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                    job as usize
-                };
-                *JOB.get_or_init(|| handle)
+        if let Some(job) = JOB.get() {
+            return Ok(*job as HANDLE);
+        }
+        // SAFETY: a fresh unnamed job, configured through a zeroed plain C struct, whose handle is stored
+        // for the life of the process and never closed.
+        let handle = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
             }
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            set_limits(job, &limits)?;
+            job as usize
         };
-        // SAFETY: both handles are valid: the job lives for the process, the child is borrowed.
-        if unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) } == 0
-        {
+        Ok(*JOB.get_or_init(|| handle) as HANDLE)
+    }
+
+    /// Stops the job from ending what is in it when this process does, for a process that ends on purpose.
+    pub(crate) fn release() -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+        // SAFETY: a zeroed limits struct means no limit at all, applied to this process's own job.
+        unsafe {
+            let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            set_limits(job()?, &limits)
+        }
+    }
+
+    /// # Safety
+    /// `job` is a valid job handle.
+    unsafe fn set_limits(
+        job: HANDLE,
+        limits: &windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    ) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: the caller's job, and limits is a plain C struct of the size given.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (limits as *const windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(limits) as u32,
+            )
+        };
+        if ok == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())

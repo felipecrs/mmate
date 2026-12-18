@@ -124,6 +124,7 @@ other name is a new model and needs `provider` and `id`.
 | `claude.native` | The Claude models the aliases mean in `native` mode. Defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`. |
 | `claude.fallbackToNative` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |
 | `claude.anthropic` | Where requests for Claude models go, with your own login. Default `https://api.anthropic.com`. |
+| `claude.breakaway` | Windows, Claude Desktop from the Microsoft Store: `true` (default) starts Claude Code outside the package's private copy of AppData, so it and its tools stop leaking kernel memory when they open a path through a link there (measured with a stand-in Claude Code; Desktop's own processes still leak). [Windows](/harnesses/claude-code/#windows-claude-desktop-from-the-microsoft-store). |
 | `codex.model` | The model Codex starts on when you pass no `-m`. |
 | `codex.models` | A model name Codex asks for on its own, mapped to the model that answers for it. |
 | `copilot.model` | The model Copilot CLI starts on when you pass no `--model`. |

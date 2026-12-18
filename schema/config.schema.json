@@ -622,6 +622,11 @@
           "description": "Where requests for Claude models go, with your Claude login.",
           "type": "string",
           "default": "https://api.anthropic.com"
+        },
+        "breakaway": {
+          "description": "Windows, Claude Desktop from the Microsoft Store: start Claude Code outside the package's private\ncopy of AppData, as a child of Explorer. Every process the package runs leaks kernel memory (until\nthe next restart) when it opens a path through a link under AppData, as uv's Python and nvm's\nNode do. Claude Code then sees the real AppData, as in a terminal. `false` starts it as Desktop\ndoes. `mmate mode off` leaves it alone either way. Ignored elsewhere.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false

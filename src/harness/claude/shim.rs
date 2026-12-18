@@ -6,6 +6,7 @@ use super::window;
 #[cfg(windows)]
 use crate::config::local_app_data;
 use crate::config::{Config, default_config_path, state_dir};
+use crate::outside;
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -194,12 +195,16 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-    launch(original_of(&exe), &args[0], args[1..].to_vec())
+    start(original_of(&exe), &args[0], args[1..].to_vec(), true)
 }
 
 /// Runs Claude Code from `real` under the router: the shim does it for the binary it replaced,
 /// `mmate claude` for the one found on the PATH.
 pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
+    start(real, name, rest, false)
+}
+
+fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
     let mut command = Command::new(&real);
     #[cfg(unix)]
     {
@@ -219,7 +224,7 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
     let mode = crate::mode::at_launch("claude");
-    if mode != crate::mode::Mode::Off {
+    let start_outside = if mode != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
@@ -238,13 +243,46 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
             .auto_compact_at
             .filter(|_| mode == crate::mode::Mode::On);
         context_env(&mut command, boundary, |k| std::env::var(k).ok());
+        shim && breakaway(&cfg)
     } else {
         context_env(&mut command, None, |k| std::env::var(k).ok());
-    }
+        false
+    };
 
     command.args(rest);
+    if start_outside {
+        supervise_outside(&command, &real);
+    }
     supervise(command, &real)
 }
+
+/// Whether the shim starts Claude Code outside the Store package of a Claude Desktop (ADR 0030): when the
+/// process that started the shim is an app of a package, unless the config says `false`. On other systems
+/// it never is.
+// TODO: remove this, with `outside`, once https://github.com/anthropics/claude-code/issues/96870 is closed and
+// the fix (a Windows update for bindflt.sys, or a Desktop that stops the package's file system
+// virtualization for Claude Code) has reached the Windows build in use.
+fn breakaway(cfg: &Config) -> bool {
+    cfg.harnesses.claude.breakaway && outside::parent_package().is_some()
+}
+
+/// Runs the command outside the package and exits with its status. Returns only when that could not be done,
+/// which leaves the session to start as Desktop would: working, but leaking where it did before.
+#[cfg(windows)]
+fn supervise_outside(command: &Command, real: &Path) {
+    match outside::outside(command) {
+        // Started: whatever happens now, a second copy is never started.
+        Ok(child) => std::process::exit(child.wait().map_or(1, |code| code as i32)),
+        Err(error) => eprintln!(
+            "{MARKER}: cannot start {} outside Claude Desktop's package ({error}); starting it inside, as Desktop does (ADR 0030, or set harnesses.claude.breakaway to false)",
+            real.display()
+        ),
+    }
+}
+
+/// Nothing is outside a package on other systems: `breakaway` is never true there.
+#[cfg(not(windows))]
+fn supervise_outside(_command: &Command, _real: &Path) {}
 
 /// The variable that says the shim set the window limits of a session, and to what. A session that starts another
 /// (a subagent's `claude`, a session launched from a session) inherits them; one that is not limited this time
@@ -347,7 +385,9 @@ fn data_folders() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         // The data folder of the Store package is `Claude-Data`, with a folder per package, and
-        // `Claude-3p` is the one of Desktop's other distribution. Not every computer has each.
+        // `Claude-3p` is the one of Desktop's `-3p` variant: its code names the data folder `Claude`,
+        // `Claude-Data` or `Claude-3p`, and the Store package leaves both of the last two out of its private
+        // copy of AppData (ADR 0030). Not every computer has each.
         let Some(local) = local_app_data() else {
             return vec![];
         };

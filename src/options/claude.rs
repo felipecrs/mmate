@@ -133,6 +133,17 @@ pub struct ClaudeSettings {
     /// Where requests for Claude models go, with your Claude login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
+    /// Windows, Claude Desktop from the Microsoft Store: start Claude Code outside the package's private
+    /// copy of AppData, as a child of Explorer. Every process the package runs leaks kernel memory (until
+    /// the next restart) when it opens a path through a link under AppData, as uv's Python and nvm's
+    /// Node do. Claude Code then sees the real AppData, as in a terminal. `false` starts it as Desktop
+    /// does. `mmate mode off` leaves it alone either way. Ignored elsewhere.
+    #[serde(default = "default_breakaway")]
+    pub breakaway: bool,
+}
+
+fn default_breakaway() -> bool {
+    true
 }
 
 impl Default for ClaudeSettings {
@@ -144,6 +155,7 @@ impl Default for ClaudeSettings {
             native: ClaudeIds::default(),
             fallback_to_native: false,
             anthropic: default_anthropic(),
+            breakaway: default_breakaway(),
         }
     }
 }
@@ -186,6 +198,13 @@ mod tests {
             with("{ \"model\": \"m\", \"timeoutSeconds\": 5 }").timeout_seconds,
             5
         );
+    }
+
+    #[test]
+    fn breakaway_is_on_unless_turned_off() {
+        assert!(claude("{}").unwrap().breakaway);
+        assert!(!claude(r#"{ "breakaway": false }"#).unwrap().breakaway);
+        assert!(claude(r#"{ "breakaway": "off" }"#).is_err());
     }
 
     #[test]
