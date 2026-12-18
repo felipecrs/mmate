@@ -154,15 +154,14 @@ fn a_replaced_router_hands_its_listener_to_the_new_binary() {
     // so the old one is renamed away and the new one takes its path. The router notices the
     // binary's new modification time and hands over its listener.
     //
-    // The new binary is made ready under another name and takes its path complete, with the time it is
-    // to be seen with. Written in place and touched afterwards, it could be seen in between by the
-    // router's check, which runs every two seconds and fell there on CI four runs in ten: the router
-    // handed over to it, the file of a running program cannot be opened for writing, and the test
-    // waited until the successor idled out, with nothing left to answer.
+    // The new binary is staged under another name and renamed into place complete, with the time it is to
+    // be seen with. Written in place and touched afterwards, the router's check could see it in between
+    // and hand over to a file the test then cannot open (a running program's file is locked), and the
+    // successor idled out before the test went on.
     let staged = setup.dir.join("staged");
     put(&staged, std::fs::read(BUILT).unwrap());
     // The new file may still be held for a moment (a virus scanner on CI), which Windows reports as
-    // a sharing violation.
+    // a sharing violation, to the open and to the rename after it.
     let mut file = None;
     within(Duration::from_secs(60), "the new binary opening", || {
         file = std::fs::OpenOptions::new().write(true).open(&staged).ok();
