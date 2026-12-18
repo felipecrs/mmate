@@ -18,11 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
-      - run: mise exec -- cargo test --locked --test handover --no-run
       - shell: bash
         run: |
-          exe=$(ls target/debug/deps/handover-*.exe | head -1)
+          exe=$(mise exec -- cargo test --locked --test handover --no-run --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*"' | grep handover | tail -1 | cut -d'"' -f4 | sed 's/\\\\/\//g')
           echo "exe=$exe"
+          test -f "$exe"
           pass=0; fail=0
           for i in $(seq 14); do
             export MMATE_TRACE="$RUNNER_TEMP/trace-$i.log"
