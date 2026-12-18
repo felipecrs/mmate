@@ -73,7 +73,7 @@ The Store build runs Claude Code and everything it starts (bash, git, python, ho
 copy of AppData. A Windows bug there leaks kernel memory, until the next restart, each time one of them opens a path through a link under
 `%LOCALAPPDATA%` or `%APPDATA%`: uv's Python, nvm's Node and pnpm's globals all do. When Claude Desktop from the Store started the shim, the
 shim starts Claude Code outside that context, as a child of Explorer. With a stand-in Claude Code in a copy of the shim, the opens that
-leaked one block each inside leaked none outside; this has not been tried on a real Desktop session yet
+leaked one block each inside leaked none outside, and the same held in a real Desktop session (one session, not hours of use)
 ([ADR 0030](https://github.com/felipecrs/mmate/blob/master/docs/adr/0030-claude-code-starts-outside-the-store-package.md),
 [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870)).
 

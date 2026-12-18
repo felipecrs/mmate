@@ -1,6 +1,6 @@
 # ADR 0030: The shim starts Claude Code outside Claude Desktop's Store package
 
-Status: accepted, with the default (`true`) not yet tested on a real Desktop (2026-12-17). Refs [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870).
+Status: accepted. The default (`true`) was tried on a real Desktop for one session (2026-12-18), not yet for hours. Refs [anthropics/claude-code#96870](https://github.com/anthropics/claude-code/issues/96870).
 
 ## Context
 
@@ -181,9 +181,14 @@ there for a Desktop or a security product that does not like it. The default is 
 - The tests of the job (`tests/shim.rs`, `store::`) start a stand-in Claude Code that starts a tool, kill the shim (both end), and let Claude
   Code exit by itself (the tool stays), so a change to the job, or to its clearing, fails them. They and the other tests that need a shell
   window skip with a message when there is none, and fail on a runner that sets `CI`.
-- Not tested: a real Desktop session, so the default stays unproven there; the real shim's parent (only that of Claude Code, above); a
-  shell of another user or elevation; a computer with no shell window. A stand-in Claude Code through a fake Store folder, with the parent
-  named by `MMATE_TEST_PACKAGE`, and the real `claude.exe --version`, were. To test it on the real Desktop:
+- Tried on a real Desktop (Store build 19.28495.1, Windows 11, 2026-12-18), steps 1 to 4 below, from the Bash tool of a Code session started
+  by the installed shim: the job said kill on close yes, breakaway ok no; 200 opens through the junction leaked 0 blocks (0.00 per open); and
+  `claude.exe.real` had `explorer.exe` as its parent and was in a job. The same probe run from the PowerShell tool printed "no job": the
+  children of that tool are outside the job, still outside the package, and are not ended with the session.
+- Not tested: ending the session and seeing Claude Code go (the second half of step 4); step 5 on that computer (the old numbers are those of
+  the tables above); hours of real use, which is what the issue's 2.7 GB in 9 hours asks for; a shell of another user or elevation; a computer
+  with no shell window. A stand-in Claude Code through a fake Store folder, with the parent named by `MMATE_TEST_PACKAGE`, and the real
+  `claude.exe --version`, were. To repeat it on the real Desktop:
   1. `cargo build --example ntfc-probe`, and install this build with `mmate install desktop`; restart Desktop and open a Code session.
   2. In the session's Bash tool, run `target\debug\examples\ntfc-probe.exe id`: the job should say kill on close yes (before: no).
   3. Run `target\debug\examples\ntfc-probe.exe open t "%LOCALAPPDATA%\Microsoft\Windows\Temporary Internet Files" 200`: blocks 0 (before: 200,
