@@ -20,7 +20,7 @@ web_port="${E2E_WEB_PORT:-8007}"
 # https://github.com/dockur/macos/commit/90725f8): it is only on master, so the image is built from it.
 dockur_ref=16a5b470cdd601bae8b05b02d748d7edfb36c12e
 # TODO: default to 15 once https://github.com/dockur/macos/issues/587 is fixed: the unattended install patches the
-# Recovery image and fails on 15 ("Expected exactly one rc.cdrom.sh bootstrap"), and on 13 (#589, #590).
+# Recovery image and fails on 15 ("Expected exactly one rc.cdrom.sh bootstrap"). Not tried on 13 (#590 was reported there).
 version="${E2E_MACOS:-14}"
 # The tag names the commit, so a new dockur_ref builds a new image. Not pinned: dockur's base image (qemux/qemu-macos)
 # and the air-dis it downloads, which its Dockerfile takes as `latest`.
@@ -32,7 +32,6 @@ ssh_opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
 vm() { ssh "${ssh_opts[@]}" -p "$ssh_port" "$user@127.0.0.1" "$@"; }
 
 boot() { # boot [docker args...]
-    docker rm --force "$name" > /dev/null 2>&1 || true
     docker run --detach --name "$name" \
         --env VERSION="$version" --env RAM_SIZE=4G --env CPU_CORES=4 --env DISK_SIZE=64G \
         --publish "127.0.0.1:$web_port:8006" --publish "127.0.0.1:$ssh_port:22" \
@@ -40,11 +39,14 @@ boot() { # boot [docker args...]
         --volume "$image:/storage" --stop-timeout 120 "$@" "$dockur_image" > /dev/null
 }
 
-# Builds dockur's image, makes the two scripts it runs inside the VM, and boots the unattended install.
-make_vm() {
-    if ! docker image inspect "$dockur_image" > /dev/null 2>&1; then
+build_image() {
+    docker image inspect "$dockur_image" > /dev/null 2>&1 ||
         docker build --tag "$dockur_image" "https://github.com/dockur/macos.git#$dockur_ref"
-    fi
+}
+
+# Makes the two scripts dockur's image runs inside the VM, and boots the unattended install.
+make_vm() {
+    build_image
     # dockur's own first-boot script (it makes the `admin` account), then ours.
     {
         echo '#!/bin/bash'
@@ -89,6 +91,7 @@ setup() {
     echo "macOS installs itself (the viewer, http://localhost:$web_port, shows nothing until it restarts); it ends at Setup Assistant: docs/e2e-tests.md."
     start=$SECONDS
     until vm true 2> /dev/null; do
+        [ ! -f "$built" ] || { echo "The image is made (by finish)."; exit 0; }
         [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] ||
             { echo "The VM stopped: docker logs $name" >&2; exit 1; }
         (( SECONDS - start < 10800 )) || {
@@ -112,6 +115,7 @@ setup() {
 # `sudo launchctl load -w /system/library/launchdaemons/ssh.plist` in Terminal, this does the rest over SSH with
 # the account's password, which is dockur's default for the throwaway account of this VM.
 finish() {
+    [ ! -f "$built" ] || { echo "The image is made already: it is not for finish to shut a test VM down." >&2; exit 1; }
     [ "$(docker inspect --format '{{.State.Running}}' "$name" 2> /dev/null)" = true ] ||
         { echo "The VM is not running: finish it while $name is up (docs/e2e-tests.md)." >&2; exit 1; }
     askpass="$(mktemp)"
@@ -126,8 +130,8 @@ finish() {
     vm 'echo admin | sudo -S -p "" pmset -a sleep 0 displaysleep 0 disablesleep 1'
     vm 'echo admin | sudo -S -p "" shutdown -h now' || true
     timeout 180 docker wait "$name" > /dev/null || { echo "The VM did not shut down: docker logs $name" >&2; exit 1; }
-    docker rm "$name" > /dev/null
     touch "$built"
+    docker rm "$name" > /dev/null
     echo "The image is made: run $0"
 }
 
@@ -145,13 +149,20 @@ fetch_mmate() {
 
 run() {
     [ -f "$built" ] || { echo "No image yet for macOS $version: bash $0 setup" >&2; exit 2; }
+    docker inspect "$name" > /dev/null 2>&1 &&
+        { echo "$name exists (an install, or a run that is still going): docker rm --force $name, if it is not." >&2; exit 2; }
+    build_image
     work="$(mktemp -d)"
     trap 'docker rm --force "$name" > /dev/null 2>&1 || true; rm -rf "$work"' EXIT
     fetch_mmate
     # -snapshot: whatever a run writes to the disk is thrown away, so every run starts clean.
     boot --env ARGUMENTS=-snapshot
     echo "Waiting for the VM (http://localhost:$web_port)..."
-    for _ in $(seq 120); do vm true 2> /dev/null && break || sleep 5; done
+    for _ in $(seq 120); do
+        vm true 2> /dev/null && break
+        [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] || break
+        sleep 5
+    done
     vm true || { echo "The VM does not answer on SSH: docker logs $name" >&2; exit 1; }
     vm 'rm -rf e2e && mkdir e2e'
     scp "${ssh_opts[@]}" -P "$ssh_port" -r "$here/tests" "$work/mmate" "$user@127.0.0.1:e2e/" > /dev/null

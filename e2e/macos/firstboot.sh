@@ -13,6 +13,6 @@ install -d -m 755 -o "$admin" -g staff "$home"
 pmset -a sleep 0 displaysleep 0 disablesleep 1
 # Last, so that a key that works means the block is done.
 install -d -m 700 -o "$admin" -g staff "$home/.ssh"
-printf '%s\n' '@KEY@' >> "$home/.ssh/authorized_keys"
+grep -qsF '@KEY@' "$home/.ssh/authorized_keys" || printf '%s\n' '@KEY@' >> "$home/.ssh/authorized_keys"
 chown "$admin" "$home/.ssh/authorized_keys"
 chmod 600 "$home/.ssh/authorized_keys"

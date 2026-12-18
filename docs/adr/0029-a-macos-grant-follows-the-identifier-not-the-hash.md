@@ -11,8 +11,9 @@ the same bundle id, so a grant stopped working and `tccd` logged "Failed to matc
 
 ## Evidence
 
-A stand-in app with the bundle id `com.anthropic.claude-code` that reads `~/Documents`, on macOS 15.8.4 (a dockur/macos VM made by hand; [the e2e tests](../e2e-tests.md) script a macOS 14 one), built twice at the same path, grants reset between the two rows, the prompts answered in the
-viewer:
+A stand-in app with the bundle id `com.anthropic.claude-code` that reads `~/Documents`, on macOS 15.8.4 (a dockur/macos
+VM made by hand; [the e2e tests](../e2e-tests.md) use a macOS 14 one that installs itself up to Setup Assistant), built
+twice at the same path, grants reset between the two rows, the prompts answered in the viewer:
 
 | Signed | Build 1 | The same app rebuilt |
 |---|---|---|
