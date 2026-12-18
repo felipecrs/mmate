@@ -668,8 +668,12 @@ fn serve(on_demand: bool) -> ExitCode {
     runtime().block_on(async move {
         // The listener stays as a plain socket too: axum accepts on one handle and the supervisor
         // hands another to this router's successor. Both must be non-blocking for tokio.
+        trace("serve begins");
         let owned = match process::take(&args) {
-            Some(Ok(passed)) => passed,
+            Some(Ok(passed)) => {
+                trace("took the passed listener");
+                passed
+            }
             Some(Err(e)) => return fail(&format!("cannot take the passed listener: {e}")),
             None => match TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)) {
                 Ok(l) => l,
@@ -686,6 +690,7 @@ fn serve(on_demand: bool) -> ExitCode {
                 Err(e) => return fail(&format!("cannot listen on {host_port}: {e}")),
             },
         };
+        trace(&format!("serve start on_demand={on_demand} args={:?}", &args[1..]));
         let shared = match owned.try_clone() {
             Ok(l) => l,
             Err(e) => return fail(&format!("cannot share the listener: {e}")),
@@ -739,6 +744,7 @@ fn serve(on_demand: bool) -> ExitCode {
             _ = served => {}
             _ = drain_limit => {}
         }
+        trace("serve ends");
         // A successor has written its own pid by now.
         if std::fs::read_to_string(pid_file()).is_ok_and(|t| t.trim() == pid) {
             let _ = std::fs::remove_file(pid_file());
@@ -771,6 +777,7 @@ async fn supervise(
         if state.clients.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             let since = *empty_since.get_or_insert_with(std::time::Instant::now);
             if since.elapsed() >= std::time::Duration::from_secs(10) {
+                trace("idle stop: no registration for 10 s");
                 let _ = stop.send(());
                 return;
             }
@@ -778,10 +785,13 @@ async fn supervise(
             empty_since = None;
         }
         let now = exe();
+        trace(&format!("tick clients={} exe={now:?} started={started:?}", state.clients.load(std::sync::atomic::Ordering::SeqCst)));
         if now != started {
             // Whatever happens, this build is not tried again: a new binary changes `now` again.
             started = now;
-            if let Ok(mut child) = process::hand_over(&listener) {
+            let handed = process::hand_over(&listener);
+            trace(&format!("hand_over -> {}", match &handed { Ok(c) => format!("ok child={}", c.id()), Err(e) => format!("err {e}") }));
+            if let Ok(mut child) = handed {
                 // The old router keeps serving, and accepting next to its successor on the same socket, until
                 // the successor has answered a request itself: macOS kills an exec of a binary rewritten in
                 // place and takes a moment to vet a new one, and a router that is alive but not yet
@@ -791,6 +801,7 @@ async fn supervise(
                 for _ in 0..150 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     if !matches!(child.try_wait(), Ok(None)) {
+                        trace(&format!("successor exited: {:?}", child.try_wait()));
                         break;
                     }
                     if let Some(addr) = addr
@@ -800,6 +811,7 @@ async fn supervise(
                         break;
                     }
                 }
+                trace(&format!("answering={answering}"));
                 if answering {
                     // Drop the registrations first: the successor counts them from zero and would
                     // idle-exit before the shims notice this router is gone.
@@ -808,6 +820,21 @@ async fn supervise(
                     return;
                 }
             }
+        }
+    }
+}
+
+// TRACE-TEMP
+fn trace(m: &str) {
+    if let Some(p) = std::env::var_os("MMATE_TRACE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+                % 1_000_000;
+            let _ = writeln!(f, "{ms:>7} pid={} {m}", std::process::id());
         }
     }
 }
