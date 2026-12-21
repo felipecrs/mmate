@@ -149,10 +149,15 @@ it as a tunnel the router does not read, so Claude Code still checks Anthropic's
 - Its own traffic passes through the router unread, so the audit log does not show it.
 - The tools a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
   `NO_PROXY` keeps loopback out of it. HTTPS is untouched. A proxy of your own for plain HTTP is not used by them in a
-  session.
-- Do not set `HTTP_PROXY`, or a `NO_PROXY` that covers `api.anthropic.com`, in the `env` block of Claude Code's
-  `settings.json`. Claude Code applies that block after mmate's variables, so the request would skip the router and
-  leave in clear text, login token included, for port 80 of Anthropic, which refuses it.
+  session. They also inherit `ANTHROPIC_BASE_URL=http://api.anthropic.com`: Python, Go, `curl` and Node 24 or later
+  (mmate sets `NODE_USE_ENV_PROXY`) send a request that reads it through the router. A program that does not use
+  `HTTP_PROXY` (Java, Ruby) would send its own `ANTHROPIC_API_KEY` in clear text to Anthropic's port 80.
+- With an `HTTPS_PROXY` of your own in the environment, Claude Code would send everything to that proxy, so mmate keeps
+  the router as the base URL, and says so on stderr: Remote Control is not available in that session until you unset it.
+- Do not set `HTTP_PROXY`, `HTTPS_PROXY`, or a `NO_PROXY` that covers `api.anthropic.com`, in the `env` block of
+  Claude Code's `settings.json`. Claude Code applies that block after mmate's variables and mmate cannot see it, so the
+  request would skip the router and leave in clear text, login token included, for port 80 of Anthropic, which refuses
+  it.
 
 ## Mode: on, native or off
 

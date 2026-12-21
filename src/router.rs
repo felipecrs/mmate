@@ -531,12 +531,17 @@ impl Stream for Tracked {
     }
 }
 
-fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
-    let mut headers = res.headers().clone();
+/// Takes out the headers that describe one connection, and the framing hyper does itself.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in HOP_BY_HOP {
         headers.remove(name);
     }
     headers.remove("transfer-encoding");
+}
+
+fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
+    let mut headers = res.headers().clone();
+    strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
     let body = Body::from_stream(Tracked {
@@ -692,18 +697,33 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
         && !authority.as_str().eq_ignore_ascii_case(&own)
 }
 
+/// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
+/// started inside a session has that session's `HTTP_PROXY`, which is itself, so what it sends on would come back to it
+/// for ever (6,620 connections in a few seconds, in a test).
+const VIA: &str = "1.1 mmate";
+
 /// Passes a request for another host on, as an HTTP proxy does. Not audited: it is not a model call. The router
 /// listens on this computer only (the config refuses any other `listen.host`), so this is no open proxy.
 async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let host = parts.uri.host().unwrap_or_default().to_string();
     let mut headers = parts.headers;
+    if headers
+        .get_all("via")
+        .iter()
+        .any(|v| v.as_bytes().windows(VIA.len()).any(|w| w == VIA.as_bytes()))
+    {
+        return error_response(
+            StatusCode::LOOP_DETECTED,
+            &format!(
+                "{host}: this request has been through the router already, so the router is its own proxy"
+            ),
+        );
+    }
     let has_body = headers.get("content-length").is_some_and(|v| v != "0")
         || headers.contains_key("transfer-encoding");
-    for name in HOP_BY_HOP {
-        headers.remove(name);
-    }
-    headers.remove("transfer-encoding");
+    strip_hop_by_hop(&mut headers);
+    headers.append("via", HeaderValue::from_static(VIA));
     let mut sent = app
         .client
         .request(parts.method, parts.uri.to_string())
@@ -715,10 +735,7 @@ async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         Ok(res) => {
             let status = res.status();
             let mut headers = res.headers().clone();
-            for name in HOP_BY_HOP {
-                headers.remove(name);
-            }
-            headers.remove("transfer-encoding");
+            strip_hop_by_hop(&mut headers);
             let mut response = Response::new(Body::from_stream(res.bytes_stream()));
             *response.status_mut() = status;
             *response.headers_mut() = headers;
@@ -738,23 +755,35 @@ async fn tunnel(req: Request<Body>) -> Response<Body> {
     let Some(target) = req.uri().authority().map(|a| a.to_string()) else {
         return error_response(StatusCode::BAD_REQUEST, "CONNECT needs a host and a port");
     };
-    let limit = Duration::from_secs(10);
-    let mut upstream =
-        match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&target)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(e)) => {
-                return error_response(
-                    StatusCode::BAD_GATEWAY,
-                    &format!("{target} unreachable: {e}"),
-                );
+    // One address after the other, IPv4 first: a name with an IPv6 address and no IPv6 route would otherwise
+    // spend the whole wait on it, where the client that connects by itself falls back to IPv4 within a moment.
+    let mut addrs: Vec<SocketAddr> = match tokio::net::lookup_host(&target).await {
+        Ok(found) => found.collect(),
+        Err(e) => {
+            return error_response(
+                StatusCode::BAD_GATEWAY,
+                &format!("{target} unreachable: {e}"),
+            );
+        }
+    };
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut failed = format!("{target} has no address");
+    let mut upstream = None;
+    for addr in addrs {
+        match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(addr))
+            .await
+        {
+            Ok(Ok(stream)) => {
+                upstream = Some(stream);
+                break;
             }
-            Err(_) => {
-                return error_response(
-                    StatusCode::GATEWAY_TIMEOUT,
-                    &format!("{target} did not answer within {} s", limit.as_secs()),
-                );
-            }
-        };
+            Ok(Err(e)) => failed = format!("{target} unreachable: {e}"),
+            Err(_) => failed = format!("{target} did not answer within 5 s"),
+        }
+    }
+    let Some(mut upstream) = upstream else {
+        return error_response(StatusCode::BAD_GATEWAY, &failed);
+    };
     let upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
         if let Ok(upgraded) = upgrade.await {

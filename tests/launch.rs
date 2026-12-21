@@ -86,6 +86,9 @@ echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
             .env_remove("ANTHROPIC_BASE_URL")
             .env_remove("HTTP_PROXY")
             .env_remove("http_proxy")
+            // A proxy of your own for HTTPS keeps the router as the base URL (ADR 0031): not what this test is about.
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
             .env_remove("MMATE_MODE")
             .args(args)
             .env("MMATE_CONFIG", self.dir.join("config.jsonc"))

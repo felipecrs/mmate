@@ -228,7 +228,11 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
-        route_through(&mut command, &url, |k| std::env::var(k).ok());
+        if !route_through(&mut command, &url, |k| std::env::var(k).ok()) {
+            eprintln!(
+                "{MARKER}: HTTPS_PROXY is set, so Claude Code keeps the router as its base URL and Remote Control is not available in this session. Unset HTTPS_PROXY to use it (ADR 0031)."
+            );
+        }
         command.env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
         // Claude Code keeps its own model names (`sonnet` is the Sonnet it knows): the router decides
@@ -259,41 +263,40 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
 /// names any host but `api.anthropic.com` (an endpoint on another port fails too), so the router is not the base URL:
 /// it is the HTTP proxy of `http://api.anthropic.com`. Claude Code sends its HTTPS (sign-in, Remote Control) through
 /// the proxy as well, as `CONNECT`, which the router tunnels without reading it (ADR 0031).
-fn route_through(command: &mut Command, router: &str, env: impl Fn(&str) -> Option<String>) {
+///
+/// Returns whether it did. Claude Code uses one proxy for everything and takes `HTTPS_PROXY` before `HTTP_PROXY`
+/// (2.1.353: with both set, the router saw nothing), so the user's own `HTTPS_PROXY` would get the request, the login
+/// token with it, in clear text. Then the router stays the base URL, as it was, and Remote Control is not available.
+fn route_through(
+    command: &mut Command,
+    router: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    if ["HTTPS_PROXY", "https_proxy"]
+        .iter()
+        .any(|name| env(name).is_some_and(|v| !v.trim().is_empty()))
+    {
+        command.env("ANTHROPIC_BASE_URL", router);
+        return false;
+    }
     command.env("ANTHROPIC_BASE_URL", ANTHROPIC);
     // Unix reads one spelling or the other, so both say the same.
     for name in ["HTTP_PROXY", "http_proxy"] {
         command.env(name, router);
     }
-    let kept = ["NO_PROXY", "no_proxy"]
-        .iter()
-        .find_map(|name| env(name))
-        .unwrap_or_default();
-    // What the tools of a session run on this computer ask for stays with them; a user's exemption that would
-    // also cover the API would send Claude Code to the real port 80, so it goes.
-    let no_proxy = kept
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty() && !covers_anthropic(entry))
-        .chain(["localhost", "127.0.0.1", "::1", "[::1]"])
-        .collect::<Vec<_>>()
-        .join(",");
+    // Local servers (an MCP server, a dev server) stay out of the proxy. The user's own list does not carry over: it was
+    // for their proxy, and an entry that covers `api.anthropic.com` would send Claude Code to port 80 of Anthropic.
     for name in ["NO_PROXY", "no_proxy"] {
-        command.env(name, &no_proxy);
+        command.env(name, "localhost,127.0.0.1,::1,[::1]");
     }
+    // A script of the session that reads `ANTHROPIC_BASE_URL` (the Anthropic SDK for Node) would send its own key in
+    // clear text to port 80 of Anthropic: Node's `fetch` ignores `HTTP_PROXY` unless asked.
+    command.env("NODE_USE_ENV_PROXY", "1");
+    true
 }
 
 /// The address Claude Code is told it talks to.
 const ANTHROPIC: &str = "http://api.anthropic.com";
-
-/// Whether a `NO_PROXY` entry leaves `api.anthropic.com` out of the proxy: `*`, the host, or a domain it is under.
-fn covers_anthropic(entry: &str) -> bool {
-    let entry = entry.to_ascii_lowercase();
-    let domain = entry.trim_start_matches("*.").trim_start_matches('.');
-    entry == "*"
-        || domain == "api.anthropic.com"
-        || "api.anthropic.com".ends_with(&format!(".{domain}"))
-}
 
 /// Whether the shim starts Claude Code outside the Store package of a Claude Desktop (ADR 0030): when the
 /// process that started the shim is an app of a package, unless the config says `false`. On other systems
@@ -830,7 +833,14 @@ mod tests {
     #[test]
     fn claude_code_is_told_it_talks_to_anthropic_and_the_router_is_its_proxy() {
         let mut command = Command::new("claude");
-        route_through(&mut command, "http://127.0.0.1:8789", |_| None);
+        // What the user had for plain HTTP does not carry over, an exemption least of all: one that covers the API
+        // (`*`, `anthropic.com`, `api.anthropic.com:80`) would send Claude Code to port 80 of Anthropic.
+        let user = |k: &str| match k {
+            "NO_PROXY" => Some("*,corp.internal".to_string()),
+            "HTTP_PROXY" => Some("http://corp:3128".to_string()),
+            _ => None,
+        };
+        assert!(route_through(&mut command, "http://127.0.0.1:8789", user));
         let env = set(&command);
         assert_eq!(
             var(&env, "ANTHROPIC_BASE_URL").as_deref(),
@@ -845,8 +855,8 @@ mod tests {
             var(&env, "NO_PROXY").as_deref(),
             Some("localhost,127.0.0.1,::1,[::1]")
         );
-        // HTTPS is the user's: nothing here touches it.
-        assert!(var(&env, "HTTPS_PROXY").is_none() && var(&env, "ALL_PROXY").is_none());
+        // Node's `fetch`, as the script of a session that reads ANTHROPIC_BASE_URL uses it, would else skip the proxy.
+        assert_eq!(var(&env, "NODE_USE_ENV_PROXY").as_deref(), Some("1"));
         // Unix tells the two spellings apart and reads one of them.
         #[cfg(unix)]
         for name in ["http_proxy", "no_proxy"] {
@@ -854,44 +864,27 @@ mod tests {
         }
     }
 
+    /// Claude Code takes `HTTPS_PROXY` before `HTTP_PROXY` for every request, the one to `http://api.anthropic.com`
+    /// too (2.1.353, both spellings), so the user's own would get the request with the login token in clear text.
     #[test]
-    fn what_a_user_exempts_from_a_proxy_stays_unless_it_covers_the_api() {
-        let run = |no_proxy: &str| {
+    fn a_proxy_of_the_users_for_https_keeps_the_router_as_the_base_url() {
+        for name in ["HTTPS_PROXY", "https_proxy"] {
             let mut command = Command::new("claude");
-            route_through(&mut command, "http://127.0.0.1:1", |k| {
-                (k == "no_proxy").then(|| no_proxy.to_string())
-            });
-            var(&set(&command), "NO_PROXY").unwrap()
-        };
-        assert_eq!(
-            run("corp.internal, .lan ,10.0.0.0/8"),
-            "corp.internal,.lan,10.0.0.0/8,localhost,127.0.0.1,::1,[::1]"
-        );
-        // Each of these would send Claude Code to the real port 80 of Anthropic.
-        for covers in [
-            "*",
-            "anthropic.com",
-            ".anthropic.com",
-            "*.anthropic.com",
-            "api.anthropic.com",
-            "API.Anthropic.com",
-            "com",
-        ] {
-            assert!(covers_anthropic(covers), "{covers}");
+            let user = |k: &str| (k == name).then(|| "http://corp:3128".to_string());
+            assert!(!route_through(&mut command, "http://127.0.0.1:8789", user));
+            let env = set(&command);
             assert_eq!(
-                run(&format!("a.lan,{covers}")),
-                "a.lan,localhost,127.0.0.1,::1,[::1]"
+                var(&env, "ANTHROPIC_BASE_URL").as_deref(),
+                Some("http://127.0.0.1:8789"),
+                "{name}"
             );
+            assert!(var(&env, "HTTP_PROXY").is_none() && var(&env, "NODE_USE_ENV_PROXY").is_none());
         }
-        for other in [
-            "example.com",
-            "anthropic.com.evil",
-            "xapi.anthropic.com",
-            "claude.ai",
-            "10.0.0.0/8",
-        ] {
-            assert!(!covers_anthropic(other), "{other}");
-        }
+        // An empty one is not a proxy.
+        let mut command = Command::new("claude");
+        assert!(route_through(&mut command, "http://127.0.0.1:8789", |k| {
+            (k == "HTTPS_PROXY").then(String::new)
+        }));
     }
 
     fn cfg() -> Config {

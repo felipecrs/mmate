@@ -83,9 +83,12 @@ fn strip_images(v: &mut Value) {
     }
 }
 
-/// What Claude Code adds to a request when it believes it talks to api.anthropic.com (ADR 0031): a `diagnostics`
-/// field and a `scope` on `cache_control`. Only Anthropic's API takes them, behind betas the router does not pass on,
-/// so a provider would refuse the request. A request for a Claude model is sent as it is and never comes here.
+/// What Claude Code adds to a request when it believes it talks to api.anthropic.com (ADR 0031), which it decides
+/// from its own feature flags, so a session may carry some of it and another none: a `diagnostics` and a `thread`
+/// field, a `scope` on `cache_control`, `eager_input_streaming` on tools, and the `advisor_*` tool of Anthropic's
+/// own models. Only Anthropic's API knows them, some behind betas the router does not pass on, so a provider would
+/// refuse the request or be offered a tool nothing answers. A request for a Claude model is sent as it is and never
+/// comes here. A new one a later Claude Code adds goes in here too.
 fn strip_first_party_only(body: &mut Value) {
     fn scope(v: &mut Value) {
         match v {
@@ -101,6 +104,19 @@ fn strip_first_party_only(body: &mut Value) {
     }
     if let Some(map) = body.as_object_mut() {
         map.remove("diagnostics");
+        map.remove("thread");
+    }
+    if let Some(tools) = body["tools"].as_array_mut() {
+        tools.retain(|t| {
+            !t["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("advisor_"))
+        });
+        for tool in tools {
+            if let Some(map) = tool.as_object_mut() {
+                map.remove("eager_input_streaming");
+            }
+        }
     }
     scope(body);
 }
@@ -590,27 +606,45 @@ mod tests {
     }
 
     /// Claude Code sends these when it believes it talks to api.anthropic.com, which is how the router reaches it
-    /// (ADR 0031). Captured from Claude Code 2.1.353: `diagnostics` at the top, `scope` on a system block's marker.
+    /// (ADR 0031). Captured from Claude Code 2.1.353 (a review ran it with an API key, in a project of tools): `thread`
+    /// and `diagnostics` at the top, `scope` on a system block's marker, `eager_input_streaming` on 15 of 17 tools and
+    /// an `advisor_20260301` tool.
     #[test]
     fn what_only_anthropics_own_api_takes_is_not_sent_to_a_provider() {
         let models = r#"{ "m": { "provider": "o", "id": "v/m" }, "native": { "provider": "a", "id": "v/native" } }"#;
         let c = cfg(models, "");
-        let request = json!({ "model": "x", "max_tokens": 9, "diagnostics": { "previous_message_id": null },
+        let request = json!({ "model": "x", "max_tokens": 9, "thread": { "type": "create" }, "diagnostics": { "previous_message_id": null },
             "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "1h", "scope": "global" } }],
-            "tools": [{ "name": "Read", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral", "scope": "global" } }],
+            "tools": [
+                { "name": "Read", "input_schema": { "type": "object" }, "eager_input_streaming": true, "cache_control": { "type": "ephemeral", "scope": "global" } },
+                { "type": "advisor_20260301", "name": "advisor", "model": "claude-opus-5-5", "defer_loading": true },
+                { "name": "Bash", "input_schema": { "type": "object" }, "defer_loading": true }],
             "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral", "scope": "global" } }] }] });
         let r = c.handle("native").unwrap();
         let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
         let sent = serde_json::to_string(&body).unwrap();
-        assert!(
-            !sent.contains("diagnostics") && !sent.contains("scope"),
-            "{sent}"
-        );
-        // The rest of the marker stays.
+        for gone in [
+            "diagnostics",
+            "thread",
+            "scope",
+            "eager_input_streaming",
+            "advisor",
+        ] {
+            assert!(!sent.contains(gone), "{gone}: {sent}");
+        }
+        // The rest stays: the marker, the other tools and what they say.
         assert_eq!(
             body["system"][0]["cache_control"],
             json!({ "type": "ephemeral", "ttl": "1h" })
         );
+        let tools: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, ["Read", "Bash"]);
+        assert_eq!(body["tools"][1]["defer_loading"], true);
         // A chat provider that takes markers is not sent the scope either.
         let mut with_cache = c.clone();
         with_cache.providers.get_mut("o").unwrap().cache_control = true;
@@ -618,7 +652,7 @@ mod tests {
         let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
         let sent = serde_json::to_string(&body).unwrap();
         assert!(
-            sent.contains("ephemeral") && !sent.contains("scope"),
+            sent.contains("ephemeral") && !sent.contains("scope") && !sent.contains("advisor"),
             "{sent}"
         );
     }

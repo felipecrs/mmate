@@ -59,6 +59,6 @@ For the harness it starts:
 |----------|---------|
 | `MMATE_URL` | The router's address, for Claude Code sessions that run through mmate (not with route `off`). The band shows its strip only when it is set; without it, the band stays empty unless Claude Desktop's own Claude Code runs without the shim. |
 | `MMATE_BIN` | The path of `mmate`, for Claude Code, Codex and Copilot CLI, so the band can run it without the `PATH`. Set only once `mmate install` (or `setup`) recorded it in the state folder's `bin`. |
-| `ANTHROPIC_BASE_URL`, `HTTP_PROXY`, `NO_PROXY` | For Claude Code: `http://api.anthropic.com`, the router, and your own `NO_PROXY` plus loopback. Claude Code refuses Remote Control for any other base URL ([Remote Control](/harnesses/claude-code/#remote-control)). |
+| `ANTHROPIC_BASE_URL`, `HTTP_PROXY`, `NO_PROXY`, `NODE_USE_ENV_PROXY` | For Claude Code: `http://api.anthropic.com`, the router, loopback and `1`. Claude Code refuses Remote Control for any other base URL ([Remote Control](/harnesses/claude-code/#remote-control)). With an `HTTPS_PROXY` of your own set, only `ANTHROPIC_BASE_URL` is set, to the router. |
 | `COPILOT_PROVIDERS_CONFIG` | The `copilot-providers.json` mmate wrote, for Copilot CLI. |
 | `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | The smallest `context` among the session's model and the models mapped to `sonnet` and `opus` ([Context window](/harnesses/claude-code/#context-window)). |

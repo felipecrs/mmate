@@ -505,10 +505,26 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert_eq!(seen.path, "/pip/simple");
     assert_eq!(seen.headers["authorization"], "Bearer for-the-other-host");
     assert_eq!(seen.headers["content-length"], "7");
+    assert_eq!(seen.headers["via"], "1.1 mmate");
     assert_eq!(
         r.anthropic.lock().unwrap().len(),
         1,
         "nothing of it went to Anthropic"
+    );
+
+    // A request that has been through the router already is not passed on again: a router that is its own proxy (it
+    // started inside a session) would else send it round for ever.
+    let res = via
+        .get(format!("http://{other}/loop"))
+        .header("via", "1.1 mmate")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 508);
+    assert_eq!(
+        other_log.lock().unwrap().len(),
+        1,
+        "it never reached the host"
     );
 
     // A host that is not there is a 502 that names it, not a hang.
@@ -524,10 +540,6 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert!(res.text().await.unwrap().contains("unreachable"));
 }
 
-/// Claude Code sends all of its HTTPS through `HTTP_PROXY` as `CONNECT host:443` (19 of them in one `claude -p`, seen
-/// with Claude Code 2.1.353): sign-in and Remote Control among them. The router passes the bytes through unread
-/// (ADR 0031); a router that answers it with an error is what made `claude remote-control` stop with "proxy refused the
-/// connection".
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
 /// `content-length` says. Gives up after ten seconds, so a router that never answers fails the test.
 async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
@@ -554,6 +566,10 @@ async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
     .expect("the router answered")
 }
 
+/// Claude Code sends all of its HTTPS through `HTTP_PROXY` as `CONNECT host:443` (19 of them in one `claude -p`, seen
+/// with Claude Code 2.1.353): sign-in and Remote Control among them. The router passes the bytes through unread
+/// (ADR 0031); a router that answers it with an error is what made `claude remote-control` stop with "proxy refused the
+/// connection".
 #[tokio::test]
 async fn a_connect_is_a_tunnel_to_the_host_it_names() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
