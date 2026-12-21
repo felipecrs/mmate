@@ -214,6 +214,20 @@ fn a_proxy_of_the_users_is_the_routers_to_use_and_one_in_their_settings_keeps_th
             && stderr.contains("Remote Control is not available"),
         "{stderr}"
     );
+    // A proxy the router cannot open a tunnel through (SOCKS, or one reached over TLS) is no different: Claude Code
+    // would take the request there, or the router would answer every HTTPS request with a 502.
+    std::fs::remove_file(config.join("settings.json")).unwrap();
+    let (seen, stderr) = s.run_with("claude", &["-p", "hi"], false, |c| {
+        c.env("HTTPS_PROXY", "socks5://u:secret@corp:1080");
+    });
+    assert!(seen.contains(&format!("URL {router}")), "{seen}");
+    assert!(
+        stderr.contains("HTTPS_PROXY is a socks5:// proxy"),
+        "{stderr}"
+    );
+    // What the shim prints never has the password. Claude Code's own environment keeps the user's variable as it was.
+    assert!(!stderr.contains("secret"), "{stderr}");
+    assert!(seen.contains("SPROXY socks5://"), "{seen}");
     // `off` is not asked about a proxy: it starts Claude Code with none of this.
     let (plain, stderr) = s.run_with("claude", &["-p", "hi"], true, |_| {});
     assert!(

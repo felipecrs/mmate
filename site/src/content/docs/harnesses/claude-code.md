@@ -147,22 +147,27 @@ it as a tunnel the router does not read, so Claude Code still checks Anthropic's
 - Turn it on as you always do (`/remote-control`, Desktop's switch). Sessions that were running before the update keep
   the old setup until you start them again.
 - Its own traffic passes through the router unread, so the audit log does not show it.
-- The programs a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
-  `NO_PROXY` keeps loopback out of it. HTTPS is untouched. A proxy of your own for plain HTTP is not used by them in a
-  session. They also inherit `ANTHROPIC_BASE_URL=http://api.anthropic.com`: Python, Go, `curl` and Node 24 or later
+- The programs a session starts (pip, `curl`) inherit `HTTP_PROXY` and `HTTPS_PROXY`: the router passes their requests
+  and tunnels their HTTPS on, through a proxy of your own if you have one, and `NO_PROXY` keeps loopback out of it. One
+  that outlives the session loses its network once the router exits, a few seconds after the last session ends. They
+  also inherit `ANTHROPIC_BASE_URL=http://api.anthropic.com`: Python, Go, `curl` and Node 24 or later
   (mmate sets `NODE_USE_ENV_PROXY`) send a request that reads it through the router. A program that does not use
   `HTTP_PROXY` (Java, Ruby) would send its own `ANTHROPIC_API_KEY` in clear text to Anthropic's port 80.
-- A proxy of your own in the environment (`HTTPS_PROXY`, `NO_PROXY`) keeps working: the router reads it when it starts
-  and sends Claude Code's HTTPS, and what it sends to your providers, through it. It does so for a plain `http://`
-  proxy, with the user and password of its URL if it has them, but not for a SOCKS proxy or one that needs Kerberos or
-  NTLM. The router is shared, so it uses the variables of whatever started it first.
+- A proxy of your own in the environment (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, the first of them, as Claude Code
+  takes it, and `NO_PROXY`) keeps working: the router reads it when it starts and sends Claude Code's HTTPS, and what
+  it sends to your providers, through it. It does so for a plain `http://` proxy, with the user and password of its URL
+  if it has them. With a SOCKS proxy, or one that Claude Code reaches over TLS (`https://`), the router cannot open
+  a tunnel: mmate keeps the router as the base URL, as before, says so on stderr, and Remote Control is not available
+  in that session. Kerberos and NTLM proxies are not supported, as Claude Code does not support them. The router is
+  shared, so it uses the variables of whatever started it first.
 - A proxy in the `env` block of one of Claude Code's settings files (yours, the project's, `--settings`, or the managed
   file) is applied by Claude Code over everything mmate sets, so Claude Code would send the request around the router,
   login token included, in clear text to port 80 of Anthropic, which refuses it. mmate looks for those files before it
   starts Claude Code. If one has `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, it keeps the router as the base URL, as
   before, says so on stderr, and Remote Control is not available in that session. Set the proxy in the environment
-  instead to have both. Managed settings that come from the Windows registry, a macOS configuration profile or the
-  claude.ai console are not looked at: do not put a proxy there.
+  instead to have both. This is checked when Claude Code starts, not when a file is saved into a running session or a
+  folder is entered with `/cd`. Managed settings that come from the Windows registry, a macOS configuration profile,
+  the claude.ai console or a Windows policy that WSL inherits are not looked at: do not put a proxy there.
 
 ## Mode: on, native or off
 

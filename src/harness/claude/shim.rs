@@ -100,7 +100,7 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
     if TcpStream::connect(&host_port).is_ok() {
         return Err(port_taken(cfg.listen.port));
     }
-    spawn_router()?;
+    spawn_router(&host_port)?;
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(250));
@@ -115,12 +115,14 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
 
 /// Starts a shared router in the background, whether one is running or not: a second one finds
 /// the port taken and exits, so a stray call is harmless.
-fn spawn_router() -> Result<(), String> {
+fn spawn_router(host_port: &str) -> Result<(), String> {
     let bin = recorded_bin()
         .or_else(|| std::env::current_exe().ok())
         .ok_or_else(|| "cannot find the mmate binary".to_string())?;
     process::keep_std_handles_private();
-    let spawned = process::detached(Command::new(&bin))
+    let mut command = process::detached(Command::new(&bin));
+    without_itself(&mut command, host_port, |k| std::env::var(k).ok());
+    let spawned = command
         .args(["serve", "--on-demand"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -129,6 +131,30 @@ fn spawn_router() -> Result<(), String> {
     spawned
         .map(|_| ())
         .map_err(|e| format!("cannot start {} serve: {e}", bin.display()))
+}
+
+/// A router that starts inside a session (the shim of a session of a session) finds the proxy variables of that session
+/// in its environment, which name it: it would send what it opens to itself. Those are left out of its environment.
+fn without_itself(command: &mut Command, host_port: &str, env: impl Fn(&str) -> Option<String>) {
+    let port = host_port.rsplit(':').next().unwrap_or_default();
+    let own = [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+        host_port.to_string(),
+    ];
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if env(name).is_some_and(|value| own.iter().any(|own| value.contains(own))) {
+            command.env_remove(name);
+        }
+    }
 }
 
 /// What to do when another program holds the router's port.
@@ -178,7 +204,7 @@ pub fn register(host_port: &str) {
             // Covers a handover and a router lost mid-session: the next one is started on demand,
             // so requests keep working instead of retrying into a dead port until a restart.
             if router_pid(&host_port).is_none() {
-                let _ = spawn_router();
+                let _ = spawn_router(&host_port);
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -230,14 +256,16 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         let cwd = std::env::current_dir().unwrap_or_default();
-        if let Some(file) = settings_with_proxy(&cwd, &rest, &claude_dir(), &managed_dir()) {
-            // The router as the base URL, as before Remote Control: Claude Code would send the request around it.
-            command.env("ANTHROPIC_BASE_URL", &url);
-            eprintln!(
-                "{MARKER}: {file} sets a proxy in its `env`, which Claude Code applies over the environment, so Claude Code keeps the router as its base URL and Remote Control is not available in this session. Set the proxy in the environment instead to have both (ADR 0031)."
-            );
-        } else {
-            route_through(&mut command, &url);
+        let env = |k: &str| std::env::var(k).ok();
+        match proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env) {
+            Some(why) => {
+                // The router as the base URL, as before Remote Control: Claude Code would send the request around it.
+                command.env("ANTHROPIC_BASE_URL", &url);
+                eprintln!(
+                    "{MARKER}: {why}, so Claude Code keeps the router as its base URL and Remote Control is not available in this session (ADR 0031)."
+                );
+            }
+            None => route_through(&mut command, &url),
         }
         command.env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
@@ -290,6 +318,33 @@ fn route_through(command: &mut Command, router: &str) {
     command.env("NODE_USE_ENV_PROXY", "1");
 }
 
+/// Why Claude Code cannot be given the router as its HTTP proxy, which Remote Control needs: a proxy that would take
+/// the request around it, or one the router cannot open a tunnel through.
+fn proxy_that_keeps_the_router_out(
+    cwd: &Path,
+    args: &[OsString],
+    user: &Path,
+    managed: &Path,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(file) = settings_with_proxy(cwd, args, user, managed) {
+        return Some(format!(
+            "{file} sets a proxy in its `env`, which Claude Code applies over the environment"
+        ));
+    }
+    // The router opens a tunnel through an `http://` proxy only, and Claude Code, which also speaks TLS to its proxy, would
+    // have gone through it by itself. A SOCKS `ALL_PROXY` is not used by Claude Code, and kept out the same way.
+    let (name, proxy) = crate::router::proxy_in_env(env)?;
+    let (scheme, _) = proxy.split_once("://")?;
+    (!scheme.eq_ignore_ascii_case("http")).then(|| {
+        format!(
+            "{} is a {}:// proxy, which the router cannot open a tunnel through",
+            name.to_ascii_uppercase(),
+            scheme.to_ascii_lowercase()
+        )
+    })
+}
+
 /// The settings file of Claude Code whose `env` block sets a proxy (`HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, in any
 /// case), looked for where Claude Code reads settings from: its user folder, the project's two files (the local one
 /// also at the root of the repository), `--settings`, and the managed file and folder. Claude Code applies an `env`
@@ -303,6 +358,8 @@ fn settings_with_proxy(
     managed: &Path,
 ) -> Option<String> {
     let sets_a_proxy = |text: &str| {
+        // Claude Code takes a file that starts with a byte order mark (PowerShell 5 and Notepad write one), JSON does not.
+        let text = text.trim_start_matches('\u{feff}');
         let Ok(serde_json::Value::Object(settings)) = serde_json::from_str(text) else {
             return false;
         };
@@ -325,6 +382,13 @@ fn settings_with_proxy(
     ];
     if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
         files.push(root.join(".claude").join("settings.local.json"));
+        // In a worktree `.git` is a file that points into the main checkout, where Claude Code keeps the local file.
+        if let Some(main) = std::fs::read_to_string(root.join(".git"))
+            .ok()
+            .and_then(|link| main_checkout(&link))
+        {
+            files.push(main.join(".claude").join("settings.local.json"));
+        }
     }
     let mut dropped_in: Vec<PathBuf> = std::fs::read_dir(managed.join("managed-settings.d"))
         .into_iter()
@@ -357,6 +421,17 @@ fn settings_with_proxy(
         .into_iter()
         .find(|file| std::fs::read_to_string(file).is_ok_and(|text| sets_a_proxy(&text)))
         .map(|file| file.display().to_string())
+}
+
+/// The main checkout a worktree's `.git` file points into: `gitdir: <main>/.git/worktrees/<name>`.
+fn main_checkout(link: &str) -> Option<PathBuf> {
+    let dir = link
+        .trim()
+        .strip_prefix("gitdir:")?
+        .trim()
+        .replace('\\', "/");
+    let (main, _) = dir.split_once("/.git/worktrees/")?;
+    Some(PathBuf::from(main))
 }
 
 /// Where Claude Code keeps its user settings: `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
@@ -1020,6 +1095,35 @@ mod tests {
         assert!(found(&[]).is_some());
         std::fs::remove_file(user.join("settings.json")).unwrap();
 
+        // A file that starts with a byte order mark, which PowerShell 5 and Notepad write and Claude Code applies
+        // (measured with 2.1.353: the same 12 requests to the file's proxy), is not missed.
+        write(&user, "settings.json", &format!("\u{feff}{proxy}"));
+        assert!(found(&[]).is_some());
+        std::fs::remove_file(user.join("settings.json")).unwrap();
+
+        // A worktree keeps its `.git` as a file that points into the main checkout, where Claude Code keeps the local file.
+        let main = root.join("main");
+        let tree = root.join("tree");
+        std::fs::create_dir_all(main.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        write(
+            &tree,
+            ".git",
+            &format!("gitdir: {}\n", main.join(".git/worktrees/tree").display()),
+        );
+        write(&main, ".claude/settings.local.json", proxy);
+        let from_tree = settings_with_proxy(&tree, &[], &user, &managed);
+        assert!(from_tree.is_some_and(|at| at.contains("main")));
+        assert_eq!(
+            main_checkout("gitdir: /a/b/.git/worktrees/c\n"),
+            Some(PathBuf::from("/a/b"))
+        );
+        assert_eq!(
+            main_checkout(r"gitdir: C:\a\b\.git\worktrees\c"),
+            Some(PathBuf::from("C:/a/b"))
+        );
+        assert_eq!(main_checkout("gitdir: /a/b/.git/modules/c"), None);
+
         // `--settings`: inline JSON or a file, both spellings.
         assert_eq!(
             found(&["--settings", r#"{ "env": { "HTTP_PROXY": "x" } }"#]).as_deref(),
@@ -1038,6 +1142,81 @@ mod tests {
         assert_eq!(found(&["--settings"]), None);
         assert_eq!(found(&["--settings-file", "extra.json"]), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY` (2.1.353: each
+    /// alone and in pairs, 12 requests each to the one it took; a SOCKS `ALL_PROXY` is not used). The router follows it
+    /// for its tunnels. Where it cannot open one (SOCKS, or a proxy reached over TLS), Claude Code keeps the router as its
+    /// base URL, as it was before, instead of getting a 502 for every HTTPS request.
+    #[test]
+    fn a_proxy_the_router_cannot_open_a_tunnel_through_keeps_the_router_out() {
+        let nothing = std::env::temp_dir().join("mmate-shim-no-settings");
+        let why = |vars: &[(&str, &str)]| {
+            let env = |k: &str| {
+                vars.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| v.to_string())
+            };
+            proxy_that_keeps_the_router_out(&nothing, &[], &nothing, &nothing, env)
+        };
+        assert_eq!(why(&[]), None);
+        // `http://` and a host and port with no scheme, which Claude Code takes for the same, are the router's to use.
+        assert_eq!(why(&[("HTTPS_PROXY", "http://corp:3128")]), None);
+        assert_eq!(why(&[("HTTP_PROXY", "corp:3128")]), None);
+        assert_eq!(why(&[("ALL_PROXY", "HTTP://u:p@corp:3128")]), None);
+        // The first one Claude Code takes is the one that counts.
+        assert_eq!(
+            why(&[
+                ("HTTP_PROXY", "http://corp"),
+                ("ALL_PROXY", "socks5://corp:1080")
+            ]),
+            None
+        );
+        let tls = why(&[("HTTPS_PROXY", "https://corp:3128")]).unwrap();
+        assert!(tls.contains("HTTPS_PROXY is a https:// proxy"), "{tls}");
+        let socks = why(&[("HTTPS_PROXY", "http://a"), ("ALL_PROXY", "socks5://b")]);
+        assert_eq!(socks, None);
+        let socks = why(&[("ALL_PROXY", "socks5h://u:secret@corp:1080")]).unwrap();
+        assert!(socks.contains("ALL_PROXY is a socks5h:// proxy"), "{socks}");
+        // What the user's password is never in what is printed.
+        assert!(!socks.contains("secret"), "{socks}");
+    }
+
+    /// A router started inside a session finds that session's `HTTP_PROXY` and `HTTPS_PROXY`, which are itself: it
+    /// would open what it sends through itself (6,620 connections in a few seconds, measured with `HTTP_PROXY` alone).
+    #[test]
+    fn a_router_started_inside_a_session_does_not_inherit_itself_as_its_proxy() {
+        let mut command = Command::new("mmate");
+        let env = |k: &str| match k {
+            "HTTP_PROXY" | "https_proxy" => Some("http://127.0.0.1:8789".to_string()),
+            "ALL_PROXY" => Some("http://localhost:8789/".to_string()),
+            // A proxy of the user's, even on the same port number of another host.
+            "HTTPS_PROXY" => Some("http://corp:8789".to_string()),
+            _ => None,
+        };
+        without_itself(&mut command, "127.0.0.1:8789", env);
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().to_lowercase())
+            .collect();
+        // Unix tells `HTTPS_PROXY` from `https_proxy`: the one that is the user's own is kept. Windows does not.
+        let mut want = vec!["http_proxy", "https_proxy", "all_proxy"];
+        if !cfg!(windows) {
+            assert!(removed.len() == 3, "{removed:?}");
+        } else {
+            want.retain(|name| *name != "https_proxy");
+        }
+        for name in want {
+            assert!(removed.iter().any(|r| r == name), "{name}: {removed:?}");
+        }
+        // `HTTPS_PROXY` of the user's, which names another host, is not among what is taken out on Unix.
+        #[cfg(unix)]
+        assert!(
+            command
+                .get_envs()
+                .all(|(name, value)| name != "HTTPS_PROXY" || value.is_some())
+        );
     }
 
     fn cfg() -> Config {

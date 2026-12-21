@@ -37,9 +37,9 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 pub struct App {
     cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
-    /// The user's own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, read when the router starts), which the tunnels
-    /// are opened through: Claude Code is told to use the router as its proxy, so the router stands in for theirs
-    /// (ADR 0031). `client` reads the same variables by itself.
+    /// The user's own proxy and `NO_PROXY`, read when the router starts (`proxy_in_env`), which the tunnels are opened
+    /// through: Claude Code is told to use the router as its proxy, so the router stands in for theirs (ADR 0031).
+    /// `client` finds a proxy for what it sends in its own way, and on Windows and macOS in the system's settings too.
     proxy: Matcher,
     audit: Option<Mutex<Audit>>,
     seq: AtomicU64,
@@ -587,7 +587,7 @@ impl App {
     }
 
     pub fn new(cfg: Config) -> App {
-        App::behind(cfg, Matcher::from_env())
+        App::behind(cfg, matcher_from_env())
     }
 
     fn behind(cfg: Config, proxy: Matcher) -> App {
@@ -760,6 +760,40 @@ async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             &format!("{host} unreachable: {}", crate::upstream::why(&e)),
         ),
     }
+}
+
+/// The user's proxy in the environment, as Claude Code picks it: one for everything, `HTTPS_PROXY` before `HTTP_PROXY`
+/// before `ALL_PROXY`, each in either case (2.1.353, measured with each alone and in pairs; a SOCKS `ALL_PROXY` is not
+/// used). The name of the variable and its value.
+pub fn proxy_in_env(env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
+    [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let value = env(name)?;
+        let value = value.trim();
+        (!value.is_empty()).then(|| (name, value.to_string()))
+    })
+}
+
+/// The proxy the tunnels use: `proxy_in_env` and the user's `NO_PROXY`.
+fn matcher_from_env() -> Matcher {
+    let env = |name: &str| std::env::var(name).ok();
+    let mut builder = Matcher::builder();
+    if let Some((_, proxy)) = proxy_in_env(env) {
+        builder = builder.all(proxy);
+    }
+    let exempt = ["no_proxy", "NO_PROXY"]
+        .into_iter()
+        .find_map(env)
+        .unwrap_or_default();
+    builder.no(exempt).build()
 }
 
 /// How many `CONNECT` tunnels are open. The server counts a connection as finished once it is upgraded, so a router
@@ -1916,9 +1950,10 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
 
 /// Binds the configured address and serves in the background.
 pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
-    spawn_with(cfg, Matcher::from_env()).await
+    spawn_with(cfg, matcher_from_env()).await
 }
 
+#[doc(hidden)]
 /// `spawn` for a router that uses `proxy` (a URL, with the credentials it needs) except for the hosts in `no_proxy`,
 /// as if they were in its environment: a test cannot set a variable for one router among its neighbours.
 pub async fn spawn_behind(
@@ -1950,6 +1985,37 @@ async fn spawn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`: with each alone
+    /// and in pairs, the proxy it chose saw 12 requests and the other none (2.1.353).
+    #[test]
+    fn the_proxy_of_the_user_is_picked_as_claude_code_picks_it() {
+        fn picked(vars: &'static [(&str, &str)]) -> Option<(&'static str, String)> {
+            proxy_in_env(|k| {
+                vars.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, value)| value.to_string())
+            })
+        }
+        let all = &[
+            ("ALL_PROXY", "c"),
+            ("HTTP_PROXY", "b"),
+            ("HTTPS_PROXY", "a"),
+        ];
+        assert_eq!(picked(all), Some(("HTTPS_PROXY", "a".into())));
+        assert_eq!(picked(&all[..2]), Some(("HTTP_PROXY", "b".into())));
+        assert_eq!(picked(&all[..1]), Some(("ALL_PROXY", "c".into())));
+        assert_eq!(
+            picked(&[("https_proxy", " d ")]),
+            Some(("https_proxy", "d".into()))
+        );
+        // An empty one is not a proxy: Claude Code goes on to the next.
+        assert_eq!(
+            picked(&[("HTTPS_PROXY", " "), ("HTTP_PROXY", "b")]),
+            Some(("HTTP_PROXY", "b".into()))
+        );
+        assert_eq!(picked(&[]), None);
+    }
 
     #[test]
     fn formats_iso_time() {
