@@ -725,8 +725,15 @@ fn serve(on_demand: bool) -> ExitCode {
                 std::future::pending::<()>().await;
             }
         });
-        // Once told to stop, a retiring router waits for in-flight requests, but not forever:
-        // a stuck stream or a session's open registration must not pin it.
+        // Once told to stop, a retiring router waits for in-flight requests and open tunnels, but not
+        // forever: a stuck stream or a session's open registration must not pin it. The server counts a
+        // tunnel as finished once it is upgraded, so they are waited for here.
+        let served = async move {
+            let _ = served.await;
+            while router::open_tunnels() > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        };
         let drain_limit = async move {
             if on_demand {
                 let _ = draining.changed().await;

@@ -438,6 +438,356 @@ async fn non_model_paths_pass_through_to_anthropic() {
     assert_eq!(seen.headers["authorization"], "Bearer t");
 }
 
+/// Claude Code is told it talks to `http://api.anthropic.com` and the router is its HTTP proxy, because it refuses
+/// Remote Control for any other base URL (ADR 0031). A request then arrives in absolute form, as a proxy's client sends it.
+#[tokio::test]
+async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_http_hosts() {
+    let r = rig("", false).await;
+    let (other, other_log, _) = fake("other", false).await;
+    let via = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{}", r.router)).unwrap())
+        .build()
+        .unwrap();
+    let post = |model: &str| {
+        via.post("http://api.anthropic.com/v1/messages?beta=true")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer sk-ant-oat-SECRET-LOGIN")
+            .header("anthropic-beta", "oauth-2025-04-20,prompt-caching-scope-2026-01-05")
+            .body(
+                json!({ "model": model, "max_tokens": 9, "diagnostics": { "previous_message_id": null },
+                    "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "scope": "global" } }],
+                    "messages": [{ "role": "user", "content": "hi" }] })
+                .to_string(),
+            )
+            .send()
+    };
+
+    // A Claude model goes to Anthropic as it is: the whole first-party request, with the login untouched.
+    post("claude-opus-5-5").await.unwrap().text().await.unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer sk-ant-oat-SECRET-LOGIN"
+    );
+    assert!(seen.headers["anthropic-beta"].contains("prompt-caching-scope-2026-01-05"));
+    let sent = seen.body.unwrap();
+    assert!(
+        sent.get("diagnostics").is_some()
+            && sent["system"][0]["cache_control"]["scope"] == "global"
+    );
+    assert!(r.gateway.lock().unwrap().is_empty());
+
+    // One of your models goes to its provider, without what only Anthropic's API takes.
+    post("glm").await.unwrap().text().await.unwrap();
+    let sent = r.gateway.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(sent["model"], "vendor/glm");
+    assert!(sent.get("diagnostics").is_none(), "{sent}");
+    assert_eq!(
+        sent["system"][0]["cache_control"],
+        json!({ "type": "ephemeral" }),
+        "{sent}"
+    );
+    assert_eq!(r.anthropic.lock().unwrap().len(), 1);
+
+    // Another host's plain HTTP (a tool of the session, `HTTP_PROXY` sends it here) is passed on to that host, with
+    // what the tool sent, and Anthropic never sees it.
+    let res = via
+        .post(format!("http://{other}/pip/simple?x=1"))
+        .header("authorization", "Bearer for-the-other-host")
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    res.text().await.unwrap();
+    let seen = other_log.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/pip/simple");
+    assert_eq!(seen.headers["authorization"], "Bearer for-the-other-host");
+    assert_eq!(seen.headers["content-length"], "7");
+    assert_eq!(seen.headers["via"], "1.1 mmate");
+    assert_eq!(
+        r.anthropic.lock().unwrap().len(),
+        1,
+        "nothing of it went to Anthropic"
+    );
+
+    // A request that has been through the router already is not passed on again: a router that is its own proxy (it
+    // started inside a session) would else send it round for ever.
+    let res = via
+        .get(format!("http://{other}/loop"))
+        .header("via", "1.1 mmate")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 508);
+    assert_eq!(
+        other_log.lock().unwrap().len(),
+        1,
+        "it never reached the host"
+    );
+
+    // A host that is not there is a 502 that names it, not a hang.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone_addr = gone.local_addr().unwrap();
+    drop(gone);
+    let res = via
+        .get(format!("http://{gone_addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    assert!(res.text().await.unwrap().contains("unreachable"));
+}
+
+/// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
+/// `content-length` says. Gives up after ten seconds, so a router that never answers fails the test.
+async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            s.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head
+            .to_ascii_lowercase()
+            .split("content-length: ")
+            .nth(1)
+            .and_then(|rest| rest.split("\r\n").next()?.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        s.read_exact(&mut body).await.unwrap();
+        (head, String::from_utf8_lossy(&body).into_owned())
+    })
+    .await
+    .expect("the router answered")
+}
+
+/// The count of open tunnels is the process's, so the tests that open one take turns.
+static ONE_TUNNEL_TEST_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A server that sends back what it is sent.
+async fn echo() -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// A stand-in for the user's proxy: it keeps the head of every `CONNECT` it gets, answers `status` and, when that is a
+/// 200, sends back what the tunnel carries.
+async fn proxy_answering(status: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let kept = heads.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let (mut head, mut byte) = (Vec::new(), [0u8]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    if s.read_exact(&mut byte).await.is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                kept.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let reply = format!("HTTP/1.1 {status}\r\n\r\n");
+                if s.write_all(reply.as_bytes()).await.is_err() || !status.starts_with("200") {
+                    return;
+                }
+                let mut buf = [0u8; 64];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, heads)
+}
+
+/// A router that sends what it opens through `proxy`, except for the hosts in `no_proxy`, and the reply to a `CONNECT`
+/// for `target` through it.
+async fn connect_through(
+    proxy: &str,
+    no_proxy: &str,
+    target: &str,
+    via: bool,
+) -> (tokio::net::TcpStream, String, String) {
+    use tokio::io::AsyncWriteExt;
+    init();
+    let cfg = Config::parse(
+        r#"{ "listen": { "port": 0 }, "auditLog": "", "sources": { "codex": false } }"#,
+    )
+    .unwrap();
+    let (router, _handle) = router::spawn_behind(cfg, proxy, no_proxy).await.unwrap();
+    let mut s = tokio::net::TcpStream::connect(router).await.unwrap();
+    let extra = if via { "via: 1.1 mmate\r\n" } else { "" };
+    s.write_all(format!("CONNECT {target} HTTP/1.1\r\nhost: {target}\r\n{extra}\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (head, body) = read_reply(&mut s).await;
+    (s, head, body)
+}
+
+/// With a proxy of the user's own, Claude Code's HTTPS goes through it as it would have without the router in
+/// between (ADR 0031): the credentials of the proxy's URL are sent, a host in `NO_PROXY` is reached directly, and a
+/// proxy that refuses, or is not an `http://` one, is a 502 that says so.
+#[tokio::test]
+async fn a_tunnel_goes_through_the_proxy_of_the_user_unless_their_no_proxy_says_otherwise() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _turn = ONE_TUNNEL_TEST_AT_A_TIME.lock().await;
+    let (proxy, heads) = proxy_answering("200 Connection established").await;
+    let url = format!("http://user:pw@{proxy}");
+    let (mut s, head, _) = connect_through(&url, "127.0.0.1", "example.invalid:443", false).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    s.write_all(b"through the proxy").await.unwrap();
+    let mut back = vec![0u8; 17];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the proxy's answer came back")
+        .unwrap();
+    assert_eq!(back, b"through the proxy");
+    let sent = heads.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    // `user:pw` in Basic, and a mark that lets a loop through the router be found.
+    assert!(
+        sent[0]
+            .starts_with("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n"),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("Proxy-Authorization: Basic dXNlcjpwdw==\r\n"),
+        "{}",
+        sent[0]
+    );
+    assert!(sent[0].contains("Via: 1.1 mmate\r\n"), "{}", sent[0]);
+
+    // A host in NO_PROXY is reached straight: the echo server answers, and the proxy has heard nothing more.
+    let echo = echo().await;
+    let (mut s, head, _) = connect_through(&url, "127.0.0.1", &echo.to_string(), false).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    s.write_all(b"straight").await.unwrap();
+    let mut back = vec![0u8; 8];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the host's answer came back")
+        .unwrap();
+    assert_eq!(back, b"straight");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+
+    // A proxy that refuses is a 502 that names its answer, so the client sees why and not a reset.
+    let (refusing, _) = proxy_answering("407 Proxy Authentication Required").await;
+    let (_, head, body) = connect_through(
+        &format!("http://{refusing}"),
+        "",
+        "example.invalid:443",
+        false,
+    )
+    .await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("407"),
+        "{head}{body}"
+    );
+    // The router opens a tunnel through an http:// proxy only.
+    let (_, head, body) =
+        connect_through("socks5://127.0.0.1:1", "", "example.invalid:443", false).await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("socks5"),
+        "{head}{body}"
+    );
+
+    // A `CONNECT` that has been through the router already is not opened again: a router that is its own proxy would
+    // else send it round for ever. The proxy is not asked.
+    let (_, head, _) = connect_through(&url, "", "example.invalid:443", true).await;
+    assert!(head.starts_with("HTTP/1.1 508"), "{head}");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+}
+
+/// Claude Code sends all of its HTTPS through `HTTP_PROXY` as `CONNECT host:443` (19 of them in one `claude -p`, seen
+/// with Claude Code 2.1.353): sign-in and Remote Control among them. The router passes the bytes through unread
+/// (ADR 0031); a router that answers it with an error is what made `claude remote-control` stop with "proxy refused the
+/// connection".
+#[tokio::test]
+async fn a_connect_is_a_tunnel_to_the_host_it_names() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _turn = ONE_TUNNEL_TEST_AT_A_TIME.lock().await;
+    let r = rig("", false).await;
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = echo.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut s = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    s.write_all(format!("CONNECT {echo_addr} HTTP/1.1\r\nhost: {echo_addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(read_reply(&mut s).await.0.starts_with("HTTP/1.1 200"));
+    // What the client sends after that is not read by the router: it goes to the host, and its answer comes back.
+    let hello = b"\x16\x03\x01 a TLS hello, say";
+    s.write_all(hello).await.unwrap();
+    let mut back = vec![0u8; hello.len()];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the host's answer came back through the tunnel")
+        .unwrap();
+    assert_eq!(back, hello);
+    assert!(r.anthropic.lock().unwrap().is_empty() && r.gateway.lock().unwrap().is_empty());
+    // A router that is stopping waits for it (`main`), as it does for a request: the server itself does not.
+    assert!(router::open_tunnels() >= 1);
+    drop(s);
+    let started = Instant::now();
+    while router::open_tunnels() > 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the tunnel is still counted after its client closed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // A host that is not there is a 502 that names it.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone_addr = gone.local_addr().unwrap();
+    drop(gone);
+    let mut s = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    s.write_all(format!("CONNECT {gone_addr} HTTP/1.1\r\nhost: {gone_addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (head, body) = read_reply(&mut s).await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("unreachable"),
+        "{head}{body}"
+    );
+}
+
 #[tokio::test]
 async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
     init();

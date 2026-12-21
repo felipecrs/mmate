@@ -15,7 +15,11 @@ mmate refuses any other. Other machines cannot reach the router.
 
 Any program on your machine can: the router has no login of its own, because it holds only keys you
 gave it for models you chose. A program that can talk to the port can spend those keys, the same
-way a program that can read `credentials.json` can. Both need to run as you, or as an administrator.
+way a program that can read `credentials.json` can. Reading the file needs a program that runs as you or as an
+administrator; the port is open to every program and every user of the computer.
+The router is also the HTTP proxy of a Claude Code session, so a program that talks to the port can have it
+connect to any host and port too, as it could by connecting itself. With a proxy of your own in the router's
+environment (`HTTPS_PROXY`), it connects through that proxy, with the user and password in its URL.
 
 ## What it keeps
 
@@ -36,8 +40,10 @@ way a program that can read `credentials.json` can. Both need to run as you, or 
 - The request body without `safeguards` and `metadata`, which carry the working directory, git
   state and account ids.
 
-Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Nothing
-else is passed through ([How it works](/concepts/how-it-works/#the-router)).
+Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Claude
+Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it does not read, and the
+plain-HTTP requests of a session's programs for other hosts are passed on to them. Nothing else is passed
+through ([How it works](/concepts/how-it-works/#the-router), [Remote Control](/harnesses/claude-code/#remote-control)).
 
 ## Failing closed
 

@@ -1806,6 +1806,8 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "http",
+ "hyper",
+ "hyper-util",
  "jsonc-parser",
  "libc",
  "ratatui",

@@ -5,9 +5,10 @@ use crate::harness::claude::{Route, route};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
+use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -36,6 +37,10 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 pub struct App {
     cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
+    /// The user's own proxy and `NO_PROXY`, read when the router starts (`proxy_in_env`), which the tunnels are opened
+    /// through: Claude Code is told to use the router as its proxy, so the router stands in for theirs (ADR 0031).
+    /// `client` finds a proxy for what it sends in its own way, and on Windows and macOS in the system's settings too.
+    proxy: Matcher,
     audit: Option<Mutex<Audit>>,
     seq: AtomicU64,
     /// Live session registrations: the shim of every running session holds one open, and the
@@ -531,12 +536,17 @@ impl Stream for Tracked {
     }
 }
 
-fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
-    let mut headers = res.headers().clone();
+/// Takes out the headers that describe one connection, and the framing hyper does itself.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in HOP_BY_HOP {
         headers.remove(name);
     }
     headers.remove("transfer-encoding");
+}
+
+fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
+    let mut headers = res.headers().clone();
+    strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
     let body = Body::from_stream(Tracked {
@@ -577,6 +587,10 @@ impl App {
     }
 
     pub fn new(cfg: Config) -> App {
+        App::behind(cfg, matcher_from_env())
+    }
+
+    fn behind(cfg: Config, proxy: Matcher) -> App {
         let audit = cfg.audit_path().and_then(|path| {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -592,6 +606,7 @@ impl App {
         App {
             cfg: std::sync::RwLock::new(Arc::new(cfg)),
             client,
+            proxy,
             audit,
             seq: AtomicU64::new(0),
             clients: Arc::new(AtomicUsize::new(0)),
@@ -680,9 +695,254 @@ async fn retryable(res: Response<Body>) -> Response<Body> {
     Response::from_parts(head, Body::from(bytes))
 }
 
+/// Whether a request names another host in absolute form, as the client of an HTTP proxy sends it: the plain-HTTP
+/// traffic of the tools a session runs, which its `HTTP_PROXY` sends here (ADR 0031). A request for the API's own
+/// host is Claude Code's and a request for the router's own address is its own, so neither is.
+fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
+    let (Some(_), Some(authority)) = (uri.scheme(), uri.authority()) else {
+        return false;
+    };
+    let own = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    !authority.host().eq_ignore_ascii_case("api.anthropic.com")
+        && !authority.as_str().eq_ignore_ascii_case(&own)
+}
+
+/// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
+/// started inside a session has that session's `HTTP_PROXY`, which is itself, so what it sends on would come back to it
+/// for ever (6,620 connections in a few seconds, in a test).
+const VIA: &str = "1.1 mmate";
+
+/// Whether a request has been through this router already.
+fn looped(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("via")
+        .iter()
+        .any(|v| v.as_bytes().windows(VIA.len()).any(|w| w == VIA.as_bytes()))
+}
+
+/// Passes a request for another host on, as an HTTP proxy does. Not audited: it is not a model call. The router
+/// listens on this computer only (the config refuses any other `listen.host`), so this is no open proxy.
+async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let host = parts.uri.host().unwrap_or_default().to_string();
+    let mut headers = parts.headers;
+    if looped(&headers) {
+        return error_response(
+            StatusCode::LOOP_DETECTED,
+            &format!(
+                "{host}: this request has been through the router already, so the router is its own proxy"
+            ),
+        );
+    }
+    let has_body = headers.get("content-length").is_some_and(|v| v != "0")
+        || headers.contains_key("transfer-encoding");
+    strip_hop_by_hop(&mut headers);
+    headers.append("via", HeaderValue::from_static(VIA));
+    let mut sent = app
+        .client
+        .request(parts.method, parts.uri.to_string())
+        .headers(headers);
+    if has_body {
+        sent = sent.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+    }
+    match sent.send().await {
+        Ok(res) => {
+            let status = res.status();
+            let mut headers = res.headers().clone();
+            strip_hop_by_hop(&mut headers);
+            let mut response = Response::new(Body::from_stream(res.bytes_stream()));
+            *response.status_mut() = status;
+            *response.headers_mut() = headers;
+            response
+        }
+        Err(e) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("{host} unreachable: {}", crate::upstream::why(&e)),
+        ),
+    }
+}
+
+/// The user's proxy in the environment, as Claude Code picks it: one for everything, `HTTPS_PROXY` before `HTTP_PROXY`
+/// before `ALL_PROXY`, each in either case (2.1.353, measured with each alone and in pairs; a SOCKS `ALL_PROXY` is not
+/// used). The name of the variable and its value.
+pub fn proxy_in_env(env: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
+    [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let value = env(name)?;
+        let value = value.trim();
+        (!value.is_empty()).then(|| (name, value.to_string()))
+    })
+}
+
+/// The proxy the tunnels use: `proxy_in_env` and the user's `NO_PROXY`.
+fn matcher_from_env() -> Matcher {
+    let env = |name: &str| std::env::var(name).ok();
+    let mut builder = Matcher::builder();
+    if let Some((_, proxy)) = proxy_in_env(env) {
+        builder = builder.all(proxy);
+    }
+    let exempt = ["no_proxy", "NO_PROXY"]
+        .into_iter()
+        .find_map(env)
+        .unwrap_or_default();
+    builder.no(exempt).build()
+}
+
+/// How many `CONNECT` tunnels are open. The server counts a connection as finished once it is upgraded, so a router
+/// that is stopping waits on this itself (`main`): what Claude Code has in flight over HTTPS ends, not cut.
+static TUNNELS: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of open tunnels.
+pub fn open_tunnels() -> usize {
+    TUNNELS.load(Ordering::Relaxed)
+}
+
+/// One open tunnel, counted while it lives. It is dropped when the task that holds it ends, or is cancelled with its
+/// runtime, which a count down at the end of the task would not see.
+struct Open;
+
+impl Open {
+    fn new() -> Open {
+        TUNNELS.fetch_add(1, Ordering::Relaxed);
+        Open
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        TUNNELS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A `CONNECT`, which is how the client of an HTTP proxy opens an HTTPS connection: Claude Code sends all of its HTTPS
+/// (sign-in, Remote Control, telemetry) this way once `HTTP_PROXY` is set (ADR 0031). The bytes go through as they
+/// are, so the client still checks Anthropic's own certificate. Not audited: the router cannot read it. With a proxy of
+/// the user's own for it, the connection is opened through that one, as Claude Code would have done by itself.
+async fn tunnel(app: &App, req: Request<Body>) -> Response<Body> {
+    let Some(target) = req.uri().authority().map(|a| a.to_string()) else {
+        return error_response(StatusCode::BAD_REQUEST, "CONNECT needs a host and a port");
+    };
+    if looped(req.headers()) {
+        return error_response(
+            StatusCode::LOOP_DETECTED,
+            &format!(
+                "{target}: this request has been through the router already, so the router is its own proxy"
+            ),
+        );
+    }
+    let proxy = format!("https://{target}")
+        .parse::<Uri>()
+        .ok()
+        .and_then(|uri| app.proxy.intercept(&uri));
+    let opened = match &proxy {
+        Some(proxy) => through_proxy(proxy, &target).await,
+        None => connect(&target).await,
+    };
+    let mut upstream = match opened {
+        Ok(stream) => stream,
+        Err(why) => return error_response(StatusCode::BAD_GATEWAY, &why),
+    };
+    let upgrade = hyper::upgrade::on(req);
+    let open = Open::new();
+    tokio::spawn(async move {
+        let _open = open;
+        if let Ok(upgraded) = upgrade.await {
+            let mut client = hyper_util::rt::TokioIo::new(upgraded);
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        }
+    });
+    Response::new(Body::empty())
+}
+
+/// A TCP connection to `host:port`. The addresses are tried one after the other, IPv4 first: a name with an IPv6
+/// address and no IPv6 route would otherwise spend the whole wait on it, where the client that connects by itself
+/// falls back to IPv4 within a moment.
+async fn connect(target: &str) -> Result<tokio::net::TcpStream, String> {
+    let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host(target)
+        .await
+        .map_err(|e| format!("{target} unreachable: {e}"))?
+        .collect();
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut failed = format!("{target} has no address");
+    for addr in addrs {
+        match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(addr))
+            .await
+        {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => failed = format!("{target} unreachable: {e}"),
+            Err(_) => failed = format!("{target} did not answer within 5 s"),
+        }
+    }
+    Err(failed)
+}
+
+/// A connection to `target` opened through the user's HTTP proxy: a `CONNECT` to it, with the credentials of its URL.
+/// Only a plain `http://` proxy: a SOCKS one or one that is itself reached over TLS needs another handshake.
+async fn through_proxy(proxy: &Intercept, target: &str) -> Result<tokio::net::TcpStream, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let uri = proxy.uri();
+    let (Some("http"), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return Err(format!(
+            "the proxy is a {}:// one, and the router opens a tunnel through an http:// one only",
+            uri.scheme_str().unwrap_or("?")
+        ));
+    };
+    let at = format!("{host}:{}", uri.port_u16().unwrap_or(80));
+    let mut stream = connect(&at).await?;
+    let mut head = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nVia: {VIA}\r\n");
+    if let Some(auth) = proxy.basic_auth() {
+        head += &format!(
+            "Proxy-Authorization: {}\r\n",
+            auth.to_str().unwrap_or_default()
+        );
+    }
+    head += "\r\n";
+    let handshake = async {
+        stream.write_all(head.as_bytes()).await?;
+        // A byte at a time, so that nothing of the tunnel behind the reply is read.
+        let mut reply = Vec::new();
+        let mut byte = [0u8];
+        while !reply.ends_with(b"\r\n\r\n") {
+            if reply.len() > 8192 {
+                return Err(std::io::Error::other("a reply head that does not end"));
+            }
+            stream.read_exact(&mut byte).await?;
+            reply.push(byte[0]);
+        }
+        Ok(reply)
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(10), handshake)
+        .await
+        .map_err(|_| format!("the proxy {at} did not answer within 10 s"))?
+        .map_err(|e| format!("the proxy {at}: {e}"))?;
+    let text = String::from_utf8_lossy(&reply);
+    let status = text.lines().next().unwrap_or_default();
+    if status.split(' ').nth(1) == Some("200") {
+        Ok(stream)
+    } else {
+        Err(format!(
+            "the proxy {at} answered \"{status}\" to CONNECT {target}"
+        ))
+    }
+}
+
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+    if req.method() == Method::CONNECT {
+        return tunnel(&app, req).await;
+    }
+    if is_for_another_host(&app.cfg(), req.uri()) {
+        return forward_to_host(app, req).await;
+    }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
         return serve(State(app), req).await;
     }
@@ -1652,7 +1912,10 @@ async fn chat_call(
 }
 
 pub fn app(cfg: Config) -> (Router, Arc<App>) {
-    let state = Arc::new(App::new(cfg));
+    serve_with(Arc::new(App::new(cfg)))
+}
+
+fn serve_with(state: Arc<App>) -> (Router, Arc<App>) {
     (
         Router::new().fallback(handle).with_state(state.clone()),
         state,
@@ -1687,13 +1950,32 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
 
 /// Binds the configured address and serves in the background.
 pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    spawn_with(cfg, matcher_from_env()).await
+}
+
+#[doc(hidden)]
+/// `spawn` for a router that uses `proxy` (a URL, with the credentials it needs) except for the hosts in `no_proxy`,
+/// as if they were in its environment: a test cannot set a variable for one router among its neighbours.
+pub async fn spawn_behind(
+    cfg: Config,
+    proxy: &str,
+    no_proxy: &str,
+) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let matcher = Matcher::builder().all(proxy).no(no_proxy).build();
+    spawn_with(cfg, matcher).await
+}
+
+async fn spawn_with(
+    cfg: Config,
+    proxy: Matcher,
+) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener =
         tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)).await?;
     let addr = listener.local_addr()?;
     let mut cfg = cfg;
     // Port 0 asks the kernel for a free one: record what it picked, so the router can call itself.
     cfg.listen.port = addr.port();
-    let (router, _state) = app(cfg);
+    let (router, _state) = serve_with(Arc::new(App::behind(cfg, proxy)));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
@@ -1703,6 +1985,37 @@ pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::Joi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`: with each alone
+    /// and in pairs, the proxy it chose saw 12 requests and the other none (2.1.353).
+    #[test]
+    fn the_proxy_of_the_user_is_picked_as_claude_code_picks_it() {
+        fn picked(vars: &'static [(&str, &str)]) -> Option<(&'static str, String)> {
+            proxy_in_env(|k| {
+                vars.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, value)| value.to_string())
+            })
+        }
+        let all = &[
+            ("ALL_PROXY", "c"),
+            ("HTTP_PROXY", "b"),
+            ("HTTPS_PROXY", "a"),
+        ];
+        assert_eq!(picked(all), Some(("HTTPS_PROXY", "a".into())));
+        assert_eq!(picked(&all[..2]), Some(("HTTP_PROXY", "b".into())));
+        assert_eq!(picked(&all[..1]), Some(("ALL_PROXY", "c".into())));
+        assert_eq!(
+            picked(&[("https_proxy", " d ")]),
+            Some(("https_proxy", "d".into()))
+        );
+        // An empty one is not a proxy: Claude Code goes on to the next.
+        assert_eq!(
+            picked(&[("HTTPS_PROXY", " "), ("HTTP_PROXY", "b")]),
+            Some(("HTTP_PROXY", "b".into()))
+        );
+        assert_eq!(picked(&[]), None);
+    }
 
     #[test]
     fn formats_iso_time() {

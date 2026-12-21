@@ -522,9 +522,13 @@ mod store {
                 .env("MMATE_STATE", self.dir.join("state"))
                 .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
                 .env("MMATE_MODE", "on")
+                // Not the settings of whoever runs the tests: Claude Code's are looked at for a proxy (ADR 0031).
+                .env("USERPROFILE", self.dir.join("home"))
                 .env_remove("CLAUDE_CONFIG_DIR")
                 // Written with other letters than the shim's, which it still replaces.
-                .env("Anthropic_Base_Url", "http://elsewhere.invalid");
+                .env("Anthropic_Base_Url", "http://elsewhere.invalid")
+                .env("Http_Proxy", "http://elsewhere.invalid")
+                .env("Https_Proxy", "http://elsewhere.invalid");
             match package {
                 Some(package) => command.env("MMATE_TEST_PACKAGE", package),
                 None => command.env_remove("MMATE_TEST_PACKAGE"),
@@ -672,14 +676,14 @@ mod store {
     }
 
     /// Runs the shim with `config` added to the config, stdin "hello". The stand-in echoes its stdin, prints
-    /// `ANTHROPIC_BASE_URL`, waits a few seconds so that its parent can be looked at, and exits 42.
+    /// `ANTHROPIC_BASE_URL` and `HTTP_PROXY`, waits a few seconds so that its parent can be looked at, and exits 42.
     fn run(config: &str, package: Option<&str>, env: &[(&str, PathBuf)]) -> Run {
         let store = Store::new(config);
         let mut command = store.command(
             &[
                 "/d",
                 "/c",
-                "more & echo url=%ANTHROPIC_BASE_URL% & ping -n 4 127.0.0.1 >nul & exit 42",
+                "more & echo url=%ANTHROPIC_BASE_URL% & echo proxy=%HTTP_PROXY% & echo sproxy=%HTTPS_PROXY% & ping -n 4 127.0.0.1 >nul & exit 42",
             ],
             package,
             env,
@@ -713,8 +717,14 @@ mod store {
             report(&run.output)
         );
         assert!(out.contains("hello"), "{}", report(&run.output));
-        let url = format!("url=http://127.0.0.1:{}", run.port);
-        assert!(out.contains(&url), "{}", report(&run.output));
+        // Claude Code is told it talks to Anthropic, and the router is its proxy (ADR 0031).
+        for want in [
+            "url=http://api.anthropic.com".to_string(),
+            format!("proxy=http://127.0.0.1:{}", run.port),
+            format!("sproxy=http://127.0.0.1:{}", run.port),
+        ] {
+            assert!(out.contains(&want), "{want}: {}", report(&run.output));
+        }
     }
 
     #[test]

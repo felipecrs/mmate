@@ -83,6 +83,62 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+/// What Claude Code adds to a request when it believes it talks to api.anthropic.com (ADR 0031), which it decides
+/// from its own feature flags, so a session may carry some of it and another none: a `diagnostics` and a `thread`
+/// field, a `scope` on `cache_control`, `eager_input_streaming` on tools, and the `advisor_*` tool of Anthropic's
+/// own models. Only Anthropic's API knows them, some behind betas the router does not pass on, so a provider would
+/// refuse the request or be offered a tool nothing answers. A request for a Claude model is sent as it is and never
+/// comes here. A new one a later Claude Code adds goes in here too.
+fn strip_first_party_only(body: &mut Value) {
+    fn scope(v: &mut Value) {
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(scope),
+            Value::Object(map) => {
+                if let Some(Value::Object(marker)) = map.get_mut("cache_control") {
+                    marker.remove("scope");
+                }
+                map.values_mut().for_each(scope);
+            }
+            _ => {}
+        }
+    }
+    if let Some(map) = body.as_object_mut() {
+        map.remove("diagnostics");
+        map.remove("thread");
+    }
+    // `get_mut`: indexing a missing key would add it as `null`.
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        tools.retain(|t| {
+            !t["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("advisor_"))
+        });
+        for tool in tools {
+            if let Some(map) = tool.as_object_mut() {
+                map.remove("eager_input_streaming");
+            }
+        }
+    }
+    // The billing line leads the system prompt, and `cch`, the prompt id and the turn counters in it change on every
+    // request: a provider that caches the prompt by its prefix would reuse nothing past it, the conversation included
+    // (82% of a three-turn prompt shared, against 99.8%). What it said before is `cc_version` and `cc_entrypoint`.
+    if let Some(Value::String(text)) = body
+        .get_mut("system")
+        .and_then(|s| s.get_mut(0))
+        .and_then(|block| block.get_mut("text"))
+        && let Some(fields) = text.strip_prefix("x-anthropic-billing-header:")
+    {
+        let kept: String = fields
+            .split(';')
+            .map(str::trim)
+            .filter(|f| f.starts_with("cc_version=") || f.starts_with("cc_entrypoint="))
+            .map(|f| format!(" {f};"))
+            .collect();
+        *text = format!("x-anthropic-billing-header:{kept}");
+    }
+    scope(body);
+}
+
 #[cfg(feature = "native")]
 /// A failed request as text: what went wrong (connection refused, timed out), never the URL, which can carry a key.
 pub fn why(e: &reqwest::Error) -> String {
@@ -416,6 +472,7 @@ pub fn prepare(
 ) -> Prepared {
     let (p, m) = (r.provider, r.model);
     let mut src = anthropic.clone();
+    strip_first_party_only(&mut src);
     let level = src["output_config"]["effort"].as_str().map(str::to_string);
     src["model"] = json!(m.id);
     if !m.vision {
@@ -564,6 +621,99 @@ mod tests {
             text("<system-reminder>")
         ]));
         assert!(!asked(vec![]));
+    }
+
+    /// Claude Code sends these when it believes it talks to api.anthropic.com, which is how the router reaches it
+    /// (ADR 0031). Captured from Claude Code 2.1.353 (a review ran it with an API key, in a project of tools): `thread`
+    /// and `diagnostics` at the top, `scope` on a system block's marker, `eager_input_streaming` on 15 of 17 tools and
+    /// an `advisor_20260301` tool.
+    #[test]
+    fn what_only_anthropics_own_api_takes_is_not_sent_to_a_provider() {
+        let models = r#"{ "m": { "provider": "o", "id": "v/m" }, "native": { "provider": "a", "id": "v/native" } }"#;
+        let c = cfg(models, "");
+        let request = json!({ "model": "x", "max_tokens": 9, "thread": { "type": "create" }, "diagnostics": { "previous_message_id": null },
+            "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "1h", "scope": "global" } }],
+            "tools": [
+                { "name": "Read", "input_schema": { "type": "object" }, "eager_input_streaming": true, "cache_control": { "type": "ephemeral", "scope": "global" } },
+                { "type": "advisor_20260301", "name": "advisor", "model": "claude-opus-5-5", "defer_loading": true },
+                { "name": "Bash", "input_schema": { "type": "object" }, "defer_loading": true }],
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral", "scope": "global" } }] }] });
+        let r = c.handle("native").unwrap();
+        let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+        let sent = serde_json::to_string(&body).unwrap();
+        for gone in [
+            "diagnostics",
+            "thread",
+            "scope",
+            "eager_input_streaming",
+            "advisor",
+        ] {
+            assert!(!sent.contains(gone), "{gone}: {sent}");
+        }
+        // The rest stays: the marker, the other tools and what they say.
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({ "type": "ephemeral", "ttl": "1h" })
+        );
+        let tools: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(tools, ["Read", "Bash"]);
+        assert_eq!(body["tools"][1]["defer_loading"], true);
+        // A chat provider that takes markers is not sent the scope either.
+        let mut with_cache = c.clone();
+        with_cache.providers.get_mut("o").unwrap().cache_control = true;
+        let r = with_cache.handle("m").unwrap();
+        let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+        let sent = serde_json::to_string(&body).unwrap();
+        assert!(
+            sent.contains("ephemeral") && !sent.contains("scope") && !sent.contains("advisor"),
+            "{sent}"
+        );
+    }
+
+    /// The billing line Claude Code puts first in the system prompt carries a hash, a prompt id and turn counters that
+    /// change on every request (captured from 2.1.353, turns 1 and 3 of one conversation), and a provider that caches by
+    /// prefix would reuse nothing past it. It is what the line said before ADR 0031: the version and the entrypoint.
+    #[test]
+    fn the_first_line_of_the_prompt_is_the_same_on_every_request() {
+        let c = cfg(r#"{ "native": { "provider": "a", "id": "v/native" } }"#, "");
+        let r = c.handle("native").unwrap();
+        let first_line = |tail: &str| {
+            let text = format!(
+                "x-anthropic-billing-header: cc_version=2.1.353.918; cc_entrypoint=claude-desktop;{tail}"
+            );
+            let request = json!({ "model": "x", "max_tokens": 9, "messages": [],
+                "system": [{ "type": "text", "text": text }, { "type": "text", "text": "You are an agent." }] });
+            let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+            assert_eq!(body["system"][1]["text"], "You are an agent.");
+            body["system"][0]["text"].as_str().unwrap().to_string()
+        };
+        let one = first_line(
+            " cch=6f8b7; cc_prompt_id=a78bb191-bda9; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;",
+        );
+        let three = first_line(
+            " cch=43750; cc_prompt_id=fb2f6607-90a4; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=3;",
+        );
+        let before =
+            "x-anthropic-billing-header: cc_version=2.1.353.918; cc_entrypoint=claude-desktop;";
+        assert_eq!(one, before);
+        assert_eq!(three, before);
+
+        // A request with no tools or system prompt (Claude Code's small side requests) is not given them as `null`.
+        let bare = json!({ "model": "x", "max_tokens": 9, "messages": [] });
+        let body = prepare(&r, &bare, &HeaderMap::new(), &env, &no_credential, false).body;
+        assert!(
+            body.get("tools").is_none() && body.get("system").is_none(),
+            "{body}"
+        );
+        // A first block that is not the billing line is left alone.
+        let other = json!({ "model": "x", "max_tokens": 9, "messages": [], "system": [{ "type": "text", "text": "cch=1; hello" }] });
+        let body = prepare(&r, &other, &HeaderMap::new(), &env, &no_credential, false).body;
+        assert_eq!(body["system"][0]["text"], "cch=1; hello");
     }
 
     fn prefixed_with(mut c: Config, text: &str) -> Config {
