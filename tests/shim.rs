@@ -522,10 +522,13 @@ mod store {
                 .env("MMATE_STATE", self.dir.join("state"))
                 .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
                 .env("MMATE_MODE", "on")
+                // Not the settings of whoever runs the tests: Claude Code's are looked at for a proxy (ADR 0031).
+                .env("USERPROFILE", self.dir.join("home"))
                 .env_remove("CLAUDE_CONFIG_DIR")
                 // Written with other letters than the shim's, which it still replaces.
                 .env("Anthropic_Base_Url", "http://elsewhere.invalid")
-                .env("Http_Proxy", "http://elsewhere.invalid");
+                .env("Http_Proxy", "http://elsewhere.invalid")
+                .env("Https_Proxy", "http://elsewhere.invalid");
             match package {
                 Some(package) => command.env("MMATE_TEST_PACKAGE", package),
                 None => command.env_remove("MMATE_TEST_PACKAGE"),
@@ -680,7 +683,7 @@ mod store {
             &[
                 "/d",
                 "/c",
-                "more & echo url=%ANTHROPIC_BASE_URL% & echo proxy=%HTTP_PROXY% & ping -n 4 127.0.0.1 >nul & exit 42",
+                "more & echo url=%ANTHROPIC_BASE_URL% & echo proxy=%HTTP_PROXY% & echo sproxy=%HTTPS_PROXY% & ping -n 4 127.0.0.1 >nul & exit 42",
             ],
             package,
             env,
@@ -718,6 +721,7 @@ mod store {
         for want in [
             "url=http://api.anthropic.com".to_string(),
             format!("proxy=http://127.0.0.1:{}", run.port),
+            format!("sproxy=http://127.0.0.1:{}", run.port),
         ] {
             assert!(out.contains(&want), "{want}: {}", report(&run.output));
         }

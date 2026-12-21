@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
+use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -36,6 +37,10 @@ const MAX_BODY: usize = 512 * 1024 * 1024;
 pub struct App {
     cfg: std::sync::RwLock<Arc<Config>>,
     client: reqwest::Client,
+    /// The user's own proxy (`HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, read when the router starts), which the tunnels
+    /// are opened through: Claude Code is told to use the router as its proxy, so the router stands in for theirs
+    /// (ADR 0031). `client` reads the same variables by itself.
+    proxy: Matcher,
     audit: Option<Mutex<Audit>>,
     seq: AtomicU64,
     /// Live session registrations: the shim of every running session holds one open, and the
@@ -582,6 +587,10 @@ impl App {
     }
 
     pub fn new(cfg: Config) -> App {
+        App::behind(cfg, Matcher::from_env())
+    }
+
+    fn behind(cfg: Config, proxy: Matcher) -> App {
         let audit = cfg.audit_path().and_then(|path| {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -597,6 +606,7 @@ impl App {
         App {
             cfg: std::sync::RwLock::new(Arc::new(cfg)),
             client,
+            proxy,
             audit,
             seq: AtomicU64::new(0),
             clients: Arc::new(AtomicUsize::new(0)),
@@ -702,17 +712,21 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
 /// for ever (6,620 connections in a few seconds, in a test).
 const VIA: &str = "1.1 mmate";
 
+/// Whether a request has been through this router already.
+fn looped(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("via")
+        .iter()
+        .any(|v| v.as_bytes().windows(VIA.len()).any(|w| w == VIA.as_bytes()))
+}
+
 /// Passes a request for another host on, as an HTTP proxy does. Not audited: it is not a model call. The router
 /// listens on this computer only (the config refuses any other `listen.host`), so this is no open proxy.
 async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let host = parts.uri.host().unwrap_or_default().to_string();
     let mut headers = parts.headers;
-    if headers
-        .get_all("via")
-        .iter()
-        .any(|v| v.as_bytes().windows(VIA.len()).any(|w| w == VIA.as_bytes()))
-    {
+    if looped(&headers) {
         return error_response(
             StatusCode::LOOP_DETECTED,
             &format!(
@@ -757,59 +771,140 @@ pub fn open_tunnels() -> usize {
     TUNNELS.load(Ordering::Relaxed)
 }
 
+/// One open tunnel, counted while it lives. It is dropped when the task that holds it ends, or is cancelled with its
+/// runtime, which a count down at the end of the task would not see.
+struct Open;
+
+impl Open {
+    fn new() -> Open {
+        TUNNELS.fetch_add(1, Ordering::Relaxed);
+        Open
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        TUNNELS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// A `CONNECT`, which is how the client of an HTTP proxy opens an HTTPS connection: Claude Code sends all of its HTTPS
 /// (sign-in, Remote Control, telemetry) this way once `HTTP_PROXY` is set (ADR 0031). The bytes go through as they
-/// are, so the client still checks Anthropic's own certificate. Not audited: the router cannot read it.
-async fn tunnel(req: Request<Body>) -> Response<Body> {
+/// are, so the client still checks Anthropic's own certificate. Not audited: the router cannot read it. With a proxy of
+/// the user's own for it, the connection is opened through that one, as Claude Code would have done by itself.
+async fn tunnel(app: &App, req: Request<Body>) -> Response<Body> {
     let Some(target) = req.uri().authority().map(|a| a.to_string()) else {
         return error_response(StatusCode::BAD_REQUEST, "CONNECT needs a host and a port");
     };
-    // One address after the other, IPv4 first: a name with an IPv6 address and no IPv6 route would otherwise
-    // spend the whole wait on it, where the client that connects by itself falls back to IPv4 within a moment.
-    let mut addrs: Vec<SocketAddr> = match tokio::net::lookup_host(&target).await {
-        Ok(found) => found.collect(),
-        Err(e) => {
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("{target} unreachable: {e}"),
-            );
-        }
-    };
-    addrs.sort_by_key(|a| a.is_ipv6());
-    let mut failed = format!("{target} has no address");
-    let mut upstream = None;
-    for addr in addrs {
-        match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(addr))
-            .await
-        {
-            Ok(Ok(stream)) => {
-                upstream = Some(stream);
-                break;
-            }
-            Ok(Err(e)) => failed = format!("{target} unreachable: {e}"),
-            Err(_) => failed = format!("{target} did not answer within 5 s"),
-        }
+    if looped(req.headers()) {
+        return error_response(
+            StatusCode::LOOP_DETECTED,
+            &format!(
+                "{target}: this request has been through the router already, so the router is its own proxy"
+            ),
+        );
     }
-    let Some(mut upstream) = upstream else {
-        return error_response(StatusCode::BAD_GATEWAY, &failed);
+    let proxy = format!("https://{target}")
+        .parse::<Uri>()
+        .ok()
+        .and_then(|uri| app.proxy.intercept(&uri));
+    let opened = match &proxy {
+        Some(proxy) => through_proxy(proxy, &target).await,
+        None => connect(&target).await,
+    };
+    let mut upstream = match opened {
+        Ok(stream) => stream,
+        Err(why) => return error_response(StatusCode::BAD_GATEWAY, &why),
     };
     let upgrade = hyper::upgrade::on(req);
-    TUNNELS.fetch_add(1, Ordering::Relaxed);
+    let open = Open::new();
     tokio::spawn(async move {
+        let _open = open;
         if let Ok(upgraded) = upgrade.await {
             let mut client = hyper_util::rt::TokioIo::new(upgraded);
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
         }
-        TUNNELS.fetch_sub(1, Ordering::Relaxed);
     });
     Response::new(Body::empty())
+}
+
+/// A TCP connection to `host:port`. The addresses are tried one after the other, IPv4 first: a name with an IPv6
+/// address and no IPv6 route would otherwise spend the whole wait on it, where the client that connects by itself
+/// falls back to IPv4 within a moment.
+async fn connect(target: &str) -> Result<tokio::net::TcpStream, String> {
+    let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host(target)
+        .await
+        .map_err(|e| format!("{target} unreachable: {e}"))?
+        .collect();
+    addrs.sort_by_key(|a| a.is_ipv6());
+    let mut failed = format!("{target} has no address");
+    for addr in addrs {
+        match tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(addr))
+            .await
+        {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => failed = format!("{target} unreachable: {e}"),
+            Err(_) => failed = format!("{target} did not answer within 5 s"),
+        }
+    }
+    Err(failed)
+}
+
+/// A connection to `target` opened through the user's HTTP proxy: a `CONNECT` to it, with the credentials of its URL.
+/// Only a plain `http://` proxy: a SOCKS one or one that is itself reached over TLS needs another handshake.
+async fn through_proxy(proxy: &Intercept, target: &str) -> Result<tokio::net::TcpStream, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let uri = proxy.uri();
+    let (Some("http"), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return Err(format!(
+            "the proxy is a {}:// one, and the router opens a tunnel through an http:// one only",
+            uri.scheme_str().unwrap_or("?")
+        ));
+    };
+    let at = format!("{host}:{}", uri.port_u16().unwrap_or(80));
+    let mut stream = connect(&at).await?;
+    let mut head = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nVia: {VIA}\r\n");
+    if let Some(auth) = proxy.basic_auth() {
+        head += &format!(
+            "Proxy-Authorization: {}\r\n",
+            auth.to_str().unwrap_or_default()
+        );
+    }
+    head += "\r\n";
+    let handshake = async {
+        stream.write_all(head.as_bytes()).await?;
+        // A byte at a time, so that nothing of the tunnel behind the reply is read.
+        let mut reply = Vec::new();
+        let mut byte = [0u8];
+        while !reply.ends_with(b"\r\n\r\n") {
+            if reply.len() > 8192 {
+                return Err(std::io::Error::other("a reply head that does not end"));
+            }
+            stream.read_exact(&mut byte).await?;
+            reply.push(byte[0]);
+        }
+        Ok(reply)
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(10), handshake)
+        .await
+        .map_err(|_| format!("the proxy {at} did not answer within 10 s"))?
+        .map_err(|e| format!("the proxy {at}: {e}"))?;
+    let text = String::from_utf8_lossy(&reply);
+    let status = text.lines().next().unwrap_or_default();
+    if status.split(' ').nth(1) == Some("200") {
+        Ok(stream)
+    } else {
+        Err(format!(
+            "the proxy {at} answered \"{status}\" to CONNECT {target}"
+        ))
+    }
 }
 
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
     if req.method() == Method::CONNECT {
-        return tunnel(req).await;
+        return tunnel(&app, req).await;
     }
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
@@ -1783,7 +1878,10 @@ async fn chat_call(
 }
 
 pub fn app(cfg: Config) -> (Router, Arc<App>) {
-    let state = Arc::new(App::new(cfg));
+    serve_with(Arc::new(App::new(cfg)))
+}
+
+fn serve_with(state: Arc<App>) -> (Router, Arc<App>) {
     (
         Router::new().fallback(handle).with_state(state.clone()),
         state,
@@ -1818,13 +1916,31 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
 
 /// Binds the configured address and serves in the background.
 pub async fn spawn(cfg: Config) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    spawn_with(cfg, Matcher::from_env()).await
+}
+
+/// `spawn` for a router that uses `proxy` (a URL, with the credentials it needs) except for the hosts in `no_proxy`,
+/// as if they were in its environment: a test cannot set a variable for one router among its neighbours.
+pub async fn spawn_behind(
+    cfg: Config,
+    proxy: &str,
+    no_proxy: &str,
+) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
+    let matcher = Matcher::builder().all(proxy).no(no_proxy).build();
+    spawn_with(cfg, matcher).await
+}
+
+async fn spawn_with(
+    cfg: Config,
+    proxy: Matcher,
+) -> std::io::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let listener =
         tokio::net::TcpListener::bind((cfg.listen.host.as_str(), cfg.listen.port)).await?;
     let addr = listener.local_addr()?;
     let mut cfg = cfg;
     // Port 0 asks the kernel for a free one: record what it picked, so the router can call itself.
     cfg.listen.port = addr.port();
-    let (router, _state) = app(cfg);
+    let (router, _state) = serve_with(Arc::new(App::behind(cfg, proxy)));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });

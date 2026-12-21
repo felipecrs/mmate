@@ -56,6 +56,7 @@ impl Setup {
 echo ARGS %* > \"%SEEN%\"
 echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
 echo PROXY %HTTP_PROXY% >> \"%SEEN%\"
+echo SPROXY %HTTPS_PROXY% >> \"%SEEN%\"
 ",
             );
             #[cfg(not(windows))]
@@ -65,6 +66,7 @@ echo PROXY %HTTP_PROXY% >> \"%SEEN%\"
 echo ARGS \"$@\" > \"$SEEN\"
 echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
 echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
+echo SPROXY \"$HTTPS_PROXY\" >> \"$SEEN\"
 ",
             );
             std::fs::write(&path, text).unwrap();
@@ -79,6 +81,17 @@ echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
     }
 
     fn run(&self, harness: &str, args: &[&str], bypass: bool) -> String {
+        self.run_with(harness, args, bypass, |_| {}).0
+    }
+
+    /// `run`, with a say in the command, and what the launch wrote to stderr.
+    fn run_with(
+        &self,
+        harness: &str,
+        args: &[&str],
+        bypass: bool,
+        configure: impl FnOnce(&mut Command),
+    ) -> (String, String) {
         let seen = self.dir.join("seen.txt");
         let _ = std::fs::remove_file(&seen);
         let mut c = Command::new(MMATE);
@@ -86,11 +99,13 @@ echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
             .env_remove("ANTHROPIC_BASE_URL")
             .env_remove("HTTP_PROXY")
             .env_remove("http_proxy")
-            // A proxy of your own for HTTPS keeps the router as the base URL (ADR 0031): not what this test is about.
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
             .env_remove("MMATE_MODE")
             .args(args)
+            // Not the settings of whoever runs the tests: Claude Code's are looked at for a proxy (ADR 0031).
+            .env("CLAUDE_CONFIG_DIR", self.dir.join("claude-config"))
+            .current_dir(&self.dir)
             .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
             .env("MMATE_STATE", self.dir.join("state"))
             .env("SEEN", &seen)
@@ -101,16 +116,15 @@ echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
         if bypass {
             c.env("MMATE_BYPASS", "1");
         }
+        configure(&mut c);
         let out = c.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
         // A .cmd stand-in shows the quotes the way cmd.exe does; the harness itself is not asked about them.
-        std::fs::read_to_string(seen)
+        let seen = std::fs::read_to_string(seen)
             .unwrap_or_default()
-            .replace('"', "")
+            .replace('"', "");
+        (seen, stderr)
     }
 }
 
@@ -165,6 +179,47 @@ fn claude_starts_with_its_requests_going_to_the_router() {
     assert!(seen.contains("-p hi"), "{seen}");
     let plain = s.run("claude", &["-p", "hi"], true);
     assert!(!plain.contains("127.0.0.1"), "{plain}");
+}
+
+/// Claude Code takes `HTTPS_PROXY` before `HTTP_PROXY`, so both are the router, and a proxy of the user's own in the
+/// environment is the router's to use, not Claude Code's (ADR 0031). A proxy in Claude Code's settings, which it applies
+/// over the environment after it starts, would take the request around the router: the router stays the base URL then,
+/// and the launch says so.
+#[test]
+fn a_proxy_of_the_users_is_the_routers_to_use_and_one_in_their_settings_keeps_the_router_as_the_base_url()
+ {
+    let s = Setup::new();
+    let router = format!("http://127.0.0.1:{}", s.port);
+    let (seen, _) = s.run_with("claude", &["-p", "hi"], false, |c| {
+        c.env("HTTPS_PROXY", "http://corp:3128")
+            .env("HTTP_PROXY", "http://corp:3128");
+    });
+    assert!(seen.contains("URL http://api.anthropic.com"), "{seen}");
+    assert!(seen.contains(&format!("PROXY {router}")), "{seen}");
+    assert!(seen.contains(&format!("SPROXY {router}")), "{seen}");
+    assert!(!seen.contains("corp"), "{seen}");
+
+    let config = s.dir.join("claude-config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("settings.json"),
+        r#"{ "env": { "HTTPS_PROXY": "http://corp:3128" } }"#,
+    )
+    .unwrap();
+    let (seen, stderr) = s.run_with("claude", &["-p", "hi"], false, |_| {});
+    assert!(seen.contains(&format!("URL {router}")), "{seen}");
+    assert!(!seen.contains("api.anthropic.com"), "{seen}");
+    assert!(
+        stderr.contains("settings.json sets a proxy")
+            && stderr.contains("Remote Control is not available"),
+        "{stderr}"
+    );
+    // `off` is not asked about a proxy: it starts Claude Code with none of this.
+    let (plain, stderr) = s.run_with("claude", &["-p", "hi"], true, |_| {});
+    assert!(
+        !plain.contains("127.0.0.1") && !stderr.contains("sets a proxy"),
+        "{plain}{stderr}"
+    );
 }
 
 /// `install shims` writes a launcher for each harness on the PATH, which runs the harness through mmate, and the real harness

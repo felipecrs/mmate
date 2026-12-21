@@ -26,7 +26,7 @@ getrandom = { version = "0.4.3", optional = true }
 http = "1"
 # The tunnel for a proxy's CONNECT (src/router.rs): the upgraded connection, as tokio reads it. Both are axum's own.
 hyper = { version = "1.13.0", default-features = false, optional = true }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"], optional = true }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy", "tokio"], optional = true }
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "underline-color"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["stream", "native-tls"], optional = true }

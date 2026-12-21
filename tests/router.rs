@@ -566,6 +566,166 @@ async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
     .expect("the router answered")
 }
 
+/// The count of open tunnels is the process's, so the tests that open one take turns.
+static ONE_TUNNEL_TEST_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A server that sends back what it is sent.
+async fn echo() -> SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// A stand-in for the user's proxy: it keeps the head of every `CONNECT` it gets, answers `status` and, when that is a
+/// 200, sends back what the tunnel carries.
+async fn proxy_answering(status: &'static str) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let kept = heads.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let (mut head, mut byte) = (Vec::new(), [0u8]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    if s.read_exact(&mut byte).await.is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                kept.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let reply = format!("HTTP/1.1 {status}\r\n\r\n");
+                if s.write_all(reply.as_bytes()).await.is_err() || !status.starts_with("200") {
+                    return;
+                }
+                let mut buf = [0u8; 64];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (addr, heads)
+}
+
+/// A router that sends what it opens through `proxy`, except for the hosts in `no_proxy`, and the reply to a `CONNECT`
+/// for `target` through it.
+async fn connect_through(
+    proxy: &str,
+    no_proxy: &str,
+    target: &str,
+    via: bool,
+) -> (tokio::net::TcpStream, String, String) {
+    use tokio::io::AsyncWriteExt;
+    init();
+    let cfg = Config::parse(
+        r#"{ "listen": { "port": 0 }, "auditLog": "", "sources": { "codex": false } }"#,
+    )
+    .unwrap();
+    let (router, _handle) = router::spawn_behind(cfg, proxy, no_proxy).await.unwrap();
+    let mut s = tokio::net::TcpStream::connect(router).await.unwrap();
+    let extra = if via { "via: 1.1 mmate\r\n" } else { "" };
+    s.write_all(format!("CONNECT {target} HTTP/1.1\r\nhost: {target}\r\n{extra}\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (head, body) = read_reply(&mut s).await;
+    (s, head, body)
+}
+
+/// With a proxy of the user's own, Claude Code's HTTPS goes through it as it would have without the router in
+/// between (ADR 0031): the credentials of the proxy's URL are sent, a host in `NO_PROXY` is reached directly, and a
+/// proxy that refuses, or is not an `http://` one, is a 502 that says so.
+#[tokio::test]
+async fn a_tunnel_goes_through_the_proxy_of_the_user_unless_their_no_proxy_says_otherwise() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _turn = ONE_TUNNEL_TEST_AT_A_TIME.lock().await;
+    let (proxy, heads) = proxy_answering("200 Connection established").await;
+    let url = format!("http://user:pw@{proxy}");
+    let (mut s, head, _) = connect_through(&url, "127.0.0.1", "example.invalid:443", false).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    s.write_all(b"through the proxy").await.unwrap();
+    let mut back = vec![0u8; 17];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the proxy's answer came back")
+        .unwrap();
+    assert_eq!(back, b"through the proxy");
+    let sent = heads.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    // `user:pw` in Basic, and a mark that lets a loop through the router be found.
+    assert!(
+        sent[0]
+            .starts_with("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n"),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("Proxy-Authorization: Basic dXNlcjpwdw==\r\n"),
+        "{}",
+        sent[0]
+    );
+    assert!(sent[0].contains("Via: 1.1 mmate\r\n"), "{}", sent[0]);
+
+    // A host in NO_PROXY is reached straight: the echo server answers, and the proxy has heard nothing more.
+    let echo = echo().await;
+    let (mut s, head, _) = connect_through(&url, "127.0.0.1", &echo.to_string(), false).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    s.write_all(b"straight").await.unwrap();
+    let mut back = vec![0u8; 8];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the host's answer came back")
+        .unwrap();
+    assert_eq!(back, b"straight");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+
+    // A proxy that refuses is a 502 that names its answer, so the client sees why and not a reset.
+    let (refusing, _) = proxy_answering("407 Proxy Authentication Required").await;
+    let (_, head, body) = connect_through(
+        &format!("http://{refusing}"),
+        "",
+        "example.invalid:443",
+        false,
+    )
+    .await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("407"),
+        "{head}{body}"
+    );
+    // The router opens a tunnel through an http:// proxy only.
+    let (_, head, body) =
+        connect_through("socks5://127.0.0.1:1", "", "example.invalid:443", false).await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("socks5"),
+        "{head}{body}"
+    );
+
+    // A `CONNECT` that has been through the router already is not opened again: a router that is its own proxy would
+    // else send it round for ever. The proxy is not asked.
+    let (_, head, _) = connect_through(&url, "", "example.invalid:443", true).await;
+    assert!(head.starts_with("HTTP/1.1 508"), "{head}");
+    assert_eq!(heads.lock().unwrap().len(), 1);
+}
+
 /// Claude Code sends all of its HTTPS through `HTTP_PROXY` as `CONNECT host:443` (19 of them in one `claude -p`, seen
 /// with Claude Code 2.1.353): sign-in and Remote Control among them. The router passes the bytes through unread
 /// (ADR 0031); a router that answers it with an error is what made `claude remote-control` stop with "proxy refused the
@@ -573,6 +733,7 @@ async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
 #[tokio::test]
 async fn a_connect_is_a_tunnel_to_the_host_it_names() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _turn = ONE_TUNNEL_TEST_AT_A_TIME.lock().await;
     let r = rig("", false).await;
     let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let echo_addr = echo.local_addr().unwrap();

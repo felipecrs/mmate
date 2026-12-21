@@ -229,10 +229,15 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
-        if !route_through(&mut command, &url, |k| std::env::var(k).ok()) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        if let Some(file) = settings_with_proxy(&cwd, &rest, &claude_dir(), &managed_dir()) {
+            // The router as the base URL, as before Remote Control: Claude Code would send the request around it.
+            command.env("ANTHROPIC_BASE_URL", &url);
             eprintln!(
-                "{MARKER}: HTTPS_PROXY is set, so Claude Code keeps the router as its base URL and Remote Control is not available in this session. Unset HTTPS_PROXY to use it (ADR 0031)."
+                "{MARKER}: {file} sets a proxy in its `env`, which Claude Code applies over the environment, so Claude Code keeps the router as its base URL and Remote Control is not available in this session. Set the proxy in the environment instead to have both (ADR 0031)."
             );
+        } else {
+            route_through(&mut command, &url);
         }
         command.env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
@@ -265,35 +270,113 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
 /// it is the HTTP proxy of `http://api.anthropic.com`. Claude Code sends its HTTPS (sign-in, Remote Control) through
 /// the proxy as well, as `CONNECT`, which the router tunnels without reading it (ADR 0031).
 ///
-/// Returns whether it did. Claude Code uses one proxy for everything and takes `HTTPS_PROXY` before `HTTP_PROXY`
-/// (2.1.353: with both set, the router saw nothing), so the user's own `HTTPS_PROXY` would get the request, the login
-/// token with it, in clear text. Then the router stays the base URL, as it was, and Remote Control is not available.
-fn route_through(
-    command: &mut Command,
-    router: &str,
-    env: impl Fn(&str) -> Option<String>,
-) -> bool {
-    if ["HTTPS_PROXY", "https_proxy"]
-        .iter()
-        .any(|name| env(name).is_some_and(|v| !v.trim().is_empty()))
-    {
-        command.env("ANTHROPIC_BASE_URL", router);
-        return false;
-    }
+/// Claude Code takes `HTTPS_PROXY` before `HTTP_PROXY` (2.1.353, with both set the router saw nothing), so both name
+/// the router. A proxy of the user's own in the environment is the router's to use: it reads it when it starts and
+/// opens its tunnels, and what it sends for a provider, through it.
+fn route_through(command: &mut Command, router: &str) {
     command.env("ANTHROPIC_BASE_URL", ANTHROPIC);
-    // Unix reads one spelling or the other, so both say the same.
-    for name in ["HTTP_PROXY", "http_proxy"] {
+    // Unix reads one spelling or the other, so all say the same.
+    for name in ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] {
         command.env(name, router);
     }
-    // Local servers (an MCP server, a dev server) stay out of the proxy. The user's own list does not carry over: it was
-    // for their proxy, and an entry that covers `api.anthropic.com` would send Claude Code to port 80 of Anthropic.
+    // Local servers (an MCP server, a dev server) stay out of the proxy. The user's own list does not carry over: it
+    // was for their proxy, which is the router's now, and an entry that covers `api.anthropic.com` would send Claude
+    // Code to port 80 of Anthropic.
     for name in ["NO_PROXY", "no_proxy"] {
         command.env(name, "localhost,127.0.0.1,::1,[::1]");
     }
     // A script of the session that reads `ANTHROPIC_BASE_URL` (the Anthropic SDK for Node) would send its own key in
     // clear text to port 80 of Anthropic: Node's `fetch` ignores `HTTP_PROXY` unless asked.
     command.env("NODE_USE_ENV_PROXY", "1");
-    true
+}
+
+/// The settings file of Claude Code whose `env` block sets a proxy (`HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, in any
+/// case), looked for where Claude Code reads settings from: its user folder, the project's two files (the local one
+/// also at the root of the repository), `--settings`, and the managed file and folder. Claude Code applies an `env`
+/// block over the environment after it has started, so a proxy there takes the request, the login token with it, to
+/// that proxy in clear text, around the router. Not seen: managed settings from the registry, a configuration profile
+/// or the claude.ai console.
+fn settings_with_proxy(
+    cwd: &Path,
+    args: &[OsString],
+    user: &Path,
+    managed: &Path,
+) -> Option<String> {
+    let sets_a_proxy = |text: &str| {
+        let Ok(serde_json::Value::Object(settings)) = serde_json::from_str(text) else {
+            return false;
+        };
+        settings
+            .get("env")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|env| {
+                env.keys().any(|name| {
+                    ["http_proxy", "https_proxy", "no_proxy"]
+                        .iter()
+                        .any(|proxy| name.eq_ignore_ascii_case(proxy))
+                })
+            })
+    };
+    let mut files = vec![
+        user.join("settings.json"),
+        cwd.join(".claude").join("settings.json"),
+        cwd.join(".claude").join("settings.local.json"),
+        managed.join("managed-settings.json"),
+    ];
+    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
+        files.push(root.join(".claude").join("settings.local.json"));
+    }
+    let mut dropped_in: Vec<PathBuf> = std::fs::read_dir(managed.join("managed-settings.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    dropped_in.sort();
+    files.extend(dropped_in);
+    // `--settings <file-or-json>`, or `--settings=<file-or-json>`.
+    let mut args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--settings=") {
+            Some(value) => Some(value.to_string()),
+            None if arg == "--settings" => args.next(),
+            None => None,
+        };
+        if let Some(value) = value {
+            if value.trim_start().starts_with('{') {
+                if sets_a_proxy(&value) {
+                    return Some("`--settings`".into());
+                }
+            } else {
+                files.push(cwd.join(value));
+            }
+        }
+    }
+    files
+        .into_iter()
+        .find(|file| std::fs::read_to_string(file).is_ok_and(|text| sets_a_proxy(&text)))
+        .map(|file| file.display().to_string())
+}
+
+/// Where Claude Code keeps its user settings: `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
+fn claude_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate::config::home().join(".claude"))
+}
+
+/// The folder an organization puts Claude Code's managed settings in.
+fn managed_dir() -> PathBuf {
+    if cfg!(windows) {
+        let programs =
+            std::env::var_os("ProgramFiles").unwrap_or_else(|| r"C:\Program Files".into());
+        PathBuf::from(programs).join("ClaudeCode")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/ClaudeCode")
+    } else {
+        PathBuf::from("/etc/claude-code")
+    }
 }
 
 /// The address Claude Code is told it talks to.
@@ -834,58 +917,127 @@ mod tests {
     #[test]
     fn claude_code_is_told_it_talks_to_anthropic_and_the_router_is_its_proxy() {
         let mut command = Command::new("claude");
-        // What the user had for plain HTTP does not carry over, an exemption least of all: one that covers the API
-        // (`*`, `anthropic.com`, `api.anthropic.com:80`) would send Claude Code to port 80 of Anthropic.
-        let user = |k: &str| match k {
-            "NO_PROXY" => Some("*,corp.internal".to_string()),
-            "HTTP_PROXY" => Some("http://corp:3128".to_string()),
-            _ => None,
-        };
-        assert!(route_through(&mut command, "http://127.0.0.1:8789", user));
+        route_through(&mut command, "http://127.0.0.1:8789");
         let env = set(&command);
         assert_eq!(
             var(&env, "ANTHROPIC_BASE_URL").as_deref(),
             Some("http://api.anthropic.com")
         );
-        assert_eq!(
-            var(&env, "HTTP_PROXY").as_deref(),
-            Some("http://127.0.0.1:8789")
-        );
-        // Local servers (an MCP server, a dev server) are not sent through it.
+        // Claude Code takes HTTPS_PROXY before HTTP_PROXY, for the plain-HTTP request to the API too (2.1.353), so
+        // both are the router: a proxy of the user's own is the router's to use, not Claude Code's.
+        for name in ["HTTP_PROXY", "HTTPS_PROXY"] {
+            assert_eq!(
+                var(&env, name).as_deref(),
+                Some("http://127.0.0.1:8789"),
+                "{name}"
+            );
+        }
+        // Local servers (an MCP server, a dev server) are not sent through it, and nothing of the user's list is:
+        // an entry that covers the API would send Claude Code to port 80 of Anthropic.
         assert_eq!(
             var(&env, "NO_PROXY").as_deref(),
             Some("localhost,127.0.0.1,::1,[::1]")
         );
         // Node's `fetch`, as the script of a session that reads ANTHROPIC_BASE_URL uses it, would else skip the proxy.
         assert_eq!(var(&env, "NODE_USE_ENV_PROXY").as_deref(), Some("1"));
-        // Unix tells the two spellings apart and reads one of them.
+        // Unix tells the spellings apart and reads one of them.
         #[cfg(unix)]
-        for name in ["http_proxy", "no_proxy"] {
+        for name in ["http_proxy", "https_proxy", "no_proxy"] {
             assert!(env.iter().any(|(k, _)| k == name), "{name}");
         }
     }
 
-    /// Claude Code takes `HTTPS_PROXY` before `HTTP_PROXY` for every request, the one to `http://api.anthropic.com`
-    /// too (2.1.353, both spellings), so the user's own would get the request with the login token in clear text.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mmate-shim-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// Claude Code applies the `env` of a settings file over the environment after it has started (the docs, and 2.1.353:
+    /// with the router in the environment and a proxy in the file, 0 requests reached the router), so a proxy there
+    /// takes the request, the login token with it, around the router, in clear text.
     #[test]
-    fn a_proxy_of_the_users_for_https_keeps_the_router_as_the_base_url() {
-        for name in ["HTTPS_PROXY", "https_proxy"] {
-            let mut command = Command::new("claude");
-            let user = |k: &str| (k == name).then(|| "http://corp:3128".to_string());
-            assert!(!route_through(&mut command, "http://127.0.0.1:8789", user));
-            let env = set(&command);
-            assert_eq!(
-                var(&env, "ANTHROPIC_BASE_URL").as_deref(),
-                Some("http://127.0.0.1:8789"),
-                "{name}"
-            );
-            assert!(var(&env, "HTTP_PROXY").is_none() && var(&env, "NODE_USE_ENV_PROXY").is_none());
+    fn a_proxy_in_the_settings_of_claude_code_is_found_where_claude_code_reads_it() {
+        let root = folder("settings");
+        let (user, managed) = (root.join("user"), root.join("managed"));
+        let repo = root.join("repo");
+        let cwd = repo.join("src/deep");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let found = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            settings_with_proxy(&cwd, &args, &user, &managed)
+        };
+        assert_eq!(found(&[]), None);
+
+        // Settings that say nothing about a proxy, one that is not JSON, and an `env` that is not a block.
+        write(
+            &user,
+            "settings.json",
+            r#"{ "env": { "FOO": "1" }, "model": "x" }"#,
+        );
+        write(&repo, ".claude/settings.json", "{ not json");
+        write(
+            &managed,
+            "managed-settings.json",
+            r#"{ "env": "HTTPS_PROXY" }"#,
+        );
+        assert_eq!(found(&[]), None);
+
+        // Each place, and a name in any case.
+        let proxy = r#"{ "env": { "Https_Proxy": "http://corp:3128" } }"#;
+        for (dir, file) in [
+            (&user, "settings.json"),
+            (&managed, "managed-settings.json"),
+            (&managed, "managed-settings.d/20-network.json"),
+            // The shared file is read from the working directory, the local one also from the repository root.
+            (&cwd, ".claude/settings.json"),
+            (&cwd, ".claude/settings.local.json"),
+            (&repo, ".claude/settings.local.json"),
+        ] {
+            write(dir, file, proxy);
+            let at = found(&[]).unwrap_or_else(|| panic!("{file} was not found"));
+            assert!(at.replace('\\', "/").ends_with(file), "{at}");
+            std::fs::remove_file(dir.join(file)).unwrap();
+            assert_eq!(found(&[]), None, "{file}");
         }
-        // An empty one is not a proxy.
-        let mut command = Command::new("claude");
-        assert!(route_through(&mut command, "http://127.0.0.1:8789", |k| {
-            (k == "HTTPS_PROXY").then(String::new)
-        }));
+        // The shared file in the root of the repository is not read from a folder under it.
+        write(&repo, ".claude/settings.json", proxy);
+        assert_eq!(found(&[]), None);
+        // `NO_PROXY` alone counts: one that covers the API sends Claude Code to port 80 of Anthropic.
+        write(
+            &user,
+            "settings.json",
+            r#"{ "env": { "no_proxy": "anthropic.com" } }"#,
+        );
+        assert!(found(&[]).is_some());
+        std::fs::remove_file(user.join("settings.json")).unwrap();
+
+        // `--settings`: inline JSON or a file, both spellings.
+        assert_eq!(
+            found(&["--settings", r#"{ "env": { "HTTP_PROXY": "x" } }"#]).as_deref(),
+            Some("`--settings`")
+        );
+        assert!(found(&[r#"--settings={"env":{"NO_PROXY":"x"}}"#]).is_some());
+        assert_eq!(found(&["--settings", r#"{ "model": "x" }"#]), None);
+        write(&cwd, "extra.json", proxy);
+        assert!(
+            found(&["--settings", "extra.json"])
+                .unwrap()
+                .ends_with("extra.json")
+        );
+        assert!(found(&["--settings=extra.json"]).is_some());
+        // A flag with no value after it, and one that is only named alike.
+        assert_eq!(found(&["--settings"]), None);
+        assert_eq!(found(&["--settings-file", "extra.json"]), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn cfg() -> Config {

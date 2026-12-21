@@ -17,7 +17,8 @@ Any program on your machine can: the router has no login of its own, because it 
 gave it for models you chose. A program that can talk to the port can spend those keys, the same
 way a program that can read `credentials.json` can. Both need to run as you, or as an administrator.
 The router is also the HTTP proxy of a Claude Code session, so a program that talks to the port can have it
-connect to any host and port too, as it could by connecting itself.
+connect to any host and port too, as it could by connecting itself. With a proxy of your own in the router's
+environment (`HTTPS_PROXY`), it connects through that proxy, with the user and password in its URL.
 
 ## What it keeps
 

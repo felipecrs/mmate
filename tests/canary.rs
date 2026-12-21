@@ -98,6 +98,8 @@ async fn the_latest_claude_code_is_answered_by_a_model_of_yours() {
         .env("ANTHROPIC_BASE_URL", "http://api.anthropic.com")
         .env("HTTP_PROXY", format!("http://{router}"))
         .env("http_proxy", format!("http://{router}"))
+        .env("HTTPS_PROXY", format!("http://{router}"))
+        .env("https_proxy", format!("http://{router}"))
         .env("NO_PROXY", "localhost,127.0.0.1")
         .env("no_proxy", "localhost,127.0.0.1")
         .env("ANTHROPIC_API_KEY", "sk-ant-canary")

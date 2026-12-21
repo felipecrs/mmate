@@ -132,6 +132,8 @@ fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
                 ("ANTHROPIC_BASE_URL", "http://api.anthropic.com".into()),
                 ("HTTP_PROXY", url.to_string()),
                 ("http_proxy", url.to_string()),
+                ("HTTPS_PROXY", url.to_string()),
+                ("https_proxy", url.to_string()),
                 ("NO_PROXY", "localhost,127.0.0.1".into()),
                 ("no_proxy", "localhost,127.0.0.1".into()),
                 ("ANTHROPIC_API_KEY", "sk-ant-harness".into()),
