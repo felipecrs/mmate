@@ -600,6 +600,17 @@ async fn a_connect_is_a_tunnel_to_the_host_it_names() {
         .unwrap();
     assert_eq!(back, hello);
     assert!(r.anthropic.lock().unwrap().is_empty() && r.gateway.lock().unwrap().is_empty());
+    // A router that is stopping waits for it (`main`), as it does for a request: the server itself does not.
+    assert!(router::open_tunnels() >= 1);
+    drop(s);
+    let started = Instant::now();
+    while router::open_tunnels() > 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the tunnel is still counted after its client closed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // A host that is not there is a 502 that names it.
     let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

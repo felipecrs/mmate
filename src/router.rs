@@ -748,6 +748,15 @@ async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
 }
 
+/// How many `CONNECT` tunnels are open. The server counts a connection as finished once it is upgraded, so a router
+/// that is stopping waits on this itself (`main`): what Claude Code has in flight over HTTPS ends, not cut.
+static TUNNELS: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of open tunnels.
+pub fn open_tunnels() -> usize {
+    TUNNELS.load(Ordering::Relaxed)
+}
+
 /// A `CONNECT`, which is how the client of an HTTP proxy opens an HTTPS connection: Claude Code sends all of its HTTPS
 /// (sign-in, Remote Control, telemetry) this way once `HTTP_PROXY` is set (ADR 0031). The bytes go through as they
 /// are, so the client still checks Anthropic's own certificate. Not audited: the router cannot read it.
@@ -785,11 +794,13 @@ async fn tunnel(req: Request<Body>) -> Response<Body> {
         return error_response(StatusCode::BAD_GATEWAY, &failed);
     };
     let upgrade = hyper::upgrade::on(req);
+    TUNNELS.fetch_add(1, Ordering::Relaxed);
     tokio::spawn(async move {
         if let Ok(upgraded) = upgrade.await {
             let mut client = hyper_util::rt::TokioIo::new(upgraded);
             let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
         }
+        TUNNELS.fetch_sub(1, Ordering::Relaxed);
     });
     Response::new(Body::empty())
 }

@@ -147,7 +147,7 @@ it as a tunnel the router does not read, so Claude Code still checks Anthropic's
 - Turn it on as you always do (`/remote-control`, Desktop's switch). Sessions that were running before the update keep
   the old setup until you start them again.
 - Its own traffic passes through the router unread, so the audit log does not show it.
-- The tools a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
+- The programs a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
   `NO_PROXY` keeps loopback out of it. HTTPS is untouched. A proxy of your own for plain HTTP is not used by them in a
   session. They also inherit `ANTHROPIC_BASE_URL=http://api.anthropic.com`: Python, Go, `curl` and Node 24 or later
   (mmate sets `NODE_USE_ENV_PROXY`) send a request that reads it through the router. A program that does not use

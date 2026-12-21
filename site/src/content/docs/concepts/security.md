@@ -40,7 +40,7 @@ connect to any host and port too, as it could by connecting itself.
 
 Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Claude
 Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it does not read, and the
-plain-HTTP requests of a session's tools for other hosts are passed on to them. Nothing else is passed
+plain-HTTP requests of a session's programs for other hosts are passed on to them. Nothing else is passed
 through ([How it works](/concepts/how-it-works/#the-router), [Remote Control](/harnesses/claude-code/#remote-control)).
 
 ## Failing closed

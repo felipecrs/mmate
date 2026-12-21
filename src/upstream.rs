@@ -106,7 +106,8 @@ fn strip_first_party_only(body: &mut Value) {
         map.remove("diagnostics");
         map.remove("thread");
     }
-    if let Some(tools) = body["tools"].as_array_mut() {
+    // `get_mut`: indexing a missing key would add it as `null`.
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
         tools.retain(|t| {
             !t["type"]
                 .as_str()
@@ -117,6 +118,23 @@ fn strip_first_party_only(body: &mut Value) {
                 map.remove("eager_input_streaming");
             }
         }
+    }
+    // The billing line leads the system prompt, and `cch`, the prompt id and the turn counters in it change on every
+    // request: a provider that caches the prompt by its prefix would reuse nothing past it, the conversation included
+    // (82% of a three-turn prompt shared, against 99.8%). What it said before is `cc_version` and `cc_entrypoint`.
+    if let Some(Value::String(text)) = body
+        .get_mut("system")
+        .and_then(|s| s.get_mut(0))
+        .and_then(|block| block.get_mut("text"))
+        && let Some(fields) = text.strip_prefix("x-anthropic-billing-header:")
+    {
+        let kept: String = fields
+            .split(';')
+            .map(str::trim)
+            .filter(|f| f.starts_with("cc_version=") || f.starts_with("cc_entrypoint="))
+            .map(|f| format!(" {f};"))
+            .collect();
+        *text = format!("x-anthropic-billing-header:{kept}");
     }
     scope(body);
 }
@@ -655,6 +673,47 @@ mod tests {
             sent.contains("ephemeral") && !sent.contains("scope") && !sent.contains("advisor"),
             "{sent}"
         );
+    }
+
+    /// The billing line Claude Code puts first in the system prompt carries a hash, a prompt id and turn counters that
+    /// change on every request (captured from 2.1.353, turns 1 and 3 of one conversation), and a provider that caches by
+    /// prefix would reuse nothing past it. It is what the line said before ADR 0031: the version and the entrypoint.
+    #[test]
+    fn the_first_line_of_the_prompt_is_the_same_on_every_request() {
+        let c = cfg(r#"{ "native": { "provider": "a", "id": "v/native" } }"#, "");
+        let r = c.handle("native").unwrap();
+        let first_line = |tail: &str| {
+            let text = format!(
+                "x-anthropic-billing-header: cc_version=2.1.353.918; cc_entrypoint=claude-desktop;{tail}"
+            );
+            let request = json!({ "model": "x", "max_tokens": 9, "messages": [],
+                "system": [{ "type": "text", "text": text }, { "type": "text", "text": "You are an agent." }] });
+            let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+            assert_eq!(body["system"][1]["text"], "You are an agent.");
+            body["system"][0]["text"].as_str().unwrap().to_string()
+        };
+        let one = first_line(
+            " cch=6f8b7; cc_prompt_id=a78bb191-bda9; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;",
+        );
+        let three = first_line(
+            " cch=43750; cc_prompt_id=fb2f6607-90a4; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=3;",
+        );
+        let before =
+            "x-anthropic-billing-header: cc_version=2.1.353.918; cc_entrypoint=claude-desktop;";
+        assert_eq!(one, before);
+        assert_eq!(three, before);
+
+        // A request with no tools or system prompt (Claude Code's small side requests) is not given them as `null`.
+        let bare = json!({ "model": "x", "max_tokens": 9, "messages": [] });
+        let body = prepare(&r, &bare, &HeaderMap::new(), &env, &no_credential, false).body;
+        assert!(
+            body.get("tools").is_none() && body.get("system").is_none(),
+            "{body}"
+        );
+        // A first block that is not the billing line is left alone.
+        let other = json!({ "model": "x", "max_tokens": 9, "messages": [], "system": [{ "type": "text", "text": "cch=1; hello" }] });
+        let body = prepare(&r, &other, &HeaderMap::new(), &env, &no_credential, false).body;
+        assert_eq!(body["system"][0]["text"], "cch=1; hello");
     }
 
     fn prefixed_with(mut c: Config, text: &str) -> Config {

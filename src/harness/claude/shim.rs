@@ -86,7 +86,8 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 
 /// The shared router's URL, started on demand: the first session spawns `serve --on-demand` and
 /// later ones reuse it. It exits by itself once the last session's registration closes, and a new
-/// binary takes over its listening socket without touching any session.
+/// binary takes over its listening socket, and the router it replaces gives requests and `CONNECT` tunnels in
+/// flight 30 s to end (`main`).
 pub fn shared_router(cfg: &Config) -> Result<String, String> {
     if cfg.listen.port == 0 {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
