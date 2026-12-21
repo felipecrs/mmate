@@ -438,6 +438,92 @@ async fn non_model_paths_pass_through_to_anthropic() {
     assert_eq!(seen.headers["authorization"], "Bearer t");
 }
 
+/// Claude Code is told it talks to `http://api.anthropic.com` and the router is its HTTP proxy, because it refuses
+/// Remote Control for any other base URL (ADR 0031). A request then arrives in absolute form, as a proxy's client sends it.
+#[tokio::test]
+async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_http_hosts() {
+    let r = rig("", false).await;
+    let (other, other_log, _) = fake("other", false).await;
+    let via = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{}", r.router)).unwrap())
+        .build()
+        .unwrap();
+    let post = |model: &str| {
+        via.post("http://api.anthropic.com/v1/messages?beta=true")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer sk-ant-oat-SECRET-LOGIN")
+            .header("anthropic-beta", "oauth-2025-04-20,prompt-caching-scope-2026-01-05")
+            .body(
+                json!({ "model": model, "max_tokens": 9, "diagnostics": { "previous_message_id": null },
+                    "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "scope": "global" } }],
+                    "messages": [{ "role": "user", "content": "hi" }] })
+                .to_string(),
+            )
+            .send()
+    };
+
+    // A Claude model goes to Anthropic as it is: the whole first-party request, with the login untouched.
+    post("claude-opus-5-5").await.unwrap().text().await.unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(
+        seen.headers["authorization"],
+        "Bearer sk-ant-oat-SECRET-LOGIN"
+    );
+    assert!(seen.headers["anthropic-beta"].contains("prompt-caching-scope-2026-01-05"));
+    let sent = seen.body.unwrap();
+    assert!(
+        sent.get("diagnostics").is_some()
+            && sent["system"][0]["cache_control"]["scope"] == "global"
+    );
+    assert!(r.gateway.lock().unwrap().is_empty());
+
+    // One of your models goes to its provider, without what only Anthropic's API takes.
+    post("glm").await.unwrap().text().await.unwrap();
+    let sent = r.gateway.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(sent["model"], "vendor/glm");
+    assert!(sent.get("diagnostics").is_none(), "{sent}");
+    assert_eq!(
+        sent["system"][0]["cache_control"],
+        json!({ "type": "ephemeral" }),
+        "{sent}"
+    );
+    assert_eq!(r.anthropic.lock().unwrap().len(), 1);
+
+    // Another host's plain HTTP (a tool of the session, `HTTP_PROXY` sends it here) is passed on to that host, with
+    // what the tool sent, and Anthropic never sees it.
+    let res = via
+        .post(format!("http://{other}/pip/simple?x=1"))
+        .header("authorization", "Bearer for-the-other-host")
+        .body("payload")
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    res.text().await.unwrap();
+    let seen = other_log.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/pip/simple");
+    assert_eq!(seen.headers["authorization"], "Bearer for-the-other-host");
+    assert_eq!(seen.headers["content-length"], "7");
+    assert_eq!(
+        r.anthropic.lock().unwrap().len(),
+        1,
+        "nothing of it went to Anthropic"
+    );
+
+    // A host that is not there is a 502 that names it, not a hang.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone_addr = gone.local_addr().unwrap();
+    drop(gone);
+    let res = via
+        .get(format!("http://{gone_addr}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    assert!(res.text().await.unwrap().contains("unreachable"));
+}
+
 #[tokio::test]
 async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
     init();

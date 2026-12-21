@@ -13,7 +13,7 @@ models, so a Claude Code update can break it, and `mmate doctor` tells you when 
 ```mermaid
 flowchart LR
     D["claude, or Claude Desktop"] --> S["the mmate shim"]
-    S -->|"starts, with ANTHROPIC_BASE_URL"| C["the real Claude Code"]
+    S -->|"starts, with the router as its proxy"| C["the real Claude Code"]
     C --> R["router<br/>127.0.0.1:8789"]
     R -->|"one of your models"| P["Its provider"]
     R -->|"a Claude model"| A["api.anthropic.com<br/>your login"]
@@ -64,8 +64,8 @@ mmate install desktop
 
 Claude Desktop launches a Claude Code binary it downloaded. `install` moves that binary aside to
 `claude.real` (`claude.exe.real` on Windows) and puts a copy of mmate in its place: the shim. The
-shim finds or starts the router, registers the session, and starts the original with
-`ANTHROPIC_BASE_URL` pointed at the router. `mmate uninstall desktop` puts the original back.
+shim finds or starts the router, registers the session, and starts the original with the router as
+its HTTP proxy ([Remote Control](#remote-control)). `mmate uninstall desktop` puts the original back.
 
 ### Windows: Claude Desktop from the Microsoft Store
 
@@ -134,6 +134,25 @@ mmate install shims
 It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
 line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real harness without
 mmate.
+
+## Remote Control
+
+Remote Control, which steers a session from claude.ai/code or the Claude app, works in a session that runs through
+mmate. Claude Code refuses it when `ANTHROPIC_BASE_URL` is anything but `api.anthropic.com`, so the router is not the
+base URL. mmate starts Claude Code with `ANTHROPIC_BASE_URL=http://api.anthropic.com` and the router as its
+`HTTP_PROXY`: model requests reach the router, and Claude Code's HTTPS traffic (sign-in, Remote Control) goes straight
+to Anthropic, as it does without mmate
+([ADR 0031](https://github.com/felipecrs/mmate/blob/master/docs/adr/0031-the-router-is-a-proxy-not-a-base-url.md)).
+
+- Turn it on as you always do (`/remote-control`, Desktop's switch). Sessions that were running before the update keep
+  the old setup until you start them again.
+- Its own traffic does not go through the router, so the audit log does not show it.
+- The tools a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
+  `NO_PROXY` keeps loopback out of it. HTTPS is untouched. A proxy of your own for plain HTTP is not used by them in a
+  session.
+- Do not set `HTTP_PROXY`, or a `NO_PROXY` that covers `api.anthropic.com`, in the `env` block of Claude Code's
+  `settings.json`. Claude Code applies that block after mmate's variables, so the request would skip the router and
+  leave in clear text, login token included, for port 80 of Anthropic, which refuses it.
 
 ## Mode: on, native or off
 

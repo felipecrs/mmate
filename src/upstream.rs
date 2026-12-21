@@ -83,6 +83,28 @@ fn strip_images(v: &mut Value) {
     }
 }
 
+/// What Claude Code adds to a request when it believes it talks to api.anthropic.com (ADR 0031): a `diagnostics`
+/// field and a `scope` on `cache_control`. Only Anthropic's API takes them, behind betas the router does not pass on,
+/// so a provider would refuse the request. A request for a Claude model is sent as it is and never comes here.
+fn strip_first_party_only(body: &mut Value) {
+    fn scope(v: &mut Value) {
+        match v {
+            Value::Array(items) => items.iter_mut().for_each(scope),
+            Value::Object(map) => {
+                if let Some(Value::Object(marker)) = map.get_mut("cache_control") {
+                    marker.remove("scope");
+                }
+                map.values_mut().for_each(scope);
+            }
+            _ => {}
+        }
+    }
+    if let Some(map) = body.as_object_mut() {
+        map.remove("diagnostics");
+    }
+    scope(body);
+}
+
 #[cfg(feature = "native")]
 /// A failed request as text: what went wrong (connection refused, timed out), never the URL, which can carry a key.
 pub fn why(e: &reqwest::Error) -> String {
@@ -416,6 +438,7 @@ pub fn prepare(
 ) -> Prepared {
     let (p, m) = (r.provider, r.model);
     let mut src = anthropic.clone();
+    strip_first_party_only(&mut src);
     let level = src["output_config"]["effort"].as_str().map(str::to_string);
     src["model"] = json!(m.id);
     if !m.vision {
@@ -564,6 +587,40 @@ mod tests {
             text("<system-reminder>")
         ]));
         assert!(!asked(vec![]));
+    }
+
+    /// Claude Code sends these when it believes it talks to api.anthropic.com, which is how the router reaches it
+    /// (ADR 0031). Captured from Claude Code 2.1.353: `diagnostics` at the top, `scope` on a system block's marker.
+    #[test]
+    fn what_only_anthropics_own_api_takes_is_not_sent_to_a_provider() {
+        let models = r#"{ "m": { "provider": "o", "id": "v/m" }, "native": { "provider": "a", "id": "v/native" } }"#;
+        let c = cfg(models, "");
+        let request = json!({ "model": "x", "max_tokens": 9, "diagnostics": { "previous_message_id": null },
+            "system": [{ "type": "text", "text": "s", "cache_control": { "type": "ephemeral", "ttl": "1h", "scope": "global" } }],
+            "tools": [{ "name": "Read", "input_schema": { "type": "object" }, "cache_control": { "type": "ephemeral", "scope": "global" } }],
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": { "type": "ephemeral", "scope": "global" } }] }] });
+        let r = c.handle("native").unwrap();
+        let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+        let sent = serde_json::to_string(&body).unwrap();
+        assert!(
+            !sent.contains("diagnostics") && !sent.contains("scope"),
+            "{sent}"
+        );
+        // The rest of the marker stays.
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({ "type": "ephemeral", "ttl": "1h" })
+        );
+        // A chat provider that takes markers is not sent the scope either.
+        let mut with_cache = c.clone();
+        with_cache.providers.get_mut("o").unwrap().cache_control = true;
+        let r = with_cache.handle("m").unwrap();
+        let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+        let sent = serde_json::to_string(&body).unwrap();
+        assert!(
+            sent.contains("ephemeral") && !sent.contains("scope"),
+            "{sent}"
+        );
     }
 
     fn prefixed_with(mut c: Config, text: &str) -> Config {

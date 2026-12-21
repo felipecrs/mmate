@@ -55,6 +55,7 @@ impl Setup {
                 "@echo off
 echo ARGS %* > \"%SEEN%\"
 echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
+echo PROXY %HTTP_PROXY% >> \"%SEEN%\"
 ",
             );
             #[cfg(not(windows))]
@@ -63,6 +64,7 @@ echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
                 "#!/bin/sh
 echo ARGS \"$@\" > \"$SEEN\"
 echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
+echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
 ",
             );
             std::fs::write(&path, text).unwrap();
@@ -82,6 +84,8 @@ echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
         let mut c = Command::new(MMATE);
         c.arg(harness)
             .env_remove("ANTHROPIC_BASE_URL")
+            .env_remove("HTTP_PROXY")
+            .env_remove("http_proxy")
             .env_remove("MMATE_MODE")
             .args(args)
             .env("MMATE_CONFIG", self.dir.join("config.jsonc"))
@@ -149,8 +153,10 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
 fn claude_starts_with_its_requests_going_to_the_router() {
     let s = Setup::new();
     let seen = s.run("claude", &["-p", "hi"], false);
+    // Claude Code is told it talks to Anthropic, which Remote Control needs, and the router is its HTTP proxy.
+    assert!(seen.contains("URL http://api.anthropic.com"), "{seen}");
     assert!(
-        seen.contains(&format!("URL http://127.0.0.1:{}", s.port)),
+        seen.contains(&format!("PROXY http://127.0.0.1:{}", s.port)),
         "{seen}"
     );
     assert!(seen.contains("-p hi"), "{seen}");

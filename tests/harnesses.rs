@@ -127,8 +127,13 @@ fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
             args: ["-p", "say ok", "--model", "sonnet"]
                 .map(String::from)
                 .to_vec(),
+            // As the shim starts it: Claude Code talks to Anthropic, through the router as its proxy (ADR 0031).
             env: vec![
-                ("ANTHROPIC_BASE_URL", url.to_string()),
+                ("ANTHROPIC_BASE_URL", "http://api.anthropic.com".into()),
+                ("HTTP_PROXY", url.to_string()),
+                ("http_proxy", url.to_string()),
+                ("NO_PROXY", "localhost,127.0.0.1".into()),
+                ("no_proxy", "localhost,127.0.0.1".into()),
                 ("ANTHROPIC_API_KEY", "sk-ant-harness".into()),
                 ("CLAUDE_CONFIG_DIR", path("claude")),
                 ("DISABLE_AUTOUPDATER", "1".into()),

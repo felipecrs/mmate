@@ -5,7 +5,7 @@ use crate::harness::claude::{Route, route};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
 use serde_json::{Value, json};
@@ -680,9 +680,63 @@ async fn retryable(res: Response<Body>) -> Response<Body> {
     Response::from_parts(head, Body::from(bytes))
 }
 
+/// Whether a request names another host in absolute form, as the client of an HTTP proxy sends it: the plain-HTTP
+/// traffic of the tools a session runs, which its `HTTP_PROXY` sends here (ADR 0031). A request for the API's own
+/// host is Claude Code's and a request for the router's own address is its own, so neither is.
+fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
+    let (Some(_), Some(authority)) = (uri.scheme(), uri.authority()) else {
+        return false;
+    };
+    let own = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    !authority.host().eq_ignore_ascii_case("api.anthropic.com")
+        && !authority.as_str().eq_ignore_ascii_case(&own)
+}
+
+/// Passes a request for another host on, as an HTTP proxy does. Not audited: it is not a model call. The router
+/// listens on this computer only (the config refuses any other `listen.host`), so this is no open proxy.
+async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let host = parts.uri.host().unwrap_or_default().to_string();
+    let mut headers = parts.headers;
+    let has_body = headers.get("content-length").is_some_and(|v| v != "0")
+        || headers.contains_key("transfer-encoding");
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+    headers.remove("transfer-encoding");
+    let mut sent = app
+        .client
+        .request(parts.method, parts.uri.to_string())
+        .headers(headers);
+    if has_body {
+        sent = sent.body(reqwest::Body::wrap_stream(body.into_data_stream()));
+    }
+    match sent.send().await {
+        Ok(res) => {
+            let status = res.status();
+            let mut headers = res.headers().clone();
+            for name in HOP_BY_HOP {
+                headers.remove(name);
+            }
+            headers.remove("transfer-encoding");
+            let mut response = Response::new(Body::from_stream(res.bytes_stream()));
+            *response.status_mut() = status;
+            *response.headers_mut() = headers;
+            response
+        }
+        Err(e) => error_response(
+            StatusCode::BAD_GATEWAY,
+            &format!("{host} unreachable: {}", crate::upstream::why(&e)),
+        ),
+    }
+}
+
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+    if is_for_another_host(&app.cfg(), req.uri()) {
+        return forward_to_host(app, req).await;
+    }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
         return serve(State(app), req).await;
     }

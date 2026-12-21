@@ -228,9 +228,8 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
-        command
-            .env("ANTHROPIC_BASE_URL", &url)
-            .env("MMATE_URL", &url);
+        route_through(&mut command, &url, |k| std::env::var(k).ok());
+        command.env("MMATE_URL", &url);
         register(url.trim_start_matches("http://"));
         // Claude Code keeps its own model names (`sonnet` is the Sonnet it knows): the router decides
         // from the id each request carries which of them your models answer.
@@ -254,6 +253,46 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
         supervise_outside(&command, &real);
     }
     supervise(command, &real)
+}
+
+/// Where Claude Code believes it sends its requests. Claude Code refuses Remote Control when `ANTHROPIC_BASE_URL`
+/// names any host but `api.anthropic.com` (an endpoint on another port fails too), so the router is not the base URL:
+/// it is the HTTP proxy of `http://api.anthropic.com`, which Claude Code's own HTTPS traffic (sign-in, Remote
+/// Control) never uses (ADR 0031).
+fn route_through(command: &mut Command, router: &str, env: impl Fn(&str) -> Option<String>) {
+    command.env("ANTHROPIC_BASE_URL", ANTHROPIC);
+    // Unix reads one spelling or the other, so both say the same.
+    for name in ["HTTP_PROXY", "http_proxy"] {
+        command.env(name, router);
+    }
+    let kept = ["NO_PROXY", "no_proxy"]
+        .iter()
+        .find_map(|name| env(name))
+        .unwrap_or_default();
+    // What the tools of a session run on this computer ask for stays with them; a user's exemption that would
+    // also cover the API would send Claude Code to the real port 80, so it goes.
+    let no_proxy = kept
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty() && !covers_anthropic(entry))
+        .chain(["localhost", "127.0.0.1", "::1", "[::1]"])
+        .collect::<Vec<_>>()
+        .join(",");
+    for name in ["NO_PROXY", "no_proxy"] {
+        command.env(name, &no_proxy);
+    }
+}
+
+/// The address Claude Code is told it talks to.
+const ANTHROPIC: &str = "http://api.anthropic.com";
+
+/// Whether a `NO_PROXY` entry leaves `api.anthropic.com` out of the proxy: `*`, the host, or a domain it is under.
+fn covers_anthropic(entry: &str) -> bool {
+    let entry = entry.to_ascii_lowercase();
+    let domain = entry.trim_start_matches("*.").trim_start_matches('.');
+    entry == "*"
+        || domain == "api.anthropic.com"
+        || "api.anthropic.com".ends_with(&format!(".{domain}"))
 }
 
 /// Whether the shim starts Claude Code outside the Store package of a Claude Desktop (ADR 0030): when the
@@ -764,6 +803,95 @@ mod tests {
         let dead_port = dead.local_addr().unwrap().port();
         drop(dead);
         assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
+    }
+
+    /// What a command is told about its environment: the changes made so far, as `(name, value)`.
+    fn set(command: &Command) -> Vec<(String, Option<String>)> {
+        command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect()
+    }
+
+    /// A variable's value, found as Windows finds it: without regard to case.
+    fn var(env: &[(String, Option<String>)], name: &str) -> Option<String> {
+        env.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .and_then(|(_, v)| v.clone())
+    }
+
+    /// Claude Code refuses Remote Control unless `ANTHROPIC_BASE_URL` is `api.anthropic.com` on port 80 or 443
+    /// (checked with 2.1.352: the base URL of the router, of `api.anthropic.com:PORT` and of a lookalike all refuse).
+    #[test]
+    fn claude_code_is_told_it_talks_to_anthropic_and_the_router_is_its_proxy() {
+        let mut command = Command::new("claude");
+        route_through(&mut command, "http://127.0.0.1:8789", |_| None);
+        let env = set(&command);
+        assert_eq!(
+            var(&env, "ANTHROPIC_BASE_URL").as_deref(),
+            Some("http://api.anthropic.com")
+        );
+        assert_eq!(
+            var(&env, "HTTP_PROXY").as_deref(),
+            Some("http://127.0.0.1:8789")
+        );
+        // Local servers (an MCP server, a dev server) are not sent through it.
+        assert_eq!(
+            var(&env, "NO_PROXY").as_deref(),
+            Some("localhost,127.0.0.1,::1,[::1]")
+        );
+        // HTTPS is the user's: nothing here touches it.
+        assert!(var(&env, "HTTPS_PROXY").is_none() && var(&env, "ALL_PROXY").is_none());
+        // Unix tells the two spellings apart and reads one of them.
+        #[cfg(unix)]
+        for name in ["http_proxy", "no_proxy"] {
+            assert!(env.iter().any(|(k, _)| k == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_a_user_exempts_from_a_proxy_stays_unless_it_covers_the_api() {
+        let run = |no_proxy: &str| {
+            let mut command = Command::new("claude");
+            route_through(&mut command, "http://127.0.0.1:1", |k| {
+                (k == "no_proxy").then(|| no_proxy.to_string())
+            });
+            var(&set(&command), "NO_PROXY").unwrap()
+        };
+        assert_eq!(
+            run("corp.internal, .lan ,10.0.0.0/8"),
+            "corp.internal,.lan,10.0.0.0/8,localhost,127.0.0.1,::1,[::1]"
+        );
+        // Each of these would send Claude Code to the real port 80 of Anthropic.
+        for covers in [
+            "*",
+            "anthropic.com",
+            ".anthropic.com",
+            "*.anthropic.com",
+            "api.anthropic.com",
+            "API.Anthropic.com",
+            "com",
+        ] {
+            assert!(covers_anthropic(covers), "{covers}");
+            assert_eq!(
+                run(&format!("a.lan,{covers}")),
+                "a.lan,localhost,127.0.0.1,::1,[::1]"
+            );
+        }
+        for other in [
+            "example.com",
+            "anthropic.com.evil",
+            "xapi.anthropic.com",
+            "claude.ai",
+            "10.0.0.0/8",
+        ] {
+            assert!(!covers_anthropic(other), "{other}");
+        }
     }
 
     fn cfg() -> Config {

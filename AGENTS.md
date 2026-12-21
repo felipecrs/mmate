@@ -43,6 +43,8 @@ build, test and release details for everyone.
   Probe, Reload models.
 - The router does what it can for the extension: completions, next edit suggestions and the
   settings plan live in the router, so the extension stays small.
+- Claude Code reaches the router as the HTTP proxy of `http://api.anthropic.com`, never as its `ANTHROPIC_BASE_URL`: it
+  refuses Remote Control for any other base URL ([ADR 0031](docs/adr/0031-the-router-is-a-proxy-not-a-base-url.md)).
 - If mmate cannot start, a shim fails with the reason (exit 78). It never runs Claude Code on the
   user's subscription quietly.
 - Config: a provider's models are `provider/<provider>/<id>`, opencode's `opencode/<provider>/<model>`,
