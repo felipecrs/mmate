@@ -731,9 +731,46 @@ async fn forward_to_host(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
 }
 
+/// A `CONNECT`, which is how the client of an HTTP proxy opens an HTTPS connection: Claude Code sends all of its HTTPS
+/// (sign-in, Remote Control, telemetry) this way once `HTTP_PROXY` is set (ADR 0031). The bytes go through as they
+/// are, so the client still checks Anthropic's own certificate. Not audited: the router cannot read it.
+async fn tunnel(req: Request<Body>) -> Response<Body> {
+    let Some(target) = req.uri().authority().map(|a| a.to_string()) else {
+        return error_response(StatusCode::BAD_REQUEST, "CONNECT needs a host and a port");
+    };
+    let limit = Duration::from_secs(10);
+    let mut upstream =
+        match tokio::time::timeout(limit, tokio::net::TcpStream::connect(&target)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{target} unreachable: {e}"),
+                );
+            }
+            Err(_) => {
+                return error_response(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    &format!("{target} did not answer within {} s", limit.as_secs()),
+                );
+            }
+        };
+    let upgrade = hyper::upgrade::on(req);
+    tokio::spawn(async move {
+        if let Ok(upgraded) = upgrade.await {
+            let mut client = hyper_util::rt::TokioIo::new(upgraded);
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        }
+    });
+    Response::new(Body::empty())
+}
+
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
 async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+    if req.method() == Method::CONNECT {
+        return tunnel(req).await;
+    }
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
     }

@@ -140,13 +140,13 @@ mmate.
 Remote Control, which steers a session from claude.ai/code or the Claude app, works in a session that runs through
 mmate. Claude Code refuses it when `ANTHROPIC_BASE_URL` is anything but `api.anthropic.com`, so the router is not the
 base URL. mmate starts Claude Code with `ANTHROPIC_BASE_URL=http://api.anthropic.com` and the router as its
-`HTTP_PROXY`: model requests reach the router, and Claude Code's HTTPS traffic (sign-in, Remote Control) goes straight
-to Anthropic, as it does without mmate
+`HTTP_PROXY`: model requests reach the router, and Claude Code's HTTPS traffic (sign-in, Remote Control) passes through
+it as a tunnel the router does not read, so Claude Code still checks Anthropic's own certificate
 ([ADR 0031](https://github.com/felipecrs/mmate/blob/master/docs/adr/0031-the-router-is-a-proxy-not-a-base-url.md)).
 
 - Turn it on as you always do (`/remote-control`, Desktop's switch). Sessions that were running before the update keep
   the old setup until you start them again.
-- Its own traffic does not go through the router, so the audit log does not show it.
+- Its own traffic passes through the router unread, so the audit log does not show it.
 - The tools a session starts (pip, `curl`) inherit `HTTP_PROXY`: the router passes their plain-HTTP requests on, and
   `NO_PROXY` keeps loopback out of it. HTTPS is untouched. A proxy of your own for plain HTTP is not used by them in a
   session.

@@ -524,6 +524,82 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert!(res.text().await.unwrap().contains("unreachable"));
 }
 
+/// Claude Code sends all of its HTTPS through `HTTP_PROXY` as `CONNECT host:443` (19 of them in one `claude -p`, seen
+/// with Claude Code 2.1.353): sign-in and Remote Control among them. The router passes the bytes through unread
+/// (ADR 0031); a router that answers it with an error is what made `claude remote-control` stop with "proxy refused the
+/// connection".
+/// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
+/// `content-length` says. Gives up after ten seconds, so a router that never answers fails the test.
+async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            s.read_exact(&mut byte).await.unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head
+            .to_ascii_lowercase()
+            .split("content-length: ")
+            .nth(1)
+            .and_then(|rest| rest.split("\r\n").next()?.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        s.read_exact(&mut body).await.unwrap();
+        (head, String::from_utf8_lossy(&body).into_owned())
+    })
+    .await
+    .expect("the router answered")
+}
+
+#[tokio::test]
+async fn a_connect_is_a_tunnel_to_the_host_it_names() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let r = rig("", false).await;
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_addr = echo.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = echo.accept().await.unwrap();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = s.read(&mut buf).await {
+            if n == 0 || s.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut s = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    s.write_all(format!("CONNECT {echo_addr} HTTP/1.1\r\nhost: {echo_addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(read_reply(&mut s).await.0.starts_with("HTTP/1.1 200"));
+    // What the client sends after that is not read by the router: it goes to the host, and its answer comes back.
+    let hello = b"\x16\x03\x01 a TLS hello, say";
+    s.write_all(hello).await.unwrap();
+    let mut back = vec![0u8; hello.len()];
+    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut back))
+        .await
+        .expect("the host's answer came back through the tunnel")
+        .unwrap();
+    assert_eq!(back, hello);
+    assert!(r.anthropic.lock().unwrap().is_empty() && r.gateway.lock().unwrap().is_empty());
+
+    // A host that is not there is a 502 that names it.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone_addr = gone.local_addr().unwrap();
+    drop(gone);
+    let mut s = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    s.write_all(format!("CONNECT {gone_addr} HTTP/1.1\r\nhost: {gone_addr}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let (head, body) = read_reply(&mut s).await;
+    assert!(
+        head.starts_with("HTTP/1.1 502") && body.contains("unreachable"),
+        "{head}{body}"
+    );
+}
+
 #[tokio::test]
 async fn an_unreachable_upstream_is_an_anthropic_shaped_502() {
     init();

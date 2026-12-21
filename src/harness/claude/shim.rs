@@ -257,8 +257,8 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
 
 /// Where Claude Code believes it sends its requests. Claude Code refuses Remote Control when `ANTHROPIC_BASE_URL`
 /// names any host but `api.anthropic.com` (an endpoint on another port fails too), so the router is not the base URL:
-/// it is the HTTP proxy of `http://api.anthropic.com`, which Claude Code's own HTTPS traffic (sign-in, Remote
-/// Control) never uses (ADR 0031).
+/// it is the HTTP proxy of `http://api.anthropic.com`. Claude Code sends its HTTPS (sign-in, Remote Control) through
+/// the proxy as well, as `CONNECT`, which the router tunnels without reading it (ADR 0031).
 fn route_through(command: &mut Command, router: &str, env: impl Fn(&str) -> Option<String>) {
     command.env("ANTHROPIC_BASE_URL", ANTHROPIC);
     // Unix reads one spelling or the other, so both say the same.

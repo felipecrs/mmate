@@ -1,6 +1,6 @@
 # ADR 0031: The router is Claude Code's proxy for api.anthropic.com, not its base URL
 
-Status: accepted. Tried with Claude Code 2.1.352 and 2.1.353 on Windows, through the built `mmate` on a private port and config. Remote Control itself, past its first checks, was not started on a real account. Refs [#26](https://github.com/felipecrs/mmate/issues/26).
+Status: accepted. Tried with Claude Code 2.1.352 and 2.1.353 on Windows, through the built `mmate` on a private port and config, and Remote Control on a real login (2026-12-21): the router refusing `CONNECT` stopped it, and with the tunnel it registered an environment and reached "Ready". Not tried: a session steered from claude.ai or a phone, Desktop's own switch, other systems. Refs [#26](https://github.com/felipecrs/mmate/issues/26).
 
 ## Context
 
@@ -33,7 +33,9 @@ It compares the host with its port, so the address can say `api.anthropic.com` o
 
 **Other ways to route Claude Code.** `ANTHROPIC_UNIX_SOCKET` is Claude Code's own for an SSH remote and its runner: it needs `CLAUDE_CODE_OAUTH_TOKEN`, an inference-only token that Remote Control refuses (`token_scope_limited`). Bedrock, Vertex and Foundry are refused too.
 
-**Does Claude Code send its requests through `HTTP_PROXY` to `http://api.anthropic.com`?** Yes. A stand-in on a private port, Claude Code 2.1.353 with `ANTHROPIC_BASE_URL=http://api.anthropic.com` and `HTTP_PROXY=http://127.0.0.1:PORT`: the stand-in receives `POST http://api.anthropic.com/v1/messages?beta=true`, in absolute form, with the client's headers. Nothing in it needs TLS: the traffic stays on the loopback, as it did, and the router talks HTTPS to Anthropic. Claude Code's own HTTPS (sign-in, Remote Control) does not use `HTTP_PROXY`, so it goes straight to Anthropic.
+**Does Claude Code send its requests through `HTTP_PROXY` to `http://api.anthropic.com`?** Yes. A stand-in on a private port, Claude Code 2.1.353 with `ANTHROPIC_BASE_URL=http://api.anthropic.com` and `HTTP_PROXY=http://127.0.0.1:PORT`: the stand-in receives `POST http://api.anthropic.com/v1/messages?beta=true`, in absolute form, with the client's headers. Nothing in it needs TLS: the traffic stays on the loopback, as it did, and the router talks HTTPS to Anthropic.
+
+**Its HTTPS goes through `HTTP_PROXY` too.** I first took it for granted that it would not, and the first real run proved otherwise. The same stand-in, which now also logs `CONNECT`, saw 19 `CONNECT api.anthropic.com:443` during one `claude -p hi` (the sign-in, feature flags, telemetry), and `claude remote-control` on a real login, through a router that answered `CONNECT` with an error, stopped with `Error: proxy refused the connection`. So the router has to carry a `CONNECT`: as a TCP tunnel, with the TLS inside untouched, so Claude Code still checks Anthropic's own certificate and no CA of mmate's is involved.
 
 **What changes in the request**, because Claude Code now believes it talks to Anthropic. The same prompt, the two ways:
 
@@ -49,10 +51,13 @@ A request for a Claude model carries all of it on to Anthropic, which is what Cl
 
 **Through the built mmate** (private port and config, stand-ins for Anthropic and for a provider, a fake token): `mmate claude -p hi --model big` was answered by the provider, its body with no `diagnostics` and no `scope` on any marker (counted over the body, not by text); `--model claude-sonnet-5-5` reached the stand-in for Anthropic with `diagnostics` and one `scope` intact; `mmate claude remote-control` passed the base URL check. Claude Code prints the same `unrecognized_model` line for `big` both ways.
 
+**Remote Control on a real login**, `mmate claude remote-control --spawn same-dir --no-create-session-in-dir` with a private router (port 18900) and state, run for 45 s from this checkout: it printed `Serving … Spawn mode: same-dir`, an `Environment ID` and `Ready`, with the router tunneling its HTTPS. With the router that refused `CONNECT`, the same command stopped with `Error: proxy refused the connection`.
+
 ## Decision
 
-The shim starts Claude Code with `ANTHROPIC_BASE_URL=http://api.anthropic.com`, `HTTP_PROXY` (and `http_proxy`) set to the router, and `NO_PROXY` listing loopback. The router already answers a request for a path whatever host it names, so Claude Code's requests need nothing new. What the router adds:
+The shim starts Claude Code with `ANTHROPIC_BASE_URL=http://api.anthropic.com`, `HTTP_PROXY` (and `http_proxy`) set to the router, and `NO_PROXY` listing loopback. The router already answers a request for a path whatever host it names, so Claude Code's model requests need nothing new. What the router adds:
 
+- A `CONNECT` is a tunnel to the host and port it names (`tunnel`): a TCP connection with the bytes copied both ways, never read. It carries Claude Code's HTTPS, Remote Control's among it. It is not audited, since the router cannot read it.
 - A request in absolute form for any other host is passed on to it as a proxy would (`forward_to_host`): the plain-HTTP traffic of what a session runs (pip, a dev server's health check, `curl`) keeps working, with the `HTTP_PROXY` they inherit. It is not audited, since it is not a model call. The router listens on this computer only (the config refuses any other `listen.host`), so this opens nothing.
 - `diagnostics` and `cache_control.scope` are taken out of every request prepared for a provider (`strip_first_party_only`), so a model of yours gets what it got before.
 - `NO_PROXY` keeps what the user had, minus an entry that covers `api.anthropic.com` (`*`, the host, a domain above it): that would send Claude Code to Anthropic's real port 80.
@@ -65,7 +70,8 @@ The shim starts Claude Code with `ANTHROPIC_BASE_URL=http://api.anthropic.com`, 
 
 ## Consequences
 
-- Remote Control can be turned on in a session that runs through mmate. Its traffic goes directly to Anthropic, not through the router, so the audit log does not see it. A session you steer from your phone runs on the model it was started on.
+- Remote Control can be turned on in a session that runs through mmate. Its traffic passes through the router as a tunnel it cannot read, so the audit log does not see it. A session you steer from your phone runs on the model it was started on.
+- The router carries all of Claude Code's HTTPS now, so while it is down a session cannot sign in or refresh its login. The shim keeps it up as before (it starts it again when it is lost).
 - Claude Code behaves as it does against Anthropic: it sends the first-party betas and fields to Claude models, which is what they were built for. Anything of that sort that a future Claude Code adds and a provider refuses has to be taken out in `strip_first_party_only`, or by the provider's `drop` for a field of the body.
 - The session's `HTTP_PROXY` is the router, so a proxy the user set for plain HTTP is not used by the tools of a session (their `HTTPS_PROXY` is untouched, and the router does not use one).
 - `mmate mode off` still starts Claude Code with none of this.
