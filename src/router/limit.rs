@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
+/// Marks the request to Claude whose refusal `answer` moves, so the log does not count it as failed.
+#[derive(Clone)]
+pub(super) struct Moves;
+
 /// A limit Anthropic told of.
 struct Limit {
     /// A hash of the credential the refused request carried: a limit is one account's.
@@ -24,6 +28,12 @@ struct Limit {
     until: u64,
     /// The sessions it has moved, for `mmate status`.
     sessions: Vec<String>,
+}
+
+impl Limit {
+    fn covers(&self, model: &str) -> bool {
+        self.family.as_deref().is_none_or(|f| model.contains(f))
+    }
 }
 
 /// The limits reached. In memory: after a restart, or with a new login token, the first request learns
@@ -37,42 +47,59 @@ fn login(headers: &HeaderMap) -> u64 {
     hasher.finish()
 }
 
-/// Whether a reply of Anthropic's says the plan's limit is reached; any other 429 is Claude Code's to
-/// retry.
-pub(super) fn refused(status: StatusCode, headers: &HeaderMap) -> bool {
-    status == StatusCode::TOO_MANY_REQUESTS
-        && headers
-            .get("anthropic-ratelimit-unified-status")
-            .is_some_and(|v| v == "rejected")
+/// Until when (Unix s) a reply of Anthropic's says the plan's limit is reached. `None` for any other
+/// reply: any other 429 is Claude Code's to retry.
+pub(super) fn reached_until(status: StatusCode, headers: &HeaderMap, now: u64) -> Option<u64> {
+    let rejected = headers
+        .get("anthropic-ratelimit-unified-status")
+        .is_some_and(|v| v == "rejected");
+    if status != StatusCode::TOO_MANY_REQUESTS || !rejected {
+        return None;
+    }
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
+    number("anthropic-ratelimit-unified-reset").or_else(|| number("retry-after").map(|s| now + s))
 }
 
 impl Limits {
-    /// Whether a limit of this login's covers `model`; notes the session it then moves.
+    /// Whether a limit of this login's covers `model`; notes the session it then moves, and forgets
+    /// it under every other login, since it has changed accounts.
     fn reached(&self, login: u64, model: &str, session: Option<&str>, now: u64) -> bool {
         let mut limits = self.0.lock().unwrap();
         let mut reached = false;
-        for limit in limits.iter_mut().filter(|l| {
-            l.login == login
-                && l.until > now
-                && l.family.as_deref().is_none_or(|f| model.contains(f))
-        }) {
-            reached = true;
-            if let Some(session) = session
-                && !limit.sessions.iter().any(|known| known == session)
-            {
-                limit.sessions.push(session.to_string());
+        for limit in limits.iter_mut() {
+            if limit.login != login {
+                limit
+                    .sessions
+                    .retain(|known| Some(known.as_str()) != session);
+            } else if limit.until > now && limit.covers(model) {
+                reached = true;
+                if let Some(session) = session
+                    && !limit.sessions.iter().any(|known| known == session)
+                {
+                    limit.sessions.push(session.to_string());
+                }
             }
         }
         reached
     }
 
-    /// The limits as the router's health check tells them, for `mmate status`.
-    pub(super) fn json(&self) -> Value {
+    /// The answer to `/__limit?session=..&model=..`, for `mmate status`: until when (Unix s) a limit
+    /// holds that session on that model. With no model, any model; with no session, any session.
+    pub(super) fn status(&self, query: &str, now: u64) -> Value {
+        let param = |name: &str| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+        };
+        let (model, session) = (param("model"), param("session"));
         let limits = self.0.lock().unwrap();
-        limits
+        let until = limits
             .iter()
-            .map(|l| json!({ "family": l.family, "until": l.until, "sessions": l.sessions }))
-            .collect()
+            .filter(|l| l.until > now && model.is_none_or(|m| l.covers(m)))
+            .filter(|l| session.is_none_or(|s| l.sessions.iter().any(|known| known == s)))
+            .map(|l| l.until)
+            .max();
+        json!({ "until": until })
     }
 
     /// Records the limit a reply of Anthropic's to a request for `model` tells of; `false` when it
@@ -85,20 +112,16 @@ impl Limits {
         headers: &HeaderMap,
         now: u64,
     ) -> bool {
-        let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-        let number = |name: &str| text(name).and_then(|v| v.parse::<u64>().ok());
-        if !refused(status, headers) {
-            return false;
-        }
-        let Some(until) = number("anthropic-ratelimit-unified-reset")
-            .or_else(|| number("retry-after").map(|s| now + s))
-        else {
+        let Some(until) = reached_until(status, headers, now) else {
             return false;
         };
+        let claim = headers
+            .get("anthropic-ratelimit-unified-representative-claim")
+            .and_then(|v| v.to_str().ok());
         // `five_hour` and `seven_day` cover the account. Every other claim (`seven_day_opus` and
         // names that do not say their model) is held to the family of the model that was refused:
         // another family that is limited too says so with its own 429.
-        let family = match text("anthropic-ratelimit-unified-representative-claim") {
+        let family = match claim {
             Some("five_hour" | "seven_day") => None,
             _ => ["fable", "opus", "sonnet", "haiku"]
                 .into_iter()
@@ -123,32 +146,6 @@ impl Limits {
         }
         true
     }
-}
-
-/// Until when (Unix s) one of the `limits` a router tells covers the Claude model `model` of
-/// `session`: with no model, any model; with no session, any session. `None` when none does at `now`.
-pub fn limited_until(
-    limits: &Value,
-    model: Option<&str>,
-    session: Option<&str>,
-    now: u64,
-) -> Option<u64> {
-    limits
-        .as_array()?
-        .iter()
-        .filter(|l| {
-            let family = l["family"].as_str();
-            family.is_none_or(|f| model.is_none_or(|m| m.contains(f)))
-        })
-        .filter(|l| {
-            session.is_none_or(|s| {
-                let moved = l["sessions"].as_array();
-                moved.is_some_and(|m| m.iter().any(|known| known.as_str() == Some(s)))
-            })
-        })
-        .filter_map(|l| l["until"].as_u64())
-        .filter(|until| *until > now)
-        .max()
 }
 
 /// The Claude model a request would be answered by. `None` for one of the user's models, and in
@@ -185,7 +182,9 @@ pub(super) async fn answer(
     let session = mode::session_of(body);
     let reached = |app: &App| app.limits.reached(login, claude, session.as_deref(), now);
     if !reached(&app) {
-        let res = serve(State(app.clone()), switch::request(parts, bytes)).await;
+        let mut request = switch::request(parts, bytes);
+        request.extensions_mut().insert(Moves);
+        let res = serve(State(app.clone()), request).await;
         let res = retryable(res).await;
         if !app
             .limits
@@ -274,9 +273,12 @@ mod tests {
         assert!(l.reached(1, "m", Some("mine"), 101));
         // A second refusal (two requests in flight) keeps the sessions already moved.
         assert!(l.record(1, "m", StatusCode::TOO_MANY_REQUESTS, &headers, 102));
-        let told = |session| limited_until(&l.json(), None, session, 103);
-        assert_eq!(told(Some("mine")), Some(500));
-        assert_eq!(told(Some("theirs")), None);
-        assert_eq!(told(None), Some(500));
+        let told = |query| l.status(query, 103)["until"].as_u64();
+        assert_eq!(told("session=mine"), Some(500));
+        assert_eq!(told("session=theirs"), None);
+        assert_eq!(told(""), Some(500));
+        // The session changes accounts: Claude answers it again, and `status` no longer says otherwise.
+        assert!(!l.reached(2, "m", Some("mine"), 104));
+        assert_eq!(told("session=mine"), None);
     }
 }

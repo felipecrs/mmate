@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub mod limit;
+mod limit;
 mod switch;
 
 /// Headers that describe one connection, not the message.
@@ -401,7 +401,9 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
-    /// Anthropic refused it for the plan's usage limit, and `onUsageLimit` takes over.
+    /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
+    moves: bool,
+    /// It was refused so, and moved: not a failure.
     plan_limit: bool,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
@@ -435,6 +437,7 @@ impl Record {
             reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
+            moves: false,
             plan_limit: false,
             judge: vec![],
             timeout: None,
@@ -607,11 +610,7 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
-    // Only Claude's own replies have no handle.
-    if record.handle.is_none()
-        && limit::refused(status, res.headers())
-        && record.app.cfg().harnesses.claude.on_usage_limit.is_some()
-    {
+    if record.moves && limit::reached_until(status, res.headers(), now_ms() / 1000).is_some() {
         record.plan_limit = true;
         record.error = Some("Claude's usage limit is reached".into());
     }
@@ -1087,8 +1086,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id(), "claudeLimits": app.limits.json() }),
+                &json!({ "ok": true, "pid": std::process::id() }),
             );
+        }
+        // For `mmate status`. Apart from the health check, whose reply must stay small: the shim
+        // reads only 4 KiB of it.
+        "/__limit" => {
+            let query = req.uri().query().unwrap_or_default();
+            return json_response(StatusCode::OK, &app.limits.status(query, now_ms() / 1000));
         }
         "/__register" => {
             // A session's shim holds this open for its lifetime: open registrations are live
@@ -1225,6 +1230,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
+    record.moves = parts.extensions.get::<limit::Moves>().is_some();
     record.session = parts
         .headers
         .get("x-claude-code-session-id")
