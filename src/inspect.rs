@@ -92,6 +92,22 @@ pub(super) fn status(
         })
         .unwrap_or_default();
     mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let claim_check = cfg
+        .as_ref()
+        .is_some_and(|c| c.harnesses.claude.claim_check.is_some());
+    if claim_check && cfg.as_ref().is_some_and(|c| c.audit_path().is_none()) {
+        problems.push(
+            "claim check is not running: it writes beside the audit log, which is turned off"
+                .to_string(),
+        );
+    }
+    let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
+    if let Some(e) = failing.filter(|_| claim_check) {
+        problems.push(format!(
+            "claim check is failing: {}",
+            e.chars().take(160).collect::<String>()
+        ));
+    }
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -107,7 +123,7 @@ pub(super) fn status(
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
         let limit = limit.map(|(model, until)| json!({ "model": model, "until": until }));
         let stuck = stuck.map(|(model, requests)| json!({ "model": model, "requests": requests }));
-        let out = json!({ "ok": working, "limit": limit, "stuck": stuck, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = json!({ "ok": working, "limit": limit, "stuck": stuck, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -137,6 +153,14 @@ pub(super) fn status(
         }
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
+        }
+        for c in &claims {
+            println!(
+                "FLAG {} unbacked claim: \"{}\" ({})",
+                mmate::usage::ago(now.saturating_sub(c["ms"].as_u64().unwrap_or(now)) / 1000),
+                c["claim"].as_str().unwrap_or(""),
+                c["why"].as_str().unwrap_or("")
+            );
         }
         if rows.is_empty() {
             println!("no requests yet");
@@ -639,7 +663,7 @@ pub(super) fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, Strin
     }
 }
 
-/// `debug on|off|clear|effort`, or where dumps are with no argument. Dumps are a marker file the
+/// `debug on|off|clear|effort|classifier|replay`, or where dumps are with no argument. Dumps are a marker file the
 /// router checks on every request, so no restart.
 pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
     let cfg = load()?;
@@ -652,7 +676,7 @@ pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
                 .and_then(|_| std::fs::write(&marker, b"\n"))
                 .map_err(|e| format!("{}: {e}", marker.display()))?;
             println!(
-                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
+                "debug on: requests sent to providers are saved with their replies, Claude's own included (credentials left out, but the whole conversation is in them), under {}",
                 dumps.display()
             );
         }
@@ -673,6 +697,7 @@ pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
         }
         Some(DebugCommand::Effort(a)) => return effort(&cfg, a),
         Some(DebugCommand::Classifier(a)) => return classifier(&cfg, a),
+        Some(DebugCommand::Replay(a)) => return replay(&cfg, a),
         None => {
             println!(
                 "debug {}",
@@ -786,6 +811,61 @@ pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, St
     unsafe { std::env::remove_var("MMATE_URL") };
     let measured = runtime().block_on(fit::run(cfg, &judge, &picked, a.jobs))?;
     print!("{}", fit::report(&model, total, &picked, &measured));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `mmate debug replay`: saved requests asked of other models.
+fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
+    let ReplayArgs {
+        models,
+        judge,
+        session,
+        dumps,
+        steps,
+    } = a;
+    let named = |m: &String| {
+        cfg.canonical(m)
+            .map(str::to_string)
+            .ok_or_else(|| cfg.no_model(m))
+    };
+    let models = models.iter().map(named).collect::<Result<Vec<_>, _>>()?;
+    let judge = judge.as_ref().map(named).transpose()?;
+    let dir = dumps.unwrap_or_else(|| router::debug_dir(cfg).join("dumps"));
+    let mmate::replay::Session {
+        steps: mut found,
+        other,
+        lost,
+    } = mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    let all = found.len();
+    found.truncate(steps);
+    if found.is_empty() {
+        return Err(format!(
+            "no step to replay in {}: a step is a request that offered tools, saved with its reply ('mmate debug on' before the session)",
+            dir.display()
+        ));
+    }
+    println!(
+        "Session {}: {} of {all} steps ({other} saved requests are no step{}), {} model(s): {} requests{}.\n",
+        found[0].session.chars().take(8).collect::<String>(),
+        found.len(),
+        if lost == 0 {
+            String::new()
+        } else {
+            format!(", {lost} more lack the start of their conversation")
+        },
+        models.len(),
+        found.len() * models.len(),
+        judge.as_ref().map_or(String::new(), |j| format!(
+            ", plus two to {j} for each step that differs"
+        )),
+    );
+    runtime().block_on(mmate::replay::run(
+        cfg,
+        &found,
+        &models,
+        judge.as_deref(),
+        |line| println!("{line}"),
+    ));
     Ok(ExitCode::SUCCESS)
 }
 

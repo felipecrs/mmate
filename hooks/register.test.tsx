@@ -181,7 +181,22 @@ test('the band draws the strip on every surface, with the buttons beside it', as
   expect(ran[0]).toEqual(['/bin/mmate', 'status', '--json', '--minutes', '1440', '--session', 'sid', '--model', 'claude-sonnet-5-5'])
 })
 
-test('a shim-rewritten id shows the handle once, never LARGE-1 → LARGE-1', async ($: any, on: any) => {
+test('a flagged claim gets its own line, and a mark when the band is folded', async ($: any, on: any) => {
+  const claims = [
+    { claim: 'it builds', why: 'no build ran' },
+    { claim: 'tests: passed', why: 'no test ran' },
+  ]
+  await start($, on, status({ claimCheck: true, claims }))
+  const ui = await mount($, 'vscode')
+  expect(await all(ui)).toContain('⚑ 2 unbacked claims, the last one: "tests: passed" (no test ran)')
+  await ui.press({ key: 'toggle' })
+  const folded = await all(ui)
+  expect(folded).toContain('⚑')
+  expect(folded).not.toContain('tests: passed')
+  await ui.unmount()
+})
+
+test('a shim-rewritten id shows the handle once, never LARGE-1 → LARGE-1',async ($: any, on: any) => {
   await start($, on, status({ route: { model: 'LARGE-1', via: 'mmate', handle: 'LARGE-1', upstreamModel: 'z-ai/glm-5.3' } }))
   const ui = await mount($, 'vscode')
   const t = await all(ui)
