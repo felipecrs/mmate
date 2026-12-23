@@ -59,11 +59,22 @@ next turn.
 
 ## Measure it
 
+`mmate probe MODEL` measures each level your provider accepts (three requests each, at temperature 0). A
+server can take a level's name and think no harder for it. When a level is ignored or out of order, or
+`off` does not work, the probe says so and suggests the `levels`, `map` and `off` to use.
+
+To read the numbers yourself:
+
 ```sh
 mmate debug effort --model big --level low --level high --samples 3
+mmate debug effort --model big --values low,high,minimal
 ```
 
-sends the same task at each level, as Claude Code would (so `->` shows what the model got),
-straight to the providers, and prints the median output and reasoning per cell. `-` means the
-field was left out. 429s are retried. It reads your config, so nothing about a provider
-lives in this repository.
+The first sends the same task at each level as Claude Code would, so `->` shows what the model got. The
+second sends each value as it is in the model's reasoning parameter, to find which names a provider honors.
+Both go straight to the providers and print the median output and reasoning per cell. `-` means the field
+was left out. 429s are retried. They read your config, so nothing about a provider lives in this repository.
+
+Requests are sent at temperature 0, since temperature changes how much a model thinks. A model that
+refuses it, or a config that drops it, is sent none, and the row says so. `--temperature default` leaves it
+out too.

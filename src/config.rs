@@ -219,7 +219,7 @@ pub struct Replace {
 }
 
 /// What switches thinking off.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Off {
     /// This value in the effort parameter (for example `none`).
@@ -228,7 +228,7 @@ pub enum Off {
     Param { param: String, value: Value },
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reasoning {
     /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`

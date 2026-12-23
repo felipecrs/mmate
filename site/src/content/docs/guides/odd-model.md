@@ -72,7 +72,7 @@ Add this to your config:
 | `tool-result`, `tool-batch` | A conversation with tool results, as Claude Code sends it | A strict template that refuses two results and a note in one turn. |
 | `tool-choice`, `tool-schemas`, `tool-count` | A forced tool, Claude Code's kind of schemas, 64 tools | A refused `tool_choice` (fix: `drop`), a schema the server cannot take, a long list that confuses the model. |
 | `vision` | A red square | A model that refuses images, or takes them and does not see them (fix: `vision: false`). |
-| `reasoning`, `reasoning-effect` | One small task at each declared `reasoning.levels`, at the usual ones next to them, and at a level no model has | A declared level the server refuses, or one it takes that the config lacks (fix: `reasoning.levels`). A server that takes the made-up level checks nothing, so the levels are not judged. A top level that writes no more than the lowest is `info`. |
+| `reasoning`, `reasoning-effect` | One small task at each declared `reasoning.levels`, at the usual ones next to them, and at a level no model has. Then three requests at temperature 0 for each level it takes, with no effort and with `off`, and three with no temperature. | A declared level the server refuses, or one it takes that the config lacks. A level it takes and ignores (it thinks as much as a made-up one), levels out of order, or an `off` that does nothing or is refused (fix: `reasoning.levels`, `map`, `off`). |
 | `context` | Prompts of growing size with a code word at each end | The real context window (fix: `context`), and a server that cuts the prompt without an error. |
 | `cold`, `cache`, `prefill`, `parallel` | The same long prompt twice, then three requests at once | A server that loads the model on first use, one that reads the whole prompt again every turn, how fast it reads one, and one that answers a request at a time. |
 | `fields` | The fields newer Claude Code versions put in a Messages request | A gateway that refuses `thinking`, `output_config` or `context_management` (fix: `drop`). |
@@ -91,9 +91,10 @@ mmate compare big --with messages=https://openrouter.ai/api --quick
 The first column is the API the config gives the model. Each `--with API=BASEURL` adds a column: the model is
 asked through that API at that address, with the provider's key, headers, `body` and `drop` as they are
 (`chat`, `messages` or `responses`; each once). A cell is the status of a check (`-`: it did not run, usually
-because `reach` failed), and the last row says how fast the stream was. A check that fails in one column and
-passes in another is the finding: it points at the API to use for that model. [Reasoning levels](/guides/reasoning-effort/)
-are compared too, without `--quick`.
+because `reach` failed), and the last rows say which field reports the thinking tokens, whether the thinking
+text is shown, and how fast the stream was. A check that fails in one column and passes in another is the
+finding: it points at the API to use for that model. [Reasoning levels](/guides/reasoning-effort/) are compared
+too, without `--quick`.
 
 `--effort 3` also asks each level of the model's `reasoning` (`low` and `high` when it declares none) three times
 per API, as [`mmate debug effort`](/guides/reasoning-effort/) does, and adds a row per level: the tokens the model

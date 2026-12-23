@@ -1,7 +1,10 @@
 //! One model asked through each API shape of its gateway, side by side: the probe battery runs once per shape and
 //! the findings go into one table, so "does this gateway do better on messages or on chat?" has an answer.
 
-use super::{DEFAULT_PROMPT, EffortArgs, Event, Opts, Report, Row, battery, effort};
+use super::{
+    Ask, DEFAULT_PROMPT, EffortArgs, Event, Opts, Outcome, Report, Row, battery, call, client,
+    effort,
+};
 use crate::config::{Api, Config};
 
 /// An API and where it lives: a gateway serves each under its own base URL.
@@ -63,6 +66,8 @@ pub struct Column {
     pub report: Report,
     /// What each effort level did to the output, when it was measured.
     pub effort: Vec<Row>,
+    /// One plain request, for what the reply looks like.
+    pub reply: Outcome,
 }
 
 /// The battery for the model as configured, then for each of `others`. A column is named by its API. With `samples`,
@@ -104,12 +109,24 @@ pub async fn run(
     let mut out = vec![];
     for (name, c, h) in columns {
         let report = battery(c.clone(), &h, opts, &mut |e| emit(&name, e)).await;
+        emit(&name, Event::Start("the shape of its replies"));
+        let ask = Ask {
+            level: "-",
+            value: None,
+            temperature: Some(0.0),
+            prompt: DEFAULT_PROMPT,
+            max_tokens: 8000,
+        };
+        let r = c.handle(&h).ok_or_else(|| cfg.no_model(&h))?;
+        let reply = call(&client(), &r, &ask).await;
         let mut rows = vec![];
         if let Some(samples) = samples {
             emit(&name, Event::Start("each effort level"));
             let args = EffortArgs {
                 models: vec![h],
                 levels: levels.clone(),
+                values: vec![],
+                temperature: Some(0.0),
                 samples,
                 parallel: 2,
                 max_tokens: 8000,
@@ -121,6 +138,7 @@ pub async fn run(
             name,
             report,
             effort: rows,
+            reply,
         });
     }
     Ok(out)
@@ -164,6 +182,27 @@ pub fn matrix(runs: &[Column]) -> String {
         })
         .collect();
     out += &format!("| speed | {} |\n", speed.join(" | "));
+    // What differs between APIs is mostly where a reply says how much it thought, and whether it shows the thinking.
+    let shape = |say: fn(&super::Sample) -> String| {
+        runs.iter()
+            .map(|c| c.reply.as_ref().map_or("-".into(), say))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    out += &format!(
+        "| thinking tokens in | {} |\n",
+        shape(|s| s
+            .reasoning_field
+            .map_or("not reported".into(), |f| format!("`usage.{f}`")))
+    );
+    out += &format!(
+        "| thinking text | {} |\n",
+        shape(|s| if s.thinking_text {
+            "shown".into()
+        } else {
+            "not shown".into()
+        })
+    );
     // What each effort level did, a row per level: the same levels in every column, since the model is the same.
     let levels: Vec<&str> = runs
         .iter()

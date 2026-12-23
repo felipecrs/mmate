@@ -49,6 +49,8 @@ struct Quirks {
     redirect: bool,
     /// The `reasoning_effort` values it takes; any other is a 400. None: it takes any, as a server that ignores it.
     levels: Option<&'static [&'static str]>,
+    /// The thinking tokens of each `reasoning_effort` it honors, and of any other. Such a server only answers whole.
+    thinks: Option<(&'static [(&'static str, u64)], u64)>,
     /// A level that changes nothing about how much it writes.
     flat_effort: bool,
     /// A level that gets a 503, as a server that is busy answers.
@@ -367,6 +369,18 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
         .lock()
         .unwrap()
         .insert(req["messages"].to_string());
+    // A server that honors only some names: the others get its default, which is the heaviest.
+    if let Some((honored, default)) = q.thinks {
+        let thought = honored
+            .iter()
+            .find(|(l, _)| Some(*l) == req["reasoning_effort"].as_str())
+            .map_or(default, |(_, t)| *t);
+        let usage = json!({ "prompt_tokens": prompt, "completion_tokens": thought + 5,
+            "completion_tokens_details": { "reasoning_tokens": thought } });
+        return json_ok(
+            json!({ "id": "chatcmpl-1", "object": "chat.completion", "model": "mock", "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok", "reasoning_content": "hm" }, "finish_reason": "stop" }], "usage": usage }),
+        );
+    }
     // A model that thinks more at a higher level writes more.
     let rank = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
         .iter()
@@ -1156,7 +1170,7 @@ async fn reasoning_with(q: Quirks, levels: &str, more: &str) -> (Report, Config)
 async fn reasoning_levels_that_drifted_from_the_server_are_found_and_fixed() {
     let (r, cfg) = reasoning_of(
         Quirks {
-            levels: Some(&["minimal", "low", "medium", "high"]),
+            levels: Some(&["none", "minimal", "low", "medium", "high"]),
             ..Quirks::default()
         },
         r#"["low", "medium", "high", "xhigh"]"#,
@@ -1180,15 +1194,15 @@ async fn reasoning_levels_that_drifted_from_the_server_are_found_and_fixed() {
         text.contains(r#""levels""#) && text.contains(r#""off": "none""#),
         "{text}"
     );
-    // More at a higher level: nothing to say about it.
-    assert!(r.findings.iter().all(|f| f.id != "reasoning-effect"));
+    // More at a higher level: the ladder is measured and holds.
+    assert_eq!(status(&r, "reasoning-effect"), Status::Ok);
 }
 
 #[tokio::test]
 async fn reasoning_levels_the_server_takes_are_ok_and_a_flat_level_is_noted() {
     let (r, _) = reasoning_of(
         Quirks {
-            levels: Some(&["low", "medium", "high"]),
+            levels: Some(&["none", "low", "medium", "high"]),
             flat_effort: true,
             ..Quirks::default()
         },
@@ -1198,6 +1212,43 @@ async fn reasoning_levels_the_server_takes_are_ok_and_a_flat_level_is_noted() {
     assert_eq!(status(&r, "reasoning"), Status::Ok);
     assert_eq!(status(&r, "reasoning-effect"), Status::Info);
     assert!(r.fix.is_empty());
+}
+
+/// A server that takes every name and honors two: the probe measures what each does and prints the ladder that works,
+/// which the hand measurement of the issue also arrived at.
+#[tokio::test]
+async fn levels_a_server_takes_and_ignores_are_measured_and_fixed() {
+    let (r, cfg) = reasoning_of(
+        Quirks {
+            thinks: Some((&[("low", 7), ("high", 19)], 176)),
+            refuse: vec!["temperature"],
+            ..Quirks::default()
+        },
+        r#"["low", "medium", "high", "xhigh", "max"]"#,
+    )
+    .await;
+    let f = find(&r, "reasoning-effect");
+    assert_eq!(f.status, Status::Warn, "{}: {:?}", f.title, f.detail);
+    assert!(f.title.contains("made-up level"), "{}", f.title);
+    assert!(
+        f.detail.iter().any(|d| d.contains("without temperature 0")),
+        "{:?}",
+        f.detail
+    );
+    let text = probe::report::config_text(&r, &cfg).expect("a config to paste");
+    let fix: Value = serde_json::from_str(&text).unwrap();
+    let reasoning = &fix["models"]["m"]["reasoning"];
+    assert_eq!(
+        reasoning["levels"],
+        json!(["low", "high", "medium"]),
+        "{text}"
+    );
+    assert_eq!(
+        reasoning["map"],
+        json!({ "medium": "high", "high": "medium" }),
+        "{text}"
+    );
+    assert_eq!(reasoning["off"], json!("low"), "{text}");
 }
 
 #[tokio::test]
@@ -1225,7 +1276,14 @@ async fn effort_is_measured_through_the_responses_api_too() {
     .unwrap();
     let r = cfg.handle("r").unwrap();
     let client = reqwest::Client::new();
-    let sample = probe::call(&client, &r, "high", "Count to three.", 256)
+    let ask = probe::Ask {
+        level: "high",
+        value: None,
+        temperature: None,
+        prompt: "Count to three.",
+        max_tokens: 256,
+    };
+    let sample = probe::call(&client, &r, &ask)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(sample.output_tokens > 0, "{sample:?}");
@@ -1246,6 +1304,15 @@ async fn one_model_through_two_apis_is_one_table() {
     );
     let table = probe::compare::matrix(&runs);
     assert!(table.starts_with("| check | chat | messages |"), "{table}");
+    // The chat reply reports no thinking tokens for a request with no effort; the `messages` column has no reply.
+    assert!(
+        table.contains("| thinking tokens in | not reported | - |"),
+        "{table}"
+    );
+    assert!(
+        table.contains("| thinking text | not shown | - |"),
+        "{table}"
+    );
     assert!(table.contains("| reach | ok | FAIL |"), "{table}");
     assert!(
         table.contains("| speed | streams: first token after"),
@@ -1316,7 +1383,7 @@ async fn a_map_does_not_hide_which_level_the_server_refuses() {
     // `xhigh` is sent as `high` by the map, which the server takes: the probe asks for `xhigh` itself.
     let (r, _) = reasoning_with(
         Quirks {
-            levels: Some(&["low", "high"]),
+            levels: Some(&["none", "low", "high"]),
             ..Quirks::default()
         },
         r#"["low", "high"]"#,
@@ -1341,4 +1408,22 @@ async fn a_level_the_server_would_not_answer_is_not_called_fine() {
     let f = find(&r, "reasoning");
     assert_eq!(f.status, Status::Info, "{}", f.title);
     assert!(f.title.contains("`high`"), "{}", f.title);
+}
+
+/// A busy server says nothing about a level or about `off`: nothing is judged, and no fix is offered.
+#[tokio::test]
+async fn a_busy_server_is_not_taken_for_a_refusal() {
+    for busy in ["none", "medium"] {
+        let (r, _) = reasoning_of(
+            Quirks {
+                levels: Some(&["none", "low", "medium", "high"]),
+                unwell: Some(busy),
+                ..Quirks::default()
+            },
+            r#"["low", "medium", "high"], "off": "none""#,
+        )
+        .await;
+        assert_eq!(status(&r, "reasoning-effect"), Status::Info, "{busy}");
+        assert!(r.fix.is_empty(), "{busy}: {:?}", r.fix);
+    }
 }

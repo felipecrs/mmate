@@ -649,15 +649,33 @@ pub(super) fn effort(cfg: &Config, a: EffortArgs) -> Result<ExitCode, String> {
     } else {
         a.levels
     };
+    let temperature = match a.temperature.as_str() {
+        "default" => None,
+        t => Some(
+            t.parse::<f64>()
+                .map_err(|_| format!("--temperature is a number or `default`, not \"{t}\""))?,
+        ),
+    };
     let args = probe::EffortArgs {
         models,
         levels,
+        values: a.values,
+        temperature,
         samples: a.samples,
         parallel: a.parallel,
         max_tokens: a.max_tokens,
         prompt,
     };
-    println!("levels are Claude Code's; `->` is what the model gets; `-` leaves the effort out");
+    println!(
+        "{}; `->` is what the model gets; `-` leaves the effort out; temperature {}",
+        if args.values.is_empty() {
+            "levels are Claude Code's"
+        } else {
+            "values are sent as they are"
+        },
+        args.temperature
+            .map_or("left to the provider".into(), |t| t.to_string())
+    );
     runtime().block_on(probe::effort(cfg, args, |row| println!("{}", row.line())))?;
     Ok(ExitCode::SUCCESS)
 }

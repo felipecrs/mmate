@@ -39,6 +39,12 @@ fn describe(p: &super::fix::Patch) -> String {
     if let Some(v) = p.vision {
         parts.push(format!("`vision` = {v}"));
     }
+    if let Some(v) = &p.reasoning_levels {
+        parts.push(format!("`reasoning.levels` = {v:?}"));
+    }
+    if let Some(r) = &p.reasoning {
+        parts.push(format!("`reasoning` = {}", json!(r)));
+    }
     if let Some(v) = &p.base_url {
         parts.push(format!("`baseUrl` = {}", crate::upstream::redacted(v)));
     }
