@@ -2,6 +2,7 @@
 //! runs a router for the session and points Claude Code at it.
 
 pub mod cases;
+pub mod claims;
 pub mod classifier;
 pub mod fit;
 pub mod route;

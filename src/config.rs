@@ -979,6 +979,9 @@ impl Config {
         if let Some(c) = t.claude.auto_mode.as_mut() {
             out.push(("harnesses.claude.autoMode".into(), &mut c.model));
         }
+        if let Some(c) = t.claude.claim_check.as_mut() {
+            out.push(("harnesses.claude.claimCheck".into(), &mut c.model));
+        }
         out.extend(
             t.codex
                 .model

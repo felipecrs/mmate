@@ -1,4 +1,5 @@
 use crate::config::{Api, Config, CountTokens, Resolved};
+use crate::harness::claude::claims;
 use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
@@ -56,6 +57,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// For the claim check: the record behind each reply, for the request that continues its thread.
+    threads: claims::Threads,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -372,6 +375,8 @@ struct Record {
     judge: Vec<String>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
     timeout: Option<u64>,
+    /// Set when `claimCheck` is on and the reply may end a turn: checked once it has ended.
+    claim: Option<claims::Watch>,
 }
 
 impl Record {
@@ -401,6 +406,7 @@ impl Record {
             dropped: vec![],
             judge: vec![],
             timeout: None,
+            claim: None,
         }
     }
 }
@@ -441,6 +447,14 @@ fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<
 
 impl Drop for Record {
     fn drop(&mut self) {
+        if let Some(watch) = self.claim.take() {
+            claims::finish(
+                self.app.cfg(),
+                &self.app.threads,
+                self.session.clone(),
+                watch,
+            );
+        }
         let Some(file) = &self.app.audit else { return };
         let total = self.started.elapsed().as_millis();
         let line = json!({
@@ -505,6 +519,9 @@ impl Stream for Tracked {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
                 self.scan.feed(chunk);
+                if let Some(claim) = &mut self.record.claim {
+                    claim.feed(chunk);
+                }
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
                 {
@@ -614,6 +631,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            threads: Default::default(),
         }
     }
 
@@ -1140,6 +1158,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
+    if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
+        record.claim = claims::watch(&app.threads, &parsed);
+    }
     let to_claude = |record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         app.forward(

@@ -123,6 +123,9 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
+    /// The model that checks each turn's final reply against the tool calls of the session and their
+    /// results, and flags a claim nothing backs ("tests pass" with no test run). `mmate status` lists the flags.
+    pub claim_check: Option<Classifier>,
     /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
     #[serde(default)]
     pub native: ClaudeIds,
@@ -152,6 +155,7 @@ impl Default for ClaudeSettings {
             model: None,
             models: BTreeMap::new(),
             auto_mode: None,
+            claim_check: None,
             native: ClaudeIds::default(),
             fallback_to_native: false,
             anthropic: default_anthropic(),

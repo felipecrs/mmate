@@ -68,6 +68,7 @@ pub(super) fn status(
         })
         .unwrap_or_default();
     mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let claims = claude::claims::flagged(&path, session.as_deref(), now, window);
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -81,7 +82,7 @@ pub(super) fn status(
             .collect();
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -100,6 +101,14 @@ pub(super) fn status(
         }
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
+        }
+        for c in &claims {
+            println!(
+                "FLAG {} unbacked claim: \"{}\" ({})",
+                mmate::usage::ago(now.saturating_sub(c["ms"].as_u64().unwrap_or(now)) / 1000),
+                c["claim"].as_str().unwrap_or(""),
+                c["why"].as_str().unwrap_or("")
+            );
         }
         if rows.is_empty() {
             println!("no requests yet");
