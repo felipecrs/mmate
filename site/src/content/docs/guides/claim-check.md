@@ -13,7 +13,7 @@ A coding agent can end a turn with "tests pass" when no test ran, or "fixed" whe
 ```
 
 `claimCheck` is a model, or `{ "model": "fast", "rules": "...", "timeoutSeconds": 30 }` with extra
-policy text and a time limit per check.
+policy text and a time limit per check. It needs the audit log: with `"auditLog": ""` nothing is checked.
 
 ## What you see
 

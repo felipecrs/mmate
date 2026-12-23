@@ -71,6 +71,12 @@ pub(super) fn status(
     let claim_check = cfg
         .as_ref()
         .is_some_and(|c| c.harnesses.claude.claim_check.is_some());
+    if claim_check && cfg.as_ref().is_some_and(|c| c.audit_path().is_none()) {
+        problems.push(
+            "claim check is not running: it writes beside the audit log, which is turned off"
+                .to_string(),
+        );
+    }
     let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
     if let Some(e) = failing.filter(|_| claim_check) {
         problems.push(format!(
