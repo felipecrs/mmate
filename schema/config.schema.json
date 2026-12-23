@@ -696,14 +696,14 @@
           "description": "Failures of one command, with no success between, that count as stuck.",
           "type": "integer",
           "format": "uint",
-          "minimum": 0,
+          "minimum": 1,
           "default": 3
         },
         "turns": {
-          "description": "How many requests `model` then answers before the session's own model is back. The same\ncommand succeeding sends the session back sooner.",
+          "description": "How many requests then go to `model` before the session's own model is back, answered or\nnot. The same command succeeding sends the session back sooner.",
           "type": "integer",
           "format": "uint",
-          "minimum": 0,
+          "minimum": 1,
           "default": 3
         }
       },

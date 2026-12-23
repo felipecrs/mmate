@@ -67,7 +67,7 @@ export const limitLine = (limit: { model: string; until: number }): string =>
 
 // A command kept failing and `harnesses.claude.stuck` sent requests to a stronger model.
 export const stuckLine = (stuck: { model: string; requests: number }): string =>
-  `A command kept failing: ${stuck.model} answered ${n(stuck.requests)} requests`
+  `A command kept failing. Requests sent to ${stuck.model}: ${n(stuck.requests)}`
 
 // The main loop's row: the newest one that says an effort level.
 export const effortRow = (rows: Row[]): Row | undefined => {

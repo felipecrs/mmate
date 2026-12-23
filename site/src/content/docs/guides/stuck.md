@@ -30,7 +30,8 @@ unstuck**. Each switch costs money, so keep it only if it helps on your own work
 - A command whose failure is hidden does not count: `cargo test | tail` exits 0.
 - Each subagent counts on its own.
 
-The stronger model then answers `turns` requests. It goes back sooner when the command succeeds.
+The next `turns` requests then go to the stronger model. The ones it fails to answer count too, so a
+model that cannot answer never holds the session. It goes back sooner when the command succeeds.
 
 ## What a switch costs
 
@@ -74,7 +75,8 @@ last row of the first table shows.
   set [`autoMode`](/guides/auto-mode/) too. `mmate doctor` says when either is missing.
 - A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never moved.
 - If `model` is a Claude model whose usage limit you have reached, its requests show Claude's limit
-  message. With [`onUsageLimit`](/guides/usage-limit/) set, mmate stops asking it until the reset.
+  message. With [`onUsageLimit`](/guides/usage-limit/) set, the request that meets the limit goes to
+  that model instead, conversation and all, and mmate does not ask `model` again until the reset.
 - The count is in memory. After a router restart, each open session sends its whole conversation once,
   and the count starts over from it.
 - It works with Claude Code only.

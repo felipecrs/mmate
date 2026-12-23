@@ -15,13 +15,16 @@ pub(super) fn request(parts: &Parts, body: &Value) -> Request<Body> {
     *r.uri_mut() = parts.uri.clone();
     *r.headers_mut() = parts.headers.clone();
     r.headers_mut().remove("content-length");
+    // What was already decided for this request (`stuck::Decided`).
+    *r.extensions_mut() = parts.extensions.clone();
     r
 }
 
 /// Sends a request to the user's model `model` instead of the one it asks for. Renaming the model is all
 /// it takes: for a model of the user's the router already asks Claude Code for the whole conversation in
-/// place of a thread (`serve`) and follows the `fallback` list (`handle`). Not for a Claude model:
-/// Anthropic refuses a thread whose model changed.
+/// place of a thread (`serve`) and follows the `fallback` list (`handle`). A Claude model only for a
+/// request that continues no other model's thread, which Anthropic refuses (`stuck::Tracker::turn` sees
+/// to that).
 pub(super) async fn to(
     app: Arc<App>,
     parts: &Parts,

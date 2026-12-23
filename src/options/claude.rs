@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
@@ -110,12 +111,8 @@ impl From<ClassifierSpec> for Classifier {
     }
 }
 
-fn default_after() -> usize {
-    3
-}
-
-fn default_turns() -> usize {
-    3
+fn three() -> NonZeroUsize {
+    NonZeroUsize::MIN.saturating_add(2)
 }
 
 /// When the same shell command fails `after` times, the next `turns` requests go to `model`.
@@ -126,12 +123,12 @@ pub struct Stuck {
     /// already on it is left alone.
     pub model: String,
     /// Failures of one command, with no success between, that count as stuck.
-    #[serde(default = "default_after")]
-    pub after: usize,
-    /// How many requests `model` then answers before the session's own model is back. The same
-    /// command succeeding sends the session back sooner.
-    #[serde(default = "default_turns")]
-    pub turns: usize,
+    #[serde(default = "three")]
+    pub after: NonZeroUsize,
+    /// How many requests then go to `model` before the session's own model is back, answered or
+    /// not. The same command succeeding sends the session back sooner.
+    #[serde(default = "three")]
+    pub turns: NonZeroUsize,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

@@ -40,12 +40,15 @@ against about $0.02 for one Sonnet request (modeled, not measured).
 - Stuck is the same command, word for word, failing with `Exit code` `after` times with no success
   between. Refused and interrupted calls do not count. Each subagent counts apart; `auxiliary`
   requests neither count nor move.
-- A model of the user's is reached with `router/switch.rs`
-  ([ADR 0033](0033-carry-on-at-the-usage-limit.md)). A Claude model stays on the request's own path,
-  after the 404 above.
+- The move uses `router/switch.rs` ([ADR 0033](0033-carry-on-at-the-usage-limit.md)), for a Claude
+  model too, after the 404 above. It is decided once per request, so a `fallback` list or
+  `onUsageLimit` does not decide it again.
+- `turns` counts requests sent, answered or not: a stronger model that cannot answer (a wrong id, a
+  refused setting) must not hold the session.
 - State is in memory. A thread the router does not know is asked for again, so a restart costs each
-  open session one resend and never leaves it on a thread the API would refuse. The count is rebuilt
-  from the conversation that comes back.
+  open session one resend. The count is rebuilt from the conversation that comes back.
+- A session that may no longer move (`native`, a usage limit on the stronger model, `stuck` taken out
+  of the config) still has a thread of the stronger model's asked for again.
 - The band, `mmate status` and the audit line (`stuck`) say when it happened, and the reply of a moved
   request carries `x-mmate-model`.
 - A usage limit ([ADR 0033](0033-carry-on-at-the-usage-limit.md)) met on the stronger Claude model is

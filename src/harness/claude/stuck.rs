@@ -29,8 +29,6 @@ struct Session {
     failures: HashMap<String, usize>,
     /// The command that tripped the rule, and the requests still owed to the stronger model.
     escalated: Option<(String, usize)>,
-    /// Whether the last request went to the stronger model.
-    stronger: bool,
     /// Reply id -> the model that gave it, which is the model of the thread it continues.
     threads: HashMap<String, String>,
     /// Threads already answered `thread_not_found`, so one that is asked again is let through.
@@ -52,6 +50,11 @@ pub fn key(headers: &HeaderMap) -> Option<String> {
     })
 }
 
+/// What was decided for a client's request (`true`: the stronger model), kept on the request so the
+/// passes it makes through the router (a move, a `fallback` list) do not decide it again.
+#[derive(Clone, Copy)]
+pub struct Decided(pub bool);
+
 #[derive(Debug, PartialEq)]
 pub enum Turn {
     /// As the client asked.
@@ -63,25 +66,39 @@ pub enum Turn {
 }
 
 impl Tracker {
-    /// Which model answers this request.
-    pub fn turn(&self, rule: &Stuck, session: &str, request: &Value) -> Turn {
+    /// Which model answers this request. With no `rule` (`stuck` is off, or must not move this request)
+    /// nothing is counted or moved, but a thread another model wrote is still asked for again.
+    pub fn turn(&self, rule: Option<&Stuck>, session: &str, request: &Value) -> Turn {
         let mut sessions = self.0.lock().unwrap();
-        // Forgetting is safe: the next request of a forgotten session is asked for again.
-        if sessions.len() > 256 && !sessions.contains_key(session) {
-            sessions.clear();
-        }
-        let s = sessions.entry(session.to_string()).or_default();
-        s.learn(rule, &request["messages"]);
+        let s = match rule {
+            Some(rule) => {
+                // Forgetting is safe: the next request of a forgotten session is asked for again.
+                if sessions.len() > 256 && !sessions.contains_key(session) {
+                    sessions.clear();
+                }
+                let s = sessions.entry(session.to_string()).or_default();
+                s.learn(rule, &request["messages"]);
+                s
+            }
+            None => match sessions.get_mut(session) {
+                Some(s) => s,
+                None => return Turn::Own,
+            },
+        };
 
         let previous = request["thread"]["previous_message_id"].as_str();
         // A title or a summary is not a turn of the work: it has no tools and continues no thread.
         let work = previous.is_some() || request["tools"].as_array().is_some_and(|t| !t.is_empty());
-        let mut stronger = work && s.escalated.is_some();
+        let mut stronger = rule.is_some() && work && s.escalated.is_some();
         let own = request["model"].as_str().unwrap_or("");
         if let Some(previous) = previous {
             let on = s.threads.get(previous).map(String::as_str);
-            let want = if stronger { rule.model.as_str() } else { own };
-            if on != Some(want) {
+            let want = match rule {
+                Some(rule) if stronger => rule.model.as_str(),
+                _ => own,
+            };
+            // A thread the router knows nothing of may be on either model; with no rule it is left be.
+            if on.map_or(rule.is_some(), |on| on != want) {
                 if s.resent.insert(previous.to_string()) {
                     return Turn::Resend;
                 }
@@ -89,8 +106,7 @@ impl Tracker {
                 stronger = on.map_or(stronger, |on| on != own);
             }
         }
-        s.stronger = stronger;
-        if !stronger {
+        if !stronger || rule.is_none() {
             return Turn::Own;
         }
         if let Some((_, left)) = &mut s.escalated {
@@ -100,12 +116,6 @@ impl Tracker {
             }
         }
         Turn::Stronger
-    }
-
-    /// Whether the last request of this session went to the stronger model.
-    pub fn stronger(&self, session: &str) -> bool {
-        let sessions = self.0.lock().unwrap();
-        sessions.get(session).is_some_and(|s| s.stronger)
     }
 
     fn replied(&self, session: &str, reply: &str, model: &str) {
@@ -153,10 +163,9 @@ impl Session {
                         } else if exited_with_an_error(&block["content"]) {
                             let n = self.failures.entry(command.clone()).or_default();
                             *n += 1;
-                            if *n >= rule.after {
+                            if *n >= rule.after.get() {
                                 *n = 0;
-                                self.escalated =
-                                    (rule.turns > 0).then(|| (command.clone(), rule.turns));
+                                self.escalated = Some((command.clone(), rule.turns.get()));
                             }
                         }
                     }
@@ -261,6 +270,14 @@ mod tests {
         watch.feed(b);
     }
 
+    fn rule(after: usize, turns: usize) -> Stuck {
+        Stuck {
+            model: "strong".into(),
+            after: after.try_into().unwrap(),
+            turns: turns.try_into().unwrap(),
+        }
+    }
+
     fn result(n: usize, ok: bool) -> Value {
         json!({ "model": "cheap", "thread": { "type": "continue", "previous_message_id": format!("msg_{n}") },
             "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": format!("t{n}"), "is_error": !ok,
@@ -269,45 +286,53 @@ mod tests {
 
     #[test]
     fn three_failures_move_a_thread_to_the_stronger_model_and_back() {
-        let rule = Stuck {
-            model: "strong".into(),
-            after: 3,
-            turns: 2,
-        };
+        let rule = rule(3, 2);
         let t = Arc::new(Tracker::default());
         let first = json!({ "model": "cheap", "tools": [{}], "messages": [] });
-        assert_eq!(t.turn(&rule, "s", &first), Turn::Own);
+        assert_eq!(t.turn(Some(&rule), "s", &first), Turn::Own);
         for n in 1..3 {
             reply(&t, "cheap", n, "cargo test");
-            assert_eq!(t.turn(&rule, "s", &result(n, false)), Turn::Own);
+            assert_eq!(t.turn(Some(&rule), "s", &result(n, false)), Turn::Own);
         }
         reply(&t, "cheap", 3, "cargo test");
         // The third failure: the thread is the cheap model's, so the conversation is asked for again.
-        assert_eq!(t.turn(&rule, "s", &result(3, false)), Turn::Resend);
+        assert_eq!(t.turn(Some(&rule), "s", &result(3, false)), Turn::Resend);
         let mut again = result(3, false);
         again["thread"] = json!({ "type": "create" });
         again["tools"] = json!([{}]);
-        assert_eq!(t.turn(&rule, "s", &again), Turn::Stronger);
+        assert_eq!(t.turn(Some(&rule), "s", &again), Turn::Stronger);
         // Its thread goes on with the stronger model for the second turn, then moves back.
         reply(&t, "strong", 4, "ls");
-        assert_eq!(t.turn(&rule, "s", &result(4, true)), Turn::Stronger);
+        assert_eq!(t.turn(Some(&rule), "s", &result(4, true)), Turn::Stronger);
         reply(&t, "strong", 5, "ls");
-        assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Resend);
+        assert_eq!(t.turn(Some(&rule), "s", &result(5, true)), Turn::Resend);
         // A client that asks again instead of sending everything stays on the thread's model, not looped.
-        assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Stronger);
+        assert_eq!(t.turn(Some(&rule), "s", &result(5, true)), Turn::Stronger);
     }
 
     #[test]
     fn a_restarted_router_asks_for_the_conversation_it_does_not_know() {
-        let rule = Stuck {
-            model: "strong".into(),
-            after: 3,
-            turns: 2,
-        };
+        let rule = rule(3, 2);
         let t = Arc::new(Tracker::default());
-        assert_eq!(t.turn(&rule, "s", &result(7, false)), Turn::Resend);
+        assert_eq!(t.turn(Some(&rule), "s", &result(7, false)), Turn::Resend);
         // A client that asks again goes through as it is rather than being refused for ever.
-        assert_eq!(t.turn(&rule, "s", &result(7, false)), Turn::Own);
+        assert_eq!(t.turn(Some(&rule), "s", &result(7, false)), Turn::Own);
+    }
+
+    #[test]
+    fn a_thread_of_the_stronger_model_is_asked_for_again_when_the_session_may_no_longer_move() {
+        let rule = rule(3, 2);
+        let t = Arc::new(Tracker::default());
+        // A session that was never followed is none of its business.
+        assert_eq!(t.turn(None, "s", &result(1, true)), Turn::Own);
+        t.turn(
+            Some(&rule),
+            "s",
+            &json!({ "model": "cheap", "messages": [] }),
+        );
+        reply(&t, "strong", 2, "ls");
+        // `native`, a usage limit or `stuck` removed from the config.
+        assert_eq!(t.turn(None, "s", &result(2, true)), Turn::Resend);
     }
 
     #[test]
@@ -330,11 +355,7 @@ mod tests {
 
     #[test]
     fn a_success_or_a_refused_call_is_not_stuck() {
-        let rule = Stuck {
-            model: "strong".into(),
-            after: 2,
-            turns: 2,
-        };
+        let rule = rule(2, 2);
         let t = Arc::new(Tracker::default());
         let history = |results: &[(&str, bool)]| {
             let messages: Vec<Value> = results
@@ -352,13 +373,22 @@ mod tests {
         let fail = ("Exit code 2", true);
         let refused = ("The user doesn't want to proceed", true);
         assert_eq!(
-            t.turn(&rule, "a", &history(&[fail, ("ok", false), fail])),
+            t.turn(Some(&rule), "a", &history(&[fail, ("ok", false), fail])),
             Turn::Own
         );
-        assert_eq!(t.turn(&rule, "b", &history(&[refused, refused])), Turn::Own);
-        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Stronger);
+        assert_eq!(
+            t.turn(Some(&rule), "b", &history(&[refused, refused])),
+            Turn::Own
+        );
+        assert_eq!(
+            t.turn(Some(&rule), "c", &history(&[fail, fail])),
+            Turn::Stronger
+        );
         // The same history again counts nothing twice; the second of the two turns, then back.
-        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Stronger);
-        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Own);
+        assert_eq!(
+            t.turn(Some(&rule), "c", &history(&[fail, fail])),
+            Turn::Stronger
+        );
+        assert_eq!(t.turn(Some(&rule), "c", &history(&[fail, fail])), Turn::Own);
     }
 }
