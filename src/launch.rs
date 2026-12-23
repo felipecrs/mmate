@@ -118,7 +118,7 @@ fn launcher(harness: &str, me: &Path) -> String {
 
 /// Writes the launcher for `harness` and returns where it is.
 fn add_shim(harness: &str) -> Result<PathBuf, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = crate::process::stable(std::env::current_exe().map_err(|e| e.to_string())?);
     std::fs::create_dir_all(shim_dir()).map_err(|e| e.to_string())?;
     let path = shim_path(harness);
     std::fs::write(&path, launcher(harness, &me)).map_err(|e| e.to_string())?;

@@ -58,7 +58,7 @@ fn bin_file() -> PathBuf {
 }
 
 pub fn record_bin() -> Result<(), String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = process::stable(std::env::current_exe().map_err(|e| e.to_string())?);
     if let Some(dir) = bin_file().parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -68,7 +68,9 @@ pub fn record_bin() -> Result<(), String> {
 pub fn recorded_bin() -> Option<PathBuf> {
     std::fs::read_to_string(bin_file())
         .ok()
-        .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
+        .map(|t| PathBuf::from(t.trim()))
+        // A version that was removed since it was recorded is no use to anyone.
+        .filter(|p| p.is_file())
 }
 
 #[cfg(unix)]
