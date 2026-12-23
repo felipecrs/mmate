@@ -2145,7 +2145,8 @@ async fn a_claude_turn_over_a_message_thread_is_checked_whole() {
 #[tokio::test]
 async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text() {
     init();
-    let gw = checked_gateway(Log::default()).await;
+    let checked = Log::default();
+    let gw = checked_gateway(checked.clone()).await;
     let dir = std::env::temp_dir().join(format!("mmate-claim-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -2195,5 +2196,12 @@ async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text()
         assert_eq!(kept["why"], "no test ran");
     }
     assert!(!std::fs::read_to_string(&log).unwrap().contains("TEXT-OF"));
+    let checked = checked.lock().unwrap();
+    let sent = |s: &Seen| s.body.as_ref().unwrap().to_string();
+    assert!(
+        checked
+            .iter()
+            .any(|s| sent(s).contains("[user] third tests"))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

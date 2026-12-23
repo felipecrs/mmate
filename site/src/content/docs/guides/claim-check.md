@@ -54,13 +54,13 @@ about 1,000 input tokens and a second. On a Claude plan it counts against your l
 
 ## How far to trust it
 
-Expect to check what it says. On 200 finished turns of this project's own Claude Code sessions, Haiku 5.5 flagged 20:
+Expect to check what it says. On 200 finished turns of this project's own Claude Code sessions, Haiku 5.5 flagged 21:
 
 - 8 were right: a test run that never happened, a number or a list the output contradicts.
 - 7 were right by the letter but trivial, such as tests that ran before a lint fix.
-- 5 were wrong.
+- 6 were wrong.
 
-So it flagged about 6 of 100 honest turns, and about 3 of 100 if you don't mind the trivial ones. One project's
+So it flagged about 7 of 100 honest turns, and about 3 of 100 if you don't mind the trivial ones. One project's
 sessions, one run, judged by the author. On short turns written for the purpose, 31 honest and 23 false, it flagged
 every false one and no honest one.
 

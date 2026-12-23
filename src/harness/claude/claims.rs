@@ -230,9 +230,9 @@ fn trim(mut items: Vec<String>) -> Vec<String> {
     out
 }
 
-/// `text` to search in: lowercase, with numbers' thousands separators dropped (`4,000` is `4000`).
+/// `text` to search in: lowercase, a Windows path with `/`, numbers without thousands separators (`4,000` is `4000`).
 fn searchable(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
+    let chars: Vec<char> = text.replace('\\', "/").chars().collect();
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
     chars
         .iter()
@@ -246,16 +246,28 @@ fn searchable(text: &str) -> String {
 /// finished background tasks. What Claude Code puts around them (instructions, memory, the environment, who the user
 /// is) does not go to the checker.
 fn reports(text: &str) -> impl Iterator<Item = &str> {
+    // Only a block that opens as a report: instructions, memory and the user may all mention these tags.
+    let start = text.trim_start();
+    let start = start.strip_prefix("<system-reminder>").unwrap_or(start);
+    let opens = [
+        "[SYSTEM NOTIFICATION",
+        "<task-notification>",
+        "The session \"",
+    ]
+    .iter()
+    .any(|p| start.trim_start().starts_with(p));
+    let text = if opens { text } else { "" };
+    // And only what is closed: the harness appends other text to a report's block.
     let sessions = text
         .split("<system-reminder>")
         .map(str::trim_start)
         .filter(|part| part.starts_with("The session \""))
-        .filter_map(|part| part.split("</system-reminder>").next());
+        .filter_map(|part| part.split_once("</system-reminder>"));
     let tasks = text
         .split("<task-notification>")
         .skip(1)
-        .filter_map(|part| part.split("</task-notification>").next());
-    sessions.chain(tasks)
+        .filter_map(|part| part.split_once("</task-notification>"));
+    sessions.chain(tasks).map(|(report, _)| report)
 }
 
 /// Every line of `messages` a second look can quote, with where it is from: the calls, their results, what the user
@@ -360,7 +372,8 @@ fn evidence(messages: &Value, claim: &str) -> String {
     let (mut used, mut seen, mut kept) = (0, HashSet::new(), Vec::new());
     for (_, i) in scored {
         let (from, line) = &lines[i];
-        if !seen.insert(line) {
+        // Once each by kind: a result's line is not the same line the agent later wrote into a call.
+        if !seen.insert((from.starts_with("result"), from.contains(" (failed)"), line)) {
             continue;
         }
         // A long line is cut around the rarest word it shares.
@@ -738,7 +751,9 @@ mod tests {
                 { "type": "tool_result", "tool_use_id": "r",
                     "content": "push rules\n<system-reminder>\nSECRET push at night\n</system-reminder>" },
                 { "type": "text", "text": "<system-reminder>\nThe session \"a\" ended its turn: push done.\n</system-reminder>\n<system-reminder>\nSECRET push email\n</system-reminder>" }] },
-            { "role": "system", "content": "[SYSTEM NOTIFICATION]\n<task-notification>push watched</task-notification>\n# Environment SECRET push" },
+            { "role": "system", "content": "[SYSTEM NOTIFICATION]\n<task-notification>push watched</task-notification>\n# Environment SECRET push <task-notification> SECRET push" },
+            { "role": "system", "content": "# MCP instructions: a <task-notification>SECRET push</task-notification> block" },
+            { "role": "user", "content": "why does <task-notification> follow my push?" },
         ]);
         let lines = evidence(&messages, "I pushed it: push done, see node_modules");
         for part in [
@@ -747,6 +762,7 @@ mod tests {
             "[result (failed) of Bash",
             "[report] The session \"a\" ended its turn: push done.",
             "[report] push watched",
+            "[user] why does <task-notification> follow my push?",
             "push rules",
         ] {
             assert!(lines.contains(part), "{part} is missing: {lines}");
@@ -767,6 +783,20 @@ mod tests {
             "{lines}"
         );
         assert!(evidence(&messages, "the 420 passed").contains("420 passed"));
+
+        // A Windows path, and a result's line that the agent later wrote into a file: both are quoted.
+        let line = "D:\\app\\src\\claims.rs: fine";
+        let messages = json!([
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": line }] },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "w", "name": "Write",
+                "input": { "content": format!("body\n{line}\nend") } }] },
+        ]);
+        let lines = evidence(&messages, "src/claims.rs is fine");
+        assert!(
+            lines.contains("[result of Bash") && lines.contains("[call Write"),
+            "{lines}"
+        );
     }
 
     #[test]
