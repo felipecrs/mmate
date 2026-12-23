@@ -167,18 +167,22 @@ pub fn port_taken(port: u16) -> String {
     )
 }
 
-/// The process id of the mmate router answering at `host_port`.
+/// The process id of the mmate router answering at `host_port`, from one tiny blocking GET of its
+/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
 pub fn router_pid(host_port: &str) -> Option<u32> {
-    health(host_port)?["pid"].as_u64()?.try_into().ok()
+    let body = get(host_port, "/__healthz")?;
+    (body["ok"] == true)
+        .then(|| body["pid"].as_u64())??
+        .try_into()
+        .ok()
 }
 
-/// What the mmate router answering at `host_port` says of itself, from one tiny blocking GET of its
-/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
-pub fn health(host_port: &str) -> Option<serde_json::Value> {
+/// The JSON a router at `host_port` answers `path` with, from one tiny blocking GET that reads only
+/// 4 KiB.
+pub fn get(host_port: &str, path: &str) -> Option<serde_json::Value> {
     let mut stream = TcpStream::connect(host_port).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-    let request =
-        format!("GET /__healthz HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
+    let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).ok()?;
     // The reply is small and the connection closes after it; a timeout ends a silent one.
     let mut reply = Vec::new();
@@ -187,8 +191,7 @@ pub fn health(host_port: &str) -> Option<serde_json::Value> {
     if !reply.starts_with("HTTP/1.1 2") {
         return None;
     }
-    let body: serde_json::Value = serde_json::from_str(reply.split("\r\n\r\n").nth(1)?).ok()?;
-    (body["ok"] == true).then_some(body)
+    serde_json::from_str(reply.split("\r\n\r\n").nth(1)?).ok()
 }
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits

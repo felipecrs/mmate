@@ -61,8 +61,9 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
         std::env::set_var("MMATE_STATE", std::env::temp_dir().join("mmate-limit-test"));
     }
     let asked = Asked::default();
-    // The limit resets in 11 s: longer than the 10 s the router holds one that our clock says is past.
-    let reset = now() + 11;
+    // The router holds a limit for at least 10 s: the reset is far enough past that for the exact
+    // time to be Anthropic's.
+    let reset = now() + 14;
     let anthropic = fake("anthropic", asked.clone(), reset).await;
     let mine = fake("mine", asked.clone(), reset).await;
     // A model of yours under a name that reads like a Claude model's: the moved request must not be
@@ -85,6 +86,7 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
         let mut request = client
             .post(format!("http://{router}/v1/messages"))
             .header("content-type", "application/json")
+            .header("x-claude-code-session-id", session)
             .body(body.to_string());
         if let Some(key) = key {
             request = request.header("x-api-key", key);
@@ -106,26 +108,30 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
     assert_eq!(ask("s2", "create", Some("k")).await.1["by"], "anthropic");
 
     // What `mmate status` reads.
-    let health = client
-        .get(format!("http://{router}/__healthz"))
-        .send()
-        .await;
-    let health: Value = serde_json::from_slice(&health.unwrap().bytes().await.unwrap()).unwrap();
-    let limits = &health["claudeLimits"];
-    let told = |session| router::limit::limited_until(limits, None, session, now());
-    assert_eq!(told(Some("s1")), Some(reset));
-    assert_eq!(told(Some("s2")), None);
-    assert_eq!(told(None), Some(reset));
+    let told = async |session: &str| {
+        let url = format!("http://{router}/__limit?session={session}&model=claude-haiku-5-5");
+        let res = client.get(url).send().await.unwrap();
+        let body: Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
+        body["until"].as_u64()
+    };
+    assert_eq!(told("s1").await, Some(reset));
+    assert_eq!(told("s2").await, None);
 
     // The refusal that moved the session is in the log, and is no failure.
-    let log = std::fs::read_to_string(&audit).unwrap();
-    assert!(log.contains(r#""planLimit":true"#), "{log}");
-    let rows = mmate::usage::rows(&log, router::now_ms(), 60_000, Some("s1"));
-    assert!(rows.iter().all(|r| r["lastOk"] == true), "{rows:?}");
+    let failed = |session| {
+        let log = std::fs::read_to_string(&audit).unwrap();
+        let rows = mmate::usage::rows(&log, router::now_ms(), 60_000, Some(session));
+        assert!(!rows.is_empty(), "{log}");
+        rows.iter()
+            .filter_map(|r| r["failed"].as_u64())
+            .sum::<u64>()
+    };
+    assert_eq!(failed("s1"), 0);
 
-    // A session on `native` asked for Claude alone, limit or not.
+    // A session on `native` asked for Claude alone, limit or not: its refusal is a failure.
     mode::set(Some(Mode::Native), None, Some("s-native")).unwrap();
     assert_eq!(ask("s-native", "create", None).await.0, 429);
+    assert_eq!(failed("s-native"), 1);
 
     tokio::time::sleep(std::time::Duration::from_secs(
         (reset + 1).saturating_sub(now()),

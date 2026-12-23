@@ -51,16 +51,17 @@ variable is read when Claude Code starts, so it cannot change when the limit is 
   check, so it is never moved twice. The usual path takes care of the thread and of the model's
   `fallback`.
 - A key of `models` is the user's model whatever its name reads like. Before, one such as
-  `claude-opus-api` followed Claude's family rule to Claude, and as `onUsageLimit` it moved a request
-  to itself until the router's stack overflowed.
+  `claude-opus-api` followed Claude's family rule to Claude, which as `onUsageLimit` would have sent
+  the moved request back to the limit.
 - A session on `native` asked for Claude alone and is not moved.
 - **Too big for the named model:** its `context` bounds the session from the start, like the `sonnet`
   and `opus` models. A window of 400,000 or more changes nothing by itself, so it never delays
   compaction. Under 100,000 cannot be honored, and `mmate doctor` says so.
-- **Saying so:** the router's health check lists the limits and the sessions each has moved, and
-  `mmate status` and the band show those sessions the model that answers and until when, with a toast
-  on the move and, once the time has passed, on the way back. The refused request is logged as
-  `planLimit` and is not counted as a failure.
+- **Saying so:** `mmate status` asks the router (`/__limit`) until when a limit holds the session, so
+  it and the band show a session that was moved the model that answers and until when, with a toast on
+  the move and, once the time has passed, on the way back. A session that changes accounts is no longer
+  held. The refused request is logged as `planLimit` and is not counted as a failure. The health check
+  stays small: the shim reads only 4 KiB of it, which the moved sessions' ids would have passed.
 - Limits are kept in memory. A router that restarts learns of one from its first refused request.
 
 ## Considered

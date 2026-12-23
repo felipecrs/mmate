@@ -56,6 +56,8 @@ A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never 
   than 400,000 tokens makes sessions compact sooner, limit or not. Claude Code does not compact
   below 100,000 tokens, so a smaller model cannot take over a long session, and `mmate doctor` says so.
 - **It needs tools.** It runs the same agent: it reads and edits your files.
+- **A PDF in the conversation needs a `messages` provider.** `chat` and `responses` providers refuse
+  it, so every moved request would fail.
 - **It gets your conversation.** Set it only to a provider you would send your code to.
 
 ## What it does not do
