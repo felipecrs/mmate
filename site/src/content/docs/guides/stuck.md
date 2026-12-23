@@ -21,7 +21,9 @@ stronger model, then goes back:
 It is off unless you set it. Tests show that the switch happens; **none shows that it gets a session
 unstuck**. Each switch costs money, so keep it only if it helps on your own work.
 
-`model` is a Claude model id, or one of your models. `after` and `turns` are both 3 unless you set them.
+`model` is a Claude model id, or one of your models. A Claude id that your
+[`models`](/harnesses/claude-code/#choose-a-model) map sends elsewhere is refused. `after` and `turns` are both 3
+unless you set them.
 
 ## What counts as stuck
 
@@ -72,11 +74,14 @@ last row of the first table shows.
 - Name a model stronger than the ones you work on. mmate cannot tell which is stronger, so a session on
   a larger model is moved too.
 - If `model` is one of yours, give it a large [`context`](/reference/configuration/), and in Auto mode
-  set [`autoMode`](/guides/auto-mode/) too. `mmate doctor` says when either is missing.
+  set [`autoMode`](/guides/auto-mode/) too. `mmate doctor` says when the window is too small or
+  `autoMode` is missing.
+- Going from one of your models to a Claude model, Claude can refuse the first request for the thinking
+  blocks your model wrote. Claude Code drops them and sends it again, which uses one of the `turns`.
 - A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never moved.
 - If `model` is a Claude model whose usage limit you have reached, its requests show Claude's limit
   message. With [`onUsageLimit`](/guides/usage-limit/) set, the request that meets the limit goes to
   that model instead, conversation and all, and mmate does not ask `model` again until the reset.
-- The count is in memory. After a router restart, each open session sends its whole conversation once,
-  and the count starts over from it.
+- The count is in memory. After a router restart, each open session sends its whole conversation once
+  and the failures are counted from it again. Only a new failure switches models.
 - It works with Claude Code only.

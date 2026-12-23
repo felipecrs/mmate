@@ -15,7 +15,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -974,6 +974,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     // Stuck on a failing command: decided once per request of Claude Code's, and not for one that
     // `serve` will have sent again with the whole conversation.
     if parts.extensions.get::<stuck::Decided>().is_none()
+        && (cfg.harnesses.claude.stuck.is_some() || !app.stuck.is_empty())
         && let Some(body) = &mut parsed
         && harness_of(&parts.headers, false) == Some("claude")
         && let Some(key) = stuck::key(&parts.headers)
@@ -981,8 +982,11 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     {
         let native = mode::effective("claude", mode::session_of(body).as_deref()) == Mode::Native;
         let rule = cfg.harnesses.claude.stuck.as_ref().filter(|rule| {
+            let asked = body["model"].as_str().unwrap_or_default();
             !native
-                && body["model"] != rule.model.as_str()
+                // Not a session already on it, by name or through `models`.
+                && asked != rule.model
+                && crate::harness::claude::route::users_model(&cfg, asked).as_deref() != Some(&rule.model)
                 // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
                 && (cfg.resolve(&rule.model).is_some()
                     || !app.limits.reached(&rule.model, now_ms() / 1000))
@@ -993,7 +997,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
             return thread_not_found("mmate: this turn goes to another model");
         }
         let moved = rule.filter(|_| turn == stuck::Turn::Stronger);
-        parts.extensions.insert(stuck::Decided(moved.is_some()));
+        let decided = Arc::new(AtomicBool::new(moved.is_some()));
+        parts.extensions.insert(stuck::Decided(decided));
         if let Some(rule) = moved {
             return switch::to(app, &parts, body.take(), &rule.model).await;
         }
@@ -1219,7 +1224,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .as_str()
         .map(str::to_string);
     let decided = parts.extensions.get::<stuck::Decided>();
-    record.stuck = decided.is_some_and(|d| d.0).then_some("stronger");
+    record.stuck = decided
+        .is_some_and(|d| d.0.swap(false, Ordering::SeqCst))
+        .then_some("stronger");
     // Claude's replies name the threads and the commands the next requests only refer to.
     let asked = model.clone().unwrap_or_default();
     let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);

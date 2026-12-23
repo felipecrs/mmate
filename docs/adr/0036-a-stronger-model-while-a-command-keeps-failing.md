@@ -39,7 +39,10 @@ against about $0.02 for one Sonnet request (modeled, not measured).
 - `harnesses.claude.stuck` names the model, with `after` (3) and `turns` (3). Off unless set.
 - Stuck is the same command, word for word, failing with `Exit code` `after` times with no success
   between. Refused and interrupted calls do not count. Each subagent counts apart; `auxiliary`
-  requests neither count nor move.
+  requests neither count nor move. Only a result since the last reply switches models, so a history
+  sent again does not act on old failures.
+- A Claude `model` that `harnesses.claude.models` sends to another model is refused, and a session the
+  map already sends to `model` is left alone.
 - The move uses `router/switch.rs` ([ADR 0033](0033-carry-on-at-the-usage-limit.md)), for a Claude
   model too, after the 404 above. It is decided once per request, so a `fallback` list or
   `onUsageLimit` does not decide it again.
@@ -48,7 +51,8 @@ against about $0.02 for one Sonnet request (modeled, not measured).
 - State is in memory. A thread the router does not know is asked for again, so a restart costs each
   open session one resend. The count is rebuilt from the conversation that comes back.
 - A session that may no longer move (`native`, a usage limit on the stronger model, `stuck` taken out
-  of the config) still has a thread of the stronger model's asked for again.
+  of the config) still has a thread of the stronger model's asked for again, as long as the router
+  remembers it. After a restart it does not, and Anthropic would refuse that thread.
 - The band, `mmate status` and the audit line (`stuck`) say when it happened, and the reply of a moved
   request carries `x-mmate-model`.
 - A usage limit ([ADR 0033](0033-carry-on-at-the-usage-limit.md)) met on the stronger Claude model is
@@ -67,6 +71,9 @@ against about $0.02 for one Sonnet request (modeled, not measured).
 ## Consequences
 
 - Each switch writes a prompt cache. The guide says what it costs.
+- From a model of the user's to a Claude model, Anthropic can refuse the first request for that model's
+  thinking blocks ([ADR 0033](0033-carry-on-at-the-usage-limit.md) saw this on the way back from a
+  usage limit). It uses one of the `turns`. Not tried with this feature.
 - Claude Code counts the other model's tokens under the session's model, so `/cost` reads low.
 - mmate cannot rank models: a session on a stronger model than `model` is moved down to it.
 - Keep it only if a measure shows it unsticks sessions; remove it otherwise.

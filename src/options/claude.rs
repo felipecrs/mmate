@@ -119,8 +119,8 @@ fn three() -> NonZeroUsize {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Stuck {
-    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`. A session
-    /// already on it is left alone.
+    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6` that `models`
+    /// does not send elsewhere. A session already on it is left alone.
     pub model: String,
     /// Failures of one command, with no success between, that count as stuck.
     #[serde(default = "three")]

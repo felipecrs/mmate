@@ -689,7 +689,7 @@
       "type": "object",
       "properties": {
         "model": {
-          "description": "The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`. A session\nalready on it is left alone.",
+          "description": "The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6` that `models`\ndoes not send elsewhere. A session already on it is left alone.",
           "type": "string"
         },
         "after": {
