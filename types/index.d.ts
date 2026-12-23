@@ -49,6 +49,8 @@ export type Status = {
   notUsingMmate?: boolean
   opencode?: { enabled: boolean; installed: boolean }
   windowMinutes: number
+  // Claude's plan limit is reached: the model answering in Claude's place, and until when (Unix seconds).
+  limit?: { model: string; until: number } | null
   problems: string[]
   route?: Route | null
   delegates?: { haiku?: Route; sonnet?: Route; opus?: Route }

@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-mod limit;
+pub mod limit;
+mod switch;
 
 /// Headers that describe one connection, not the message.
 const HOP_BY_HOP: [&str; 9] = [
@@ -1022,7 +1023,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id() }),
+                &json!({ "ok": true, "pid": std::process::id(), "claudeLimits": app.limits.json() }),
             );
         }
         "/__register" => {

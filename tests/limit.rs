@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, Response};
 use mmate::config::Config;
+use mmate::mode::{self, Mode};
 use mmate::router;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -93,6 +94,32 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
     assert_eq!(body["error"]["details"]["error_code"], "thread_not_found");
     assert_eq!(ask("create").await.1["by"], "mine");
     assert_eq!(*asked.lock().unwrap(), ["anthropic", "mine"]);
+
+    // What `mmate status` reads.
+    let health = client
+        .get(format!("http://{router}/__healthz"))
+        .send()
+        .await;
+    let health: Value = serde_json::from_slice(&health.unwrap().bytes().await.unwrap()).unwrap();
+    let told = |model| router::limit::limited_until(&health["claudeLimits"], model, now());
+    assert_eq!(told(Some("claude-haiku-5-5")), Some(reset));
+    assert_eq!(told(None), Some(reset));
+
+    // A session on `native` asked for Claude alone, limit or not.
+    mode::set(Some(Mode::Native), None, Some("s-native")).unwrap();
+    let session = json!({ "session_id": "s-native" }).to_string();
+    let res = client
+        .post(format!("http://{router}/v1/messages"))
+        .header("content-type", "application/json")
+        .body(
+            json!({ "model": "claude-haiku-5-5", "messages": [], "metadata": { "user_id": session } })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 429);
+    assert_eq!(*asked.lock().unwrap(), ["anthropic", "mine", "anthropic"]);
 
     tokio::time::sleep(std::time::Duration::from_secs(
         (reset + 1).saturating_sub(now()),

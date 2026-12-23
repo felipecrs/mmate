@@ -50,10 +50,28 @@ pub(super) fn status(
     let log = mmate::usage::recent(&path, now, window);
     let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
     let mode = mmate::mode::effective("claude", session.as_deref()).name();
-    let route = cfg
+    let mut route = cfg
         .as_ref()
         .zip(model)
         .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
+    // While the plan's limit is reached, the router answers Claude's models with `onUsageLimit`.
+    let limit = cfg.as_ref().filter(|_| mode != "native").and_then(|c| {
+        let instead = c.harnesses.claude.on_usage_limit.clone()?;
+        let claude_model = match &route {
+            Some(r) if r["via"] == "claude" => r["claudeModel"].as_str(),
+            Some(_) => return None,
+            None => None,
+        };
+        let health = claude::shim::health(&format!("{}:{}", c.listen.host, c.listen.port))?;
+        let until =
+            router::limit::limited_until(&health["claudeLimits"], claude_model, now / 1000)?;
+        Some((instead, until))
+    });
+    if let (Some((instead, _)), Some(r), Some(cfg)) = (&limit, &mut route, &cfg) {
+        let asked = r["model"].take();
+        *r = claude::route::explain(cfg, instead, session.as_deref());
+        r["model"] = asked;
+    }
     let delegates: Value = cfg
         .as_ref()
         .map(|cfg| {
@@ -81,7 +99,8 @@ pub(super) fn status(
             .collect();
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let limit = limit.map(|(model, until)| json!({ "model": model, "until": until }));
+        let out = json!({ "ok": working, "limit": limit, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -94,6 +113,14 @@ pub(super) fn status(
         );
         for p in &problems {
             println!("FAIL {p}");
+        }
+        if let Some((instead, until)) = &limit {
+            let left = until.saturating_sub(now / 1000).div_ceil(60);
+            println!(
+                "Claude's usage limit is reached: {instead} answers for another {}h {:02}min",
+                left / 60,
+                left % 60
+            );
         }
         if let Some(r) = &route {
             println!("{}", mmate::usage::route_line(r));
@@ -162,6 +189,22 @@ pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         1 => "1 model".to_string(),
         n => format!("{n} models"),
     }));
+    if let Some(name) = &cfg.harnesses.claude.on_usage_limit {
+        if let Some(r) = cfg.resolve(name)
+            && r.model.context_or_assumed() < claude::window::MIN_COMPACT_WINDOW
+        {
+            out.push(Check::fail(format!(
+                "harnesses.claude.onUsageLimit: {name} holds {} tokens, under the {} Claude Code compacts at, so a long session will not fit it",
+                r.model.context_or_assumed(),
+                claude::window::MIN_COMPACT_WINDOW
+            )));
+        }
+        if cfg.harnesses.claude.auto_mode.is_none() {
+            out.push(Check::info(
+                "harnesses.claude.onUsageLimit without autoMode: in Auto mode, commands are refused while the limit lasts",
+            ));
+        }
+    }
     let used: std::collections::BTreeSet<&String> =
         cfg.models.values().map(|m| &m.provider).collect();
     for name in used {
