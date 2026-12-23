@@ -28,7 +28,11 @@ impl Range {
 
     /// Cannot be told apart from `other`.
     pub fn like(self, other: Range) -> bool {
-        (self.lo <= other.hi && other.lo <= self.hi) || close(self.mid, other.mid)
+        self.overlaps(other) || close(self.mid, other.mid)
+    }
+
+    fn overlaps(self, other: Range) -> bool {
+        self.lo <= other.hi && other.lo <= self.hi
     }
 
     /// Clearly thinks less than `other`.
@@ -93,12 +97,16 @@ pub fn judge(current: &Reasoning, m: &Measured) -> Verdict {
             ),
         };
     }
-    // Names the server ignores: they think as a made-up one does. Medians must be near too: samples that merely overlap
-    // prove nothing.
+    // Names the server ignores: they think as a made-up one does. Both the samples and the medians must say so: either
+    // alone happens to levels that differ.
     let ignored: Vec<&str> = m
         .garbage
         .into_iter()
-        .flat_map(|g| m.levels.iter().filter(move |(_, v)| close(v.mid, g.mid)))
+        .flat_map(|g| {
+            m.levels
+                .iter()
+                .filter(move |(_, v)| v.overlaps(g) && close(v.mid, g.mid))
+        })
         .map(|(l, _)| l.as_str())
         .collect();
     let is_declared = |level: &str| current.levels.iter().any(|d| d == level);
@@ -154,10 +162,12 @@ pub fn judge(current: &Reasoning, m: &Measured) -> Verdict {
         return verdict(Status::Ok, "no level is ignored or out of order".into());
     }
 
-    // What is not found wrong stays: a problem with `off` alone keeps `map`, and `levels` but for the ones the server
-    // takes as well, which this fix must hold too since it replaces the one about those.
+    // What is not found wrong stays: a problem with `off` alone keeps `levels` and `map`. A server that refuses unknown
+    // names has a finding about the ones it takes, which this fix replaces, so it holds them too.
     let mut fix = current.clone();
-    fix.levels = ladder.iter().map(|(l, _)| l.to_string()).collect();
+    if m.garbage.is_none() {
+        fix.levels = ladder.iter().map(|(l, _)| l.to_string()).collect();
+    }
     if reorder {
         // The name that stays for the mode every ignored name reaches.
         let keep = twins.first().copied().or_else(|| {
@@ -179,7 +189,8 @@ pub fn judge(current: &Reasoning, m: &Measured) -> Verdict {
             arms.insert(at, (l.as_str(), *v));
         }
         fix.levels = arms.iter().map(|(l, _)| l.to_string()).collect();
-        spread(&mut fix, names_lie);
+        // A name kept for the ignored ones says nothing about its weight, so the names are not gone by.
+        spread(&mut fix, keep.is_some());
     }
     let lightest = fix
         .levels
@@ -196,9 +207,9 @@ pub fn judge(current: &Reasoning, m: &Measured) -> Verdict {
 }
 
 /// Points Claude Code's levels at `fix.levels`: `map` gets an entry where a level would reach a lighter mode than a
-/// lower one, or `max` not the heaviest. The user's own entries stay while what they point at does. When names are
-/// ignored they say nothing, so the levels are spread by weight instead: with three or fewer, `high` reaches the top.
-fn spread(fix: &mut Reasoning, names_lie: bool) {
+/// lower one, or `max` not the heaviest. The user's own entries stay while what they point at does. `by_weight` spreads
+/// the levels over the ladder whatever their names are: with three or fewer, `high` reaches the top.
+fn spread(fix: &mut Reasoning, by_weight: bool) {
     let levels = &fix.levels;
     fix.map.retain(|_, to| levels.contains(to));
     let Some(top) = fix.levels.len().checked_sub(1) else {
@@ -209,7 +220,7 @@ fn spread(fix: &mut Reasoning, names_lie: bool) {
         let mapped = fix.map.contains_key(*claude);
         let natural = fix.level_for(claude);
         let mut at = match fix.levels.iter().position(|l| *l == natural) {
-            Some(at) if mapped || !names_lie => at,
+            Some(at) if mapped || !by_weight => at,
             _ if top < 3 => pos.min(top),
             _ => (pos * top + 2) / (CLAUDE_LEVELS.len() - 1),
         };
@@ -511,5 +522,58 @@ mod tests {
             ),
         );
         assert_eq!(v.title, "`high` thinks less than `low`");
+    }
+
+    /// The server of the issue with fewer levels declared: the name brought in for the default mode says nothing, so
+    /// `high` still reaches it and `medium` the lighter `high` mode, as the hand-made config does.
+    #[test]
+    fn a_borrowed_default_name_does_not_move_medium_to_the_top() {
+        for declared in [&["low", "high"][..], &["low", "medium", "high"]] {
+            let v = judge(
+                &reasoning(declared, None),
+                &Measured {
+                    levels: levels(&[
+                        ("low", 7),
+                        ("medium", 176),
+                        ("high", 19),
+                        ("xhigh", 176),
+                        ("max", 176),
+                    ]),
+                    none: pt(176),
+                    garbage: Some(pt(176)),
+                    off: None,
+                    off_refused: false,
+                },
+            );
+            let fix = v.fix.expect("a fix");
+            assert_eq!(fix.levels, ["low", "high", "medium"], "{declared:?}");
+            let reach = ["low", "medium", "high", "max"].map(|l| fix.level_for(l));
+            assert_eq!(reach, ["low", "high", "medium", "medium"], "{declared:?}");
+        }
+    }
+
+    /// Medians near the made-up level's prove nothing when the samples are apart.
+    #[test]
+    fn levels_whose_samples_are_apart_from_the_made_up_one_are_not_ignored() {
+        let range = |lo, mid, hi| Range { lo, mid, hi };
+        let v = judge(
+            &reasoning(&["low", "medium", "high"], None),
+            &Measured {
+                levels: vec![
+                    ("low".into(), range(45, 76, 79)),
+                    ("medium".into(), range(91, 113, 116)),
+                    ("high".into(), range(131, 132, 150)),
+                ],
+                none: range(700, 705, 738),
+                garbage: Some(range(91, 113, 116)),
+                off: None,
+                off_refused: false,
+            },
+        );
+        assert!(
+            !v.title.contains("made-up level`") && !v.title.contains("think as much as a made-up"),
+            "{}",
+            v.title
+        );
     }
 }
