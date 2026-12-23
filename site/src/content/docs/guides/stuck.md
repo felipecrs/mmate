@@ -34,6 +34,8 @@ unless you set them.
 
 The next `turns` requests then go to the stronger model. The ones it fails to answer count too, so a
 model that cannot answer never holds the session. It goes back sooner when the command succeeds.
+Claude Code's side requests (titles, prompt suggestions, the Auto mode check, compaction) are not moved
+and do not count.
 
 ## What a switch costs
 

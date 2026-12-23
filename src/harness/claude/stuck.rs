@@ -37,11 +37,14 @@ struct Session {
 }
 
 /// Whose failures a request counts in: the session's, and each of its subagents' apart. `None` for a
-/// request that is not a step of the work (Claude Code's `auxiliary` class: titles, the Auto mode
-/// check), and for a client that names no session.
+/// request that is not a step of the work (Claude Code's `auxiliary` class: titles, prompt suggestions,
+/// the Auto mode check; and `compaction`, the summary), and for a client that names no session.
 pub fn key(headers: &HeaderMap) -> Option<String> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    if text("x-claude-code-request-class") == Some("auxiliary") {
+    if matches!(
+        text("x-claude-code-request-class"),
+        Some("auxiliary" | "compaction")
+    ) {
         return None;
     }
     let session = text("x-claude-code-session-id")?;
@@ -94,7 +97,7 @@ impl Tracker {
         };
 
         let previous = request["thread"]["previous_message_id"].as_str();
-        // A title or a summary is not a turn of the work: it has no tools and continues no thread.
+        // A call with no tools that continues no thread is not a turn of the work (a title).
         let work = previous.is_some() || request["tools"].as_array().is_some_and(|t| !t.is_empty());
         let mut stronger = rule.is_some() && work && s.escalated.is_some();
         let own = request["model"].as_str().unwrap_or("");
@@ -381,8 +384,10 @@ mod tests {
         assert_eq!(key(&headers(&[session])), Some("s".into()));
         let subagent = [session, ("x-claude-code-agent-id", "a")];
         assert_eq!(key(&headers(&subagent)), Some("s/a".into()));
-        let side = [session, ("x-claude-code-request-class", "auxiliary")];
-        assert_eq!(key(&headers(&side)), None);
+        for class in ["auxiliary", "compaction"] {
+            let side = [session, ("x-claude-code-request-class", class)];
+            assert_eq!(key(&headers(&side)), None, "{class}");
+        }
     }
 
     #[test]

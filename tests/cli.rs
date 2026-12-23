@@ -304,21 +304,22 @@ fn a_short_name_is_checked_and_a_failure_says_why() {
     assert!(models.out().contains("missing"), "{models}");
 }
 
-/// The Auto mode judge answers a request of its own for each tool call, so `check` with no names asks it too.
+/// The Auto mode judge answers a request of its own for each tool call, and `stuck.model` is silent until a command
+/// keeps failing, so `check` with no names asks both.
 #[test]
-fn check_asks_the_auto_mode_judge_too() {
+fn check_asks_the_auto_mode_judge_and_the_stuck_model_too() {
     let port = free_port();
     let env = Env::new(&format!(
         r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }},
-             "harnesses": {{ "claude": {{ "model": "big", "autoMode": "judge" }} }},
+             "harnesses": {{ "claude": {{ "model": "big", "autoMode": "judge", "stuck": {{ "model": "strong" }} }} }},
              "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9", "auth": {{ "env": "MMATE_TEST_NO_SUCH_KEY" }} }} }},
-             "models": {{ "big": {{ "provider": "p", "id": "glm-5" }}, "judge": {{ "provider": "p", "id": "flash" }} }} }}"#
+             "models": {{ "big": {{ "provider": "p", "id": "glm-5" }}, "judge": {{ "provider": "p", "id": "flash" }},
+                          "strong": {{ "provider": "p", "id": "glm-6" }} }} }}"#
     ));
     let run = env.run(&["check"]);
-    assert!(
-        run.out().contains("FAIL judge ") && run.out().contains("FAIL big "),
-        "{run}"
-    );
+    for model in ["big", "judge", "strong"] {
+        assert!(run.out().contains(&format!("FAIL {model} ")), "{run}");
+    }
 }
 
 #[test]
