@@ -1923,14 +1923,21 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
 }
 
 /// A chat provider that is both the worker and the claim checker. The checker flags the first turn, and fails on
-/// the second with an error that holds text.
-async fn checked_gateway() -> SocketAddr {
-    async fn handler(req: Request<Body>) -> Response<Body> {
+/// the second with an error that holds text. `seen` gets what the checker was sent.
+async fn checked_gateway(seen: Log) -> SocketAddr {
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let checker = body["model"] == "checker";
+        if checker {
+            seen.lock().unwrap().push(Seen {
+                path: String::new(),
+                headers: HashMap::new(),
+                body: Some(body.clone()),
+            });
+        }
         if checker && body["messages"].to_string().contains("user: second") {
             return Response::builder()
                 .status(500)
@@ -1950,6 +1957,61 @@ async fn checked_gateway() -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler).with_state(seen))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+/// Waits for `file` to hold a line that `found` takes.
+async fn line_of(file: &std::path::Path, found: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let lines = std::fs::read_to_string(file).unwrap_or_default();
+        let mut lines = lines.lines().filter_map(|l| serde_json::from_str(l).ok());
+        if let Some(line) = lines.find(&found) {
+            return line;
+        }
+        assert!(Instant::now() < deadline, "no such line in {file:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Claude, as a stand-in: a reply that calls a tool starts a message thread, and the next one ends the turn.
+async fn threading_claude() -> SocketAddr {
+    async fn handler(req: Request<Body>) -> Response<Body> {
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let (id, block, delta, stop) = if body["thread"]["type"] == "create" {
+            let call = json!({ "type": "tool_use", "id": "t1", "name": "Bash", "input": {} });
+            let input = json!({ "type": "input_json_delta", "partial_json": "{\"command\":\"cargo test\"}" });
+            ("msg_1", call, input, "tool_use")
+        } else {
+            let text = json!({ "type": "text", "text": "" });
+            let said = json!({ "type": "text_delta", "text": "All done, tests passed." });
+            ("msg_2", text, said, "end_turn")
+        };
+        let events = [
+            json!({ "type": "message_start", "message": { "id": id } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": block }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": delta }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": stop } }),
+            json!({ "type": "message_stop" }),
+        ];
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(
+                events.map(|e| format!("data: {e}\n\n")).concat(),
+            ))
+            .unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
         axum::serve(listener, Router::new().fallback(handler))
             .await
             .unwrap()
@@ -1957,10 +2019,71 @@ async fn checked_gateway() -> SocketAddr {
     addr
 }
 
+/// What Claude Code really sends: a streamed reply, then a request holding only the tool's result.
+#[tokio::test]
+async fn a_claude_turn_over_a_message_thread_is_checked_whole() {
+    init();
+    let checked = Log::default();
+    let gw = checked_gateway(checked.clone()).await;
+    let claude = threading_claude().await;
+    let dir = std::env::temp_dir().join(format!("mmate-claim-thread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "chat", "baseUrl": format!("http://{gw}/v1") } },
+            "models": { "checker": { "provider": "g", "id": "checker" } },
+            "harnesses": { "claude": { "claimCheck": "checker", "anthropic": format!("http://{claude}") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let requests = [
+        json!({ "thread": { "type": "create" }, "tools": [{ "name": "Bash" }],
+            "messages": [{ "role": "user", "content": "fix it" }] }),
+        json!({ "thread": { "type": "continue", "previous_message_id": "msg_1" },
+            "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "1 failed" }] }] }),
+    ];
+    for (n, mut body) in requests.into_iter().enumerate() {
+        body["model"] = json!("claude-haiku-5-5");
+        body["stream"] = json!(true);
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("x-claude-code-session-id", "thread")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        // The log line is written after the reply's conversation is kept.
+        let at_least = n + 1;
+        let audit = dir.join("audit.jsonl");
+        line_of(&audit, |_| {
+            std::fs::read_to_string(&audit).unwrap().lines().count() >= at_least
+        })
+        .await;
+    }
+    line_of(&dir.join("claims.jsonl"), |l| l["session"] == "thread").await;
+    let sent = checked.lock().unwrap()[0].body.clone().unwrap();
+    // The second message: the first is the policy, which names the mark itself.
+    let record = sent["messages"][1]["content"].to_string();
+    for part in ["user: fix it", "cargo test", "1 failed", "All done"] {
+        assert!(record.contains(part), "{part} is missing: {record}");
+    }
+    assert!(!record.contains("earlier turns left out"), "{record}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text() {
     init();
-    let gw = checked_gateway().await;
+    let gw = checked_gateway(Log::default()).await;
     let dir = std::env::temp_dir().join(format!("mmate-claim-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1988,20 +2111,7 @@ async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text()
             .unwrap()
             .error_for_status()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let lines = std::fs::read_to_string(&log).unwrap_or_default();
-            let found = lines
-                .lines()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                .find(|l| l["session"] == turn);
-            if let Some(found) = found {
-                verdicts.push(found);
-                break;
-            }
-            assert!(Instant::now() < deadline, "no verdict for the {turn} turn");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        verdicts.push(line_of(&log, |l| l["session"] == turn).await);
     }
     assert_eq!(verdicts[0]["flag"], true);
     assert_eq!(verdicts[0]["claim"], "tests passed");

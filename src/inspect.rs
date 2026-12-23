@@ -100,8 +100,12 @@ pub(super) fn status(
                 .to_string(),
         );
     }
-    // A failing check is told of, and leaves `ok` alone: it stops no request.
-    let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
+    // A check that failed is a warning: it stops no request. (The checker's own requests count like any model's.)
+    let (claims, failing) = if claim_check {
+        claude::claims::report(&path, session.as_deref(), now, window)
+    } else {
+        Default::default()
+    };
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -144,7 +148,7 @@ pub(super) fn status(
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
         }
-        if let Some(e) = failing.filter(|_| claim_check) {
+        if let Some(e) = failing {
             println!("WARN claim check is failing: {e} ('mmate debug on' logs why)");
         }
         for c in &claims {

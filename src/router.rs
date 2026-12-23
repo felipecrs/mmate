@@ -63,7 +63,7 @@ pub struct App {
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// For the claim check: the conversations behind the latest replies, since a message thread's next request
-    /// holds only what is new. In memory only, and empty while `claimCheck` is off.
+    /// holds only what is new. In memory only, and added to only while `claimCheck` is set.
     threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
@@ -1245,9 +1245,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    let own =
-        matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some());
-    if !counting && parsed["thread"]["type"] == "continue" && own {
+    let own = || matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some());
+    if !counting && parsed["thread"]["type"] == "continue" && own() {
         return json_response(
             StatusCode::NOT_FOUND,
             &json!({ "type": "error", "error": {
@@ -1268,8 +1267,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
-    if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
-        record.claim = claims::watch(&app.threads, &parsed, !own);
+    let checked = cfg.harnesses.claude.claim_check.is_some() && cfg.audit_path().is_some();
+    if !counting && record.harness == Some("claude") && checked {
+        record.claim = claims::watch(&app.threads, &parsed, !own());
     }
     let to_claude = |mut record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
