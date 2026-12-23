@@ -424,6 +424,28 @@ async fn other_models_go_to_anthropic_with_credentials_untouched() {
 }
 
 #[tokio::test]
+async fn a_thread_is_continued_on_claude_only() {
+    let r = rig("", false).await;
+    let continued =
+        |model: &str| json!({ "model": model, "thread": { "type": "continue" }, "messages": [] });
+    // A model of the user's holds no thread: Claude Code is told so, and nothing reaches the provider.
+    let res = call(&r, "/v1/messages", continued("haiku")).await;
+    assert_eq!(res.status(), 404);
+    assert_eq!(
+        json(res).await["error"]["details"]["error_code"],
+        "thread_not_found"
+    );
+    assert!(r.gateway.lock().unwrap().is_empty());
+    call(&r, "/v1/messages", continued("claude-opus-5-5"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(seen["thread"]["type"], "continue");
+}
+
+#[tokio::test]
 async fn non_model_paths_pass_through_to_anthropic() {
     let r = rig("", false).await;
     let res = client()
@@ -1277,6 +1299,57 @@ async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
         seen.lock().unwrap()[1].body.as_ref().unwrap()["reasoning_effort"],
         "none"
     );
+}
+
+/// A provider got a translation; `mmate debug replay` needs what the harness asked.
+#[tokio::test]
+async fn a_translated_request_is_saved_as_asked_and_loads_for_replay() {
+    init();
+    let dir = std::env::temp_dir().join(format!("mmate-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("debug"), "\n").unwrap();
+    let audit = dir.join("audit.jsonl");
+    let gw = chat_gateway(Log::default()).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat" }} }} }}"#,
+        serde_json::to_string(audit.to_str().unwrap()).unwrap()
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+
+    let asked = json!({ "model": "vendor/chat", "stream": true, "max_tokens": 9, "thread": { "type": "create" },
+        "tools": [{ "name": "Bash", "input_schema": {} }],
+        "messages": [{ "role": "user", "content": "go" },
+            { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "" }] },
+            { "role": "user", "content": "more" }] });
+    client()
+        .post(format!("http://{router}/v1/messages"))
+        .header("content-type", "application/json")
+        .header("anthropic-beta", "b")
+        .header("x-claude-code-session-id", "abc")
+        .body(asked.to_string())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let (steps, left_out) = mmate::replay::load(&dir.join("dumps"), Some(&audit), None).unwrap();
+    assert_eq!((steps.len(), left_out), (1, 0));
+    let step = &steps[0];
+    assert_eq!(
+        (step.model.as_str(), step.done.text.as_str()),
+        ("vendor/chat", "hello")
+    );
+    assert_eq!(step.cost.output, 2);
+    assert_eq!(step.headers["anthropic-beta"], "b");
+    // The harness's request, without the thread and without reasoning no other model can read.
+    assert!(step.body.get("thread").is_none());
+    assert_eq!(step.body["messages"].as_array().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A Responses API that streams a reasoning summary, text and a tool call, and records what it was sent.

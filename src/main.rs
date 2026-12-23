@@ -243,7 +243,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Save the requests sent to providers (on), stop (off), delete them (clear), or measure effort levels and judges
+    /// Save the requests sent to providers (on), stop (off), delete them (clear), replay them, or measure effort levels and judges
     Debug {
         #[command(subcommand)]
         command: Option<DebugCommand>,
@@ -389,7 +389,7 @@ enum ModeArg {
 
 #[derive(Subcommand)]
 enum DebugCommand {
-    /// Save every request sent to a provider (credentials left out) under the state folder's dumps/
+    /// Save every request sent to a provider, Claude included, and its reply (credentials left out) under dumps/
     On,
     /// Stop saving requests; the saved ones stay until 'mmate debug clear'
     Off,
@@ -399,6 +399,27 @@ enum DebugCommand {
     Effort(EffortArgs),
     /// Try a model as the Auto mode judge: the shipped cases, how it judges, what keeps it from judging
     Classifier(ClassifierArgs),
+    /// Ask other models the saved requests of a session, and compare what each would do next
+    Replay(ReplayArgs),
+}
+
+#[derive(Args)]
+struct ReplayArgs {
+    /// A model to ask; repeat to compare several (name the one that answered to see how much it agrees with itself)
+    #[arg(long = "model", value_name = "MODEL", required = true)]
+    models: Vec<String>,
+    /// A model to judge the steps that differ
+    #[arg(long, value_name = "MODEL")]
+    judge: Option<String>,
+    /// The session's id or its first letters (default: that of the newest saved request)
+    #[arg(long, value_name = "ID")]
+    session: Option<String>,
+    /// The folder of saved requests (default: where 'mmate debug' writes them)
+    #[arg(long, value_name = "DIR")]
+    dumps: Option<PathBuf>,
+    /// At most this many steps, from the start of the session
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    steps: usize,
 }
 
 #[derive(Args)]

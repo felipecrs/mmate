@@ -42,9 +42,9 @@ mmate logs
 ```
 
 The audit line of that request has a `dump` path: a file with the URL, the headers without
-credentials and the whole body sent to the provider. The conversation is in it. `mmate debug off`
-stops saving dumps, and `mmate debug clear` deletes them. The last 30 are kept, and no restart is
-needed.
+credentials, the whole body sent to the provider and the reply. The conversation is in it. `mmate debug off`
+stops saving dumps, and `mmate debug clear` deletes them. The last 200 are kept, and no restart is
+needed. The same files can be [replayed on another model](/guides/replay/).
 
 ## Common causes
 

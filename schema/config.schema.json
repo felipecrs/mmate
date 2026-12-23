@@ -240,7 +240,7 @@
           ]
         },
         "header": {
-          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others.",
+          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others and for the `claude-code` login.",
           "type": [
             "string",
             "null"

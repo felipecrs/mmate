@@ -18,6 +18,8 @@ pub struct Target {
     pub cfg: Config,
     pub handle: String,
     client: reqwest::Client,
+    /// What a harness sent with the request, for the headers the provider passes on (`forwardHeaders`).
+    pub headers: HeaderMap,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +139,7 @@ impl Target {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("http client"),
+            headers: HeaderMap::new(),
         }
     }
 
@@ -146,6 +149,7 @@ impl Target {
             cfg,
             handle: self.handle.clone(),
             client: self.client.clone(),
+            headers: self.headers.clone(),
         }
     }
 
@@ -154,7 +158,7 @@ impl Target {
         Some(crate::upstream::prepare(
             &r,
             anthropic,
-            &HeaderMap::new(),
+            &self.headers,
             &env,
             &crate::auth::api_key,
             false,
@@ -446,7 +450,8 @@ impl Events {
             u["cache_read_input_tokens"].as_u64(),
         );
         if let Some(input) = input.filter(|i| *i > 0) {
-            self.prompt = Some(input + cached.unwrap_or(0));
+            let written = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            self.prompt = Some(input + cached.unwrap_or(0) + written);
         }
         if let Some(c) = cached {
             self.cached = Some(c);
