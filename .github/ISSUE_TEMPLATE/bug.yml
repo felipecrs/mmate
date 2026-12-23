@@ -1,0 +1,26 @@
+name: Bug report
+description: Something in mmate does not work
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got instead. Paste the error as it is.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: mmate doctor
+      description: The output of `mmate --version` and `mmate doctor`. Remove anything private.
+      render: text
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Harness and model
+      description: Which harness (Claude Code, Claude Desktop, Codex, Copilot CLI, VS Code) with its version, and the model and provider.
+  - type: textarea
+    attributes:
+      label: Audit log
+      description: The line of the failed request, if there is one (`mmate logs`). It holds no conversation.
+      render: text

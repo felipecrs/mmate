@@ -44,6 +44,9 @@ mise run install     # rebuild everything, install mmate, and point every harnes
 stand-in model and checks the audit log tells them apart (it prints the user agent each one sends).
 `mise run screenshots` renders every tab of the dashboard to `target/screenshots/*.png`.
 
+CI also checks the dependencies against `deny.toml` (advisories, licences, sources):
+`mise x aqua:EmbarkStudios/cargo-deny -- cargo deny check`.
+
 `mise run check` talks to no real provider. The tests that need opencode, a ChatGPT sign-in or a
 network are ignored by default: `mise run e2e` runs the checks against the upstreams in your own
 config through the router (every model answers, calls a tool and streams, accepts every effort
@@ -94,4 +97,5 @@ Contributor docs stay in `docs/` and the root Markdown files.
 
 Pushing a `vX.Y.Z` tag builds `mmate-<target>.tar.gz` (`.zip` on Windows) for Linux, macOS and
 Windows on x86_64 and ARM64, builds `mmate.vsix`, stamps both with the tag's version and attaches
-them to the GitHub release.
+them to the GitHub release. The tag is annotated and its message is the release's notes, starting
+with what a user has to do: the [`release`](.claude/skills/release/SKILL.md) skill writes them.
