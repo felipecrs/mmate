@@ -5,7 +5,7 @@ Status: accepted, off by default. Tried with Claude Code 2.1.355 on Windows thro
 ## Context
 
 An agent can repeat a failing command. A stronger model might get past it, but running every request
-on it costs more. The idea: switch only while the session is stuck.
+on it costs more, so `stuck` switches only while the command keeps failing.
 
 ## Evidence
 

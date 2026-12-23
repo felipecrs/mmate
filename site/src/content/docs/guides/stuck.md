@@ -18,9 +18,8 @@ stronger model, then goes back:
 }
 ```
 
-It is off unless you set it, and **no test shows that it gets a session unstuck**. What has been
-tested is that the switch happens. It costs money each time, so try it on your own work and keep it
-only if it helps.
+It is off unless you set it. Tests show that the switch happens; **none shows that it gets a session
+unstuck**. Each switch costs money, so keep it only if it helps on your own work.
 
 `model` is a Claude model id, or one of your models. `after` and `turns` are both 3 unless you set them.
 
