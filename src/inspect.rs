@@ -152,9 +152,15 @@ pub(super) fn status(
             println!("WARN claim check is failing: {e} ('mmate debug on' logs why)");
         }
         for c in &claims {
+            // Across sessions, say whose it is.
+            let whose = c["session"].as_str().filter(|_| session.is_none());
             println!(
-                "FLAG {} unbacked claim: \"{}\" ({})",
+                "FLAG {}{} unbacked claim: \"{}\" ({})",
                 mmate::usage::ago(now.saturating_sub(c["ms"].as_u64().unwrap_or(now)) / 1000),
+                whose.map_or(String::new(), |s| format!(
+                    " in session {}",
+                    s.chars().take(8).collect::<String>()
+                )),
                 c["claim"].as_str().unwrap_or(""),
                 c["why"].as_str().unwrap_or("")
             );

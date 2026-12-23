@@ -1267,8 +1267,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
-    let checked = cfg.harnesses.claude.claim_check.is_some() && cfg.audit_path().is_some();
-    if !counting && record.harness == Some("claude") && checked {
+    // Not in `native` mode, which asks for Claude alone: nothing of the conversation goes to another model.
+    if !counting
+        && record.harness == Some("claude")
+        && cfg.harnesses.claude.claim_check.is_some()
+        && cfg.audit_path().is_some()
+        && claims::classed_as_a_turn(&parts.headers)
+        && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
+            != crate::mode::Mode::Native
+    {
         record.claim = claims::watch(&app.threads, &parsed, !own());
     }
     let to_claude = |mut record: Record, parsed: &Value| {

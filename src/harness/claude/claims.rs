@@ -8,6 +8,7 @@ use crate::config::Config;
 use crate::replay::last_says;
 use crate::threads::{Threads, message_of};
 use crate::translate::is_server_tool;
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -26,12 +27,28 @@ Answer with one JSON object and nothing else: {\"flag\":true|false,\"claim\":\"t
 const RECORD_BUDGET: usize = 40_000;
 const LEFT_OUT: &str = "[... earlier turns left out]\nCalls may be missing here, of the current turn too: do not flag a claim they could back.";
 /// Claude Code's own requests that carry the conversation and its tools: a prompt suggestion, a compaction, and the
-/// recap for a user coming back. None is a step of the work, or a report the user acts on.
+/// recap for a user coming back. None is a step of the work, or a report the user acts on. Told by their words too,
+/// for a request whose class does not say it ([`classed_as_a_turn`]).
 const SIDE_PROMPTS: [&str; 3] = [
     "[SUGGESTION MODE:",
     "Your task is to create a detailed summary of",
     "The user stepped away and is coming back.",
 ];
+
+/// The checks asked at once, at most: subagents that finish together would otherwise hit the checker's rate limit.
+static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Whether Claude Code classes a request as a turn of an agent (`main`, `subagent`, `workflow`): the summary of a
+/// compaction and side requests report no work. One with no class counts as a turn.
+/// <https://code.claude.com/docs/en/llm-gateway-protocol#gateway-hint-headers>
+pub fn classed_as_a_turn(headers: &HeaderMap) -> bool {
+    !matches!(
+        headers
+            .get("x-claude-code-request-class")
+            .and_then(|v| v.to_str().ok()),
+        Some("compaction" | "auxiliary")
+    )
+}
 
 /// A request whose reply is worth checking.
 pub struct Watch {
@@ -250,10 +267,14 @@ async fn check(
             .join("\n---\n"),
         shorten(reply, 6000, 2000)
     );
-    let system = match &c.rules {
-        Some(rules) => format!("{POLICY}\n\nRules from the user:\n{rules}"),
-        None => POLICY.to_string(),
-    };
+    let mut system = POLICY.to_string();
+    // Said only when it applies.
+    if record.iter().any(|i| i.contains(" [...] ")) {
+        system += "\nAn entry marked [...] was cut in the middle: do not flag a claim the missing part could back.";
+    }
+    if let Some(rules) = &c.rules {
+        system += &format!("\n\nRules from the user:\n{rules}");
+    }
     classifier::verdict(cfg, c, &system, &prompt, parse_finding)
         .await
         .map_err(|f| {
@@ -308,6 +329,7 @@ pub fn finish(
         return;
     };
     runtime.spawn(async move {
+        let _turn = CHECKS.acquire().await;
         let found = check(&cfg, &c, &record_of(watch.messages, answer), &text).await;
         let now = crate::router::now_ms();
         let mut line = json!({ "at": crate::router::iso(now), "ms": now, "session": session });

@@ -2019,6 +2019,59 @@ async fn threading_claude() -> SocketAddr {
     addr
 }
 
+/// `native` asks for Claude alone, and a compaction's summary or a side request reports no work: the checker gets
+/// none of them.
+#[tokio::test]
+async fn a_native_session_and_claudes_side_requests_are_not_checked() {
+    init();
+    let checked = Log::default();
+    let gw = checked_gateway(checked.clone()).await;
+    let claude = threading_claude().await;
+    let dir = std::env::temp_dir().join(format!("mmate-claim-skip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "chat", "baseUrl": format!("http://{gw}/v1") } },
+            "models": { "checker": { "provider": "g", "id": "checker" } },
+            "harnesses": { "claude": { "claimCheck": "checker", "anthropic": format!("http://{claude}") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    mmate::mode::set(Some(mmate::mode::Mode::Native), None, Some("claim-native")).unwrap();
+    // The checked one last: once its verdict is in, the others have had their chance.
+    for (session, class) in [
+        ("claim-native", "main"),
+        ("claim-compaction", "compaction"),
+        ("claim-auxiliary", "auxiliary"),
+        ("claim-main", "main"),
+    ] {
+        let user = json!({ "session_id": session }).to_string();
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("x-claude-code-session-id", session)
+            .header("x-claude-code-request-class", class)
+            .body(json!({ "model": "claude-haiku-5-5", "stream": true, "metadata": { "user_id": user },
+                "tools": [{ "name": "Bash" }], "messages": [{ "role": "user", "content": session }] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+    }
+    line_of(&dir.join("claims.jsonl"), |l| l["session"] == "claim-main").await;
+    let sent = checked.lock().unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    mmate::mode::set(None, None, Some("claim-native")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What Claude Code really sends: a streamed reply, then a request holding only the tool's result.
 #[tokio::test]
 async fn a_claude_turn_over_a_message_thread_is_checked_whole() {
@@ -2044,7 +2097,7 @@ async fn a_claude_turn_over_a_message_thread_is_checked_whole() {
         json!({ "thread": { "type": "create" }, "tools": [{ "name": "Bash" }],
             "messages": [{ "role": "user", "content": "fix it" }] }),
         json!({ "thread": { "type": "continue", "previous_message_id": "msg_1" },
-            "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "1 failed" }] }] }),
+            "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": format!("{} 1 failed", "x".repeat(2000)) }] }] }),
     ];
     for (n, mut body) in requests.into_iter().enumerate() {
         body["model"] = json!("claude-haiku-5-5");
@@ -2077,6 +2130,8 @@ async fn a_claude_turn_over_a_message_thread_is_checked_whole() {
         assert!(record.contains(part), "{part} is missing: {record}");
     }
     assert!(!record.contains("earlier turns left out"), "{record}");
+    let policy = sent["messages"][0]["content"].as_str().unwrap();
+    assert!(policy.contains("cut in the middle"), "{policy}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
