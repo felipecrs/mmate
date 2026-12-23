@@ -15,7 +15,7 @@ while your model reads, edits and runs commands:
     "openrouter": { "api": "chat", "baseUrl": "https://openrouter.ai/api/v1", "auth": { "credential": "openrouter" } }
   },
   "models": {
-    "big": { "provider": "openrouter", "id": "z-ai/glm-5" }
+    "big": { "provider": "openrouter", "id": "z-ai/glm-5", "context": 200000 }
   },
   "harnesses": {
     "claude": { "models": { "sonnet": "big" }, "autoMode": "big" }
