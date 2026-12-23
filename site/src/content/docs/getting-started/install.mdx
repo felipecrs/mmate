@@ -29,11 +29,11 @@ by the repository's release workflow. mise checks that signature against the rep
 build for your OS and CPU, and checks the download's digest before it unpacks anything. Each archive
 also has a build-provenance attestation: `gh attestation verify <archive> -R felipecrs/mmate`.
 
-mise skips a release for its first 24 hours (its `minimum_release_age`). To install a newer one
-sooner, name its version:
+mise skips a release for its first 24 hours (its `minimum_release_age`). To take a newer one
+sooner:
 
 ```sh
-mise use -g packslip:github.com/felipecrs/mmate@X.Y.Z
+mise use -g --minimum-release-age 0d packslip:github.com/felipecrs/mmate
 ```
 
 ## With Homebrew

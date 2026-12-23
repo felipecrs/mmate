@@ -38,6 +38,14 @@ jobs:
           mise exec -- cargo build --locked
           MMATE="$PWD/target/debug/mmate" sh e2e/macos/tests/wrapper.sh
 
+  # The dependency tree against deny.toml: vulnerabilities and yanked crates, licences and crate sources.
+  deny:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   # The part of the library that is only logic (config, translation, prompts) must keep building for
   # WebAssembly, which the VS Code extension will run (docs/adr/0020).
   wasm:
@@ -191,17 +199,43 @@ jobs:
           path: ${{ steps.packslip.outputs.bundle }}
           if-no-files-found: error
 
+  # The release's notes are the message of its annotated tag, written by the release skill (.claude/skills/release):
+  # what a user has to do, then what changed. Read through the API, since a checkout of a tag loses its message.
+  notes:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read the notes from the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+          if [ "$type" = tag ]; then
+            # A signed tag's message ends with its signature.
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message | tr -d '\r' | sed '/^-----BEGIN .*SIGNATURE-----$/,$d' > notes.md
+          fi
+          if ! grep -qx '## What you need to do' notes.md 2>/dev/null; then
+            echo "::error title=Release notes::Tag $GITHUB_REF_NAME needs an annotated message with '## What you need to do' (.claude/skills/release)."
+            exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     # After packslip, so the release goes up with its signed bundle or not at all.
-    needs: [build, packslip, extension]
+    needs: [build, packslip, extension, notes, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
     permissions:
       contents: write # create the release and upload its assets
     steps:
-      # The archives, `mmate.vsix` and the packslip bundle (`packslip.sigstore.json`).
+      # The archives, `mmate.vsix`, the packslip bundle (`packslip.sigstore.json`) and `notes.md`.
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
@@ -212,7 +246,15 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes mmate* SHA256SUMS packslip.sigstore.json
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          cat >> notes.md <<EOF
+
+          ---
+
+          Upgrade with \`mise upgrade\` or \`brew upgrade mmate\`. If mise stays on the old version (you pinned it, or the release is less than a day old): \`mise upgrade --bump --minimum-release-age 0d packslip:github.com/$GITHUB_REPOSITORY\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md mmate* SHA256SUMS packslip.sigstore.json
 
   # Update the Homebrew tap, felipecrs/tap, with each release: the formula template in
   # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from

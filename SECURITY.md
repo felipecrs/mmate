@@ -6,6 +6,16 @@ Report it privately through
 [GitHub's security advisories](https://github.com/felipecrs/mmate/security/advisories/new). Do not
 open a public issue for it. Include the version (`mmate --version`), what you did and what happened.
 
+## Verifying a download
+
+Each release archive has a build-provenance attestation from this repository's release workflow:
+
+```sh
+gh attestation verify mmate-x86_64-unknown-linux-gnu.tar.gz -R felipecrs/mmate
+```
+
+mise checks the signature itself. `SHA256SUMS` in the release holds the digests.
+
 ## Security model
 
 mmate is a router on your machine between your coding harnesses and your models, so it sees every
