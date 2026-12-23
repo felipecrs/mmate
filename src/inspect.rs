@@ -72,7 +72,7 @@ pub(super) fn status(
         *r = claude::route::explain(cfg, instead, session.as_deref());
         r["model"] = asked;
     }
-    let stuck = mmate::usage::stuck(&log, session.as_deref());
+    let stuck = mmate::usage::stuck(&log, now, window, session.as_deref());
     let delegates: Value = cfg
         .as_ref()
         .map(|cfg| {
@@ -125,7 +125,7 @@ pub(super) fn status(
             );
         }
         if let Some((model, requests)) = &stuck {
-            println!("A command kept failing: {model} answered {requests} requests");
+            println!("A command kept failing. Requests sent to {model}: {requests}");
         }
         if let Some(r) = &route {
             println!("{}", mmate::usage::route_line(r));

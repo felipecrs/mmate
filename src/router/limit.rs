@@ -113,10 +113,7 @@ pub(super) async fn answer(
     if !app.limits.reached(claude, now) {
         let res = serve(State(app.clone()), switch::request(parts, &body)).await;
         let res = retryable(res).await;
-        // `stuck` may have asked a stronger Claude model, and then the limit is that one's.
-        let asked = res.headers().get("x-mmate-model");
-        let asked = asked.and_then(|v| v.to_str().ok()).unwrap_or(claude);
-        if !app.limits.record(asked, res.status(), res.headers(), now) {
+        if !app.limits.record(claude, res.status(), res.headers(), now) {
             return res;
         }
     }

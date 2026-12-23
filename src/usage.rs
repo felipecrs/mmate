@@ -184,12 +184,22 @@ struct Row {
     cache_write: u64,
 }
 
-/// The requests `harnesses.claude.stuck` moved, in `session` or in all, and the model of the last one.
-pub fn stuck(log: &str, session: Option<&str>) -> Option<(String, u64)> {
+/// The requests `harnesses.claude.stuck` moved in the last `window_ms`, in `session` or in all, and the
+/// model of the last one.
+pub fn stuck(
+    log: &str,
+    now_ms: u64,
+    window_ms: u64,
+    session: Option<&str>,
+) -> Option<(String, u64)> {
     let moved: Vec<String> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|r| r["stuck"] == "stronger")
+        .filter(|r| {
+            let at = r["at"].as_str().and_then(parse_iso);
+            at.is_some_and(|at| at.saturating_add(window_ms) >= now_ms)
+        })
         .filter(|r| session.is_none_or(|s| r["session"] == s))
         .map(|r| r["model"].as_str().unwrap_or("?").to_string())
         .collect();

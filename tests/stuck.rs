@@ -4,6 +4,7 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{Request, Response};
 use mmate::config::Config;
+use mmate::mode::{self, Mode};
 use mmate::router;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -28,6 +29,9 @@ async fn fake(asked: Asked) -> SocketAddr {
                 asked.push(model.to_string());
                 asked.len()
             };
+            if model.ends_with("down") {
+                return Response::builder().status(503).body(Body::from("{}")).unwrap();
+            }
             if model.contains("opus") {
                 return Response::builder()
                     .status(429)
@@ -77,7 +81,8 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         let cfg = Config::parse(&format!(
             r#"{{ "listen": {{ "port": 0 }}, "auditLog": "{audit}", "sources": {{ "codex": false }},
                   "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://{upstream}" }} }},
-                  "models": {{ "big": {{ "provider": "p", "id": "vendor/big" }} }},
+                  "models": {{ "big": {{ "provider": "p", "id": "vendor/big" }},
+                               "down": {{ "provider": "p", "id": "vendor/down", "fallback": ["big"] }} }},
                   "harnesses": {{ "claude": {{ "anthropic": "http://{upstream}",
                                               "stuck": {{ "model": "{model}", "after": 1, "turns": 2 }} {rest} }} }} }}"#
         ))
@@ -112,7 +117,11 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     let (status, _, body) = ask(claude, next, vec![failed("t1")]).await;
     assert_eq!(status, 404);
     assert!(body.contains("thread_not_found"), "{body}");
-    assert_eq!(ask(claude, create.clone(), history.clone()).await.0, 200);
+    let (status, moved, _) = ask(claude, create.clone(), history.clone()).await;
+    assert_eq!(
+        (status, moved.unwrap()),
+        (200, "claude-sonnet-5-6".parse().unwrap())
+    );
     assert_eq!(
         *asked.lock().unwrap(),
         ["claude-haiku-5-5", "claude-sonnet-5-6"]
@@ -120,7 +129,7 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     // A reply's audit line is written when the router lets go of its body, a moment after we have it.
     let told = || {
         let log = std::fs::read_to_string(&audit).unwrap_or_default();
-        mmate::usage::stuck(&log, Some("s"))
+        mmate::usage::stuck(&log, router::now_ms(), 60_000, Some("s"))
     };
     for _ in 0..100 {
         if told().is_some() {
@@ -146,4 +155,29 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         *asked.lock().unwrap(),
         ["claude-opus-5-6", "vendor/big", "claude-haiku-5-5"]
     );
+
+    // The stronger model is down: its `fallback` list is tried once, not once per turn owed.
+    let (down, _d) = start("down", "").await;
+    asked.lock().unwrap().clear();
+    let history = vec![
+        json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "make" } }] }),
+        failed("t1"),
+    ];
+    let (status, moved, _) = ask(down, json!({ "type": "create" }), history).await;
+    assert_eq!(*asked.lock().unwrap(), ["vendor/down", "vendor/big"]);
+    assert_eq!((status, moved.unwrap()), (200, "big".parse().unwrap()));
+
+    // A session on `native` asked for its own model alone, stuck or not.
+    mode::set(Some(Mode::Native), None, Some("s-native")).unwrap();
+    asked.lock().unwrap().clear();
+    let who = json!({ "session_id": "s-native" }).to_string();
+    client
+        .post(format!("http://{claude}/v1/messages"))
+        .header("x-claude-code-session-id", "s-native")
+        .body(json!({ "model": "claude-haiku-5-5", "tools": [{ "name": "Bash" }], "metadata": { "user_id": who },
+            "messages": [{ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "make" } }] }, failed("t1")] }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(*asked.lock().unwrap(), ["claude-haiku-5-5"]);
 }
