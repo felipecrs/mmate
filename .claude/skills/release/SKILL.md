@@ -28,7 +28,7 @@ enough when one of these changed:
 |---|---|
 | A config key removed or renamed (`schema/`, `src/config.rs`): an unknown key is refused | edit `config.jsonc`: show before and after |
 | A command, flag or environment variable (`src/main.rs`) | change their scripts: show both |
-| Anything Claude Desktop's shim runs at launch (`src/harness/claude/shim.rs`, `src/launch.rs`, `src/mode.rs`, a new or changed config key): it is a copy of the program, and an old copy refuses a key it does not know | `mmate install desktop`, then start a new session |
+| How a session is launched (`src/harness/claude/`, `src/launch.rs`, `src/mode.rs`, `src/outside.rs`) or a new or changed config key: Claude Desktop's shim is a copy of the program, and an old copy refuses a key it does not know | `mmate install desktop`, then start a new session |
 | The band (`hooks/`, `.claude-plugin/`) | `mmate install plugin` |
 | The VS Code extension (`vscode/`, `wasm/`, and what `wasm/` builds from `src/`: config, translation, prompts) | `mmate install vscode`, then reload the window |
 | The PATH shims or the recorded path (`src/launch.rs`) | `mmate install shims` |
@@ -83,4 +83,5 @@ gh release view vX.Y.Z
 
 The release holds six archives, `mmate.vsix`, `SHA256SUMS` and `packslip.sigstore.json`, and the `homebrew-tap` job
 pushed the formula. When the run fails before the release exists, fix it, delete the tag (`git push origin :vX.Y.Z`
-and `git tag -d vX.Y.Z`) and tag again. Never move the tag of a published release: release the next version.
+and `git tag -d vX.Y.Z`) and tag again. When a job fails after it exists (the tap), `gh run rerun ID --failed`. Never
+move the tag of a published release: release the next version.

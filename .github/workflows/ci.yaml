@@ -252,7 +252,7 @@ jobs:
 
           ---
 
-          Upgrade with \`mise upgrade\` (in a release's first 24 hours: \`mise upgrade --minimum-release-age 0d packslip:github.com/$GITHUB_REPOSITORY\`) or \`brew upgrade mmate\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
+          Upgrade with \`mise upgrade\` or \`brew upgrade mmate\`. If mise stays on the old version (you pinned it, or the release is less than a day old): \`mise use -g --minimum-release-age 0d packslip:github.com/$GITHUB_REPOSITORY@latest\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md mmate* SHA256SUMS packslip.sigstore.json
 
