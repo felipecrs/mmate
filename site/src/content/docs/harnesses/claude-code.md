@@ -56,6 +56,8 @@ The keys are of two kinds:
 
 `mmate models` lists these mappings in a section of their own.
 
+To plan on Claude and write code with your model, map `sonnet` and use [`opusplan`](/guides/tag-team/).
+
 ## Claude Desktop's Code tab
 
 ```sh
