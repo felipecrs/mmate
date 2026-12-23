@@ -80,7 +80,7 @@ pub struct HeaderEdit {
 }
 
 impl HeaderEdit {
-    fn removes(&self, entry: &str) -> bool {
+    pub(crate) fn removes(&self, entry: &str) -> bool {
         self.remove
             .iter()
             .any(|pattern| match pattern.strip_suffix('*') {
@@ -118,43 +118,6 @@ fn default_drop() -> Vec<String> {
 }
 
 impl Provider {
-    /// The `claude-code` login is a subscription token, not an API key, so it takes more than the key in
-    /// `x-api-key`: Anthropic answers 401 to that, 400 without a version and 429 without the system line.
-    /// What the config sets itself stays.
-    fn suit_claude_login(&mut self) {
-        // While the `env` variable is set, its value is sent and not the login.
-        let from_env = |var: &String| std::env::var(var).is_ok_and(|v| !v.is_empty());
-        if self.api != Api::Messages
-            || self.auth.credential.as_deref() != Some(CLAUDE_CODE)
-            || self.auth.env.as_ref().is_some_and(from_env)
-        {
-            return;
-        }
-        self.auth
-            .header
-            .get_or_insert_with(|| "authorization".into());
-        self.system_prefix
-            .get_or_insert_with(|| CLAUDE_CODE_SYSTEM.into());
-        // The name as the config spells it, so that one header is not set twice.
-        let spelled = |name: &str| {
-            let key = self.headers.keys().find(|k| k.eq_ignore_ascii_case(name));
-            key.cloned().unwrap_or_else(|| name.to_string())
-        };
-        let (version, beta) = (spelled("anthropic-version"), spelled("anthropic-beta"));
-        self.headers
-            .entry(version)
-            .or_insert_with(|| Some(HeaderSetting::Value("2023-06-01".into())));
-        // An edit keeps the betas the client sent, which fields of its request need.
-        if let Some(HeaderSetting::Edit(edit)) = self
-            .headers
-            .entry(beta)
-            .or_insert_with(|| Some(HeaderSetting::Edit(HeaderEdit::default())))
-            && !edit.removes(OAUTH_BETA)
-        {
-            edit.add.push(OAUTH_BETA.into());
-        }
-    }
-
     /// `path` under the base URL, ahead of any query the base URL carries (Azure's `?api-version=`).
     /// A `path` with a query of its own joins it.
     pub fn url(&self, path: &str) -> String {
@@ -890,7 +853,6 @@ impl Config {
             .to_string();
         for (name, p) in config.providers.iter_mut() {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
-            p.suit_claude_login();
             for h in p.forward_headers.iter_mut() {
                 *h = h.to_ascii_lowercase();
                 if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {
