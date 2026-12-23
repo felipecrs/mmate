@@ -31,6 +31,7 @@ environment (`HTTPS_PROXY`), it connects through that proxy, with the user and p
 | A key from `auth.env` | The router's environment | Read when a request needs it. |
 | The audit log | `audit.jsonl` | The model, status, timings, token counts and session id. Never the conversation. `"auditLog": ""` turns it off. |
 | Debug dumps | `dumps/` | The whole request and its reply, conversation included, Claude's own too, without credentials. Only after `mmate debug on`; `mmate debug clear` deletes them. |
+| Claim check verdicts | `claims.jsonl`, beside the audit log | Time, session id and whether the reply was flagged. A flagged one adds the quoted claim and the reason; a failed check adds the kind of failure, such as a timeout or `http 429`. Only while [`claimCheck`](/guides/claim-check/) is set. |
 
 ## What a provider receives
 
@@ -39,6 +40,9 @@ environment (`HTTPS_PROXY`), it connects through that proxy, with the user and p
 - `user-agent: mmate/<version>`, unless you set one (opencode's providers get opencode's).
 - The request body without `safeguards` and `metadata`, which carry the working directory, git
   state and account ids.
+
+With [`claimCheck`](/guides/claim-check/) set, the model you name there also receives your messages, the
+agent's tool calls with their output, and its final reply, after every turn, Claude's own turns included.
 
 Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Claude
 Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it does not read, and the

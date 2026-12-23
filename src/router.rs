@@ -1,7 +1,9 @@
 use crate::config::{Api, Config, CountTokens, Resolved};
+use crate::harness::claude::claims;
 use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
+use crate::threads::Threads;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -60,9 +62,15 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// For the claim check: the conversations behind the latest replies, since a message thread's next request
+    /// holds only what is new. In memory only, and added to only while `claimCheck` is set.
+    threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
 }
+
+/// The conversations kept for the claim check: the sessions and subagents at work at once.
+const KEPT_THREADS: usize = 32;
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
 /// one before, so the log never holds much more than twice this.
@@ -93,7 +101,16 @@ impl Audit {
                 self.file = file;
             }
         }
-        let _ = writeln!(self.file, "{line}");
+        // In one write: two verdicts appended at once must not share a line.
+        let _ = self.file.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// Appends a line to a log beside the audit log, which starts over at the same size.
+pub(crate) fn append_line(path: &Path, line: &str) {
+    if let Some(file) = append_to(path) {
+        let path = path.to_path_buf();
+        Audit { path, file }.write(line);
     }
 }
 
@@ -409,6 +426,8 @@ struct Record {
     judge: Vec<String>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
     timeout: Option<u64>,
+    /// Set when `claimCheck` is on and the reply may end a turn: checked once it has ended.
+    claim: Option<claims::Watch>,
 }
 
 impl Record {
@@ -441,6 +460,7 @@ impl Record {
             plan_limit: false,
             judge: vec![],
             timeout: None,
+            claim: None,
         }
     }
 }
@@ -493,6 +513,15 @@ fn save_reply(dump: &str, reply: &[u8]) {
 
 impl Drop for Record {
     fn drop(&mut self) {
+        if let Some(watch) = self.claim.take() {
+            claims::finish(
+                self.app.cfg(),
+                &self.app.threads,
+                self.session.clone(),
+                watch,
+                &self.reply,
+            );
+        }
         if let Some(dump) = &self.dump
             && !self.reply.is_empty()
         {
@@ -562,7 +591,7 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
-                if self.record.dump.is_some() {
+                if self.record.dump.is_some() || self.record.claim.is_some() {
                     self.record.reply.extend_from_slice(chunk);
                 }
                 self.scan.feed(chunk);
@@ -679,6 +708,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
         }
     }
@@ -1215,10 +1245,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    if !counting
-        && parsed["thread"]["type"] == "continue"
-        && matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
-    {
+    let own = || matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some());
+    if !counting && parsed["thread"]["type"] == "continue" && own() {
         return json_response(
             StatusCode::NOT_FOUND,
             &json!({ "type": "error", "error": {
@@ -1239,6 +1267,17 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
+    // Not in `native` mode, which asks for Claude alone: nothing of the conversation goes to another model.
+    if !counting
+        && record.harness == Some("claude")
+        && cfg.harnesses.claude.claim_check.is_some()
+        && cfg.audit_path().is_some()
+        && claims::classed_as_a_turn(&parts.headers)
+        && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
+            != crate::mode::Mode::Native
+    {
+        record.claim = claims::watch(&app.threads, &parsed, !own());
+    }
     let to_claude = |mut record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         let headers = passthrough_headers(&parts.headers);
@@ -1936,8 +1975,8 @@ async fn chat_call(
                     message["safeguard_results"] = results;
                     record.judge = failed;
                 }
-                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
-                if record.dump.is_some() {
+                // `mmate debug replay` and the claim check read the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() || record.claim.is_some() {
                     record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)

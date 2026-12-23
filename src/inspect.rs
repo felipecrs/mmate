@@ -91,6 +91,21 @@ pub(super) fn status(
         })
         .unwrap_or_default();
     mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
+    let claim_check = cfg
+        .as_ref()
+        .is_some_and(|c| c.harnesses.claude.claim_check.is_some());
+    if claim_check && cfg.as_ref().is_some_and(|c| c.audit_path().is_none()) {
+        problems.push(
+            "claim check is not running: it writes beside the audit log, which is turned off"
+                .to_string(),
+        );
+    }
+    // A check that failed is a warning: it stops no request. (The checker's own requests count like any model's.)
+    let (claims, failing) = if claim_check {
+        claude::claims::report(&path, session.as_deref(), now, window)
+    } else {
+        Default::default()
+    };
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -105,7 +120,7 @@ pub(super) fn status(
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
         let limit = limit.map(|(model, until)| json!({ "model": model, "until": until }));
-        let out = json!({ "ok": working, "limit": limit, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "rows": rows });
+        let out = json!({ "ok": working, "limit": limit, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -132,6 +147,23 @@ pub(super) fn status(
         }
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
+        }
+        if let Some(e) = failing {
+            println!("WARN claim check is failing: {e} ('mmate debug on' logs why)");
+        }
+        for c in &claims {
+            // Across sessions, say whose it is.
+            let whose = c["session"].as_str().filter(|_| session.is_none());
+            println!(
+                "FLAG {}{} unbacked claim: \"{}\" ({})",
+                mmate::usage::ago(now.saturating_sub(c["ms"].as_u64().unwrap_or(now)) / 1000),
+                whose.map_or(String::new(), |s| format!(
+                    " in session {}",
+                    s.chars().take(8).collect::<String>()
+                )),
+                c["claim"].as_str().unwrap_or(""),
+                c["why"].as_str().unwrap_or("")
+            );
         }
         if rows.is_empty() {
             println!("no requests yet");
@@ -320,6 +352,7 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         // is as silent until the limit is reached.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
         .chain(t.claude.on_usage_limit.clone())
+        .chain(t.claude.claim_check.as_ref().map(|c| c.model.clone()))
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();

@@ -4,6 +4,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { CheckRow, Status } from '../types'
 import {
   checkLine,
+  claimLine,
   contextInfo,
   delegateLine,
   effortMap,
@@ -20,7 +21,7 @@ import {
   type Col,
 } from './format'
 
-const status = atom({ plugin: 'mmate', key: 'status' } as const, null, { shape: 'status-2' })
+const status = atom({ plugin: 'mmate', key: 'status' } as const, null, { shape: 'status-3' })
 // null: not run; 'running': in flight; else one entry per model. Cleared by the next refresh.
 const check = atom({ plugin: 'mmate', key: 'check' } as const, null, { shape: 'check-1' })
 
@@ -91,6 +92,8 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     void refresh($)
+    // The claim check answers after the turn has ended, so look once more.
+    if ((await read($, status).catch(() => null))?.claimCheck) $.clock.after(5_000, () => void refresh($))
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -201,6 +204,7 @@ export const register: Register = on => {
       { key: 'status', label: 'status', value: diag.value, sub: diag.images, tone: diag.ok ? 'success' : 'error' },
     ]
     const delegates = delegateLine(s.delegates)
+    const claim = claimLine(s.claims)
     const toggle = async () => {
       const nowFolded = !folded
       await update($, collapsed, () => nowFolded)
@@ -213,6 +217,7 @@ export const register: Register = on => {
       return stack(
         <Box flexDirection="row" alignItems="center" gap={1} width={width}>
           <Button key="toggle" plain label="▸ mmate" onPress={toggle} />
+          {claim !== '' && <Text color="error">⚑ {s.claims!.length}</Text>}
           <Text color={diag.ok ? undefined : 'error'} dimColor={diag.ok} wrap="truncate-end">
             {summary}
           </Text>
@@ -256,6 +261,11 @@ export const register: Register = on => {
         </Box>
         {strip}
         {s.limit && <Text color="warning">{limitLine(s.limit)}</Text>}
+        {claim !== '' && (
+          <Text color="error" wrap="truncate-end">
+            {claim}
+          </Text>
+        )}
         {settingsOpen && (
           <Box flexDirection="column">
             <Box flexDirection="row" alignItems="center" gap={1}>

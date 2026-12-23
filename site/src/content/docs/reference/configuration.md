@@ -121,6 +121,7 @@ other name is a new model and needs `provider` and `id`.
 | `claude.model` | The model `mmate claude` starts on when you pass no `--model`. Default: Claude Code's own. |
 | `claude.models` | A Claude alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the model that answers for it. [Choose a model](/harnesses/claude-code/#choose-a-model). |
 | `claude.autoMode` | The model that answers Auto mode's check, or `{ "model", "rules", "timeoutSeconds" }`. [Auto mode](/guides/auto-mode/). |
+| `claude.claimCheck` | A model that checks each turn's final reply against what the agent ran, in the same forms as `autoMode`. Off by default. [Claim check](/guides/claim-check/). |
 | `claude.onUsageLimit` | The model that answers for Claude's models while your plan's usage limit is reached. [Carry on at Claude's usage limit](/guides/usage-limit/). |
 | `claude.native` | The Claude models the aliases mean in `native` mode. Defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`. |
 | `claude.fallbackToNative` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |

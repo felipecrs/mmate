@@ -49,7 +49,7 @@ const HARNESS_TAGS: [&str; 3] = [
 ];
 
 /// `text` without the harness blocks, trimmed. An unclosed block runs to the end.
-fn without_harness_blocks(text: &str) -> String {
+pub(super) fn without_harness_blocks(text: &str) -> String {
     let mut out = text.to_string();
     for tag in HARNESS_TAGS {
         let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
@@ -65,7 +65,7 @@ fn without_harness_blocks(text: &str) -> String {
 
 /// `text` cut to `head` + `tail` characters around a marker: a request can be a pasted log, and
 /// what the user wants is usually in its first lines or its last.
-fn shorten(text: &str, head: usize, tail: usize) -> String {
+pub(super) fn shorten(text: &str, head: usize, tail: usize) -> String {
     let n = text.chars().count();
     if n <= head + tail {
         return text.to_string();
@@ -359,6 +359,17 @@ fn debug_review(
     calls: &[PendingCall],
     verdicts: &[Result<(String, String), Failure>],
 ) {
+    let review = calls.iter().zip(verdicts).map(|(c, v)| match v {
+        Ok((decision, reason)) => {
+            json!({ "id": c.id, "call": c.name, "decision": decision, "reason": reason })
+        }
+        Err(e) => json!({ "id": c.id, "call": c.name, "error": e.full() }),
+    });
+    debug_line(cfg, json!({ "review": review.collect::<Vec<_>>() }));
+}
+
+/// Appends `line`, with the time, to `debug.log` while the debug marker sits next to the audit log.
+pub(super) fn debug_line(cfg: &Config, mut line: Value) {
     use std::io::Write;
     let Some(dir) = cfg
         .audit_path()
@@ -369,13 +380,7 @@ fn debug_review(
     if !dir.join("debug").exists() {
         return;
     }
-    let line = json!({
-        "at": crate::router::iso(crate::router::now_ms()),
-        "review": calls.iter().zip(verdicts).map(|(c, v)| match v {
-            Ok((decision, reason)) => json!({ "id": c.id, "call": c.name, "decision": decision, "reason": reason }),
-            Err(e) => json!({ "id": c.id, "call": c.name, "error": e.full() }),
-        }).collect::<Vec<_>>(),
-    });
+    line["at"] = json!(crate::router::iso(crate::router::now_ms()));
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -391,14 +396,18 @@ const JUDGE_TOKENS: u64 = 4096;
 /// A call that went without a verdict. `why` names the kind (`cut`, `timeout`, `http 429 Too Many Requests`,
 /// `unparsable`) and goes into the audit line, so it holds nothing the model or the provider wrote; `detail` holds
 /// that, for `debug.log` only. `cut`: the model ran out of tokens before it answered, which more room can mend.
-struct Failure {
+pub(super) struct Failure {
     why: String,
     detail: String,
     cut: bool,
 }
 
 impl Failure {
-    fn full(&self) -> String {
+    pub(super) fn why(&self) -> &str {
+        &self.why
+    }
+
+    pub(super) fn full(&self) -> String {
         match self.detail.as_str() {
             "" => self.why.clone(),
             detail => format!("{}: {detail}", self.why),
@@ -422,16 +431,20 @@ static NO_TEMPERATURE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec
 /// Models whose first budget ran out and the larger one did not: asked with the larger one from then on.
 static ROOMY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Reads a verdict out of the model's reply text.
+type Parse<T> = fn(&str) -> Result<T, String>;
+
 /// Asks the classifier model one question, at temperature 0 so the same call gets the same verdict.
-async fn ask(
+async fn ask<T>(
     cfg: &Config,
     c: &Classifier,
     system: &str,
     prompt: &str,
     tokens: u64,
-) -> Result<(String, String), Failure> {
+    parse: Parse<T>,
+) -> Result<T, Failure> {
     let remembered = NO_TEMPERATURE.lock().is_ok_and(|s| s.contains(&c.model));
-    let first = ask_once(cfg, c, system, prompt, tokens, !remembered).await;
+    let first = ask_once(cfg, c, system, prompt, tokens, !remembered, parse).await;
     match first {
         Err(e)
             if !remembered
@@ -440,22 +453,59 @@ async fn ask(
             if let Ok(mut set) = NO_TEMPERATURE.lock() {
                 set.push(c.model.clone());
             }
-            ask_once(cfg, c, system, prompt, tokens, false).await
+            ask_once(cfg, c, system, prompt, tokens, false, parse).await
         }
         other => other,
     }
 }
 
+/// One verdict from the classifier model: asked with room to think, retried once, and with four times the room
+/// when the reply is cut (ADR 0027).
+pub(super) async fn verdict<T>(
+    cfg: &Config,
+    c: &Classifier,
+    system: &str,
+    prompt: &str,
+    parse: Parse<T>,
+) -> Result<T, Failure> {
+    // The router lowers a budget to the model's `maxOutput`: so does this, to know what it can ask.
+    let room = |times: u64| {
+        let cap = cfg.resolve(&c.model).and_then(|r| r.model.max_output);
+        cap.map_or(JUDGE_TOKENS * times, |cap| cap.min(JUDGE_TOKENS * times))
+    };
+    let roomy = ROOMY.lock().is_ok_and(|s| s.contains(&c.model));
+    let first = room(if roomy { 4 } else { 1 });
+    // One retry: a verdictless answer or a transient failure is a coin flip, not a verdict.
+    // A reply cut by the budget is tried again with four times as much, if the model can write that
+    // much, and the model is asked with that much from then on.
+    match ask(cfg, c, system, prompt, first, parse).await {
+        Err(f) if f.cut && !roomy && room(4) > first => {
+            let more = ask(cfg, c, system, prompt, room(4), parse).await;
+            if more.is_ok()
+                && let Ok(mut s) = ROOMY.lock()
+            {
+                s.push(c.model.clone());
+            }
+            more
+        }
+        // No more room to give: asking again would be cut at the same place.
+        Err(f) if f.cut => Err(f),
+        Err(_) => ask(cfg, c, system, prompt, first, parse).await,
+        ok => ok,
+    }
+}
+
 /// One request to the classifier model. The shim hands the router its own address, so the
 /// classifier handle routes like any other model.
-async fn ask_once(
+async fn ask_once<T>(
     cfg: &Config,
     c: &Classifier,
     system: &str,
     prompt: &str,
     tokens: u64,
     temperature: bool,
-) -> Result<(String, String), Failure> {
+    parse: Parse<T>,
+) -> Result<T, Failure> {
     let mut body = json!({ "model": c.model, "max_tokens": tokens, "output_config": { "effort": "off" }, "system": system, "messages": [{ "role": "user", "content": prompt }] });
     if temperature {
         body["temperature"] = json!(0);
@@ -494,7 +544,7 @@ async fn ask_once(
         .and_then(|b| b.iter().find(|p| p["type"] == "text"))
         .and_then(|p| p["text"].as_str())
         .unwrap_or("");
-    parse_verdict(text).map_err(|e| {
+    parse(text).map_err(|e| {
         let stop = reply["stop_reason"].as_str().unwrap_or("?");
         let cut = stop == "max_tokens";
         let why = if cut {
@@ -577,31 +627,7 @@ pub async fn review(
             if SKIP.contains(&call.name.as_str()) {
                 Ok(("allow".into(), String::new()))
             } else {
-                // The router lowers a budget to the model's `maxOutput`: so does this, to know what it can ask.
-                let room = |times: u64| {
-                    let cap = cfg.resolve(&c.model).and_then(|r| r.model.max_output);
-                    cap.map_or(JUDGE_TOKENS * times, |cap| cap.min(JUDGE_TOKENS * times))
-                };
-                let roomy = ROOMY.lock().is_ok_and(|s| s.contains(&c.model));
-                let first = room(if roomy { 4 } else { 1 });
-                // One retry: a verdictless answer or a transient failure is a coin flip, not a verdict.
-                // A reply cut by the budget is tried again with four times as much, if the model can write that
-                // much, and the model is asked with that much from then on.
-                match ask(cfg, c, &system, &prompt, first).await {
-                    Err(f) if f.cut && !roomy && room(4) > first => {
-                        let more = ask(cfg, c, &system, &prompt, room(4)).await;
-                        if more.is_ok()
-                            && let Ok(mut s) = ROOMY.lock()
-                        {
-                            s.push(c.model.clone());
-                        }
-                        more
-                    }
-                    // No more room to give: asking again would be cut at the same place.
-                    Err(f) if f.cut => Err(f),
-                    Err(_) => ask(cfg, c, &system, &prompt, first).await,
-                    ok => ok,
-                }
+                verdict(cfg, c, &system, &prompt, parse_verdict).await
             }
         }
     }))

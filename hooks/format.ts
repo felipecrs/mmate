@@ -43,6 +43,8 @@ export function parseStatus(stdout: string, stderr = ''): Status {
     delegates: (s.delegates ?? {}) as Status['delegates'],
     totals: (s.totals ?? {}) as Status['totals'],
     savedUsd: typeof s.savedUsd === 'number' && Number.isFinite(s.savedUsd) ? s.savedUsd : undefined,
+    claimCheck: s.claimCheck === true,
+    claims: Array.isArray(s.claims) ? s.claims.map(c => ({ claim: String(c?.claim ?? ''), why: String(c?.why ?? '') })) : [],
     rows: Array.isArray(s.rows) ? (s.rows as Row[]) : [],
   }
 }
@@ -151,6 +153,14 @@ export function delegateLine(delegates: Status['delegates']): string {
       return `${name} → ${d != null && d.via === 'mmate' && d.handle ? d.handle : 'Claude'}`
     })
     .join(' · ')
+}
+
+// The newest flagged claim of the session on one line, with how many there are. Empty with none.
+export function claimLine(claims: Status['claims']): string {
+  const newest = claims?.at(-1)
+  if (!newest) return ''
+  const count = claims!.length === 1 ? 'Unbacked claim' : `${claims!.length} unbacked claims, the last one`
+  return `⚑ ${count}: "${newest.claim}" (${newest.why})`
 }
 
 export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
