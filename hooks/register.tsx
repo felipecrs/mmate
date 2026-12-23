@@ -12,6 +12,7 @@ import {
   speedOf,
   effortValue,
   health,
+  limitLine,
   parseStatus,
   routing,
   saved,
@@ -52,7 +53,12 @@ const refresh = async ($: EngineInterface) => {
     )
   }
   try {
+    const before = (await read($, status))?.limit
     await update($, status, () => next)
+    // Say when the session moves to the other model at Claude's usage limit, and when it comes back.
+    if (next?.limit && !before) $.ui.toast(limitLine(next.limit))
+    // The status also drops the limit on `/model` or `native`: it is over only once its time has passed.
+    else if (before && next?.route && !next.limit && before.until * 1000 <= Date.now()) $.ui.toast("Claude's usage limit has reset: back on Claude.")
     // Check results stand until the next refresh of a routed session.
     if (next !== null) await update($, check, () => null)
   } catch {
@@ -207,7 +213,7 @@ export const register: Register = on => {
     const reloadButton = <Button key="reload" plain label={working ? 'Reloading...' : 'Reload models'} onPress={() => reloadModels($)} />
     if (folded) {
       // One row: what a glance needs, and the way back.
-      const summary = `${cols[0]!.value}  ·  effort ${cols[1]!.value}  ·  ${diag.value}`
+      const summary = `${cols[0]!.value}  ·  effort ${cols[1]!.value}  ·  ${s.limit ? limitLine(s.limit) : diag.value}`
       return stack(
         <Box flexDirection="row" alignItems="center" gap={1} width={width}>
           <Button key="toggle" plain label="▸ mmate" onPress={toggle} />
@@ -254,6 +260,7 @@ export const register: Register = on => {
           <Button key="settings" plain label={settingsOpen ? '⚙ Settings ▴' : '⚙ Settings'} onPress={() => update($, settings, () => !settingsOpen)} />
         </Box>
         {strip}
+        {s.limit && <Text color="warning">{limitLine(s.limit)}</Text>}
         {claim !== '' && (
           <Text color="error" wrap="truncate-end">
             {claim}

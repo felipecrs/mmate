@@ -1,4 +1,4 @@
-# ADR 0033: Replay compares next steps, and does not say which model to use
+# ADR 0034: Replay compares next steps, and does not say which model to use
 
 Status: accepted (2026-12-23).
 
@@ -29,7 +29,7 @@ tools, so a saved request alone cannot be asked again.
 ## Decision
 
 - Replay is an inspection tool, `mmate debug replay`, and its docs say what it cannot tell.
-- Each step is replayed from the original history. No tool runs.
+- Each step is replayed from the original history. No tool runs, so tools Anthropic runs are not offered.
 - Calls are compared literally, and a judge is optional: blind, in both orders, with no verdict when they disagree.
 - A debug dump keeps the reply, and, when the provider got a translation, the request as the harness sent it.
   `src/threads.rs` rebuilds a thread's conversation from them.
@@ -38,4 +38,8 @@ tools, so a saved request alone cannot be asked again.
 
 - With `mmate debug on`, dumps hold replies and Claude's own requests too, and a translated request twice. 200 are
   kept (30 before), so that a session can be rebuilt from its start.
-- A session on a Responses provider, or of a harness that names no session, cannot be replayed.
+- A session of Codex on a Responses provider, or of a harness that names no session, cannot be replayed.
+- A Claude session's earlier thinking is replayed as it was. The
+  [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks) could refuse
+  it, since a provider adds to the system prompt, but Sonnet 5.6 accepted it on the Claude plan (2026-12-23), with the
+  identity line mmate puts first and with a line appended.

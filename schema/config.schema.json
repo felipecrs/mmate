@@ -629,6 +629,13 @@
           "type": "boolean",
           "default": false
         },
+        "onUsageLimit": {
+          "description": "The model that answers for Claude's own models while your plan's usage limit is reached; they\ngo to Claude again when the limit resets. Default: none, Claude Code shows the limit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "anthropic": {
           "description": "Where requests for Claude models go, with your Claude login.",
           "type": "string",

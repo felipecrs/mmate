@@ -388,3 +388,37 @@ test('the opencode switch reports a failed command instead of success', async ($
   expect(toasts).not.toContain("using opencode's models")
   await ui.unmount()
 })
+
+test("at Claude's usage limit the band says which model answers, once as a toast", async ($: any, on: any) => {
+  const moved = status({
+    limit: { model: 'LARGE-1', until: 1796864249 },
+    route: { model: 'claude-sonnet-5-5', via: 'mmate', handle: 'LARGE-1' },
+  })
+  const { toasts } = await start($, on, moved)
+  const ui = await mount($, 'vscode')
+  const t = await all(ui)
+  expect(t).toContain('claude-sonnet-5-5 → LARGE-1')
+  expect(t).toContain("Claude's usage limit is reached: LARGE-1 answers until")
+  expect(toasts.filter(x => x.includes('usage limit'))).toHaveLength(1)
+  await ui.unmount()
+})
+
+test("the band says back on Claude only once the limit's time has passed", async ($: any, on: any) => {
+  const key = 'status --json --minutes 1440 --session sid --model claude-sonnet-5-5'
+  const say = (limit: unknown) => ({ exitCode: 0, stdout: status({ limit, route: { model: 'claude-sonnet-5-5', via: 'claude' } }), stderr: '' })
+  const until = (seconds: number) => ({ model: 'LARGE-1', until: Math.floor(Date.now() / 1000) + seconds })
+  const answers = { ...ANSWERS, [key]: say(until(3600)) }
+  const { toasts } = await start($, on, '', 'http://x', [], answers)
+  const ui = await mount($)
+  const resets = () => toasts.filter(x => x.includes('has reset')).length
+  // Gone before its time (`/model`, `native`, a router restart): the limit has not reset.
+  answers[key] = say(null)
+  await ui.press({ key: 'reload' })
+  expect(resets()).toBe(0)
+  answers[key] = say(until(-1))
+  await ui.press({ key: 'reload' })
+  answers[key] = say(null)
+  await ui.press({ key: 'reload' })
+  expect(resets()).toBe(1)
+  await ui.unmount()
+})

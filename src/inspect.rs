@@ -50,10 +50,33 @@ pub(super) fn status(
     let log = mmate::usage::recent(&path, now, window);
     let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
     let mode = mmate::mode::effective("claude", session.as_deref()).name();
-    let route = cfg
+    let mut route = cfg
         .as_ref()
         .zip(model)
         .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
+    // While the plan's limit is reached, the router answers Claude's models with `onUsageLimit`.
+    let limit = cfg.as_ref().filter(|_| mode != "native").and_then(|c| {
+        let instead = c.harnesses.claude.on_usage_limit.clone()?;
+        let claude_model = match &route {
+            Some(r) if r["via"] == "claude" => r["claudeModel"].as_str(),
+            Some(_) => return None,
+            None => None,
+        };
+        let query: Vec<String> = [("session", session.as_deref()), ("model", claude_model)]
+            .into_iter()
+            .filter_map(|(name, value)| Some(format!("{name}={}", value?)))
+            .collect();
+        let told = claude::shim::get(
+            &format!("{}:{}", c.listen.host, c.listen.port),
+            &format!("/__limit?{}", query.join("&")),
+        )?;
+        Some((instead, told["until"].as_u64()?))
+    });
+    if let (Some((instead, _)), Some(r), Some(cfg)) = (&limit, &mut route, &cfg) {
+        let asked = r["model"].take();
+        *r = claude::route::explain(cfg, instead, session.as_deref());
+        r["model"] = asked;
+    }
     let delegates: Value = cfg
         .as_ref()
         .map(|cfg| {
@@ -97,7 +120,8 @@ pub(super) fn status(
             .collect();
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
+        let limit = limit.map(|(model, until)| json!({ "model": model, "until": until }));
+        let out = json!({ "ok": working, "limit": limit, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -110,6 +134,14 @@ pub(super) fn status(
         );
         for p in &problems {
             println!("FAIL {p}");
+        }
+        if let Some((instead, until)) = &limit {
+            let left = until.saturating_sub(now / 1000).div_ceil(60);
+            println!(
+                "Claude's usage limit is reached: {instead} answers for another {}h {:02}min",
+                left / 60,
+                left % 60
+            );
         }
         if let Some(r) = &route {
             println!("{}", mmate::usage::route_line(r));
@@ -186,6 +218,22 @@ pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         1 => "1 model".to_string(),
         n => format!("{n} models"),
     }));
+    if let Some(name) = &cfg.harnesses.claude.on_usage_limit {
+        if let Some(r) = cfg.resolve(name)
+            && r.model.context_or_assumed() < claude::window::MIN_COMPACT_WINDOW
+        {
+            out.push(Check::fail(format!(
+                "harnesses.claude.onUsageLimit: {name} holds {} tokens, under the {} Claude Code compacts at, so a long session will not fit it",
+                r.model.context_or_assumed(),
+                claude::window::MIN_COMPACT_WINDOW
+            )));
+        }
+        if cfg.harnesses.claude.auto_mode.is_none() {
+            out.push(Check::info(
+                "harnesses.claude.onUsageLimit without autoMode: in Auto mode, commands are refused while the limit lasts",
+            ));
+        }
+    }
     let used: std::collections::BTreeSet<&String> =
         cfg.models.values().map(|m| &m.provider).collect();
     for name in used {
@@ -292,8 +340,10 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         )
         .chain(t.claude.models.values().cloned())
         // The Auto mode judge answers a request of its own for every tool call: one that does not answer
-        // denies them all, and nothing else shows it until then.
+        // denies them all, and nothing else shows it until then. The model for Claude's usage limit
+        // is as silent until the limit is reached.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
+        .chain(t.claude.on_usage_limit.clone())
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();
@@ -761,8 +811,12 @@ fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
     let models = models.iter().map(named).collect::<Result<Vec<_>, _>>()?;
     let judge = judge.as_ref().map(named).transpose()?;
     let dir = dumps.unwrap_or_else(|| router::debug_dir(cfg).join("dumps"));
-    let (mut found, left_out) =
-        mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    let mmate::replay::Session {
+        steps: mut found,
+        other,
+        lost,
+    } = mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    let all = found.len();
     found.truncate(steps);
     if found.is_empty() {
         return Err(format!(
@@ -771,9 +825,14 @@ fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
         ));
     }
     println!(
-        "Session {}: {} steps ({left_out} saved requests are no step), {} model(s): {} requests{}.\n",
+        "Session {}: {} of {all} steps ({other} saved requests are no step{}), {} model(s): {} requests{}.\n",
         found[0].session.chars().take(8).collect::<String>(),
         found.len(),
+        if lost == 0 {
+            String::new()
+        } else {
+            format!(", {lost} more lack the start of their conversation")
+        },
         models.len(),
         found.len() * models.len(),
         judge.as_ref().map_or(String::new(), |j| format!(

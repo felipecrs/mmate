@@ -990,6 +990,12 @@ impl Config {
             out.push(("harnesses.claude.claimCheck".into(), &mut c.model));
         }
         out.extend(
+            t.claude
+                .on_usage_limit
+                .as_mut()
+                .map(|m| ("harnesses.claude.onUsageLimit".into(), m)),
+        );
+        out.extend(
             t.codex
                 .model
                 .as_mut()
