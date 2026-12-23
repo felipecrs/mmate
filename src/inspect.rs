@@ -101,8 +101,12 @@ pub(super) fn status(
                 .to_string(),
         );
     }
-    // A failing check is told of, and leaves `ok` alone: it stops no request.
-    let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
+    // A check that failed is a warning: it stops no request. (The checker's own requests count like any model's.)
+    let (claims, failing) = if claim_check {
+        claude::claims::report(&path, session.as_deref(), now, window)
+    } else {
+        Default::default()
+    };
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -149,13 +153,19 @@ pub(super) fn status(
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
         }
-        if let Some(e) = failing.filter(|_| claim_check) {
+        if let Some(e) = failing {
             println!("WARN claim check is failing: {e} ('mmate debug on' logs why)");
         }
         for c in &claims {
+            // Across sessions, say whose it is.
+            let whose = c["session"].as_str().filter(|_| session.is_none());
             println!(
-                "FLAG {} unbacked claim: \"{}\" ({})",
+                "FLAG {}{} unbacked claim: \"{}\" ({})",
                 mmate::usage::ago(now.saturating_sub(c["ms"].as_u64().unwrap_or(now)) / 1000),
+                whose.map_or(String::new(), |s| format!(
+                    " in session {}",
+                    s.chars().take(8).collect::<String>()
+                )),
                 c["claim"].as_str().unwrap_or(""),
                 c["why"].as_str().unwrap_or("")
             );

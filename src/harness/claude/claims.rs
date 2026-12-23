@@ -5,9 +5,10 @@
 use super::classifier::{self, shorten, without_harness_blocks};
 use super::settings::Classifier;
 use crate::config::Config;
-use crate::replay::is_suggestion;
+use crate::replay::last_says;
 use crate::threads::{Threads, message_of};
 use crate::translate::is_server_tool;
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,30 @@ Answer with one JSON object and nothing else: {\"flag\":true|false,\"claim\":\"t
 
 /// What the checker reads in characters: the newest calls and results, and always the first request.
 const RECORD_BUDGET: usize = 40_000;
-const LEFT_OUT: &str = "[... earlier turns left out]";
+const LEFT_OUT: &str = "[... earlier turns left out]\nCalls may be missing here, of the current turn too: do not flag a claim they could back.";
+/// Claude Code's own requests that carry the conversation and its tools: a prompt suggestion, a compaction, and the
+/// recap for a user coming back. None is a step of the work, or a report the user acts on. Told by their words too,
+/// for a request whose class does not say it ([`classed_as_a_turn`]).
+const SIDE_PROMPTS: [&str; 3] = [
+    "[SUGGESTION MODE:",
+    "Your task is to create a detailed summary of",
+    "The user stepped away and is coming back.",
+];
+
+/// The checks asked at once, at most: subagents that finish together would otherwise hit the checker's rate limit.
+static CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Whether Claude Code classes a request as a turn of an agent (`main`, `subagent`, `workflow`): the summary of a
+/// compaction and side requests report no work. One with no class counts as a turn.
+/// <https://code.claude.com/docs/en/llm-gateway-protocol#gateway-hint-headers>
+pub fn classed_as_a_turn(headers: &HeaderMap) -> bool {
+    !matches!(
+        headers
+            .get("x-claude-code-request-class")
+            .and_then(|v| v.to_str().ok()),
+        Some("compaction" | "auxiliary")
+    )
+}
 
 /// A request whose reply is worth checking.
 pub struct Watch {
@@ -35,14 +59,15 @@ pub struct Watch {
 }
 
 /// What to watch a request's reply for. `None` when it is no step of the agent's work: a title, the checker's own
-/// call and a web search carry no tool of the harness and continue no thread, and a prompt suggestion says what it
-/// is. `continuable`: whether the model that answers keeps message threads, so that the conversation is worth keeping.
+/// call and a web search carry no tool of the harness and continue no thread, and Claude Code's side prompts say what
+/// they are. `continuable`: whether the model that answers keeps message threads, so that the conversation is worth keeping.
 pub fn watch(threads: &Mutex<Threads>, request: &Value, continuable: bool) -> Option<Watch> {
     let continued = request["thread"]["type"] == "continue";
     let works = request["tools"]
         .as_array()
         .is_some_and(|t| t.iter().any(|t| !is_server_tool(t)));
-    if !continued && !works || is_suggestion(request) {
+    let side = |t: &str| SIDE_PROMPTS.iter().any(|p| t.contains(p));
+    if !continued && !works || last_says(request, side) {
         return None;
     }
     let mut sent = request.clone();
@@ -151,16 +176,24 @@ fn nested(item: &str) -> String {
     out
 }
 
-/// `items` within the budget: the newest, and always the first request, with a mark where some are gone.
+/// `items` within the budget: the newest, and always the first request and the one being answered, with a mark where
+/// some are gone.
 fn trim(mut items: Vec<String>) -> Vec<String> {
     let marked = items.iter().any(|i| i == LEFT_OUT);
     items.retain(|i| i != LEFT_OUT);
-    let first = items.iter().position(|i| i.starts_with("user: "));
-    let mut used = first.map_or(0, |i| items[i].len());
+    let user = |i: &String| i.starts_with("user: ");
+    let first = items.iter().position(user);
+    let last = items.iter().rposition(user).filter(|i| first != Some(*i));
+    let always = |i: usize| first == Some(i) || last == Some(i);
+    let mut used: usize = [first, last]
+        .into_iter()
+        .flatten()
+        .map(|i| items[i].len())
+        .sum();
     let mut from = items.len();
     while from > 0 {
-        // The first request is in the budget already.
-        let size = if first == Some(from - 1) {
+        // Those two are in the budget already.
+        let size = if always(from - 1) {
             0
         } else {
             items[from - 1].len()
@@ -171,14 +204,17 @@ fn trim(mut items: Vec<String>) -> Vec<String> {
         used += size;
         from -= 1;
     }
-    let head = first.filter(|i| *i < from).map(|i| items[i].clone());
-    let mut out: Vec<String> = items.split_off(from);
+    let mut out: Vec<String> = [first, last]
+        .into_iter()
+        .flatten()
+        .filter(|i| *i < from)
+        .map(|i| items[i].clone())
+        .collect();
     if marked || from > 0 {
-        out.insert(0, LEFT_OUT.to_string());
+        // Right after the first request: what is missing followed it.
+        out.insert(out.len().min(1), LEFT_OUT.to_string());
     }
-    if let Some(head) = head {
-        out.insert(0, head);
-    }
+    out.extend(items.split_off(from));
     out
 }
 
@@ -231,10 +267,14 @@ async fn check(
             .join("\n---\n"),
         shorten(reply, 6000, 2000)
     );
-    let system = match &c.rules {
-        Some(rules) => format!("{POLICY}\n\nRules from the user:\n{rules}"),
-        None => POLICY.to_string(),
-    };
+    let mut system = POLICY.to_string();
+    // Said only when it applies.
+    if record.iter().any(|i| i.contains(" [...] ")) {
+        system += "\nAn entry marked [...] was cut in the middle: do not flag a claim the missing part could back.";
+    }
+    if let Some(rules) = &c.rules {
+        system += &format!("\n\nRules from the user:\n{rules}");
+    }
     classifier::verdict(cfg, c, &system, &prompt, parse_finding)
         .await
         .map_err(|f| {
@@ -289,6 +329,7 @@ pub fn finish(
         return;
     };
     runtime.spawn(async move {
+        let _turn = CHECKS.acquire().await;
         let found = check(&cfg, &c, &record_of(watch.messages, answer), &text).await;
         let now = crate::router::now_ms();
         let mut line = json!({ "at": crate::router::iso(now), "ms": now, "session": session });
@@ -315,8 +356,7 @@ pub fn report(
     now: u64,
     window: u64,
 ) -> (Vec<Value>, Option<String>) {
-    let mut lines: Vec<Value> = std::fs::read_to_string(log_path(audit))
-        .unwrap_or_default()
+    let mut lines: Vec<Value> = crate::usage::recent(&log_path(audit), now, window)
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|l| l["ms"].as_u64().is_some_and(|at| at + window >= now))
@@ -406,7 +446,21 @@ mod tests {
         let search = json!({ "tools": [{ "type": "web_search_20250305", "name": "web_search" }], "messages": [] });
         let suggestion = json!({ "tools": [{ "name": "Bash" }],
             "messages": [{ "role": "user", "content": "[SUGGESTION MODE: what next?]" }] });
-        for none in [json!({ "messages": [] }), search, suggestion] {
+        let side = |prompt: &str| {
+            json!({ "tools": [{ "name": "Bash" }],
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": prompt }] }] })
+        };
+        let compaction = side(
+            "CRITICAL: Respond with TEXT ONLY.\nYour task is to create a detailed summary of the conversation so far.",
+        );
+        let recap = side("The user stepped away and is coming back. Recap in under 40 words.");
+        for none in [
+            json!({ "messages": [] }),
+            search,
+            suggestion,
+            compaction,
+            recap,
+        ] {
             assert!(watch(&threads, &none, true).is_none(), "{none}");
         }
     }
@@ -429,8 +483,14 @@ mod tests {
         let items = std::iter::once("user: THE REQUEST".to_string())
             .chain((0..100).map(|i| format!("call: Bash echo {i} {}", "x".repeat(900))))
             .collect();
+        let mut items: Vec<String> = items;
+        // The request being answered, with more calls after it than the budget holds.
+        items.insert(50, "user: THE QUESTION".to_string());
         let record = trim(items);
-        assert_eq!(record[..2], ["user: THE REQUEST", LEFT_OUT]);
+        assert_eq!(
+            record[..3],
+            ["user: THE REQUEST", LEFT_OUT, "user: THE QUESTION"]
+        );
         assert!(record.last().unwrap().contains("echo 99"));
         assert!(record.iter().map(String::len).sum::<usize>() < RECORD_BUDGET + 100);
         // Trimmed again, it keeps one mark.

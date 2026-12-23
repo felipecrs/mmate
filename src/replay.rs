@@ -100,8 +100,12 @@ fn without_thinking(request: &mut Value) {
 }
 
 /// Claude Code asks what the user might type next with the whole conversation and its tools: no step of the work.
-pub(crate) fn is_suggestion(request: &Value) -> bool {
-    let marked = |t: &str| t.starts_with("[SUGGESTION MODE:");
+fn is_suggestion(request: &Value) -> bool {
+    last_says(request, |t| t.starts_with("[SUGGESTION MODE:"))
+}
+
+/// Whether a text of the request's last message is `marked`: how Claude Code's side requests are told from the work.
+pub(crate) fn last_says(request: &Value, marked: impl Fn(&str) -> bool) -> bool {
     request["messages"]
         .as_array()
         .and_then(|m| m.last())
@@ -111,7 +115,7 @@ pub(crate) fn is_suggestion(request: &Value) -> bool {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|b| b["text"].as_str().is_some_and(marked)),
+                .any(|b| b["text"].as_str().is_some_and(&marked)),
         })
 }
 

@@ -66,7 +66,7 @@ pub struct App {
     /// What `harnesses.claude.stuck` remembers of each session.
     stuck: Arc<stuck::Tracker>,
     /// For the claim check: the conversations behind the latest replies, since a message thread's next request
-    /// holds only what is new. In memory only, and empty while `claimCheck` is off.
+    /// holds only what is new. In memory only, and added to only while `claimCheck` is set.
     threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
@@ -1350,7 +1350,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let asked = model.clone().unwrap_or_default();
     let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);
     let stuck_key = stuck_key.and_then(|_| stuck::key(&parts.headers));
-    if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
+    // Not in `native` mode, which asks for Claude alone: nothing of the conversation goes to another model.
+    if !counting
+        && record.harness == Some("claude")
+        && cfg.harnesses.claude.claim_check.is_some()
+        && cfg.audit_path().is_some()
+        && claims::classed_as_a_turn(&parts.headers)
+        && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
+            != crate::mode::Mode::Native
+    {
         record.claim = claims::watch(&app.threads, &parsed, !own);
     }
     let to_claude = |mut record: Record, parsed: &Value| {
