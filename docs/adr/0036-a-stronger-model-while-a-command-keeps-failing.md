@@ -31,16 +31,19 @@ The way back is cheap only while Haiku's cache is within the 20 blocks the API l
 3-request escalation from Sonnet to Opus at 100,000 tokens works out to about $0.85 more at list price,
 against about $0.02 for one Sonnet request (modeled, not measured).
 
-**Telling requests apart.** Claude Code 2.1.355 sends `x-claude-code-request-class` (`main`,
-`subagent`, `auxiliary`) and `x-claude-code-agent-id` (subagents), seen against a stand-in.
+**Telling requests apart.** Claude Code sends `x-claude-code-request-class` (`main`, `subagent`,
+`workflow`, `compaction`, `auxiliary`) and, for subagents, `x-claude-code-agent-id`
+([gateway hint headers](https://code.claude.com/docs/en/llm-gateway-protocol#gateway-hint-headers)).
+Against a stand-in, 2.1.355 sent `compaction` for `/compact` and `auxiliary` for prompt suggestions,
+both with the whole conversation and no thread.
 
 ## Decision
 
 - `harnesses.claude.stuck` names the model, with `after` (3) and `turns` (3). Off unless set.
 - Stuck is the same command, word for word, failing with `Exit code` `after` times with no success
-  between. Refused and interrupted calls do not count. Each subagent counts apart; `auxiliary`
-  requests neither count nor move. Only a result since the last reply switches models, so a history
-  sent again does not act on old failures.
+  between. Refused and interrupted calls do not count. Each subagent counts apart; `auxiliary` and
+  `compaction` requests neither count nor move. Only a result since the last reply switches models, so
+  a history sent again does not act on old failures.
 - A Claude `model` that `harnesses.claude.models` sends to another model is refused, and a session the
   map already sends to `model` is left alone.
 - A model of the user's is reached with `router/switch.rs`
@@ -57,7 +60,8 @@ against about $0.02 for one Sonnet request (modeled, not measured).
 - The band, `mmate status` and the audit line (`stuck`) say when it happened, and the reply of a moved
   request carries `x-mmate-model`.
 - A usage limit ([ADR 0033](0033-carry-on-at-the-usage-limit.md)) met on the stronger Claude model is
-  recorded as that model's, not the session's, and a model at its limit is not asked again until the
+  recorded against that model, not the session's. An account-wide limit (`five_hour`, `seven_day`)
+  covers every Claude model, the session's included. A model at its limit is not asked again until the
   reset.
 
 ## Considered

@@ -358,11 +358,12 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         )
         .chain(t.claude.models.values().cloned())
         // The Auto mode judge answers a request of its own for every tool call: one that does not answer
-        // denies them all, and nothing else shows it until then. The model for Claude's usage limit
-        // is as silent until the limit is reached.
+        // denies them all, and nothing else shows it until then. The models for Claude's usage limit and
+        // for a stuck session are as silent until then.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
         .chain(t.claude.on_usage_limit.clone())
         .chain(t.claude.claim_check.as_ref().map(|c| c.model.clone()))
+        .chain(t.claude.stuck.as_ref().map(|s| s.model.clone()))
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();
