@@ -58,7 +58,7 @@ fn bin_file() -> PathBuf {
 }
 
 pub fn record_bin() -> Result<(), String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = process::stable(std::env::current_exe().map_err(|e| e.to_string())?);
     if let Some(dir) = bin_file().parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -68,7 +68,9 @@ pub fn record_bin() -> Result<(), String> {
 pub fn recorded_bin() -> Option<PathBuf> {
     std::fs::read_to_string(bin_file())
         .ok()
-        .and_then(|t| (!t.trim().is_empty()).then(|| PathBuf::from(t.trim())))
+        .map(|t| PathBuf::from(t.trim()))
+        // A version that was removed since it was recorded is no use to anyone.
+        .filter(|p| p.is_file())
 }
 
 #[cfg(unix)]
@@ -117,7 +119,7 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
 /// the port taken and exits, so a stray call is harmless.
 fn spawn_router(host_port: &str) -> Result<(), String> {
     let bin = recorded_bin()
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| process::exe_path().ok())
         .ok_or_else(|| "cannot find the mmate binary".to_string())?;
     process::keep_std_handles_private();
     let mut command = process::detached(Command::new(&bin));
@@ -1406,6 +1408,9 @@ mod tests {
         assert_eq!(recorded_bin(), None);
         record_bin().unwrap();
         assert_eq!(recorded_bin(), std::env::current_exe().ok());
+        // Removed since, as a version manager does with an old version.
+        std::fs::write(state_dir().join("bin"), "/no/such/mmate").unwrap();
+        assert_eq!(recorded_bin(), None);
         let _ = std::fs::remove_file(state_dir().join("bin"));
     }
 

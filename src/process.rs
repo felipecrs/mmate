@@ -180,12 +180,43 @@ pub fn take(args: &[OsString]) -> Option<io::Result<TcpListener>> {
 /// once it is running: the caller keeps serving until then.
 /// Where this program's file was when it started. Linux reports a file renamed while it runs under its
 /// new name, so a router replaced by `cargo install` would otherwise look at the old file.
+/// Behind a version manager this is the link that follows upgrades (`stable`), so a new version is seen there.
 pub fn exe_path() -> io::Result<std::path::PathBuf> {
     static START: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     START
-        .get_or_init(|| std::env::current_exe().ok())
+        .get_or_init(|| std::env::current_exe().ok().map(stable))
         .clone()
         .ok_or_else(|| io::Error::other("cannot find the program's own file"))
+}
+
+/// The path to keep for later. mise and Homebrew install each version in a folder of its own, which an upgrade leaves
+/// behind and later removes; their `latest` and `opt` links follow the upgrade. The link is used only when it is
+/// this very file today, so a version pinned below the latest keeps its own path (a pin on the newest is followed).
+pub fn stable(path: std::path::PathBuf) -> std::path::PathBuf {
+    let parts: Vec<&std::ffi::OsStr> = path.iter().collect();
+    let real = path.canonicalize().ok();
+    for i in 0..parts.len().saturating_sub(3) {
+        let mut link: std::path::PathBuf = match parts[i].to_str() {
+            // mise: installs/<tool>/<version>/…
+            Some("installs") => parts[..i + 2]
+                .iter()
+                .copied()
+                .chain(["latest".as_ref()])
+                .collect(),
+            // Homebrew: Cellar/<formula>/<version>/…
+            Some("Cellar") => parts[..i]
+                .iter()
+                .copied()
+                .chain(["opt".as_ref(), parts[i + 1]])
+                .collect(),
+            _ => continue,
+        };
+        link.extend(&parts[i + 3..]);
+        if real.is_some() && link.canonicalize().ok() == real {
+            return link;
+        }
+    }
+    path
 }
 
 pub fn hand_over(listener: &TcpListener) -> io::Result<Child> {
@@ -392,5 +423,66 @@ mod windows {
             return Err(e);
         }
         Ok(successor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stable;
+    use std::path::Path;
+
+    fn link_dir(to: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        // A junction, as mise makes: a symlink needs Developer Mode.
+        #[cfg(windows)]
+        {
+            let mut mklink = std::process::Command::new("cmd");
+            mklink.args(["/c", "mklink", "/J"]).arg(link).arg(to);
+            assert!(super::hidden(mklink).output().unwrap().status.success());
+        }
+    }
+
+    #[test]
+    fn the_path_kept_is_the_link_that_follows_upgrades() {
+        let root = std::env::temp_dir().join(format!("mmate-stable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = |parts: &[&str]| {
+            let path: std::path::PathBuf = std::iter::once(root.as_os_str())
+                .chain(parts.iter().map(|p| p.as_ref()))
+                .collect();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let old = file(&["installs", "mmate", "1.0.0", "mmate"]);
+        let new = file(&["installs", "mmate", "2.0.0", "mmate"]);
+        link_dir(
+            new.parent().unwrap(),
+            &root.join("installs").join("mmate").join("latest"),
+        );
+        let brew = file(&["Cellar", "mmate", "2.0.0", "bin", "mmate"]);
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+        link_dir(
+            brew.parent().unwrap().parent().unwrap(),
+            &root.join("opt").join("mmate"),
+        );
+
+        assert_eq!(
+            stable(new),
+            root.join("installs")
+                .join("mmate")
+                .join("latest")
+                .join("mmate")
+        );
+        assert_eq!(
+            stable(brew),
+            root.join("opt").join("mmate").join("bin").join("mmate")
+        );
+        // `latest` is another version: the path stays.
+        assert_eq!(stable(old.clone()), old);
+        let elsewhere = file(&["bin", "mmate"]);
+        assert_eq!(stable(elsewhere.clone()), elsewhere);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

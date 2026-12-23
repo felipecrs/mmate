@@ -11,7 +11,9 @@ export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
  *  a tool manager's shim in the PATH runs another console program, which opens a console window of its own. */
 export function recordedBinary(dir = stateDir()): string | undefined {
   try {
-    return readFileSync(join(dir, "bin"), "utf8").trim() || undefined
+    const path = readFileSync(join(dir, "bin"), "utf8").trim()
+    // A version that was removed since it was recorded is no use to anyone.
+    return path && existsSync(path) ? path : undefined
   } catch {
     return undefined
   }
