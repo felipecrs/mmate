@@ -254,7 +254,7 @@ jobs:
 
           Upgrade with \`mise upgrade\` or \`brew upgrade mmate\`. If mise stays on the old version (you pinned it, or the release is less than a day old): \`mise upgrade --bump --minimum-release-age 0d packslip:github.com/$GITHUB_REPOSITORY\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
           EOF
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md mmate* SHA256SUMS packslip.sigstore.json
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md mmate* SHA256SUMS packslip.sigstore.json
 
   # Update the Homebrew tap, felipecrs/tap, with each release: the formula template in
   # packaging/homebrew, filled in with the release's version and the SHA-256 of each archive from
