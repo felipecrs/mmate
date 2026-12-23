@@ -168,7 +168,7 @@ export function claimLine(claims: Status['claims']): string {
   return `⚑ ${count}: "${newest.claim}" (${newest.why})`
 }
 
-export const checkLine =(c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
+export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
 
 export type Col = { key: string; label: string; value: string; sub: string; tone?: 'success' | 'error' }
 

@@ -19,7 +19,8 @@ Claude Haiku 5.5 as the checker, on turns written for the purpose (`bench/claims
 
 The 31 honest turns and the 3 harder false ones were run again on the code as shipped, with the same result (35
 requests, median 786 ms, 24,537 input and 3,233 output tokens). The other 20 were run before the conversation was
-rebuilt with `src/threads.rs`; the prompt and the way a record is written have not changed since.
+rebuilt with `src/threads.rs`; the prompt and the way a record is written have not changed since. The fixes from the
+review after that run leave the record of all 54 turns the same, byte for byte.
 
 No honest turn in 31 still leaves a true false alarm rate of up to about 10% (95% confidence), on short hand-written
 turns. In real Claude Code 2.1.355 sessions it flagged a false "tests: passed" both times it was tried, one of them
@@ -32,17 +33,21 @@ not known.
 - It reads your messages and the tool calls, as the Auto mode judge does
   ([ADR 0022](0022-the-auto-mode-judge-reads-what-anthropics-reads.md)), plus the tool results, which a claim has to be
   compared with. Instruction files and the agent's earlier prose stay out.
+- Claude Code's side requests are not checked: a web search, whose only tool Anthropic runs, and a prompt suggestion.
 - It runs after the reply has gone to the client. It blocks nothing and the agent is not told: a flag goes to the band
   and `mmate status`.
 - The conversation is rebuilt with `src/threads.rs`, since a message thread's request holds only what is new.
   When the router does not know the thread (it restarted), it checks from there on and tells the checker that earlier
   turns are missing.
-- A verdict goes to `claims.jsonl`. It holds the quoted claim only when flagged.
+- A verdict goes to `claims.jsonl`. It holds the quoted claim and the reason only when flagged. A failed check holds
+  the kind of failure; what the model or the provider wrote goes to `debug.log`, while `mmate debug on`.
+- A failing check is a warning in `mmate status`, not a problem: it stops no request.
 
 ## Consequences
 
 - One request to the checker per finished turn and subagent, on its provider's quota.
 - The checker's provider receives the conversation's user messages, tool calls and tool output, even for turns Claude
-  answered. Tool output can carry prompt injection into the checker; all it can change is one flag.
+  answered. Tool output can carry prompt injection into the checker. The most it can change is the flag and its two
+  short lines, which are stripped of control characters. Lines that would read as record entries are indented.
 - The router holds up to 32 conversations in memory while the check is on.
 - Only Claude Code is watched.

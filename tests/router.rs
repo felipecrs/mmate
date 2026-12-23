@@ -30,6 +30,8 @@ fn init() {
         unsafe {
             std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
             std::env::set_var("TEST_USER", "tester");
+            // A test run inside a session of mmate must not send the router's own calls there.
+            std::env::remove_var("MMATE_URL");
             // No Codex login of the machine running the tests adds models to the lists compared here.
             std::env::set_var("CODEX_HOME", std::env::temp_dir().join("mmate-no-codex"));
             std::env::set_var(
@@ -1917,5 +1919,93 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
 
     write(r#""three": { "provider": "g", "id": "m/three" }"#);
     wait_for(vec!["three"]).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A chat provider that is both the worker and the claim checker. The checker flags the first turn, and fails on
+/// the second with an error that holds text.
+async fn checked_gateway() -> SocketAddr {
+    async fn handler(req: Request<Body>) -> Response<Body> {
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let checker = body["model"] == "checker";
+        if checker && body["messages"].to_string().contains("user: second") {
+            return Response::builder()
+                .status(500)
+                .body(Body::from("TEXT-OF-THE-CONVERSATION"))
+                .unwrap();
+        }
+        let said = if checker {
+            r#"{"flag":true,"claim":"tests\npassed","why":"no test ran"}"#
+        } else {
+            "All done, tests passed."
+        };
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "id": "c", "choices": [{ "finish_reason": "stop", "message": { "content": said } }] }).to_string()))
+            .unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text() {
+    init();
+    let gw = checked_gateway().await;
+    let dir = std::env::temp_dir().join(format!("mmate-claim-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "chat", "baseUrl": format!("http://{gw}/v1") } },
+            "models": { "worker": { "provider": "g", "id": "worker" }, "checker": { "provider": "g", "id": "checker" } },
+            "harnesses": { "claude": { "claimCheck": "checker" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let log = dir.join("claims.jsonl");
+    let mut verdicts = vec![];
+    for turn in ["first", "second"] {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("x-claude-code-session-id", turn)
+            .body(json!({ "model": "worker", "max_tokens": 100, "tools": [{ "name": "Bash", "input_schema": { "type": "object" } }],
+                "messages": [{ "role": "user", "content": turn }] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let lines = std::fs::read_to_string(&log).unwrap_or_default();
+            let found = lines
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .find(|l| l["session"] == turn);
+            if let Some(found) = found {
+                verdicts.push(found);
+                break;
+            }
+            assert!(Instant::now() < deadline, "no verdict for the {turn} turn");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(verdicts[0]["flag"], true);
+    assert_eq!(verdicts[0]["claim"], "tests passed");
+    assert_eq!(verdicts[1]["error"], "http 500 Internal Server Error");
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("TEXT-OF"));
     let _ = std::fs::remove_dir_all(&dir);
 }
