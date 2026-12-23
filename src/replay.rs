@@ -1,5 +1,5 @@
 //! `mmate debug replay`: the requests `mmate debug on` saved from a session, asked again of another model, and what
-//! it would do next set beside what was done ([ADR 0033](../docs/adr/0033-replay-compares-next-steps.md)).
+//! it would do next set beside what was done ([ADR 0034](../docs/adr/0034-replay-compares-next-steps.md)).
 
 use crate::config::Config;
 use crate::probe::{Block, Reply, Target};

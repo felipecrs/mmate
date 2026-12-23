@@ -1,4 +1,4 @@
-# ADR 0033: Replay compares next steps, and does not say which model to use
+# ADR 0034: Replay compares next steps, and does not say which model to use
 
 Status: accepted (2026-12-23).
 
