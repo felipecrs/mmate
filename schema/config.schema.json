@@ -609,6 +609,17 @@
             }
           ]
         },
+        "stuck": {
+          "description": "Escalate to a stronger model when a command keeps failing.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stuck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "native": {
           "description": "The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.",
           "$ref": "#/$defs/ClaudeIds"
@@ -659,6 +670,34 @@
           "format": "uint64",
           "minimum": 0,
           "default": 30
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ]
+    },
+    "Stuck": {
+      "description": "When the same shell command fails `after` times, the next `turns` turns of the session go to `model`.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`.",
+          "type": "string"
+        },
+        "after": {
+          "description": "Failures of one command, with no success between, that count as stuck.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 3
+        },
+        "turns": {
+          "description": "How many turns `model` then answers before the session's own model is back.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 5
         }
       },
       "additionalProperties": false,

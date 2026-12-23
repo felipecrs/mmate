@@ -1,0 +1,306 @@
+//! Prototype: when the same shell command keeps failing, the next turns go to a stronger model.
+//!
+//! Claude Code keeps a conversation with Claude on Anthropic's side (a message thread): a request then
+//! carries only the new tool results, so the router remembers each command from the reply that asked for
+//! it. A thread is tied to one model, so a switch first answers `thread_not_found`, which makes Claude
+//! Code send the whole conversation again as a new thread.
+//!
+//! shortcut: the state is in memory only, so a router restarted while a session is escalated leaves it on
+//! a thread of the stronger model that it would then ask for the session's own, which Anthropic refuses.
+//! shortcut: a session's subagents share its count and its owed turns.
+
+use super::settings::Stuck;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+pub struct Tracker(Mutex<HashMap<String, Session>>);
+
+#[derive(Default)]
+struct Session {
+    /// Tool call id -> the shell command it ran.
+    commands: HashMap<String, String>,
+    /// Tool results already counted: a full history repeats them on every request.
+    counted: HashSet<String>,
+    /// Command -> failures since it last succeeded.
+    failures: HashMap<String, usize>,
+    /// The command that tripped the rule, and the turns still owed to the stronger model.
+    escalated: Option<(String, usize)>,
+    /// Reply id -> the model that gave it, which is the model of the thread it continues.
+    threads: HashMap<String, String>,
+    /// Threads already answered `thread_not_found`, so one that is asked again is let through.
+    resent: HashSet<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Turn {
+    /// As the client asked.
+    Own,
+    /// Ask the stronger model.
+    Stronger,
+    /// The thread is on the other model: have the client send the conversation again.
+    Resend,
+}
+
+impl Tracker {
+    /// Which model answers this request.
+    pub fn turn(&self, rule: &Stuck, session: &str, request: &Value) -> Turn {
+        let mut sessions = self.0.lock().unwrap();
+        if sessions.len() > 64 && !sessions.contains_key(session) {
+            sessions.clear();
+        }
+        let s = sessions.entry(session.to_string()).or_default();
+        s.learn(rule, &request["messages"]);
+
+        let previous = request["thread"]["previous_message_id"].as_str();
+        // A title or a summary is not a turn of the work: it has no tools and continues no thread.
+        let work = previous.is_some() || request["tools"].as_array().is_some_and(|t| !t.is_empty());
+        let stronger = work && s.escalated.is_some();
+        let own = request["model"].as_str().unwrap_or("");
+        if let Some(previous) = previous {
+            let on = s.threads.get(previous).map_or(own, String::as_str);
+            let want = if stronger { rule.model.as_str() } else { own };
+            if on != want {
+                if s.resent.insert(previous.to_string()) {
+                    return Turn::Resend;
+                }
+                // Asked again with no resend: the thread can only go on with the model it has.
+                return if on == own { Turn::Own } else { Turn::Stronger };
+            }
+        }
+        if !stronger {
+            return Turn::Own;
+        }
+        if let Some((_, left)) = &mut s.escalated {
+            *left -= 1;
+            if *left == 0 {
+                s.escalated = None;
+            }
+        }
+        Turn::Stronger
+    }
+
+    fn replied(&self, session: &str, reply: &str, model: &str) {
+        let mut sessions = self.0.lock().unwrap();
+        if let Some(s) = sessions.get_mut(session) {
+            s.threads.insert(reply.to_string(), model.to_string());
+        }
+    }
+
+    fn called(&self, session: &str, id: &str, command: &str) {
+        let mut sessions = self.0.lock().unwrap();
+        if let Some(s) = sessions.get_mut(session) {
+            s.commands
+                .insert(id.to_string(), command.trim().to_string());
+        }
+    }
+}
+
+impl Session {
+    /// Takes in the tool calls and results a request carries: the new ones of a thread, or all of them.
+    fn learn(&mut self, rule: &Stuck, messages: &Value) {
+        for message in messages.as_array().into_iter().flatten() {
+            for block in message["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("tool_use") => {
+                        if let (Some(id), Some(command)) =
+                            (block["id"].as_str(), block["input"]["command"].as_str())
+                        {
+                            self.commands.insert(id.into(), command.trim().into());
+                        }
+                    }
+                    Some("tool_result") => {
+                        let Some(id) = block["tool_use_id"].as_str() else {
+                            continue;
+                        };
+                        let Some(command) = self.commands.get(id) else {
+                            continue;
+                        };
+                        if !self.counted.insert(id.into()) {
+                            continue;
+                        }
+                        if block["is_error"] != true {
+                            self.failures.remove(command);
+                            self.escalated = self.escalated.take().filter(|(c, _)| c != command);
+                        } else if exited_with_an_error(&block["content"]) {
+                            let n = self.failures.entry(command.clone()).or_default();
+                            *n += 1;
+                            if *n >= rule.after {
+                                *n = 0;
+                                self.escalated =
+                                    (rule.turns > 0).then(|| (command.clone(), rule.turns));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// A shell tool's result for a command that ran and failed starts with `Exit code N`; a refused or
+/// interrupted call is an error too, and says nothing about the command.
+fn exited_with_an_error(content: &Value) -> bool {
+    let text = content
+        .as_str()
+        .or_else(|| content[0]["text"].as_str())
+        .unwrap_or_default();
+    text.starts_with("Exit code ")
+}
+
+/// Reads a streamed reply for its id and the shell commands it asks for.
+pub struct Watch {
+    tracker: Arc<Tracker>,
+    session: String,
+    model: String,
+    pending: Vec<u8>,
+    /// Content block index -> a tool call's id and its input so far.
+    calls: HashMap<u64, (String, String)>,
+}
+
+impl Watch {
+    pub fn new(tracker: Arc<Tracker>, session: &str, model: &str) -> Watch {
+        Watch {
+            tracker,
+            session: session.into(),
+            model: model.into(),
+            pending: vec![],
+            calls: HashMap::new(),
+        }
+    }
+
+    pub fn feed(&mut self, chunk: &[u8]) {
+        self.pending.extend_from_slice(chunk);
+        while let Some(end) = self.pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            if let Some(data) = line.strip_prefix(b"data:")
+                && let Ok(event) = serde_json::from_slice::<Value>(data)
+            {
+                self.event(&event);
+            }
+        }
+    }
+
+    fn event(&mut self, event: &Value) {
+        let index = event["index"].as_u64().unwrap_or(0);
+        match event["type"].as_str() {
+            Some("message_start") => {
+                if let Some(id) = event["message"]["id"].as_str() {
+                    self.tracker.replied(&self.session, id, &self.model);
+                }
+            }
+            Some("content_block_start") if event["content_block"]["type"] == "tool_use" => {
+                if let Some(id) = event["content_block"]["id"].as_str() {
+                    self.calls.insert(index, (id.into(), String::new()));
+                }
+            }
+            Some("content_block_delta") => {
+                if let Some((_, input)) = self.calls.get_mut(&index) {
+                    input.push_str(event["delta"]["partial_json"].as_str().unwrap_or(""));
+                }
+            }
+            Some("content_block_stop") => {
+                if let Some((id, input)) = self.calls.remove(&index)
+                    && let Ok(input) = serde_json::from_str::<Value>(&input)
+                    && let Some(command) = input["command"].as_str()
+                {
+                    self.tracker.called(&self.session, &id, command);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reply(tracker: &Arc<Tracker>, model: &str, n: usize, command: &str) {
+        let events = [
+            json!({ "type": "message_start", "message": { "id": format!("msg_{n}") } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": format!("t{n}") } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "partial_json": json!({ "command": command }).to_string() } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ];
+        let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        let mut watch = Watch::new(tracker.clone(), "s", model);
+        // Split anywhere, as a network does.
+        let (a, b) = text.as_bytes().split_at(17);
+        watch.feed(a);
+        watch.feed(b);
+    }
+
+    fn result(n: usize, ok: bool) -> Value {
+        json!({ "model": "cheap", "thread": { "type": "continue", "previous_message_id": format!("msg_{n}") },
+            "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": format!("t{n}"), "is_error": !ok,
+                "content": if ok { "done" } else { "Exit code 1\nboom" } }] }] })
+    }
+
+    #[test]
+    fn three_failures_move_a_thread_to_the_stronger_model_and_back() {
+        let rule = Stuck {
+            model: "strong".into(),
+            after: 3,
+            turns: 2,
+        };
+        let t = Arc::new(Tracker::default());
+        let first = json!({ "model": "cheap", "tools": [{}], "messages": [] });
+        assert_eq!(t.turn(&rule, "s", &first), Turn::Own);
+        for n in 1..3 {
+            reply(&t, "cheap", n, "cargo test");
+            assert_eq!(t.turn(&rule, "s", &result(n, false)), Turn::Own);
+        }
+        reply(&t, "cheap", 3, "cargo test");
+        // The third failure: the thread is the cheap model's, so the conversation is asked for again.
+        assert_eq!(t.turn(&rule, "s", &result(3, false)), Turn::Resend);
+        let mut again = result(3, false);
+        again["thread"] = json!({ "type": "create" });
+        again["tools"] = json!([{}]);
+        assert_eq!(t.turn(&rule, "s", &again), Turn::Stronger);
+        // Its thread goes on with the stronger model for the second turn, then moves back.
+        reply(&t, "strong", 4, "ls");
+        assert_eq!(t.turn(&rule, "s", &result(4, true)), Turn::Stronger);
+        reply(&t, "strong", 5, "ls");
+        assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Resend);
+        // A client that asks again instead of sending everything stays on the thread's model, not looped.
+        assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Stronger);
+    }
+
+    #[test]
+    fn a_success_or_a_refused_call_is_not_stuck() {
+        let rule = Stuck {
+            model: "strong".into(),
+            after: 2,
+            turns: 2,
+        };
+        let t = Arc::new(Tracker::default());
+        let history = |results: &[(&str, bool)]| {
+            let messages: Vec<Value> = results
+                .iter()
+                .enumerate()
+                .flat_map(|(i, (content, error))| {
+                    [
+                        json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": format!("h{i}"), "input": { "command": "make" } }] }),
+                        json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": format!("h{i}"), "is_error": error, "content": content }] }),
+                    ]
+                })
+                .collect();
+            json!({ "model": "cheap", "tools": [{}], "messages": messages })
+        };
+        let fail = ("Exit code 2", true);
+        let refused = ("The user doesn't want to proceed", true);
+        assert_eq!(
+            t.turn(&rule, "a", &history(&[fail, ("ok", false), fail])),
+            Turn::Own
+        );
+        assert_eq!(t.turn(&rule, "b", &history(&[refused, refused])), Turn::Own);
+        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Stronger);
+        // The same history again counts nothing twice; the second of the two turns, then back.
+        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Stronger);
+        assert_eq!(t.turn(&rule, "c", &history(&[fail, fail])), Turn::Own);
+    }
+}

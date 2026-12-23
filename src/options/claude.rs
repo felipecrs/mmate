@@ -110,6 +110,28 @@ impl From<ClassifierSpec> for Classifier {
     }
 }
 
+fn default_after() -> usize {
+    3
+}
+
+fn default_turns() -> usize {
+    5
+}
+
+/// When the same shell command fails `after` times, the next `turns` turns of the session go to `model`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stuck {
+    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`.
+    pub model: String,
+    /// Failures of one command, with no success between, that count as stuck.
+    #[serde(default = "default_after")]
+    pub after: usize,
+    /// How many turns `model` then answers before the session's own model is back.
+    #[serde(default = "default_turns")]
+    pub turns: usize,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaudeSettings {
@@ -123,6 +145,8 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
+    /// Escalate to a stronger model when a command keeps failing.
+    pub stuck: Option<Stuck>,
     /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
     #[serde(default)]
     pub native: ClaudeIds,
@@ -152,6 +176,7 @@ impl Default for ClaudeSettings {
             model: None,
             models: BTreeMap::new(),
             auto_mode: None,
+            stuck: None,
             native: ClaudeIds::default(),
             fallback_to_native: false,
             anthropic: default_anthropic(),

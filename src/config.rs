@@ -979,6 +979,11 @@ impl Config {
         if let Some(c) = t.claude.auto_mode.as_mut() {
             out.push(("harnesses.claude.autoMode".into(), &mut c.model));
         }
+        if let Some(s) = t.claude.stuck.as_mut()
+            && !s.model.starts_with("claude-")
+        {
+            out.push(("harnesses.claude.stuck.model".into(), &mut s.model));
+        }
         out.extend(
             t.codex
                 .model

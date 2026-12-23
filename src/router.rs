@@ -1,7 +1,7 @@
 use crate::config::{Api, Config, CountTokens, Resolved};
-use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
+use crate::harness::claude::{classifier, stuck};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -56,6 +56,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// What `harnesses.claude.stuck` remembers of each session.
+    stuck: Arc<stuck::Tracker>,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -370,6 +372,10 @@ struct Record {
     dropped: Vec<&'static str>,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
+    /// `harnesses.claude.stuck` moved this request to the stronger model, or asked for it to be sent again.
+    stuck: Option<&'static str>,
+    /// Reads the reply for the commands and the thread `harnesses.claude.stuck` follows.
+    watch: Option<stuck::Watch>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
     timeout: Option<u64>,
 }
@@ -400,6 +406,8 @@ impl Record {
             usage: Default::default(),
             dropped: vec![],
             judge: vec![],
+            stuck: None,
+            watch: None,
             timeout: None,
         }
     }
@@ -450,7 +458,7 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64, "host": self.host,
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "stuck": self.stuck, "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -505,6 +513,9 @@ impl Stream for Tracked {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
                 self.scan.feed(chunk);
+                if let Some(watch) = &mut self.record.watch {
+                    watch.feed(chunk);
+                }
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
                 {
@@ -614,6 +625,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            stuck: Default::default(),
         }
     }
 
@@ -1140,6 +1152,31 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
+    // Stuck on a failing command: this turn is asked of the stronger model instead.
+    if !counting
+        && let Some(rule) = &cfg.harnesses.claude.stuck
+        && let Some(session) = record.session.clone()
+    {
+        match app.stuck.turn(rule, &session, &parsed) {
+            stuck::Turn::Own => {}
+            stuck::Turn::Stronger => {
+                parsed["model"] = json!(rule.model);
+                record.model = Some(rule.model.clone());
+                record.stuck = Some("stronger");
+            }
+            stuck::Turn::Resend => {
+                record.status = 404;
+                record.stuck = Some("resend");
+                return json_response(
+                    StatusCode::NOT_FOUND,
+                    &json!({ "type": "error", "error": { "type": "not_found_error",
+                        "message": "mmate: this turn goes to another model", "details": { "error_code": "thread_not_found" } } }),
+                );
+            }
+        }
+        let model = parsed["model"].as_str().unwrap_or_default();
+        record.watch = Some(stuck::Watch::new(app.stuck.clone(), &session, model));
+    }
     let to_claude = |record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         app.forward(

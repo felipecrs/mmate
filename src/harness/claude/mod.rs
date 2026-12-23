@@ -7,6 +7,7 @@ pub mod fit;
 pub mod route;
 pub use crate::options::claude as settings;
 pub mod shim;
+pub mod stuck;
 pub mod window;
 
 pub use route::{Route, route};
