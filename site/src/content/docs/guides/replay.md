@@ -23,7 +23,7 @@ mmate debug clear              # deletes the saved conversations
   agrees with itself is what the other models' numbers are measured against.
 - `--judge` names a model that compares each step that differs. It is not told which answer was taken, and
   is asked twice with the two swapped. When the two verdicts disagree, the step counts as `unsure`.
-- `--session` takes a session id or its first letters. The default is the newest saved one. `--steps` (20)
+- `--session` takes a session id or enough of its first letters to name one. The default is the newest saved one. `--steps` (20)
   limits how many steps are replayed.
 
 The requests are real: one per step and model, plus two to the judge for each step that differs. They are
@@ -50,7 +50,8 @@ judge.
 The table at the end has a row per model. `same`, `close`, `part`, `differs` and `words` compare the tool
 calls literally: the same calls, the same files or commands with other arguments, fewer of the calls made
 at once, something else, or text on both sides. The next columns count the judge's verdicts. Then come the
-errors, the input, cached and output tokens, the time, and the price at list rates.
+errors, the input, cached and output tokens, the time, and the price at list rates. A model with errors
+counts only the steps it answered, and `-` means the audit log does not say what a step took.
 
 ## What it cannot tell you
 
@@ -70,6 +71,7 @@ errors, the input, cached and output tokens, the time, and the price at list rat
 
 - Claude Code sessions, on Claude's models or yours. A request that was translated for a provider is saved
   as Claude Code sent it, too.
+- Requests that offer no tools are not steps, and neither are Claude Code's prompt suggestions.
 - Not Copilot CLI or VS Code requests, which name no session, nor Codex on a `responses` provider, which
   are not saved.
 - Claude Code may keep a conversation on Anthropic's side and send only what is new. mmate rebuilds it

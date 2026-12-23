@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
@@ -1323,32 +1323,166 @@ async fn a_translated_request_is_saved_as_asked_and_loads_for_replay() {
         "messages": [{ "role": "user", "content": "go" },
             { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "" }] },
             { "role": "user", "content": "more" }] });
-    client()
-        .post(format!("http://{router}/v1/messages"))
-        .header("content-type", "application/json")
-        .header("anthropic-beta", "b")
-        .header("x-claude-code-session-id", "abc")
-        .body(asked.to_string())
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Once streamed, once not: the reply is kept either way.
+    let mut unstreamed = asked.clone();
+    unstreamed["stream"] = json!(false);
+    for body in [&asked, &unstreamed] {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("anthropic-beta", "b")
+            .header("x-claude-code-session-id", "abc")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     let (steps, left_out) = mmate::replay::load(&dir.join("dumps"), Some(&audit), None).unwrap();
-    assert_eq!((steps.len(), left_out), (1, 0));
+    assert_eq!((steps.len(), left_out), (2, 0));
+    assert_eq!(steps[1].done.text, "hi");
     let step = &steps[0];
     assert_eq!(
         (step.model.as_str(), step.done.text.as_str()),
         ("vendor/chat", "hello")
     );
-    assert_eq!(step.cost.output, 2);
+    assert_eq!(step.cost.map(|c| c.output), Some(2));
     assert_eq!(step.headers["anthropic-beta"], "b");
     // The harness's request, without the thread and without reasoning no other model can read.
     assert!(step.body.get("thread").is_none());
     assert_eq!(step.body["messages"].as_array().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Anthropic, answering each request with one streamed tool call, the replies numbered.
+async fn messages_api() -> SocketAddr {
+    async fn handler(State(n): State<Arc<AtomicUsize>>) -> Response<Body> {
+        let id = format!("msg_{}", n.fetch_add(1, Ordering::SeqCst) + 1);
+        let events = [
+            json!({ "type": "message_start", "message": { "id": id, "usage": { "input_tokens": 3, "output_tokens": 1 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "Bash", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"command\":\"ls\"}" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ];
+        let sse: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(sse))
+            .unwrap()
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .fallback(handler)
+        .with_state(Arc::new(AtomicUsize::new(0)));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// Claude Code's own requests, a message thread among them, are saved and read back whole for replay.
+#[tokio::test]
+async fn claudes_requests_are_saved_and_load_for_replay() {
+    init();
+    let dir = std::env::temp_dir().join(format!("mmate-replay-claude-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("debug"), "\n").unwrap();
+    let audit = dir.join("audit.jsonl");
+    let an = messages_api().await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false }}, "harnesses": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#,
+        serde_json::to_string(audit.to_str().unwrap()).unwrap()
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let send = async |session: &str, mut body: Value| {
+        body["model"] = json!("claude-sonnet-x");
+        body["stream"] = json!(true);
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer SECRET-LOGIN")
+            .header("x-gateway-token", "SECRET-GATEWAY")
+            .header("x-claude-code-session-id", session)
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let create = json!({ "system": "s", "tools": [{ "name": "Bash" }], "thread": { "type": "create" },
+        "messages": [{ "role": "user", "content": "go" },
+            { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "sig" }, { "type": "text", "text": "ok" }] },
+            { "role": "user", "content": "more" }] });
+    send("abd-2", create.clone()).await;
+    send("abc-1", create).await;
+    send("abc-1", json!({ "thread": { "type": "continue", "previous_message_id": "msg_2" },
+        "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "a.py" }] }] }))
+    .await;
+    send("abc-1", json!({ "tools": [{ "name": "Bash" }],
+        "messages": [{ "role": "user", "content": [{ "type": "text", "text": "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]" }] }] }))
+    .await;
+
+    let dumps = dir.join("dumps");
+    for file in std::fs::read_dir(&dumps).unwrap().flatten() {
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+    let (steps, left_out) = mmate::replay::load(&dumps, Some(&audit), None).unwrap();
+    assert_eq!((steps.len(), left_out), (2, 1), "the suggestion is no step");
+    let whole = &steps[1].body;
+    assert_eq!(whole["system"], "s");
+    assert_eq!(whole["tools"][0]["name"], "Bash");
+    assert_eq!(whole["messages"].as_array().unwrap().len(), 5);
+    // Claude's own thinking is signed: it goes back as it was.
+    assert_eq!(whole["messages"][1]["content"][0]["type"], "thinking");
+    assert_eq!(steps[1].done.calls[0].input["command"], "ls");
+    assert!(steps[1].cost.is_some());
+
+    let load = |session| mmate::replay::load(&dumps, None, Some(session));
+    assert!(load("ab").err().unwrap().contains("2 saved sessions"));
+    assert_eq!(load("abd").unwrap().0.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A provider's request and the Claude one that took over are two requests: both stay on disk.
+#[tokio::test]
+async fn a_fallback_to_claude_keeps_the_providers_dump() {
+    let dir = std::env::temp_dir().join(format!("mmate-replay-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("debug"), "\n").unwrap();
+    let audit = dir.join("audit.jsonl");
+    let r = rig_fallback(audit.to_str().unwrap(), false, "auto", true).await;
+    call(
+        &r,
+        "/v1/messages",
+        session_body("mmate-haiku", "s-fb", json!({ "fail": true })),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut models: Vec<String> = std::fs::read_dir(dir.join("dumps"))
+        .unwrap()
+        .flatten()
+        .map(|f| {
+            let dump: Value = serde_json::from_slice(&std::fs::read(f.path()).unwrap()).unwrap();
+            dump["body"]["model"].as_str().unwrap().to_string()
+        })
+        .collect();
+    models.sort();
+    assert_eq!(models, ["claude-haiku-x", "vendor/flash"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

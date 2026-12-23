@@ -38,4 +38,8 @@ tools, so a saved request alone cannot be asked again.
 
 - With `mmate debug on`, dumps hold replies and Claude's own requests too, and a translated request twice. 200 are
   kept (30 before), so that a session can be rebuilt from its start.
-- A session on a Responses provider, or of a harness that names no session, cannot be replayed.
+- A session of Codex on a Responses provider, or of a harness that names no session, cannot be replayed.
+- A Claude session's earlier thinking is replayed as it was. The
+  [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks) could refuse
+  it, since a provider adds to the system prompt, but Sonnet 5.6 accepted it on the Claude plan (2026-12-23), with the
+  identity line mmate puts first and with a line appended.

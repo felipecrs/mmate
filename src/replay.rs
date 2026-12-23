@@ -6,7 +6,7 @@ use crate::probe::{Block, Reply, Target};
 use crate::threads::{Threads, message_of};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -40,7 +40,8 @@ pub struct Step {
     pub body: Value,
     pub headers: HeaderMap,
     pub done: Action,
-    pub cost: Cost,
+    /// `None` when the audit log has no line for the request.
+    pub cost: Option<Cost>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,8 +90,24 @@ fn without_thinking(request: &mut Value) {
     messages.retain(|m| m["content"].as_array().is_none_or(|c| !c.is_empty()));
 }
 
+/// Claude Code asks what the user might type next with the whole conversation and its tools: no step of the work.
+fn is_suggestion(request: &Value) -> bool {
+    let marked = |t: &str| t.starts_with("[SUGGESTION MODE:");
+    request["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .is_some_and(|m| match &m["content"] {
+            Value::String(s) => marked(s),
+            content => content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| b["text"].as_str().is_some_and(marked)),
+        })
+}
+
 /// The steps of a session from the saved requests in `dir`, oldest first; `audit` adds what each one took. Returns
-/// the steps and how many of the session's saved requests are none. `session`: its first letters, default the newest one.
+/// the steps and how many of the session's saved requests are none. `session`: its id or first letters, default the newest one.
 pub fn load(
     dir: &Path,
     audit: Option<&Path>,
@@ -117,7 +134,22 @@ pub fn load(
         })
         .collect();
     let session = match session {
-        Some(s) => s.to_string(),
+        Some(start) => {
+            let ids: BTreeSet<&str> = dumps
+                .iter()
+                .filter_map(|(_, d)| d["session"].as_str())
+                .filter(|id| id.starts_with(start))
+                .collect();
+            match ids.len() {
+                1 => ids.into_iter().collect(),
+                0 => return Err(format!("no saved request of a session {start}")),
+                n => {
+                    return Err(format!(
+                        "{n} saved sessions start with '{start}': give more of the id"
+                    ));
+                }
+            }
+        }
         None => dumps
             .iter()
             .rev()
@@ -125,11 +157,7 @@ pub fn load(
             .ok_or("no saved request of a session to replay")?
             .to_string(),
     };
-    dumps.retain(|(_, d)| {
-        d["session"]
-            .as_str()
-            .is_some_and(|s| s.starts_with(&session))
-    });
+    dumps.retain(|(_, d)| d["session"].as_str() == Some(session.as_str()));
     let costs = audit.map(costs_of).unwrap_or_default();
     let mut threads = Threads::new(dumps.len());
     let mut steps = Vec::new();
@@ -143,7 +171,7 @@ pub fn load(
             continue;
         };
         // A request with no tools is a title or a summary, not a step of the work.
-        if whole["tools"].as_array().is_some_and(|t| !t.is_empty()) {
+        if whole["tools"].as_array().is_some_and(|t| !t.is_empty()) && !is_suggestion(&whole) {
             if asked.is_some() {
                 without_thinking(&mut whole);
             }
@@ -166,7 +194,7 @@ pub fn load(
                 body: whole,
                 headers,
                 done: action_of_content(&reply.content),
-                cost: costs.get(name).copied().unwrap_or_default(),
+                cost: costs.get(name).copied(),
             });
         }
         threads.remember(request, reply);
@@ -197,19 +225,29 @@ fn costs_of(audit: &Path) -> BTreeMap<String, Cost> {
         .collect()
 }
 
-/// A call's arguments without what does not change its effect.
-fn plain(v: &Value) -> Value {
-    match v {
-        Value::String(s) => Value::String(s.trim().replace('\\', "/")),
-        Value::Array(a) => a.iter().map(plain).collect(),
-        Value::Object(o) => o
-            .iter()
-            .filter(|(k, _)| !["description", "timeout"].contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), plain(v)))
-            .collect::<serde_json::Map<_, _>>()
-            .into(),
-        other => other.clone(),
+/// A call's arguments without what does not change its effect: a shell command's label and time limit, the slashes
+/// of a path, and the space around a path or a command. Everything else counts to the letter.
+fn plain(call: &Call) -> Value {
+    let mut input = call.input.clone();
+    let Some(map) = input.as_object_mut() else {
+        return input;
+    };
+    if matches!(call.name.as_str(), "Bash" | "PowerShell") {
+        map.remove("description");
+        map.remove("timeout");
     }
+    for key in ["file_path", "path", "command"] {
+        if let Some(Value::String(s)) = map.get_mut(key) {
+            let t = s.trim();
+            // A backslash in a command may be an escape.
+            *s = if key == "command" {
+                t.to_string()
+            } else {
+                t.replace('\\', "/")
+            };
+        }
+    }
+    input
 }
 
 /// What a call acts on.
@@ -226,7 +264,7 @@ fn target(call: &Call) -> String {
     .iter()
     .find_map(|k| call.input[*k].as_str())
     .map(|s| s.trim().replace('\\', "/"))
-    .unwrap_or_else(|| plain(&call.input).to_string())
+    .unwrap_or_else(|| plain(call).to_string())
 }
 
 pub fn compare(done: &Action, would: &Action) -> Match {
@@ -239,7 +277,7 @@ pub fn compare(done: &Action, would: &Action) -> Match {
         k.sort();
         k
     };
-    let whole = |c: &Call| plain(&c.input).to_string();
+    let whole = |c: &Call| plain(c).to_string();
     if done.calls.is_empty() && would.calls.is_empty() {
         return Match::Words;
     }
@@ -431,6 +469,8 @@ struct Sum {
     errors: usize,
     cost: Cost,
     dollars: Option<f64>,
+    /// What some step took is not known, so the totals are not either.
+    unknown: bool,
 }
 
 impl Sum {
@@ -449,19 +489,19 @@ impl Sum {
 
     fn row(&self, name: &str) -> String {
         let [same, as_good, better, worse, unsure] = self.judged;
-        let price = self.dollars.map_or("-".to_string(), |d| format!("${d:.4}"));
+        let price = self.dollars.map(|d| format!("${d:.4}"));
+        let c = self.cost;
+        let [input, cached, output, time, price] = [
+            Some(c.input.to_string()),
+            Some(c.cached.to_string()),
+            Some(c.output.to_string()),
+            Some(format!("{:.1}s", c.ms as f64 / 1000.0)),
+            price,
+        ]
+        .map(|v| v.filter(|_| !self.unknown).unwrap_or_else(|| "-".into()));
         format!(
-            "{name:<28} {:>4} {:>5} {:>4} {:>7} {:>5}  | {same:>4} {as_good:>6} {better:>6} {worse:>5} {unsure:>6}  | {:>3} {:>8} {:>8} {:>6} {:>7.1}s {price:>9}\n",
-            self.same,
-            self.close,
-            self.part,
-            self.differs,
-            self.words,
-            self.errors,
-            self.cost.input,
-            self.cost.cached,
-            self.cost.output,
-            self.cost.ms as f64 / 1000.0,
+            "{name:<28} {:>4} {:>5} {:>4} {:>7} {:>5}  | {same:>4} {as_good:>6} {better:>6} {worse:>5} {unsure:>6}  | {:>3} {input:>8} {cached:>8} {output:>6} {time:>8} {price:>9}\n",
+            self.same, self.close, self.part, self.differs, self.words, self.errors,
         )
     }
 }
@@ -476,12 +516,20 @@ pub async fn run(
     mut say: impl FnMut(&str),
 ) {
     let judge_target = judge_model.map(|m| Target::new(cfg.clone(), m.to_string()));
+    // One client for each model, so that only its first step pays for a connection.
+    let mut targets: Vec<Target> = models
+        .iter()
+        .map(|m| Target::new(cfg.clone(), m.clone()))
+        .collect();
     let mut sums: Vec<Sum> = models.iter().map(|_| Sum::default()).collect();
     let mut original = Sum::default();
     for (n, step) in steps.iter().enumerate() {
-        // Claude Code's system prompt names the working directory; paths print without it.
+        // Claude Code names the working directory in a message; paths print without it.
         let cwd = cwd_of(&step.body);
-        original.add(&step.model, step.cost);
+        match step.cost {
+            Some(cost) => original.add(&step.model, cost),
+            None => original.unknown = true,
+        }
         say(&format!(
             "{:>2}. {}: {}",
             n + 1,
@@ -489,9 +537,8 @@ pub async fn run(
             short(&without_cd(step.done.clone(), &cwd), &cwd)
         ));
         for (i, model) in models.iter().enumerate() {
-            let mut to = Target::new(cfg.clone(), model.clone());
-            to.headers = step.headers.clone();
-            let reply = to.ask(&step.body, true, LIMIT).await;
+            targets[i].headers = step.headers.clone();
+            let reply = targets[i].ask(&step.body, true, LIMIT).await;
             let sum = &mut sums[i];
             if !reply.ok() {
                 sum.errors += 1;
@@ -567,7 +614,8 @@ pub async fn run(
     }
     table += "Columns 2-6 compare the calls literally, the next five are the judge's on the steps that are not the same.\n\
               Shell commands seldom match literally: name the model that answered as one --model to see how often it agrees with itself.\n\
-              Each step starts from the history of the model that answered: this does not show whether another would finish the task.";
+              Each step starts from the history of the model that answered: this does not show whether another would finish the task.\n\
+              The tokens, time and price of a model with errors count only the steps it answered. '-': the audit log does not say.";
     say(&table);
 }
 
@@ -642,6 +690,17 @@ mod tests {
         };
         let bash = |d: &str| act(&[("Bash", json!({ "command": "ls", "description": d }))]);
         assert_eq!(compare(&bash("list"), &bash("show")), Match::Same);
+        // Only a shell command's label says nothing, and space inside a file counts.
+        let edit = |new: &str| act(&[("Edit", json!({ "file_path": "a", "new_string": new }))]);
+        assert_eq!(
+            compare(&edit("    return x"), &edit("return x")),
+            Match::Close
+        );
+        let task = |d: &str| act(&[("TaskCreate", json!({ "description": d }))]);
+        assert_eq!(
+            compare(&task("add a test"), &task("drop it all")),
+            Match::Differs
+        );
         assert_eq!(compare(&read(1), &read(2)), Match::Close);
         let two = act(&[
             ("Read", json!({ "file_path": "a" })),

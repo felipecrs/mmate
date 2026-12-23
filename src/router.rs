@@ -155,13 +155,25 @@ fn dump_request(
     let shown: serde_json::Map<String, Value> = headers
         .iter()
         .map(|(k, v)| {
-            let secret = matches!(
-                k.as_str(),
-                "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
-            ) || provider
-                .and_then(|p| p.auth.header.as_deref())
-                .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
-                || from_env(k.as_str());
+            let secret = match provider {
+                // Claude Code can add headers of the user's own, a gateway's token among them: of its request
+                // to Claude, only the headers known to hold no secret are shown.
+                None => !matches!(
+                    k.as_str(),
+                    "anthropic-beta" | "anthropic-version" | "content-type" | "user-agent"
+                ),
+                Some(p) => {
+                    matches!(
+                        k.as_str(),
+                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                    ) || p
+                        .auth
+                        .header
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
+                        || from_env(k.as_str())
+                }
+            };
             let value = if secret {
                 "<redacted>"
             } else {
@@ -181,8 +193,14 @@ fn dump_request(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(8)
         .collect();
+    // A fallback to Claude sends the same request a second time: the provider's stays on disk.
+    let again = if record.dump.is_some() {
+        "-fallback"
+    } else {
+        ""
+    };
     let name = format!(
-        "{}-{:04}-{session}.json",
+        "{}-{:04}-{session}{again}.json",
         iso(record.started_ms).replace([':', '.'], "-"),
         record.id,
     );
@@ -1907,6 +1925,10 @@ async fn chat_call(
                             .await;
                     message["safeguard_results"] = results;
                     record.judge = failed;
+                }
+                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() {
+                    record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)
             }

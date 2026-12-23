@@ -15,9 +15,11 @@ pub struct Message {
 }
 
 fn append(block: &mut Value, field: &str, piece: &Value) {
-    let mut text = block[field].as_str().unwrap_or("").to_string();
-    text += piece.as_str().unwrap_or("");
-    block[field] = json!(text);
+    let piece = piece.as_str().unwrap_or("");
+    match &mut block[field] {
+        Value::String(text) => text.push_str(piece),
+        empty => *empty = json!(piece),
+    }
 }
 
 /// The message of a reply: an event stream, or one JSON message. `None` for an error or a stream cut off.
@@ -57,7 +59,8 @@ pub fn message_of(raw: &str) -> Option<Message> {
                     _ => {}
                 }
             }
-            Some("content_block_stop") if i < content.len() && content[i]["type"] == "tool_use" => {
+            // A server tool's arguments arrive the same way as a tool's.
+            Some("content_block_stop") if i < content.len() && !inputs[i].is_empty() => {
                 content[i]["input"] =
                     serde_json::from_str(&inputs[i]).unwrap_or_else(|_| json!({}));
             }

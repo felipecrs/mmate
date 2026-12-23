@@ -530,6 +530,6 @@ fn read_message(reply: &mut Reply, body: &[u8], api: Api, model: &str) {
     reply.prompt_tokens = u["input_tokens"]
         .as_u64()
         .filter(|i| *i > 0)
-        .map(|i| i + cached.unwrap_or(0));
+        .map(|i| i + cached.unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0));
     reply.output_tokens = u["output_tokens"].as_u64().filter(|o| *o > 0);
 }
