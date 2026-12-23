@@ -1,15 +1,12 @@
-//! `mmate replay`: the requests `mmate debug` saved from a session, asked again of another model, and what it would
-//! do next set beside what was done. Prototype.
-//!
-//! Claude Code keeps a conversation on Anthropic's side (message threads): after the first request it sends only the
-//! new messages and the id of the reply they follow. A saved request is rebuilt from that chain, each link the
-//! request and the reply saved with it.
+//! `mmate debug replay`: the requests `mmate debug on` saved from a session, asked again of another model, and what
+//! it would do next set beside what was done ([ADR 0033](../docs/adr/0033-replay-compares-next-steps.md)).
 
 use crate::config::Config;
 use crate::probe::{Block, Reply, Target};
+use crate::threads::{Threads, message_of};
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -63,53 +60,6 @@ fn is_user(m: &Value) -> bool {
     m["role"] == "user"
 }
 
-fn append(block: &mut Value, field: &str, piece: &Value) {
-    let mut text = block[field].as_str().unwrap_or("").to_string();
-    text += piece.as_str().unwrap_or("");
-    block[field] = json!(text);
-}
-
-/// The id and content of a saved reply: an event stream, or one JSON message. `None` for an error or a reply cut off.
-fn message_of(raw: &str) -> Option<(String, Vec<Value>)> {
-    if let Ok(v) = serde_json::from_str::<Value>(raw) {
-        return Some((v["id"].as_str()?.into(), v["content"].as_array()?.clone()));
-    }
-    let (mut id, mut blocks, mut inputs, mut done) = (None, Vec::<Value>::new(), Vec::new(), false);
-    for v in raw
-        .lines()
-        .filter_map(|l| l.strip_prefix("data:"))
-        .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
-    {
-        let i = v["index"].as_u64().unwrap_or(0) as usize;
-        match v["type"].as_str() {
-            Some("message_start") => id = v["message"]["id"].as_str().map(String::from),
-            Some("content_block_start") => {
-                blocks.push(v["content_block"].clone());
-                inputs.push(String::new());
-            }
-            Some("content_block_delta") if i < blocks.len() => {
-                let d = &v["delta"];
-                match d["type"].as_str() {
-                    Some("text_delta") => append(&mut blocks[i], "text", &d["text"]),
-                    Some("thinking_delta") => append(&mut blocks[i], "thinking", &d["thinking"]),
-                    Some("signature_delta") => append(&mut blocks[i], "signature", &d["signature"]),
-                    Some("input_json_delta") => {
-                        inputs[i] += d["partial_json"].as_str().unwrap_or("")
-                    }
-                    _ => {}
-                }
-            }
-            Some("content_block_stop") if i < blocks.len() && blocks[i]["type"] == "tool_use" => {
-                blocks[i]["input"] = serde_json::from_str(&inputs[i]).unwrap_or_else(|_| json!({}));
-            }
-            Some("message_stop") => done = true,
-            _ => {}
-        }
-    }
-    done.then_some(())?;
-    Some((id?, blocks))
-}
-
 fn action_of_content(content: &[Value]) -> Action {
     let mut done = Action::default();
     for b in content {
@@ -125,53 +75,18 @@ fn action_of_content(content: &[Value]) -> Action {
     done
 }
 
-/// What a thread holds up to a reply: what the request after it does not send again.
-#[derive(Clone)]
-struct Thread {
-    system: Value,
-    tools: Value,
-    messages: Vec<Value>,
-}
-
-/// The conversation a saved request stands for, or `None` when it goes on from a reply that was not saved.
-fn thread_of(body: &Value, threads: &HashMap<String, Thread>) -> Option<Thread> {
-    let new = body["messages"].as_array()?.clone();
-    if body["thread"]["type"] != "continue" {
-        return Some(Thread {
-            system: body["system"].clone(),
-            tools: body["tools"].clone(),
-            messages: new,
-        });
-    }
-    let mut thread = threads
-        .get(body["thread"]["previous_message_id"].as_str()?)?
-        .clone();
-    thread.messages.extend(new);
-    Some(thread)
-}
-
-/// The request whole, as it would be sent without a thread. Old cache markers go, as a thread's replay does:
-/// a request takes four at most.
-fn whole(body: &Value, thread: &Thread) -> Value {
-    let mut whole = body.clone();
-    let mut messages = thread.messages.clone();
-    let last = messages.len().saturating_sub(1);
-    for block in messages[..last]
+/// Without the reasoning: a routed model's carries no signature Anthropic accepts.
+fn without_thinking(request: &mut Value) {
+    let Some(messages) = request["messages"].as_array_mut() else {
+        return;
+    };
+    for content in messages
         .iter_mut()
         .filter_map(|m| m["content"].as_array_mut())
-        .flatten()
     {
-        if let Some(map) = block.as_object_mut() {
-            map.remove("cache_control");
-        }
+        content.retain(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
     }
-    if let Some(map) = whole.as_object_mut() {
-        map.remove("thread");
-        map.insert("system".into(), thread.system.clone());
-        map.insert("tools".into(), thread.tools.clone());
-        map.insert("messages".into(), Value::Array(messages));
-    }
-    whole
+    messages.retain(|m| m["content"].as_array().is_none_or(|c| !c.is_empty()));
 }
 
 /// The steps of a session from the saved requests in `dir`, oldest first; `audit` adds what each one took. Returns
@@ -192,13 +107,10 @@ pub fn load(
         .iter()
         .filter_map(|f| {
             let dump: Value = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
-            // Only the Messages API can be asked again as it stands.
-            if !dump["url"]
-                .as_str()?
-                .split('?')
-                .next()?
-                .ends_with("/v1/messages")
-            {
+            // Only the Messages API can be asked again: Claude's own requests, or what the harness asked before a
+            // translation.
+            let path = dump["url"].as_str()?.split('?').next()?;
+            if dump["asked"].is_null() && !path.ends_with("/v1/messages") {
                 return None;
             }
             Some((f.file_name()?.to_string_lossy().into_owned(), dump))
@@ -219,20 +131,28 @@ pub fn load(
             .is_some_and(|s| s.starts_with(&session))
     });
     let costs = audit.map(costs_of).unwrap_or_default();
-    let mut threads = HashMap::new();
+    let mut threads = Threads::new(dumps.len());
     let mut steps = Vec::new();
     for (name, dump) in &dumps {
-        let body = &dump["body"];
-        let Some(mut thread) = thread_of(body, &threads) else {
+        let asked = dump.get("asked");
+        let request = asked.map_or(&dump["body"], |a| &a["body"]);
+        let Some(mut whole) = threads.whole(request) else {
             continue;
         };
-        let Some((id, content)) = dump["reply"].as_str().and_then(message_of) else {
+        let Some(reply) = dump["reply"].as_str().and_then(message_of) else {
             continue;
         };
         // A request with no tools is a title or a summary, not a step of the work.
-        if thread.tools.as_array().is_some_and(|t| !t.is_empty()) {
+        if whole["tools"].as_array().is_some_and(|t| !t.is_empty()) {
+            if asked.is_some() {
+                without_thinking(&mut whole);
+            }
+            let sent = asked.map_or_else(
+                || dump["headers"].clone(),
+                |a| json!({ "anthropic-beta": a["beta"] }),
+            );
             let mut headers = HeaderMap::new();
-            for (k, v) in dump["headers"].as_object().into_iter().flatten() {
+            for (k, v) in sent.as_object().into_iter().flatten() {
                 if let (Ok(k), Some(Ok(v))) = (
                     axum::http::HeaderName::try_from(k.as_str()),
                     v.as_str().filter(|v| *v != "<redacted>").map(str::parse),
@@ -242,17 +162,14 @@ pub fn load(
             }
             steps.push(Step {
                 session: dump["session"].as_str().unwrap_or("").into(),
-                model: body["model"].as_str().unwrap_or("?").into(),
-                body: whole(body, &thread),
+                model: dump["body"]["model"].as_str().unwrap_or("?").into(),
+                body: whole,
                 headers,
-                done: action_of_content(&content),
+                done: action_of_content(&reply.content),
                 cost: costs.get(name).copied().unwrap_or_default(),
             });
         }
-        thread
-            .messages
-            .push(json!({ "role": "assistant", "content": content }));
-        threads.insert(id, thread);
+        threads.remember(request, reply);
     }
     let left_out = dumps.len() - steps.len();
     Ok((steps, left_out))
@@ -649,7 +566,8 @@ pub async fn run(
         table += &sum.row(model);
     }
     table += "Columns 2-6 compare the calls literally, the next five are the judge's on the steps that are not the same.\n\
-              Shell commands seldom match literally: name the model that answered as one --model to see how often it agrees with itself.";
+              Shell commands seldom match literally: name the model that answered as one --model to see how often it agrees with itself.\n\
+              Each step starts from the history of the model that answered: this does not show whether another would finish the task.";
     say(&table);
 }
 
@@ -712,28 +630,6 @@ mod tests {
                 .collect(),
             text: String::new(),
         }
-    }
-
-    #[test]
-    fn a_saved_thread_is_rebuilt_from_its_requests_and_replies() {
-        let stream = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"file_path\\\":\\\"a\\\"}\"}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\ndata: {\"type\":\"message_stop\"}\n\n";
-        let (id, content) = message_of(stream).unwrap();
-        assert_eq!(content[0]["input"]["file_path"], "a");
-        assert_eq!(action_of_content(&content).calls[0].name, "Read");
-        let mut threads = HashMap::new();
-        let first = json!({ "system": "s", "tools": [1], "messages": [{ "role": "user", "content": "go" }], "thread": { "type": "create" } });
-        let mut thread = thread_of(&first, &threads).unwrap();
-        thread
-            .messages
-            .push(json!({ "role": "assistant", "content": content }));
-        threads.insert(id, thread);
-        let next = json!({ "model": "m", "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1" }] }], "thread": { "type": "continue", "previous_message_id": "msg_1" } });
-        let whole = whole(&next, &thread_of(&next, &threads).unwrap());
-        assert_eq!(whole["messages"].as_array().unwrap().len(), 3);
-        assert_eq!(whole["system"], "s");
-        assert!(whole.get("thread").is_none());
-        let lost = json!({ "messages": [], "thread": { "type": "continue", "previous_message_id": "msg_9" } });
-        assert!(thread_of(&lost, &threads).is_none());
     }
 
     #[test]

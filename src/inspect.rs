@@ -569,7 +569,7 @@ pub(super) fn logs(n: usize, follow: bool, json: bool) -> Result<ExitCode, Strin
     }
 }
 
-/// `debug on|off|clear|effort`, or where dumps are with no argument. Dumps are a marker file the
+/// `debug on|off|clear|effort|classifier|replay`, or where dumps are with no argument. Dumps are a marker file the
 /// router checks on every request, so no restart.
 pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
     let cfg = load()?;
@@ -603,6 +603,7 @@ pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
         }
         Some(DebugCommand::Effort(a)) => return effort(&cfg, a),
         Some(DebugCommand::Classifier(a)) => return classifier(&cfg, a),
+        Some(DebugCommand::Replay(a)) => return replay(&cfg, a),
         None => {
             println!(
                 "debug {}",
@@ -719,15 +720,15 @@ pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, St
     Ok(ExitCode::SUCCESS)
 }
 
-/// `mmate replay`: saved requests asked of other models.
-pub(super) fn replay(
-    models: Vec<String>,
-    judge: Option<String>,
-    session: Option<String>,
-    dumps: Option<PathBuf>,
-    steps: usize,
-) -> Result<ExitCode, String> {
-    let cfg = load()?;
+/// `mmate debug replay`: saved requests asked of other models.
+fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
+    let ReplayArgs {
+        models,
+        judge,
+        session,
+        dumps,
+        steps,
+    } = a;
     let named = |m: &String| {
         cfg.canonical(m)
             .map(str::to_string)
@@ -735,13 +736,13 @@ pub(super) fn replay(
     };
     let models = models.iter().map(named).collect::<Result<Vec<_>, _>>()?;
     let judge = judge.as_ref().map(named).transpose()?;
-    let dir = dumps.unwrap_or_else(|| router::debug_dir(&cfg).join("dumps"));
+    let dir = dumps.unwrap_or_else(|| router::debug_dir(cfg).join("dumps"));
     let (mut found, left_out) =
         mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
     found.truncate(steps);
     if found.is_empty() {
         return Err(format!(
-            "no step to replay in {}: a step needs the request after it, in the Messages API",
+            "no step to replay in {}: a step is a request that offered tools, saved with its reply ('mmate debug on' before the session)",
             dir.display()
         ));
     }
@@ -756,7 +757,7 @@ pub(super) fn replay(
         )),
     );
     runtime().block_on(mmate::replay::run(
-        &cfg,
+        cfg,
         &found,
         &models,
         judge.as_deref(),

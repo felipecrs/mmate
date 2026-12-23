@@ -231,24 +231,6 @@ enum Command {
         #[arg(long, value_name = "SAMPLES")]
         effort: Option<usize>,
     },
-    /// Ask other models the requests 'mmate debug' saved, and compare what each would do next
-    Replay {
-        /// A model to ask; repeat to compare several (name the one that answered to see how much it agrees with itself)
-        #[arg(long = "model", value_name = "MODEL", required = true)]
-        models: Vec<String>,
-        /// A model to judge the steps that differ
-        #[arg(long, value_name = "MODEL")]
-        judge: Option<String>,
-        /// The session's id or its first letters (default: that of the newest saved request)
-        #[arg(long, value_name = "ID")]
-        session: Option<String>,
-        /// The folder of saved requests (default: where 'mmate debug' writes them)
-        #[arg(long, value_name = "DIR")]
-        dumps: Option<PathBuf>,
-        /// At most this many steps, from the start of the session
-        #[arg(long, value_name = "N", default_value_t = 20)]
-        steps: usize,
-    },
     /// The last requests the router handled
     Logs {
         /// How many
@@ -261,7 +243,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Save the requests sent to providers (on), stop (off), delete them (clear), or measure effort levels and judges
+    /// Save the requests sent to providers (on), stop (off), delete them (clear), replay them, or measure effort levels and judges
     Debug {
         #[command(subcommand)]
         command: Option<DebugCommand>,
@@ -289,7 +271,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
     (
         "Inspect",
         &[
-            "status", "doctor", "models", "check", "probe", "compare", "replay", "logs", "debug",
+            "status", "doctor", "models", "check", "probe", "compare", "logs", "debug",
         ],
     ),
 ];
@@ -417,6 +399,27 @@ enum DebugCommand {
     Effort(EffortArgs),
     /// Try a model as the Auto mode judge: the shipped cases, how it judges, what keeps it from judging
     Classifier(ClassifierArgs),
+    /// Ask other models the saved requests of a session, and compare what each would do next
+    Replay(ReplayArgs),
+}
+
+#[derive(Args)]
+struct ReplayArgs {
+    /// A model to ask; repeat to compare several (name the one that answered to see how much it agrees with itself)
+    #[arg(long = "model", value_name = "MODEL", required = true)]
+    models: Vec<String>,
+    /// A model to judge the steps that differ
+    #[arg(long, value_name = "MODEL")]
+    judge: Option<String>,
+    /// The session's id or its first letters (default: that of the newest saved request)
+    #[arg(long, value_name = "ID")]
+    session: Option<String>,
+    /// The folder of saved requests (default: where 'mmate debug' writes them)
+    #[arg(long, value_name = "DIR")]
+    dumps: Option<PathBuf>,
+    /// At most this many steps, from the start of the session
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    steps: usize,
 }
 
 #[derive(Args)]
@@ -676,13 +679,6 @@ fn run(command: Command) -> Result<ExitCode, String> {
             context,
             effort,
         } => compare_model(model, with, quick, context, effort),
-        Command::Replay {
-            models,
-            judge,
-            session,
-            dumps,
-            steps,
-        } => replay(models, judge, session, dumps, steps),
         Command::Logs { n, follow, json } => logs(n, follow, json),
         Command::Debug { command } => debug(command),
     }
