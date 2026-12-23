@@ -80,19 +80,20 @@ pub struct HeaderEdit {
 }
 
 impl HeaderEdit {
+    fn removes(&self, entry: &str) -> bool {
+        self.remove
+            .iter()
+            .any(|pattern| match pattern.strip_suffix('*') {
+                Some(prefix) => entry.starts_with(prefix),
+                None => entry == pattern,
+            })
+    }
+
     pub fn apply(&self, list: &str) -> String {
-        let removed = |entry: &str| {
-            self.remove
-                .iter()
-                .any(|pattern| match pattern.strip_suffix('*') {
-                    Some(prefix) => entry.starts_with(prefix),
-                    None => entry == pattern,
-                })
-        };
         let mut entries: Vec<&str> = list
             .split(',')
             .map(str::trim)
-            .filter(|e| !e.is_empty() && !removed(e))
+            .filter(|e| !e.is_empty() && !self.removes(e))
             .collect();
         for a in &self.add {
             if !entries.contains(&a.as_str()) {
@@ -121,9 +122,11 @@ impl Provider {
     /// `x-api-key`: Anthropic answers 401 to that, 400 without a version and 429 without the system line.
     /// What the config sets itself stays.
     fn suit_claude_login(&mut self) {
+        // While the `env` variable is set, its value is sent and not the login.
+        let from_env = |var: &String| std::env::var(var).is_ok_and(|v| !v.is_empty());
         if self.api != Api::Messages
-            || self.auth.env.is_some()
             || self.auth.credential.as_deref() != Some(CLAUDE_CODE)
+            || self.auth.env.as_ref().is_some_and(from_env)
         {
             return;
         }
@@ -146,6 +149,7 @@ impl Provider {
             .headers
             .entry(beta)
             .or_insert_with(|| Some(HeaderSetting::Edit(HeaderEdit::default())))
+            && !edit.removes(OAUTH_BETA)
         {
             edit.add.push(OAUTH_BETA.into());
         }

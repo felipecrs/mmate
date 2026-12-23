@@ -206,9 +206,9 @@ struct Entry {
     chatgpt: Option<String>,
 }
 
-/// Where a ChatGPT subscription sends its requests: the Codex backend, which speaks only Responses.
 const CLAUDE_AGENT_PACKAGE: &str = "@opencode/claude-agent";
 
+/// Where a ChatGPT subscription sends its requests: the Codex backend, which speaks only Responses.
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 
 /// The providers and models for the config.

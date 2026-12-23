@@ -1245,6 +1245,38 @@ mod tests {
         assert_eq!(p.headers["anthropic-version"], "v");
         assert_eq!(p.headers["anthropic-beta"], "oauth-2025-04-20");
         assert_eq!(p.body["system"][0]["text"], "mine");
+        let p = sent(
+            r#", "headers": { "anthropic-beta": { "remove": ["oauth-*"] } }, "forwardHeaders": []"#,
+        );
+        assert_eq!(p.headers["anthropic-beta"], "a");
+    }
+
+    #[test]
+    fn only_a_key_that_is_the_claude_code_login_changes_a_provider() {
+        let provider = |api: &str, auth: &str| {
+            let c = Config::parse(&format!(
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "c": {{ "api": "{api}", "baseUrl": "http://c", "auth": {{ {auth} }} }} }} }}"#
+            ))
+            .unwrap();
+            let p = c.providers["c"].clone();
+            (p.auth.header, p.system_prefix.is_some(), p.headers.len())
+        };
+        let login = r#""credential": "claude-code""#;
+        let untouched = (None, false, 0);
+        assert_eq!(provider("chat", login), untouched);
+        assert_eq!(provider("messages", r#""credential": "other""#), untouched);
+        // `env` wins while its variable is set, and the login is the key while it is not.
+        assert_eq!(
+            provider("messages", &format!(r#"{login}, "env": "PATH""#)),
+            untouched
+        );
+        let unset = format!(r#"{login}, "env": "MMATE_TEST_UNSET""#);
+        assert_eq!(
+            provider("messages", &unset),
+            (Some("authorization".into()), true, 2)
+        );
+        let own = format!(r#"{login}, "header": "x-mine""#);
+        assert_eq!(provider("messages", &own).0.as_deref(), Some("x-mine"));
     }
 
     #[test]
