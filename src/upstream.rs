@@ -1,9 +1,13 @@
 //! What a provider is sent for one request: URL, headers and body, with the model's quirks applied.
 //! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
 
-use crate::config::{Api, HeaderSetting, Off, Provider, Reasoning, Resolved, expand_env};
+use crate::config::{
+    Api, CLAUDE_CODE, CLAUDE_CODE_SYSTEM, HeaderEdit, HeaderSetting, OAUTH_BETA, Off, Provider,
+    Reasoning, Resolved, expand_env,
+};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 /// What mmate calls itself to providers and to Anthropic, whatever the client was.
 pub fn user_agent() -> String {
@@ -272,6 +276,46 @@ fn key(
     found(p.auth.env.as_deref(), env).or_else(|| found(p.auth.credential.as_deref(), credential))
 }
 
+/// The provider as its key has to be sent. The `claude-code` login is a subscription token, not an API key, so it
+/// takes more than the key in `x-api-key`: Anthropic answers 401 to that, 400 without a version and 429 without the
+/// system line. What the config sets itself stays. While the `env` variable is set its value is the key, so this asks
+/// `env`, which the WebAssembly host answers from its own secrets.
+fn with_claude_login<'a>(
+    p: &'a Provider,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Cow<'a, Provider> {
+    let from_env = p.auth.env.as_deref().and_then(env);
+    if p.api != Api::Messages
+        || p.auth.credential.as_deref() != Some(CLAUDE_CODE)
+        || from_env.is_some_and(|k| !k.is_empty())
+    {
+        return Cow::Borrowed(p);
+    }
+    let mut p = p.clone();
+    p.auth.header.get_or_insert_with(|| "authorization".into());
+    p.system_prefix
+        .get_or_insert_with(|| CLAUDE_CODE_SYSTEM.into());
+    // The name as the config spells it, so that one header is not set twice.
+    let spelled = |name: &str| {
+        let key = p.headers.keys().find(|k| k.eq_ignore_ascii_case(name));
+        key.cloned().unwrap_or_else(|| name.to_string())
+    };
+    let (version, beta) = (spelled("anthropic-version"), spelled("anthropic-beta"));
+    p.headers
+        .entry(version)
+        .or_insert_with(|| Some(HeaderSetting::Value("2023-06-01".into())));
+    // An edit keeps the betas the client sent, which fields of its request need.
+    if let Some(HeaderSetting::Edit(edit)) = p
+        .headers
+        .entry(beta)
+        .or_insert_with(|| Some(HeaderSetting::Edit(HeaderEdit::default())))
+        && !edit.removes(OAUTH_BETA)
+    {
+        edit.add.push(OAUTH_BETA.into());
+    }
+    Cow::Owned(p)
+}
+
 /// Why a provider that needs a key has none, with what to do about it. `None` when it has one, or
 /// needs none.
 pub fn missing_key(
@@ -332,6 +376,7 @@ pub fn headers(
     env: &dyn Fn(&str) -> Option<String>,
     credential: &dyn Fn(&str) -> Option<String>,
 ) -> HeaderMap {
+    let p = with_claude_login(p, env);
     let mut out = HeaderMap::new();
     for name in &p.forward_headers {
         if let (Ok(n), Some(v)) = (
@@ -373,7 +418,7 @@ pub fn headers(
             }
         }
     }
-    if let Some(key) = key(p, env, credential) {
+    if let Some(key) = key(&p, env, credential) {
         let name = p
             .auth
             .header
@@ -470,7 +515,8 @@ pub fn prepare(
     credential: &dyn Fn(&str) -> Option<String>,
     count: bool,
 ) -> Prepared {
-    let (p, m) = (r.provider, r.model);
+    let provider = with_claude_login(r.provider, env);
+    let (p, m) = (&*provider, r.model);
     let mut src = anthropic.clone();
     strip_first_party_only(&mut src);
     let level = src["output_config"]["effort"].as_str().map(str::to_string);
@@ -565,7 +611,7 @@ pub fn prepare(
         (Api::Chat, _) => p.url("/chat/completions"),
         (Api::Responses, _) => p.url("/responses"),
     };
-    let mut headers = headers(client, session.as_deref(), p, env, credential);
+    let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
     if let Some(name) = &p.initiator_header {
         let agent = last_message_is_tool_result(anthropic);
         set_header(&mut headers, name, if agent { "agent" } else { "user" });
@@ -1211,6 +1257,58 @@ mod tests {
         both.insert("x-claude-code-session-id", HeaderValue::from_static("cc-1"));
         assert_eq!(session_of(&both, Some(&body)).as_deref(), Some("cc-1"));
         assert_eq!(session_of(&HeaderMap::new(), Some(&json!({}))), None);
+    }
+
+    #[test]
+    fn the_claude_code_login_is_sent_as_a_subscription_token() {
+        let sent = |api: &str, auth: &str, extra: &str| {
+            let c = Config::parse(&format!(
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "c": {{ "api": "{api}", "baseUrl": "http://c",
+                    "auth": {{ "credential": "claude-code" {auth} }} {extra} }} }}, "models": {{ "m": {{ "provider": "c", "id": "m" }} }} }}"#
+            ))
+            .unwrap();
+            let mut client = HeaderMap::new();
+            client.insert("anthropic-beta", "a".parse().unwrap());
+            client.insert("authorization", "Bearer client".parse().unwrap());
+            let token = |n: &str| (n == "claude-code").then(|| "token".to_string());
+            let r = c.handle("m").unwrap();
+            prepare(&r, &req("low"), &client, &env, &token, false)
+        };
+        let p = sent("messages", "", "");
+        assert_eq!(p.headers["authorization"], "Bearer token");
+        assert!(!p.headers.contains_key("x-api-key"));
+        assert_eq!(p.headers["anthropic-version"], "2023-06-01");
+        assert_eq!(p.headers["anthropic-beta"], "a,oauth-2025-04-20");
+        assert_eq!(p.body["system"][0]["text"], CLAUDE_CODE_SYSTEM);
+
+        // While the `env` variable is set its value is the key and nothing is added; unset, the login is the key.
+        let p = sent("messages", r#", "env": "K""#, "");
+        assert_eq!(p.headers["x-api-key"], "secret");
+        assert!(!p.headers.contains_key("anthropic-beta") && p.body.get("system").is_none());
+        let p = sent("messages", r#", "env": "UNSET""#, "");
+        assert_eq!(p.headers["authorization"], "Bearer token");
+        // Only the Messages API is Anthropic's.
+        let p = sent("chat", "", "");
+        assert!(!p.headers.contains_key("anthropic-version"));
+
+        // What the config sets stays, however it spells a header's name.
+        let p = sent("messages", r#", "header": "x-mine""#, "");
+        assert_eq!(p.headers["x-mine"], "token");
+        let p = sent(
+            "messages",
+            "",
+            r#", "systemPrefix": "mine", "headers": { "Anthropic-Version": "v", "Anthropic-Beta": { "remove": ["a"] } }"#,
+        );
+        assert_eq!(p.headers.get_all("anthropic-version").iter().count(), 1);
+        assert_eq!(p.headers["anthropic-version"], "v");
+        assert_eq!(p.headers["anthropic-beta"], "oauth-2025-04-20");
+        assert_eq!(p.body["system"][0]["text"], "mine");
+        let p = sent(
+            "messages",
+            "",
+            r#", "headers": { "anthropic-beta": { "remove": ["oauth-*"] } }"#,
+        );
+        assert_eq!(p.headers["anthropic-beta"], "a");
     }
 
     #[test]

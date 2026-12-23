@@ -1142,6 +1142,22 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .get("model")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
+    // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
+    // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
+    if !counting
+        && parsed["thread"]["type"] == "continue"
+        && matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+    {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "type": "error", "error": {
+                "type": "not_found_error",
+                "message": "mmate: this model has no thread, send the whole conversation",
+                "details": { "error_code": "thread_not_found" },
+            } }),
+        );
+    }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
     record.session = parts
