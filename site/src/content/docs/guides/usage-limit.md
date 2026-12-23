@@ -23,7 +23,8 @@ the limit resets:
 }
 ```
 
-Nothing changes until Anthropic refuses a request for the limit. It is off unless you set it.
+It is off unless you set it, and no request moves until Anthropic refuses one. A model under 400,000
+tokens does make sessions compact sooner from the start ([below](#choose-the-model)).
 
 In Auto mode, set [`autoMode`](/guides/auto-mode/) too. Anthropic cannot check another model's tool
 calls, so without it the calls that need a check are refused while the limit lasts, as in any session
@@ -34,7 +35,8 @@ on your own model. It works with a `chat` or `responses` provider.
 1. A request for one of Claude's models gets a 429 that says the plan's limit is reached.
 2. The router sends it to `onUsageLimit` instead, with the whole conversation. The model's
    [`fallback`](/guides/fallback/) list applies.
-3. Every later request for Claude's models goes there until the reset time Anthropic gave.
+3. Every later request for Claude's models from that login goes there until the reset time
+   Anthropic gave. A session on another account or an API key is not affected.
 4. After the reset, the next request goes to Claude, with what the other model did.
 
 A limit on one family, such as the weekly Opus or Fable limit, moves only that family's requests.
@@ -44,7 +46,7 @@ A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never 
 
 - [The band](/harnesses/claude-code/#the-band) shows `claude-opus-5-5 → big` and a line with the
   time Claude is tried again, and a toast says so when the session moves and when it comes back.
-- `mmate status` says which model answers and for how long.
+- `mmate status` says which model answers and for how long, once a session has moved.
 - `mmate logs` shows the refused request and the ones the other model answered, whose replies carry
   `x-mmate-model`.
 

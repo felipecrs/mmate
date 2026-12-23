@@ -5,6 +5,7 @@ use crate::harness::claude::{Route, route};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
@@ -382,6 +383,8 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// Anthropic refused it for the plan's usage limit, and `onUsageLimit` takes over.
+    plan_limit: bool,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
@@ -414,6 +417,7 @@ impl Record {
             reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
+            plan_limit: false,
             judge: vec![],
             timeout: None,
         }
@@ -483,6 +487,7 @@ impl Drop for Record {
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "planLimit": self.plan_limit.then_some(true),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -584,6 +589,14 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
+    // Only Claude's own replies have no handle.
+    if record.handle.is_none()
+        && limit::refused(status, res.headers())
+        && record.app.cfg().harnesses.claude.on_usage_limit.is_some()
+    {
+        record.plan_limit = true;
+        record.error = Some("Claude's usage limit is reached".into());
+    }
     let body = Body::from_stream(Tracked {
         inner: Box::pin(res.bytes_stream()),
         record,
@@ -986,14 +999,6 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
         return error_response(StatusCode::BAD_REQUEST, "cannot read the request body");
     };
-    let again = |bytes: Bytes| {
-        let mut r = Request::new(Body::from(bytes));
-        *r.method_mut() = parts.method.clone();
-        *r.uri_mut() = parts.uri.clone();
-        *r.headers_mut() = parts.headers.clone();
-        r.headers_mut().remove("content-length");
-        r
-    };
     let cfg = app.cfg();
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
@@ -1001,8 +1006,20 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         && let Some(body) = &parsed
         && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
     {
-        return limit::answer(app, &parts, body.clone(), &claude, instead).await;
+        return limit::answer(app, &parts, bytes, body, &claude, instead).await;
     }
+    with_fallbacks(app, &parts, bytes, parsed).await
+}
+
+/// Sends a model call where its route says, trying the model's `fallback` list in order while it answers
+/// with a status that says it cannot.
+async fn with_fallbacks(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    parsed: Option<Value>,
+) -> Response<Body> {
+    let cfg = app.cfg();
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
@@ -1017,15 +1034,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         _ => vec![],
     };
     if chain.is_empty() {
-        return retryable(serve(State(app), again(bytes)).await).await;
+        return retryable(serve(State(app), switch::request(parts, bytes)).await).await;
     }
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
         parsed["model"] = json!(handle);
-        let mut res =
-            retryable(serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await)
-                .await;
+        let request = switch::request(parts, Bytes::from(parsed.to_string()));
+        let mut res = retryable(serve(State(app.clone()), request).await).await;
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }

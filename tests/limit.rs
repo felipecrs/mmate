@@ -25,12 +25,14 @@ type Asked = Arc<Mutex<Vec<&'static str>>>;
 async fn fake(name: &'static str, asked: Asked, reset: u64) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = Router::new().fallback(move |_: Request<Body>| {
+    let app = Router::new().fallback(move |request: Request<Body>| {
         let asked = asked.clone();
         async move {
             asked.lock().unwrap().push(name);
             let reply = Response::builder().header("content-type", "application/json");
-            if name == "anthropic" && now() < reset {
+            // An API key is another account, with no plan limit.
+            let limited = !request.headers().contains_key("x-api-key") && now() < reset;
+            if name == "anthropic" && limited {
                 return reply
                     .status(429)
                     .header("anthropic-ratelimit-unified-status", "rejected")
@@ -63,37 +65,45 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
     let reset = now() + 11;
     let anthropic = fake("anthropic", asked.clone(), reset).await;
     let mine = fake("mine", asked.clone(), reset).await;
+    // A model of yours under a name that reads like a Claude model's: the moved request must not be
+    // taken for one of Claude's, which would move it again.
+    let audit = std::env::temp_dir().join(format!("mmate-limit-{}.jsonl", std::process::id()));
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {audit}, "sources": {{ "codex": false }},
               "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://{mine}" }} }},
-              "models": {{ "other": {{ "provider": "p", "id": "vendor/other" }} }},
-              "harnesses": {{ "claude": {{ "anthropic": "http://{anthropic}", "onUsageLimit": "other" }} }} }}"#
+              "models": {{ "claude-opus-api": {{ "provider": "p", "id": "vendor/other" }} }},
+              "harnesses": {{ "claude": {{ "anthropic": "http://{anthropic}", "onUsageLimit": "claude-opus-api" }} }} }}"#,
+        audit = json!(audit),
     ))
     .unwrap();
     let (router, _handle) = router::spawn(cfg).await.unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let ask = async |thread: &str| {
-        let res = client
+    let ask = async |session: &str, thread: &str, key: Option<&str>| {
+        let user = json!({ "session_id": session }).to_string();
+        let body = json!({ "model": "claude-haiku-5-5", "messages": [],
+            "thread": { "type": thread }, "metadata": { "user_id": user } });
+        let mut request = client
             .post(format!("http://{router}/v1/messages"))
             .header("content-type", "application/json")
-            .body(
-                json!({ "model": "claude-haiku-5-5", "messages": [], "thread": { "type": thread } })
-                    .to_string(),
-            )
-            .send()
-            .await
-            .unwrap();
+            .body(body.to_string());
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        let res = request.send().await.unwrap();
         let status = res.status().as_u16();
         let body: Value = serde_json::from_slice(&res.bytes().await.unwrap()).unwrap();
         (status, body)
     };
 
     // A thread lives at Anthropic: the other model is asked for nothing until Claude Code sends it all.
-    let (status, body) = ask("continue").await;
+    let (status, body) = ask("s1", "continue", None).await;
     assert_eq!(status, 404);
     assert_eq!(body["error"]["details"]["error_code"], "thread_not_found");
-    assert_eq!(ask("create").await.1["by"], "mine");
+    assert_eq!(ask("s1", "create", None).await.1["by"], "mine");
     assert_eq!(*asked.lock().unwrap(), ["anthropic", "mine"]);
+
+    // Another account's session is not moved: Claude is still asked, and answers.
+    assert_eq!(ask("s2", "create", Some("k")).await.1["by"], "anthropic");
 
     // What `mmate status` reads.
     let health = client
@@ -101,29 +111,26 @@ async fn a_limit_moves_claude_requests_to_the_users_model_until_the_reset() {
         .send()
         .await;
     let health: Value = serde_json::from_slice(&health.unwrap().bytes().await.unwrap()).unwrap();
-    let told = |model| router::limit::limited_until(&health["claudeLimits"], model, now());
-    assert_eq!(told(Some("claude-haiku-5-5")), Some(reset));
+    let limits = &health["claudeLimits"];
+    let told = |session| router::limit::limited_until(limits, None, session, now());
+    assert_eq!(told(Some("s1")), Some(reset));
+    assert_eq!(told(Some("s2")), None);
     assert_eq!(told(None), Some(reset));
+
+    // The refusal that moved the session is in the log, and is no failure.
+    let log = std::fs::read_to_string(&audit).unwrap();
+    assert!(log.contains(r#""planLimit":true"#), "{log}");
+    let rows = mmate::usage::rows(&log, router::now_ms(), 60_000, Some("s1"));
+    assert!(rows.iter().all(|r| r["lastOk"] == true), "{rows:?}");
 
     // A session on `native` asked for Claude alone, limit or not.
     mode::set(Some(Mode::Native), None, Some("s-native")).unwrap();
-    let session = json!({ "session_id": "s-native" }).to_string();
-    let res = client
-        .post(format!("http://{router}/v1/messages"))
-        .header("content-type", "application/json")
-        .body(
-            json!({ "model": "claude-haiku-5-5", "messages": [], "metadata": { "user_id": session } })
-                .to_string(),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status().as_u16(), 429);
-    assert_eq!(*asked.lock().unwrap(), ["anthropic", "mine", "anthropic"]);
+    assert_eq!(ask("s-native", "create", None).await.0, 429);
 
     tokio::time::sleep(std::time::Duration::from_secs(
         (reset + 1).saturating_sub(now()),
     ))
     .await;
-    assert_eq!(ask("create").await.1["by"], "anthropic");
+    assert_eq!(ask("s1", "create", None).await.1["by"], "anthropic");
+    let _ = std::fs::remove_file(audit);
 }

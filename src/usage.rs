@@ -219,7 +219,9 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
             r["target"].as_str().unwrap_or("?").to_string(),
             model.to_string(),
         );
-        let ok = r["status"].as_u64().is_some_and(|s| s < 400) && r["error"].is_null();
+        // A refusal for the plan's limit that another model then answered is not a failure.
+        let ok = r["planLimit"] == true
+            || r["status"].as_u64().is_some_and(|s| s < 400) && r["error"].is_null();
         let row = by.entry(key).or_default();
         row.requests += 1;
         row.failed += u64::from(!ok);

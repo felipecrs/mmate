@@ -63,8 +63,9 @@ pub(super) fn status(
             None => None,
         };
         let health = claude::shim::health(&format!("{}:{}", c.listen.host, c.listen.port))?;
+        let limits = &health["claudeLimits"];
         let until =
-            router::limit::limited_until(&health["claudeLimits"], claude_model, now / 1000)?;
+            router::limit::limited_until(limits, claude_model, session.as_deref(), now / 1000)?;
         Some((instead, until))
     });
     if let (Some((instead, _)), Some(r), Some(cfg)) = (&limit, &mut route, &cfg) {
