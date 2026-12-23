@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod limit;
+mod switch;
+
 /// Headers that describe one connection, not the message.
 const HOP_BY_HOP: [&str; 9] = [
     "host",
@@ -58,6 +61,8 @@ pub struct App {
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// What `harnesses.claude.stuck` remembers of each session.
     stuck: Arc<stuck::Tracker>,
+    /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
+    limits: limit::Limits,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -626,6 +631,7 @@ impl App {
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
             stuck: Default::default(),
+            limits: Default::default(),
         }
     }
 
@@ -972,6 +978,13 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     };
     let cfg = app.cfg();
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
+    if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
+        && let Some(body) = &parsed
+        && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
+    {
+        return limit::answer(app, &parts, body.clone(), &claude, instead).await;
+    }
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
@@ -1022,7 +1035,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id() }),
+                &json!({ "ok": true, "pid": std::process::id(), "claudeLimits": app.limits.json() }),
             );
         }
         "/__register" => {
@@ -1142,6 +1155,22 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .get("model")
         .and_then(Value::as_str)
         .map(str::to_string);
+    // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
+    // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
+    // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
+    if !counting
+        && parsed["thread"]["type"] == "continue"
+        && matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+    {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            &json!({ "type": "error", "error": {
+                "type": "not_found_error",
+                "message": "mmate: this model has no thread, send the whole conversation",
+                "details": { "error_code": "thread_not_found" },
+            } }),
+        );
+    }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
     record.session = parts

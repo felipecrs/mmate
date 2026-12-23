@@ -240,7 +240,7 @@
           ]
         },
         "header": {
-          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others.",
+          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others and for the `claude-code` login.",
           "type": [
             "string",
             "null"
@@ -628,6 +628,13 @@
           "description": "A request for an alias fails when its provider does. `true`: answer from Claude instead\n(spends the Claude subscription unasked).",
           "type": "boolean",
           "default": false
+        },
+        "onUsageLimit": {
+          "description": "The model that answers for Claude's own models while your plan's usage limit is reached; they\ngo to Claude again when the limit resets. Default: none, Claude Code shows the limit.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "anthropic": {
           "description": "Where requests for Claude models go, with your Claude login.",

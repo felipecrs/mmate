@@ -154,6 +154,9 @@ pub struct ClaudeSettings {
     /// (spends the Claude subscription unasked).
     #[serde(default)]
     pub fallback_to_native: bool,
+    /// The model that answers for Claude's own models while your plan's usage limit is reached; they
+    /// go to Claude again when the limit resets. Default: none, Claude Code shows the limit.
+    pub on_usage_limit: Option<String>,
     /// Where requests for Claude models go, with your Claude login.
     #[serde(default = "default_anthropic")]
     pub anthropic: String,
@@ -179,6 +182,7 @@ impl Default for ClaudeSettings {
             stuck: None,
             native: ClaudeIds::default(),
             fallback_to_native: false,
+            on_usage_limit: None,
             anthropic: default_anthropic(),
             breakaway: default_breakaway(),
         }

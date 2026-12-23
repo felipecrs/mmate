@@ -424,6 +424,28 @@ async fn other_models_go_to_anthropic_with_credentials_untouched() {
 }
 
 #[tokio::test]
+async fn a_thread_is_continued_on_claude_only() {
+    let r = rig("", false).await;
+    let continued =
+        |model: &str| json!({ "model": model, "thread": { "type": "continue" }, "messages": [] });
+    // A model of the user's holds no thread: Claude Code is told so, and nothing reaches the provider.
+    let res = call(&r, "/v1/messages", continued("haiku")).await;
+    assert_eq!(res.status(), 404);
+    assert_eq!(
+        json(res).await["error"]["details"]["error_code"],
+        "thread_not_found"
+    );
+    assert!(r.gateway.lock().unwrap().is_empty());
+    call(&r, "/v1/messages", continued("claude-opus-5-5"))
+        .await
+        .text()
+        .await
+        .unwrap();
+    let seen = r.anthropic.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(seen["thread"]["type"], "continue");
+}
+
+#[tokio::test]
 async fn non_model_paths_pass_through_to_anthropic() {
     let r = rig("", false).await;
     let res = client()

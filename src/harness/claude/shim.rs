@@ -167,9 +167,14 @@ pub fn port_taken(port: u16) -> String {
     )
 }
 
-/// The process id of the mmate router answering at `host_port`, from one tiny blocking GET of its
-/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
+/// The process id of the mmate router answering at `host_port`.
 pub fn router_pid(host_port: &str) -> Option<u32> {
+    health(host_port)?["pid"].as_u64()?.try_into().ok()
+}
+
+/// What the mmate router answering at `host_port` says of itself, from one tiny blocking GET of its
+/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
+pub fn health(host_port: &str) -> Option<serde_json::Value> {
     let mut stream = TcpStream::connect(host_port).ok()?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let request =
@@ -183,10 +188,7 @@ pub fn router_pid(host_port: &str) -> Option<u32> {
         return None;
     }
     let body: serde_json::Value = serde_json::from_str(reply.split("\r\n\r\n").nth(1)?).ok()?;
-    (body["ok"] == true)
-        .then(|| body["pid"].as_u64())??
-        .try_into()
-        .ok()
+    (body["ok"] == true).then_some(body)
 }
 
 /// Holds one registration open for the session's lifetime: the router counts these and exits

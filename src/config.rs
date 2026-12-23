@@ -57,7 +57,7 @@ pub struct Auth {
     /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
-    /// token) for the others.
+    /// token) for the others and for the `claude-code` login.
     pub header: Option<String>,
 }
 
@@ -80,19 +80,20 @@ pub struct HeaderEdit {
 }
 
 impl HeaderEdit {
+    pub(crate) fn removes(&self, entry: &str) -> bool {
+        self.remove
+            .iter()
+            .any(|pattern| match pattern.strip_suffix('*') {
+                Some(prefix) => entry.starts_with(prefix),
+                None => entry == pattern,
+            })
+    }
+
     pub fn apply(&self, list: &str) -> String {
-        let removed = |entry: &str| {
-            self.remove
-                .iter()
-                .any(|pattern| match pattern.strip_suffix('*') {
-                    Some(prefix) => entry.starts_with(prefix),
-                    None => entry == pattern,
-                })
-        };
         let mut entries: Vec<&str> = list
             .split(',')
             .map(str::trim)
-            .filter(|e| !e.is_empty() && !removed(e))
+            .filter(|e| !e.is_empty() && !self.removes(e))
             .collect();
         for a in &self.add {
             if !entries.contains(&a.as_str()) {
@@ -590,6 +591,12 @@ pub struct Resolved<'a> {
 /// The credential name that stands for the Claude subscription `claude auth login` signed in.
 pub const CLAUDE_CODE: &str = "claude-code";
 
+/// First line of the system prompt Anthropic requires for a subscription token.
+pub const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+/// The beta Claude Code sends with its subscription token.
+pub const OAUTH_BETA: &str = "oauth-2025-04-20";
+
 /// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
 pub const CODEX: &str = "codex";
 
@@ -984,6 +991,12 @@ impl Config {
         {
             out.push(("harnesses.claude.stuck.model".into(), &mut s.model));
         }
+        out.extend(
+            t.claude
+                .on_usage_limit
+                .as_mut()
+                .map(|m| ("harnesses.claude.onUsageLimit".into(), m)),
+        );
         out.extend(
             t.codex
                 .model

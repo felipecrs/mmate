@@ -373,3 +373,17 @@ test('the opencode switch reports a failed command instead of success', async ($
   expect(toasts).not.toContain("using opencode's models")
   await ui.unmount()
 })
+
+test("at Claude's usage limit the band says which model answers, once as a toast", async ($: any, on: any) => {
+  const moved = status({
+    limit: { model: 'LARGE-1', until: 1796864249 },
+    route: { model: 'claude-sonnet-5-5', via: 'mmate', handle: 'LARGE-1' },
+  })
+  const { toasts } = await start($, on, moved)
+  const ui = await mount($, 'vscode')
+  const t = await all(ui)
+  expect(t).toContain('claude-sonnet-5-5 → LARGE-1')
+  expect(t).toContain("Claude's usage limit is reached: LARGE-1 answers until")
+  expect(toasts.filter(x => x.includes('usage limit'))).toHaveLength(1)
+  await ui.unmount()
+})
