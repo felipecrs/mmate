@@ -610,7 +610,7 @@
           ]
         },
         "stuck": {
-          "description": "Escalate to a stronger model when a command keeps failing.",
+          "description": "Ask a stronger model while a command keeps failing. Switching costs a prompt cache write, and\nno test shows it gets a session unstuck. Default: none.",
           "anyOf": [
             {
               "$ref": "#/$defs/Stuck"
@@ -685,11 +685,11 @@
       ]
     },
     "Stuck": {
-      "description": "When the same shell command fails `after` times, the next `turns` turns of the session go to `model`.",
+      "description": "When the same shell command fails `after` times, the next `turns` requests go to `model`.",
       "type": "object",
       "properties": {
         "model": {
-          "description": "The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`.",
+          "description": "The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`. A session\nalready on it is left alone.",
           "type": "string"
         },
         "after": {
@@ -700,11 +700,11 @@
           "default": 3
         },
         "turns": {
-          "description": "How many turns `model` then answers before the session's own model is back.",
+          "description": "How many requests `model` then answers before the session's own model is back. The same\ncommand succeeding sends the session back sooner.",
           "type": "integer",
           "format": "uint",
           "minimum": 0,
-          "default": 5
+          "default": 3
         }
       },
       "additionalProperties": false,

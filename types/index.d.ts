@@ -51,6 +51,8 @@ export type Status = {
   windowMinutes: number
   // Claude's plan limit is reached: the model answering in Claude's place, and until when (Unix seconds).
   limit?: { model: string; until: number } | null
+  // A command kept failing (harnesses.claude.stuck): the requests sent to the stronger model, and the last one's model.
+  stuck?: { model: string; requests: number } | null
   problems: string[]
   route?: Route | null
   delegates?: { haiku?: Route; sonnet?: Route; opus?: Route }

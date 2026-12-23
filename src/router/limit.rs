@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Limits(Mutex<Vec<(Option<String>, u64)>>);
 
 impl Limits {
-    fn reached(&self, model: &str, now: u64) -> bool {
+    pub(super) fn reached(&self, model: &str, now: u64) -> bool {
         limited_until(&self.json(), Some(model), now).is_some()
     }
 
@@ -113,7 +113,10 @@ pub(super) async fn answer(
     if !app.limits.reached(claude, now) {
         let res = serve(State(app.clone()), switch::request(parts, &body)).await;
         let res = retryable(res).await;
-        if !app.limits.record(claude, res.status(), res.headers(), now) {
+        // `stuck` may have asked a stronger Claude model, and then the limit is that one's.
+        let asked = res.headers().get("x-mmate-model");
+        let asked = asked.and_then(|v| v.to_str().ok()).unwrap_or(claude);
+        if !app.limits.record(asked, res.status(), res.headers(), now) {
             return res;
         }
     }

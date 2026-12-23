@@ -115,19 +115,21 @@ fn default_after() -> usize {
 }
 
 fn default_turns() -> usize {
-    5
+    3
 }
 
-/// When the same shell command fails `after` times, the next `turns` turns of the session go to `model`.
+/// When the same shell command fails `after` times, the next `turns` requests go to `model`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Stuck {
-    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`.
+    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6`. A session
+    /// already on it is left alone.
     pub model: String,
     /// Failures of one command, with no success between, that count as stuck.
     #[serde(default = "default_after")]
     pub after: usize,
-    /// How many turns `model` then answers before the session's own model is back.
+    /// How many requests `model` then answers before the session's own model is back. The same
+    /// command succeeding sends the session back sooner.
     #[serde(default = "default_turns")]
     pub turns: usize,
 }
@@ -145,7 +147,8 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
-    /// Escalate to a stronger model when a command keeps failing.
+    /// Ask a stronger model while a command keeps failing. Switching costs a prompt cache write, and
+    /// no test shows it gets a session unstuck. Default: none.
     pub stuck: Option<Stuck>,
     /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
     #[serde(default)]

@@ -122,6 +122,7 @@ other name is a new model and needs `provider` and `id`.
 | `claude.models` | A Claude alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the model that answers for it. [Choose a model](/harnesses/claude-code/#choose-a-model). |
 | `claude.autoMode` | The model that answers Auto mode's check, or `{ "model", "rules", "timeoutSeconds" }`. [Auto mode](/guides/auto-mode/). |
 | `claude.native` | The Claude models the aliases mean in `native` mode. Defaults `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`. |
+| `claude.stuck` | `{ "model", "after", "turns" }`: ask a stronger model while a command keeps failing. [A stronger model](/guides/stuck/). |
 | `claude.fallbackToNative` | `true` answers a failed alias request from Claude instead. Spends your Claude subscription unasked. |
 | `claude.anthropic` | Where requests for Claude models go, with your own login. Default `https://api.anthropic.com`. |
 | `claude.breakaway` | Windows, Claude Desktop from the Microsoft Store: `true` (default) starts Claude Code outside the package's private copy of AppData, so it and its tools stop leaking kernel memory when they open a path through a link there (measured with a stand-in Claude Code; Desktop's own processes still leak). [Windows](/harnesses/claude-code/#windows-claude-desktop-from-the-microsoft-store). |

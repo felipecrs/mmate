@@ -16,6 +16,7 @@ import {
   routing,
   saved,
   stripSvg,
+  stuckLine,
   unroutedStatus,
   type Col,
 } from './format'
@@ -52,8 +53,11 @@ const refresh = async ($: EngineInterface) => {
     )
   }
   try {
-    const before = (await read($, status))?.limit
+    const previous = await read($, status)
+    const before = previous?.limit
     await update($, status, () => next)
+    // Say when more requests went to the stronger model since the last look.
+    if (next?.stuck && next.stuck.requests > (previous?.stuck?.requests ?? 0)) $.ui.toast(stuckLine(next.stuck))
     // Say when the session moves to the other model at Claude's usage limit, and when it comes back.
     if (next?.limit && !before) $.ui.toast(limitLine(next.limit))
     else if (before && next?.route && !next.limit) $.ui.toast("Claude's usage limit has reset: back on Claude.")
@@ -255,6 +259,7 @@ export const register: Register = on => {
         </Box>
         {strip}
         {s.limit && <Text color="warning">{limitLine(s.limit)}</Text>}
+        {s.stuck && <Text color="warning">{stuckLine(s.stuck)}</Text>}
         {settingsOpen && (
           <Box flexDirection="column">
             <Box flexDirection="row" alignItems="center" gap={1}>

@@ -2,6 +2,7 @@ use crate::config::{Api, Config, CountTokens, Resolved};
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
 use crate::harness::claude::{classifier, stuck};
+use crate::mode::{self, Mode};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -377,7 +378,7 @@ struct Record {
     dropped: Vec<&'static str>,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
-    /// `harnesses.claude.stuck` moved this request to the stronger model, or asked for it to be sent again.
+    /// `harnesses.claude.stuck` moved this request to the stronger model.
     stuck: Option<&'static str>,
     /// Reads the reply for the commands and the thread `harnesses.claude.stuck` follows.
     watch: Option<stuck::Watch>,
@@ -563,6 +564,12 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
+    // `stuck` asked for another Claude model than the client did: say which, as a fallback does.
+    if record.stuck.is_some()
+        && let Some(Ok(model)) = record.model.as_deref().map(HeaderValue::from_str)
+    {
+        headers.insert("x-mmate-model", model);
+    }
     record.status = res.status().as_u16();
     let status = res.status();
     let body = Body::from_stream(Tracked {
@@ -1019,6 +1026,18 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     unreachable!("the last model's answer is returned above")
 }
 
+/// What Anthropic answers for a thread it lost: Claude Code then sends the whole conversation.
+fn thread_not_found(message: &str) -> Response<Body> {
+    json_response(
+        StatusCode::NOT_FOUND,
+        &json!({ "type": "error", "error": {
+            "type": "not_found_error",
+            "message": message,
+            "details": { "error_code": "thread_not_found" },
+        } }),
+    )
+}
+
 async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     // A Responses client (Codex, the ChatGPT app) asks for a configured model.
@@ -1162,15 +1181,36 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         && parsed["thread"]["type"] == "continue"
         && matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
     {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            &json!({ "type": "error", "error": {
-                "type": "not_found_error",
-                "message": "mmate: this model has no thread, send the whole conversation",
-                "details": { "error_code": "thread_not_found" },
-            } }),
-        );
+        return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
+    // Stuck on a failing command: this request is asked of the stronger model instead.
+    let stuck = cfg.harnesses.claude.stuck.as_ref().filter(|rule| {
+        !counting
+            && mode::effective("claude", mode::session_of(&parsed).as_deref()) != Mode::Native
+            // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
+            && (cfg.resolve(&rule.model).is_some()
+                || !app.limits.reached(&rule.model, now_ms() / 1000))
+    });
+    let stuck_key = stuck.and_then(|_| stuck::key(&parts.headers));
+    if let Some(rule) = stuck
+        && let Some(key) = &stuck_key
+        && parsed["model"] != rule.model.as_str()
+    {
+        match app.stuck.turn(rule, key, &parsed) {
+            stuck::Turn::Own => {}
+            // Not audited: the resend is.
+            stuck::Turn::Resend => {
+                return thread_not_found("mmate: this turn goes to another model");
+            }
+            // A model of the user's is a move like any other. Claude's own stays here: its thread
+            // is what `turn` watches.
+            stuck::Turn::Stronger if cfg.resolve(&rule.model).is_some() => {
+                return switch::to(app, &parts, parsed, &rule.model).await;
+            }
+            stuck::Turn::Stronger => parsed["model"] = json!(rule.model),
+        }
+    }
+    let asked = parsed["model"].as_str().unwrap_or_default().to_string();
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
     record.session = parts
@@ -1181,32 +1221,19 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
-    // Stuck on a failing command: this turn is asked of the stronger model instead.
-    if !counting
-        && let Some(rule) = &cfg.harnesses.claude.stuck
-        && let Some(session) = record.session.clone()
+    if let Some(rule) = stuck
+        && let Some(key) = &stuck_key
+        && asked == rule.model
+        && app.stuck.stronger(key)
     {
-        match app.stuck.turn(rule, &session, &parsed) {
-            stuck::Turn::Own => {}
-            stuck::Turn::Stronger => {
-                parsed["model"] = json!(rule.model);
-                record.model = Some(rule.model.clone());
-                record.stuck = Some("stronger");
-            }
-            stuck::Turn::Resend => {
-                record.status = 404;
-                record.stuck = Some("resend");
-                return json_response(
-                    StatusCode::NOT_FOUND,
-                    &json!({ "type": "error", "error": { "type": "not_found_error",
-                        "message": "mmate: this turn goes to another model", "details": { "error_code": "thread_not_found" } } }),
-                );
-            }
-        }
-        let model = parsed["model"].as_str().unwrap_or_default();
-        record.watch = Some(stuck::Watch::new(app.stuck.clone(), &session, model));
+        record.model = Some(asked.clone());
+        record.stuck = Some("stronger");
     }
-    let to_claude = |record: Record, parsed: &Value| {
+    let to_claude = |mut record: Record, parsed: &Value| {
+        // Claude's replies name the threads and the commands the next requests only refer to.
+        record.watch = stuck_key
+            .as_deref()
+            .map(|key| stuck::Watch::new(app.stuck.clone(), key, &asked));
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         app.forward(
             record,

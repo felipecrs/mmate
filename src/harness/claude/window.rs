@@ -20,7 +20,8 @@ pub const MIN_COMPACT_WINDOW: u64 = 100_000;
 
 /// The smallest window among the models that can be handed the session's whole conversation: the
 /// one it was launched with (`picked`: a mapped Claude id or a model), the models behind the
-/// `sonnet` and `opus` aliases, which `/model` switches to mid-session, and the `onUsageLimit` model.
+/// `sonnet` and `opus` aliases, which `/model` switches to mid-session, and the models the router can
+/// move it to (`onUsageLimit`, `stuck.model`).
 /// Not `haiku`: Claude Code gives it its own short requests (titles, summaries, the Explore subagent's
 /// fresh context), never the main conversation, so a small haiku window must not make an Opus session
 /// compact early. `None` when none of them sets one, which leaves Claude Code's own defaults in charge.
@@ -37,13 +38,17 @@ pub fn context_limits(cfg: &Config, picked: Option<&str>) -> ContextLimits {
         .chain(picked)
         .filter_map(window_of)
         .min();
-    // A large `onUsageLimit` model must not push back where Claude Code compacts by itself.
-    let at_limit = s
-        .on_usage_limit
-        .as_deref()
-        .and_then(window_of)
-        .filter(|w| own.is_some() || *w < CLAUDE_COMPACTS_AT);
-    let window = own.into_iter().chain(at_limit).min();
+    // A large model the router moves to must not push back where Claude Code compacts by itself.
+    let moved_to = [
+        s.on_usage_limit.as_deref(),
+        s.stuck.as_ref().map(|r| r.model.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(window_of)
+    .filter(|w| own.is_some() || *w < CLAUDE_COMPACTS_AT)
+    .min();
+    let window = own.into_iter().chain(moved_to).min();
     ContextLimits {
         window,
         auto_compact_at: window,
@@ -88,6 +93,7 @@ mod tests {
         let window = |claude: &str| context_limits(&cfg(claude), None).window;
         // Smaller than where Claude Code compacts by itself: it must fit what the session grew to.
         assert_eq!(window(r#"{ "onUsageLimit": "a" }"#), Some(256000));
+        assert_eq!(window(r#"{ "stuck": { "model": "a" } }"#), Some(256000));
         // A larger one leaves Claude Code's default alone, and only tightens what the others set.
         assert_eq!(window(r#"{ "onUsageLimit": "b" }"#), None);
         assert_eq!(

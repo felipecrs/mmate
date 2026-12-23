@@ -387,3 +387,11 @@ test("at Claude's usage limit the band says which model answers, once as a toast
   expect(toasts.filter(x => x.includes('usage limit'))).toHaveLength(1)
   await ui.unmount()
 })
+
+test('after a command kept failing the band says which model answered', async ($: any, on: any) => {
+  const { toasts } = await start($, on, status({ stuck: { model: 'BIG-1', requests: 3 } }))
+  const ui = await mount($, 'vscode')
+  expect(await all(ui)).toContain('A command kept failing: BIG-1 answered 3 requests')
+  expect(toasts.filter(x => x.includes('kept failing'))).toHaveLength(1)
+  await ui.unmount()
+})

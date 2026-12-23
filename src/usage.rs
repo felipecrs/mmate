@@ -184,6 +184,18 @@ struct Row {
     cache_write: u64,
 }
 
+/// The requests `harnesses.claude.stuck` moved, in `session` or in all, and the model of the last one.
+pub fn stuck(log: &str, session: Option<&str>) -> Option<(String, u64)> {
+    let moved: Vec<String> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|r| r["stuck"] == "stronger")
+        .filter(|r| session.is_none_or(|s| r["session"] == s))
+        .map(|r| r["model"].as_str().unwrap_or("?").to_string())
+        .collect();
+    Some((moved.last()?.clone(), moved.len() as u64))
+}
+
 /// One entry per (target, model) seen in the last `window_ms`, most recently used first.
 /// `session` keeps one Claude Code session's requests (the audit log holds them all).
 pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Vec<Value> {

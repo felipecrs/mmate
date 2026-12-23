@@ -1,15 +1,17 @@
-//! Prototype: when the same shell command keeps failing, the next turns go to a stronger model.
+//! `harnesses.claude.stuck`: when the same shell command keeps failing, the next requests go to a
+//! stronger model, then back ([ADR 0036](../../../docs/adr/0036-a-stronger-model-while-a-command-keeps-failing.md)).
 //!
 //! Claude Code keeps a conversation with Claude on Anthropic's side (a message thread): a request then
 //! carries only the new tool results, so the router remembers each command from the reply that asked for
 //! it. A thread is tied to one model, so a switch first answers `thread_not_found`, which makes Claude
 //! Code send the whole conversation again as a new thread.
 //!
-//! shortcut: the state is in memory only, so a router restarted while a session is escalated leaves it on
-//! a thread of the stronger model that it would then ask for the session's own, which Anthropic refuses.
-//! shortcut: a session's subagents share its count and its owed turns.
+//! The state is in memory only. A thread the router does not know (it restarted, or `stuck` was just
+//! turned on) is asked for again too, since it may be on the other model, and the failures are counted
+//! again from the conversation that comes back.
 
 use super::settings::Stuck;
+use axum::http::HeaderMap;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -25,12 +27,29 @@ struct Session {
     counted: HashSet<String>,
     /// Command -> failures since it last succeeded.
     failures: HashMap<String, usize>,
-    /// The command that tripped the rule, and the turns still owed to the stronger model.
+    /// The command that tripped the rule, and the requests still owed to the stronger model.
     escalated: Option<(String, usize)>,
+    /// Whether the last request went to the stronger model.
+    stronger: bool,
     /// Reply id -> the model that gave it, which is the model of the thread it continues.
     threads: HashMap<String, String>,
     /// Threads already answered `thread_not_found`, so one that is asked again is let through.
     resent: HashSet<String>,
+}
+
+/// Whose failures a request counts in: the session's, and each of its subagents' apart. `None` for a
+/// request that is not a step of the work (Claude Code's `auxiliary` class: titles, the Auto mode
+/// check), and for a client that names no session.
+pub fn key(headers: &HeaderMap) -> Option<String> {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if text("x-claude-code-request-class") == Some("auxiliary") {
+        return None;
+    }
+    let session = text("x-claude-code-session-id")?;
+    Some(match text("x-claude-code-agent-id") {
+        Some(agent) => format!("{session}/{agent}"),
+        None => session.to_string(),
+    })
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,7 +66,8 @@ impl Tracker {
     /// Which model answers this request.
     pub fn turn(&self, rule: &Stuck, session: &str, request: &Value) -> Turn {
         let mut sessions = self.0.lock().unwrap();
-        if sessions.len() > 64 && !sessions.contains_key(session) {
+        // Forgetting is safe: the next request of a forgotten session is asked for again.
+        if sessions.len() > 256 && !sessions.contains_key(session) {
             sessions.clear();
         }
         let s = sessions.entry(session.to_string()).or_default();
@@ -56,19 +76,20 @@ impl Tracker {
         let previous = request["thread"]["previous_message_id"].as_str();
         // A title or a summary is not a turn of the work: it has no tools and continues no thread.
         let work = previous.is_some() || request["tools"].as_array().is_some_and(|t| !t.is_empty());
-        let stronger = work && s.escalated.is_some();
+        let mut stronger = work && s.escalated.is_some();
         let own = request["model"].as_str().unwrap_or("");
         if let Some(previous) = previous {
-            let on = s.threads.get(previous).map_or(own, String::as_str);
+            let on = s.threads.get(previous).map(String::as_str);
             let want = if stronger { rule.model.as_str() } else { own };
-            if on != want {
+            if on != Some(want) {
                 if s.resent.insert(previous.to_string()) {
                     return Turn::Resend;
                 }
-                // Asked again with no resend: the thread can only go on with the model it has.
-                return if on == own { Turn::Own } else { Turn::Stronger };
+                // Asked again with no resend: a thread can only go on with the model it has.
+                stronger = on.map_or(stronger, |on| on != own);
             }
         }
+        s.stronger = stronger;
         if !stronger {
             return Turn::Own;
         }
@@ -79,6 +100,12 @@ impl Tracker {
             }
         }
         Turn::Stronger
+    }
+
+    /// Whether the last request of this session went to the stronger model.
+    pub fn stronger(&self, session: &str) -> bool {
+        let sessions = self.0.lock().unwrap();
+        sessions.get(session).is_some_and(|s| s.stronger)
     }
 
     fn replied(&self, session: &str, reply: &str, model: &str) {
@@ -268,6 +295,37 @@ mod tests {
         assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Resend);
         // A client that asks again instead of sending everything stays on the thread's model, not looped.
         assert_eq!(t.turn(&rule, "s", &result(5, true)), Turn::Stronger);
+    }
+
+    #[test]
+    fn a_restarted_router_asks_for_the_conversation_it_does_not_know() {
+        let rule = Stuck {
+            model: "strong".into(),
+            after: 3,
+            turns: 2,
+        };
+        let t = Arc::new(Tracker::default());
+        assert_eq!(t.turn(&rule, "s", &result(7, false)), Turn::Resend);
+        // A client that asks again goes through as it is rather than being refused for ever.
+        assert_eq!(t.turn(&rule, "s", &result(7, false)), Turn::Own);
+    }
+
+    #[test]
+    fn subagents_count_apart_and_side_requests_do_not_count() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut h = HeaderMap::new();
+            for (name, value) in pairs {
+                h.insert(*name, value.parse().unwrap());
+            }
+            h
+        };
+        let session = ("x-claude-code-session-id", "s");
+        assert_eq!(key(&headers(&[])), None);
+        assert_eq!(key(&headers(&[session])), Some("s".into()));
+        let subagent = [session, ("x-claude-code-agent-id", "a")];
+        assert_eq!(key(&headers(&subagent)), Some("s/a".into()));
+        let side = [session, ("x-claude-code-request-class", "auxiliary")];
+        assert_eq!(key(&headers(&side)), None);
     }
 
     #[test]
