@@ -147,6 +147,10 @@ pub struct ClaudeSettings {
     /// Ask a stronger model while a command keeps failing. Switching costs a prompt cache write, and
     /// no test shows it gets a session unstuck. Default: none.
     pub stuck: Option<Stuck>,
+    /// The model that checks each turn's final reply against the tool calls of the conversation and their
+    /// results, and flags a claim nothing backs ("tests pass" with no test run). The band and `mmate status`
+    /// show the flags. Unset, nothing is checked.
+    pub claim_check: Option<Classifier>,
     /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
     #[serde(default)]
     pub native: ClaudeIds,
@@ -180,6 +184,7 @@ impl Default for ClaudeSettings {
             models: BTreeMap::new(),
             auto_mode: None,
             stuck: None,
+            claim_check: None,
             native: ClaudeIds::default(),
             fallback_to_native: false,
             on_usage_limit: None,

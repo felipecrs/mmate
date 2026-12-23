@@ -69,7 +69,7 @@ impl Req {
             _ if session.is_some() => "claude".into(),
             _ => "other".into(),
         });
-        let ok = v["status"].as_u64().is_some_and(|s| s < 400) && v["error"].is_null();
+        let ok = usage::went_well(&v);
         let error = (!ok).then(|| {
             text("error").unwrap_or_else(|| format!("HTTP {}", v["status"].as_u64().unwrap_or(0)))
         });

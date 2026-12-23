@@ -1,11 +1,14 @@
 use crate::config::{Api, Config, CountTokens, Resolved};
+use crate::harness::claude::claims;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
 use crate::harness::claude::{classifier, stuck};
 use crate::mode::{self, Mode};
+use crate::threads::Threads;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
@@ -20,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub mod limit;
+mod limit;
 mod switch;
 
 /// Headers that describe one connection, not the message.
@@ -62,9 +65,15 @@ pub struct App {
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// What `harnesses.claude.stuck` remembers of each session.
     stuck: Arc<stuck::Tracker>,
+    /// For the claim check: the conversations behind the latest replies, since a message thread's next request
+    /// holds only what is new. In memory only, and empty while `claimCheck` is off.
+    threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
 }
+
+/// The conversations kept for the claim check: the sessions and subagents at work at once.
+const KEPT_THREADS: usize = 32;
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
 /// one before, so the log never holds much more than twice this.
@@ -99,6 +108,14 @@ impl Audit {
     }
 }
 
+/// Appends a line to a log beside the audit log, which starts over at the same size.
+pub(crate) fn append_line(path: &Path, line: &str) {
+    if let Some(file) = append_to(path) {
+        let path = path.to_path_buf();
+        Audit { path, file }.write(line);
+    }
+}
+
 /// Decrements the registration count when the connection it guards goes away.
 struct Unregister(Arc<AtomicUsize>);
 impl Drop for Unregister {
@@ -127,18 +144,21 @@ fn debug_dir_when_on(app: &App) -> Option<PathBuf> {
     dir.join("debug").exists().then_some(dir)
 }
 
-const KEPT_DUMPS: usize = 30;
+// `mmate debug replay` reads a whole session back.
+const KEPT_DUMPS: usize = 200;
 
 /// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
 /// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
-/// this is the request to look at.
+/// this is the request to look at. `asked` is the request as the harness sent it, when the provider got
+/// a translation of it: `mmate debug replay` asks that one of another model.
 fn dump_request(
     app: &App,
     record: &mut Record,
-    provider: &crate::config::Provider,
+    provider: Option<&crate::config::Provider>,
     url: &str,
     headers: &HeaderMap,
     body: &[u8],
+    asked: Option<(&Value, &HeaderMap)>,
 ) {
     let Some(dir) = debug_dir_when_on(app).map(|d| d.join("dumps")) else {
         return;
@@ -146,7 +166,7 @@ fn dump_request(
     // The provider's own key header, and any header filled in from the environment, can hold a
     // secret as well as the usual ones.
     let from_env = |name: &str| {
-        provider.headers.iter().any(|(n, v)| {
+        provider.iter().flat_map(|p| &p.headers).any(|(n, v)| {
             n.eq_ignore_ascii_case(name)
                 && matches!(v, Some(crate::config::HeaderSetting::Value(v)) if v.contains("${"))
         })
@@ -154,15 +174,25 @@ fn dump_request(
     let shown: serde_json::Map<String, Value> = headers
         .iter()
         .map(|(k, v)| {
-            let secret = matches!(
-                k.as_str(),
-                "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
-            ) || provider
-                .auth
-                .header
-                .as_deref()
-                .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
-                || from_env(k.as_str());
+            let secret = match provider {
+                // Claude Code can add headers of the user's own, a gateway's token among them: of its request
+                // to Claude, only the headers known to hold no secret are shown.
+                None => !matches!(
+                    k.as_str(),
+                    "anthropic-beta" | "anthropic-version" | "content-type" | "user-agent"
+                ),
+                Some(p) => {
+                    matches!(
+                        k.as_str(),
+                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                    ) || p
+                        .auth
+                        .header
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
+                        || from_env(k.as_str())
+                }
+            };
             let value = if secret {
                 "<redacted>"
             } else {
@@ -182,15 +212,26 @@ fn dump_request(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(8)
         .collect();
+    // A fallback to Claude sends the same request a second time: the provider's stays on disk.
+    let again = if record.dump.is_some() {
+        "-fallback"
+    } else {
+        ""
+    };
     let name = format!(
-        "{}-{:04}-{session}.json",
+        "{}-{:04}-{session}{again}.json",
         iso(record.started_ms).replace([':', '.'], "-"),
         record.id,
     );
-    let dump = json!({
+    let mut dump = json!({
         "at": iso(record.started_ms), "id": record.id, "session": record.session,
         "handle": record.handle, "url": crate::upstream::redacted(url), "headers": shown, "body": body,
     });
+    // Of the harness's headers only the betas change what its request may hold, and they hold no secret.
+    if let Some((body, headers)) = asked {
+        let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok());
+        dump["asked"] = json!({ "body": body, "beta": beta });
+    }
     let path = dir.join(name);
     if std::fs::create_dir_all(&dir).is_err()
         || std::fs::write(&path, serde_json::to_vec_pretty(&dump).unwrap_or_default()).is_err()
@@ -373,9 +414,16 @@ struct Record {
     upstream_effort: Option<String>,
     /// The file `mmate debug` wrote this request to, while debugging is on.
     dump: Option<String>,
+    /// The reply as the client got it, to be added to `dump`: a thread's next request holds only what is new, so
+    /// `mmate debug replay` cannot rebuild the conversation without it.
+    reply: Vec<u8>,
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
+    moves: bool,
+    /// It was refused so, and moved: not a failure.
+    plan_limit: bool,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
     /// `harnesses.claude.stuck` moved this request to the stronger model.
@@ -384,6 +432,8 @@ struct Record {
     watch: Option<stuck::Watch>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
     timeout: Option<u64>,
+    /// Set when `claimCheck` is on and the reply may end a turn: checked once it has ended.
+    claim: Option<claims::Watch>,
 }
 
 impl Record {
@@ -409,12 +459,16 @@ impl Record {
             effort: None,
             upstream_effort: None,
             dump: None,
+            reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
+            moves: false,
+            plan_limit: false,
             judge: vec![],
             stuck: None,
             watch: None,
             timeout: None,
+            claim: None,
         }
     }
 }
@@ -453,8 +507,34 @@ fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<
         .then(|| (output as f64 / (generating as f64 / 1000.0) * 10.0).round() / 10.0)
 }
 
+/// Adds the reply to a saved request.
+fn save_reply(dump: &str, reply: &[u8]) {
+    let Some(mut saved) = std::fs::read(dump)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return;
+    };
+    saved["reply"] = json!(String::from_utf8_lossy(reply));
+    let _ = std::fs::write(dump, serde_json::to_vec_pretty(&saved).unwrap_or_default());
+}
+
 impl Drop for Record {
     fn drop(&mut self) {
+        if let Some(watch) = self.claim.take() {
+            claims::finish(
+                self.app.cfg(),
+                &self.app.threads,
+                self.session.clone(),
+                watch,
+                &self.reply,
+            );
+        }
+        if let Some(dump) = &self.dump
+            && !self.reply.is_empty()
+        {
+            save_reply(dump, &self.reply);
+        }
         let Some(file) = &self.app.audit else { return };
         let total = self.started.elapsed().as_millis();
         let line = json!({
@@ -465,6 +545,7 @@ impl Drop for Record {
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "stuck": self.stuck, "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "planLimit": self.plan_limit.then_some(true),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -518,6 +599,9 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
+                if self.record.dump.is_some() || self.record.claim.is_some() {
+                    self.record.reply.extend_from_slice(chunk);
+                }
                 self.scan.feed(chunk);
                 if let Some(watch) = &mut self.record.watch {
                     watch.feed(chunk);
@@ -566,6 +650,10 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
+    if record.moves && limit::reached_until(status, res.headers(), now_ms() / 1000).is_some() {
+        record.plan_limit = true;
+        record.error = Some("Claude's usage limit is reached".into());
+    }
     let body = Body::from_stream(Tracked {
         inner: Box::pin(res.bytes_stream()),
         record,
@@ -632,6 +720,7 @@ impl App {
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
             stuck: Default::default(),
+            threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
         }
     }
@@ -966,11 +1055,13 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return serve(State(app), req).await;
     }
     let (mut parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+    let Ok(mut bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
         return error_response(StatusCode::BAD_REQUEST, "cannot read the request body");
     };
     let cfg = app.cfg();
     let mut parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // The Claude model `stuck` renamed this request to.
+    let mut renamed = None;
     // Stuck on a failing command: decided once per request of Claude Code's, and not for one that
     // `serve` will have sent again with the whole conversation.
     if parts.extensions.get::<stuck::Decided>().is_none()
@@ -989,7 +1080,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
                 && crate::harness::claude::route::users_model(&cfg, asked).as_deref() != Some(&rule.model)
                 // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
                 && (cfg.resolve(&rule.model).is_some()
-                    || !app.limits.reached(&rule.model, now_ms() / 1000))
+                    || !app.limits.reached(limit::login(&parts.headers), &rule.model, None, now_ms() / 1000))
         });
         let turn = app.stuck.turn(rule, &key, body);
         // Not audited: the resend is.
@@ -1000,25 +1091,41 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         let decided = Arc::new(AtomicBool::new(moved.is_some()));
         parts.extensions.insert(stuck::Decided(decided));
         if let Some(rule) = moved {
-            return switch::to(app, &parts, body.take(), &rule.model).await;
+            // A model of the user's is a move like any other.
+            if cfg.resolve(&rule.model).is_some() {
+                return switch::to(app, &parts, body.take(), &rule.model).await;
+            }
+            // Claude's own goes on as a request for it would, its usage limit included. `turn` only
+            // says `Stronger` for a request that is free to change model.
+            body["model"] = json!(rule.model);
+            bytes = Bytes::from(body.to_string());
+            renamed = Some(rule.model.clone());
         }
     }
-    let again = |bytes: Bytes| {
-        let mut r = Request::new(Body::from(bytes));
-        *r.method_mut() = parts.method.clone();
-        *r.uri_mut() = parts.uri.clone();
-        *r.headers_mut() = parts.headers.clone();
-        r.headers_mut().remove("content-length");
-        *r.extensions_mut() = parts.extensions.clone();
-        r
-    };
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
-    if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
+    let mut res = if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
         && let Some(body) = &parsed
         && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
     {
-        return limit::answer(app, &parts, body.clone(), &claude, instead).await;
+        limit::answer(app, &parts, bytes, body, &claude, instead).await
+    } else {
+        with_fallbacks(app, &parts, bytes, parsed).await
+    };
+    if let Some(model) = renamed {
+        switch::say(&mut res, &model);
     }
+    res
+}
+
+/// Sends a model call where its route says, trying the model's `fallback` list in order while it answers
+/// with a status that says it cannot.
+async fn with_fallbacks(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    parsed: Option<Value>,
+) -> Response<Body> {
+    let cfg = app.cfg();
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
@@ -1033,15 +1140,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         _ => vec![],
     };
     if chain.is_empty() {
-        return retryable(serve(State(app), again(bytes)).await).await;
+        return retryable(serve(State(app), switch::request(parts, bytes)).await).await;
     }
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
         parsed["model"] = json!(handle);
-        let mut res =
-            retryable(serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await)
-                .await;
+        let request = switch::request(parts, Bytes::from(parsed.to_string()));
+        let mut res = retryable(serve(State(app.clone()), request).await).await;
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
@@ -1087,8 +1193,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id(), "claudeLimits": app.limits.json() }),
+                &json!({ "ok": true, "pid": std::process::id() }),
             );
+        }
+        // For `mmate status`. Apart from the health check, whose reply must stay small: the shim
+        // reads only 4 KiB of it.
+        "/__limit" => {
+            let query = req.uri().query().unwrap_or_default();
+            return json_response(StatusCode::OK, &app.limits.status(query, now_ms() / 1000));
         }
         "/__register" => {
             // A session's shim holds this open for its lifetime: open registrations are live
@@ -1215,6 +1327,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
+    record.moves = parts.extensions.get::<limit::Moves>().is_some();
     record.session = parts
         .headers
         .get("x-claude-code-session-id")
@@ -1231,16 +1344,32 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let asked = model.clone().unwrap_or_default();
     let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);
     let stuck_key = stuck_key.and_then(|_| stuck::key(&parts.headers));
+    if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
+        record.claim = claims::watch(&app.threads, &parsed);
+    }
     let to_claude = |mut record: Record, parsed: &Value| {
         record.watch = stuck_key
             .as_deref()
             .map(|key| stuck::Watch::new(app.stuck.clone(), key, &asked));
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
+        let headers = passthrough_headers(&parts.headers);
+        // Claude is a provider too: `mmate debug replay` needs the requests it answered.
+        if !counting {
+            dump_request(
+                &app,
+                &mut record,
+                None,
+                &anthropic_url,
+                &headers,
+                &bytes,
+                None,
+            );
+        }
         app.forward(
             record,
             anthropic_url.clone(),
             parts.method.clone(),
-            passthrough_headers(&parts.headers),
+            headers,
             reqwest::Body::from(bytes),
         )
     };
@@ -1318,11 +1447,19 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
         let guard = guard_for(&app, &parsed, record.session.as_deref());
-        return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
+        return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;
     let plain = serde_json::to_vec(&p.body).expect("json value");
-    dump_request(&app, &mut record, r.provider, &p.url, &p.headers, &plain);
+    dump_request(
+        &app,
+        &mut record,
+        Some(r.provider),
+        &p.url,
+        &p.headers,
+        &plain,
+        (!counting).then_some((&parsed, &parts.headers)),
+    );
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -1805,18 +1942,20 @@ async fn chat_call(
     mut record: Record,
     r: &Resolved<'_>,
     p: crate::upstream::Prepared,
-    streaming: bool,
+    asked: (&Value, &HeaderMap),
     guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
+    let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
     dump_request(
         app,
         &mut record,
-        r.provider,
+        Some(r.provider),
         &p.url,
         &p.headers,
         p.body.to_string().as_bytes(),
+        Some(asked),
     );
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
@@ -1840,6 +1979,10 @@ async fn chat_call(
     if !status.is_success() {
         record.status = status.as_u16();
         let bytes = res.bytes().await.unwrap_or_default();
+        // The refusal is what a dump is most often read for.
+        if record.dump.is_some() {
+            record.reply = bytes.to_vec();
+        }
         return json_response(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),
@@ -1903,6 +2046,10 @@ async fn chat_call(
                             .await;
                     message["safeguard_results"] = results;
                     record.judge = failed;
+                }
+                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() {
+                    record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)
             }

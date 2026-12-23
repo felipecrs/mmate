@@ -54,7 +54,8 @@ script it prints this list.
 | `status [--json] [--minutes N] [--session ID] [--model ID]` | Requests per model over the last N minutes (default 60), with tokens per second, the route, and the problems the last `doctor` found. |
 | `doctor [--models] [--quiet] [--json]` | Check the setup and say how to repair each problem. `--models` also checks each model; `--quiet` prints nothing when all is well. |
 | `logs [-n N] [-f] [--json]` | The last N requests (default 20), as a table or as JSON lines. `-f` follows. |
-| `debug on\|off\|clear` | Save every request sent to a provider under `dumps/` in the state folder, stop saving, or delete the dumps. |
+| `debug on\|off\|clear` | Save every request sent to a provider, Claude included, and its reply under `dumps/` in the state folder, stop saving, or delete the dumps. |
+| `debug replay --model MODEL... [--judge MODEL] [--session ID] [--dumps DIR] [--steps N]` | Ask other models the saved requests of a session and compare the next step each would take ([Replay a session](/guides/replay/)). |
 | `debug effort` | Measure how each effort level, or raw value with `--values`, changes a model's output ([Reasoning effort](/guides/reasoning-effort/#measure-it)). |
 | `debug classifier [MODEL] [--cases N\|all] [--jobs N]` | Try a model as the Auto mode judge on cases with known answers ([Auto mode](/guides/auto-mode/#try-a-model-as-the-judge)). |
 

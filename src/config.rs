@@ -991,6 +991,9 @@ impl Config {
         {
             out.push(("harnesses.claude.stuck.model".into(), &mut s.model));
         }
+        if let Some(c) = t.claude.claim_check.as_mut() {
+            out.push(("harnesses.claude.claimCheck".into(), &mut c.model));
+        }
         out.extend(
             t.claude
                 .on_usage_limit
