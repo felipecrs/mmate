@@ -422,6 +422,17 @@ struct EffortArgs {
     /// Claude Code's levels, `off`, or `-` for none (default: all of them)
     #[arg(long = "level", value_name = "LEVEL")]
     levels: Vec<String>,
+    /// Values sent as they are in the model's reasoning parameter, to find which ones a provider honors
+    #[arg(
+        long,
+        value_name = "VALUE",
+        value_delimiter = ',',
+        conflicts_with = "levels"
+    )]
+    values: Vec<String>,
+    /// The temperature of each request, since it changes how much a model thinks; `default` leaves it out
+    #[arg(long, value_name = "T", default_value = "0")]
+    temperature: String,
     /// Requests per model and level
     #[arg(long, default_value_t = 3)]
     samples: usize,

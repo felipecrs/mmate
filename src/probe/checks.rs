@@ -6,9 +6,11 @@
 
 use super::fix::Patch;
 use super::fixtures::*;
+use super::ladder::{self, GARBAGE};
 use super::server::{self, Kind, Server};
 use super::wire::{Block, Reply, Target};
-use crate::config::{Api, Config};
+use super::{DEFAULT_PROMPT, EffortArgs, Row};
+use crate::config::{Api, Config, Reasoning};
 use serde_json::{Value, json};
 use std::future::Future;
 use std::time::Duration;
@@ -226,6 +228,19 @@ const LEVELS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 const LEVEL_TASK: &str = "How many integers from 10 to 99 have digits that sum to 9? Work it out, then answer with the count.";
 
 const BASICS: &str = "Count from 1 to 20, separated by single spaces, and write nothing else.";
+
+/// `declared` with `extra` levels put in by their usual weight: each before the first declared one above it.
+fn ranked(mut declared: Vec<String>, extra: &[String]) -> Vec<String> {
+    let rank = |l: &str| LEVELS.iter().position(|k| *k == l);
+    for level in extra {
+        let at = declared
+            .iter()
+            .position(|l| rank(l).zip(rank(level)).is_some_and(|(a, b)| a > b))
+            .unwrap_or(declared.len());
+        declared.insert(at, level.clone());
+    }
+    declared
+}
 
 fn secs(ms: u64) -> String {
     format!("{:.1} s", ms as f64 / 1000.0)
@@ -1838,12 +1853,33 @@ impl Ctx<'_> {
         self.begin("each reasoning level");
         // A level the server refuses is a client error: a 5xx, a timeout or a 429 says nothing about the level.
         let refused = |r: &Reply| (400..500).contains(&r.status) && r.status != 429;
-        let control = self.at_level("mmate-not-a-level").await;
+        let control = self.at_level(GARBAGE).await;
+        let off = match &rs.off {
+            Some(crate::config::Off::Level(v)) => Some(v.as_str()),
+            _ => None,
+        };
+        let usual = |declared: &[String]| -> Vec<String> {
+            LEVELS
+                .iter()
+                .copied()
+                .filter(|l| !declared.iter().any(|d| d == l) && Some(*l) != off)
+                .map(String::from)
+                .collect()
+        };
         if control.ok() {
+            let note =
+                "It accepted a level no model has: it ignores the value or passes it on unchecked.";
             self.push(
-                Finding::new(G, "reasoning", Status::Info, "takes any effort level, so the declared ones cannot be checked")
-                    .detail("It accepted a level no model has: it ignores the value or passes it on unchecked. `mmate debug effort` shows whether a level changes how much the model thinks."),
+                Finding::new(
+                    G,
+                    "reasoning",
+                    Status::Info,
+                    "takes any effort level, so the declared ones cannot be checked",
+                )
+                .detail(note),
             );
+            let all = ranked(rs.levels.clone(), &usual(&rs.levels));
+            self.measure_levels(&rs, all, true).await;
             return;
         }
         if !refused(&control) {
@@ -1855,24 +1891,15 @@ impl Ctx<'_> {
             ));
             return;
         }
-        let mut accepted: Vec<(String, Option<u64>)> = vec![];
+        let mut accepted: Vec<String> = vec![];
         let mut refusing: Vec<(String, String)> = vec![];
         // A declared level that is neither taken nor refused (a 503, a timeout) is not known either way.
         let mut unknown: Vec<&str> = vec![];
-        let off = match &rs.off {
-            Some(crate::config::Off::Level(v)) => Some(v.as_str()),
-            _ => None,
-        };
-        let tried = rs.levels.iter().map(String::as_str).chain(
-            LEVELS
-                .iter()
-                .copied()
-                .filter(|l| !rs.levels.iter().any(|d| d == l) && Some(*l) != off),
-        );
-        for level in tried {
+        let tried: Vec<String> = rs.levels.iter().cloned().chain(usual(&rs.levels)).collect();
+        for level in tried.iter().map(String::as_str) {
             let r = self.at_level(level).await;
             if r.ok() {
-                accepted.push((level.to_string(), r.output_tokens));
+                accepted.push(level.to_string());
             } else if refused(&r) {
                 refusing.push((level.to_string(), r.why()));
             } else if rs.levels.iter().any(|d| d == level) {
@@ -1884,10 +1911,9 @@ impl Ctx<'_> {
             refusing.iter().filter(|(l, _)| declared(l)).collect();
         let extra: Vec<&str> = accepted
             .iter()
-            .map(|(l, _)| l.as_str())
+            .map(String::as_str)
             .filter(|l| !declared(l))
             .collect();
-        let rank = |l: &str| LEVELS.iter().position(|k| *k == l);
         if !dropped.is_empty() || !extra.is_empty() {
             let mut says = vec![];
             if !dropped.is_empty() {
@@ -1914,20 +1940,15 @@ impl Ctx<'_> {
             if let Some((l, why)) = dropped.first() {
                 f = f.detail(format!("`{l}`: {why}"));
             }
-            // The levels the server took, lowest first: a new one goes before the first declared level above it.
-            let mut levels: Vec<String> = rs
-                .levels
-                .iter()
-                .filter(|l| !dropped.iter().any(|(d, _)| d == *l))
-                .cloned()
-                .collect();
-            for level in &extra {
-                let at = levels
+            // The levels the server took, lowest first.
+            let levels = ranked(
+                rs.levels
                     .iter()
-                    .position(|l| rank(l).zip(rank(level)).is_some_and(|(a, b)| a > b))
-                    .unwrap_or(levels.len());
-                levels.insert(at, level.to_string());
-            }
+                    .filter(|l| !dropped.iter().any(|(d, _)| d == *l))
+                    .cloned()
+                    .collect(),
+                &extra.iter().map(|l| l.to_string()).collect::<Vec<_>>(),
+            );
             let kept_by_map = dropped.iter().any(|(l, _)| rs.map.values().any(|v| v == l));
             f = if kept_by_map {
                 f.detail("`reasoning.map` still points at a refused level: change it before dropping the level.")
@@ -1967,31 +1988,176 @@ impl Ctx<'_> {
                 ),
             ));
         }
-        // One sample each: enough to see a model that does not think more at a higher level, not to measure it.
-        let tokens: Vec<(&str, u64)> = rs
-            .levels
+        let taken = |l: &String| accepted.iter().any(|a| a == l);
+        let levels = ranked(
+            rs.levels.iter().filter(|l| taken(l)).cloned().collect(),
+            &accepted
+                .iter()
+                .filter(|l| !rs.levels.contains(l))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        if !levels.is_empty() {
+            self.measure_levels(&rs, levels, false).await;
+        }
+    }
+
+    /// How much each level makes the model think, against no effort at all and, when the server takes one, a made-up
+    /// level: three samples each, at temperature 0, since the temperature changes the thinking too.
+    async fn measure_levels(&mut self, rs: &Reasoning, mut levels: Vec<String>, takes_any: bool) {
+        const G: &str = "Reasoning";
+        const SAMPLES: usize = 3;
+        self.begin("how much each level thinks");
+        if takes_any {
+            levels.push(GARBAGE.into());
+        }
+        let handle = self.t.handle.clone();
+        let args = |levels: Vec<String>, values: Vec<String>, temperature| EffortArgs {
+            models: vec![handle.clone()],
+            levels,
+            values,
+            temperature,
+            samples: SAMPLES,
+            parallel: SAMPLES,
+            max_tokens: 8000,
+            prompt: DEFAULT_PROMPT.to_string(),
+        };
+        let cfg = self.t.cfg.clone();
+        let mut rows = vec![];
+        let mut runs = vec![args(vec![], levels, Some(0.0))];
+        if rs.off.is_some() {
+            runs.push(args(vec!["off".into()], vec![], Some(0.0)));
+        }
+        // No temperature at all, to say what a client that sends none gets.
+        runs.push(args(vec!["-".into()], vec![], None));
+        for run in runs {
+            let hot = run.temperature.is_none();
+            match super::effort(&cfg, run, |_| {}).await {
+                Ok(out) => rows.extend(out.into_iter().map(|r| (r, hot))),
+                Err(e) => return self.push(Finding::new(G, "reasoning-effect", Status::Info, e)),
+            }
+        }
+        let samples = |r: &Row| {
+            r.outcomes
+                .iter()
+                .filter_map(|o| o.as_ref().ok())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // A refused `off` is a finding of its own; any other request that fails leaves nothing to compare.
+        let off_why = rows
             .iter()
-            .filter_map(|l| {
-                accepted
-                    .iter()
-                    .find(|(a, _)| a == l)
-                    .and_then(|(a, t)| t.map(|t| (a.as_str(), t)))
-            })
+            .find(|(r, _)| r.effort == "off" && samples(r).is_empty())
+            .and_then(|(r, _)| r.outcomes.iter().find_map(|o| o.as_ref().err()).cloned());
+        let off_refused = off_why.is_some();
+        rows.retain(|(r, _)| !(r.effort == "off" && samples(r).is_empty()));
+        if let Some((r, _)) = rows.iter().find(|(r, _)| samples(r).is_empty()) {
+            let why = r
+                .outcomes
+                .iter()
+                .find_map(|o| o.as_ref().err())
+                .cloned()
+                .unwrap_or_default();
+            return self.push(Finding::new(
+                G,
+                "reasoning-effect",
+                Status::Info,
+                format!("could not measure what `{}` does: {why}", r.effort),
+            ));
+        }
+        let all: Vec<_> = rows
+            .iter()
+            .filter(|(_, hot)| !*hot)
+            .flat_map(|(r, _)| samples(r))
             .collect();
-        if let (Some((low, few)), Some((high, many))) = (tokens.first(), tokens.last())
-            && tokens.len() > 1
-            && many <= few
-        {
-            self.push(
-                Finding::new(
-                    G,
-                    "reasoning-effect",
-                    Status::Info,
-                    format!("wrote no more at `{high}` than at `{low}` ({many} against {few} tokens, one sample each)"),
-                )
-                .detail("The level may not change how much it thinks. `mmate debug effort --level low --level high --samples 3` measures it properly."),
+        // Thinking tokens or characters when every reply says, else what it wrote (which holds the thinking).
+        let thought =
+            all.iter().all(|s| s.reasoning.is_some()) && all.iter().any(|s| s.reasoning > Some(0));
+        let unit = match (thought, all.iter().all(|s| s.reasoning_field.is_some())) {
+            (true, true) => "thinking tokens",
+            (true, false) => "characters of thinking",
+            (false, _) => "output tokens",
+        };
+        let value = |r: &Row| {
+            let v = samples(r)
+                .iter()
+                .map(|s| {
+                    if thought {
+                        s.reasoning.unwrap_or(0)
+                    } else {
+                        s.output_tokens
+                    }
+                })
+                .collect();
+            ladder::Range::of(v)
+        };
+        let find = |name: &str, hot: bool| {
+            rows.iter()
+                .find(|(r, h)| r.effort == name && *h == hot)
+                .map(|(r, _)| value(r))
+        };
+        let none = find("-", false).unwrap_or(ladder::Range::of(vec![]));
+        let measured = ladder::Measured {
+            levels: rows
+                .iter()
+                .filter(|(r, hot)| {
+                    !*hot && r.effort != "-" && r.effort != "off" && r.effort != GARBAGE
+                })
+                .map(|(r, _)| (r.effort.clone(), value(r)))
+                .collect(),
+            none,
+            garbage: find(GARBAGE, false),
+            off: find("off", false),
+            off_refused,
+        };
+        let verdict = ladder::judge(rs, &measured);
+        let spread = |r: ladder::Range| {
+            if r.lo == r.hi {
+                r.mid.to_string()
+            } else {
+                format!("{} ({}-{})", r.mid, r.lo, r.hi)
+            }
+        };
+        let mut said = vec![format!("no effort {}", spread(none))];
+        said.extend(
+            measured
+                .levels
+                .iter()
+                .map(|(l, v)| format!("{l} {}", spread(*v))),
+        );
+        said.extend(measured.off.map(|v| format!("off {}", spread(v))));
+        said.extend(
+            measured
+                .garbage
+                .map(|v| format!("a made-up level {}", spread(v))),
+        );
+        let mut f =
+            Finding::new(G, "reasoning-effect", verdict.status, verdict.title).detail(format!(
+                "median {unit} of {SAMPLES} at temperature 0: {}",
+                said.join(", ")
+            ));
+        if let Some(hot) = find("-", true).filter(|h| !h.like(none)) {
+            f = f.detail(format!(
+                "Without a `temperature`, no effort gives {}: a client that sends none gets the provider's default, and thinks differently.",
+                spread(hot)
+            ));
+        }
+        if let Some(why) = off_why {
+            f = f.detail(format!("`off`: {why}"));
+        }
+        if all.iter().any(|s| s.temperature != Some(0.0)) {
+            f = f.detail("Some requests went without temperature 0 (refused or dropped), so these numbers vary more.");
+        }
+        if let Some(fix) = verdict.fix {
+            f = f.fixed_by(
+                Patch {
+                    reasoning: Some(fix),
+                    ..Patch::default()
+                },
+                format!("measured: the median of {SAMPLES} requests per value"),
             );
         }
+        self.push(f);
     }
 
     // ---- Limits ----

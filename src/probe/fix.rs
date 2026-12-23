@@ -1,7 +1,7 @@
 //! A change to a model's config that a probe finding asks for, applied to a copy to see whether it works and
 //! printed as the config the user pastes.
 
-use crate::config::Config;
+use crate::config::{Config, Reasoning};
 use serde_json::{Map, Value, json};
 
 /// What a fix sets. Every field is one setting of the config reference.
@@ -17,6 +17,8 @@ pub struct Patch {
     pub vision: Option<bool>,
     /// The model's `reasoning.levels`, the whole list.
     pub reasoning_levels: Option<Vec<String>>,
+    /// The model's whole `reasoning`, which wins over `reasoning_levels`.
+    pub reasoning: Option<Reasoning>,
     /// The provider's.
     pub base_url: Option<String>,
 }
@@ -63,6 +65,7 @@ impl Patch {
             .reasoning_levels
             .clone()
             .or(self.reasoning_levels.take());
+        self.reasoning = other.reasoning.clone().or(self.reasoning.take());
         self.base_url = other.base_url.clone().or(self.base_url.take());
     }
 
@@ -125,6 +128,9 @@ impl Patch {
         if let Some(levels) = &self.reasoning_levels {
             model.reasoning.get_or_insert_with(Default::default).levels = levels.clone();
         }
+        if let Some(r) = &self.reasoning {
+            model.reasoning = Some(r.clone());
+        }
         if let Some(u) = &self.base_url
             && let Some(p) = cfg.providers.get_mut(&provider)
         {
@@ -161,6 +167,9 @@ impl Patch {
             // The whole `reasoning` object: an entry that sets one replaces the model's, so `off` and `map` come along.
             let mut r = model.reasoning.clone().unwrap_or_default();
             r.levels = levels.clone();
+            m.insert("reasoning".into(), json!(r));
+        }
+        if let Some(r) = &self.reasoning {
             m.insert("reasoning".into(), json!(r));
         }
         let mut p = Map::new();

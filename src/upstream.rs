@@ -18,7 +18,7 @@ pub struct Prepared {
     pub api: Api,
 }
 
-fn set_path(body: &mut Value, path: &str, value: Value) {
+pub(crate) fn set_path(body: &mut Value, path: &str, value: Value) {
     let mut at = body;
     let mut parts = path.split('.').peekable();
     while let Some(key) = parts.next() {
