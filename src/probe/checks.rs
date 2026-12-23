@@ -1988,6 +1988,23 @@ impl Ctx<'_> {
                 ),
             ));
         }
+        // A fix built without a declared level would drop it.
+        if !unknown.is_empty() {
+            self.push(Finding::new(
+                G,
+                "reasoning-effect",
+                Status::Info,
+                format!(
+                    "not measured: could not tell whether it takes {}",
+                    unknown
+                        .iter()
+                        .map(|l| format!("`{l}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+            return;
+        }
         let taken = |l: &String| accepted.iter().any(|a| a == l);
         let levels = ranked(
             rs.levels.iter().filter(|l| taken(l)).cloned().collect(),
@@ -2044,20 +2061,27 @@ impl Ctx<'_> {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        // A refused `off` is a finding of its own; any other request that fails leaves nothing to compare.
+        // A refused `off` is a finding of its own. A busy server or a timeout refuses nothing, and fewer than two
+        // samples say nothing.
+        let errors = |r: &Row| {
+            r.outcomes
+                .iter()
+                .filter_map(|o| o.as_ref().err())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let refusal = |e: &String| e.starts_with('4') && !e.starts_with("429");
+        let refused_off = |r: &Row| {
+            r.effort == "off" && errors(r).iter().filter(|e| refusal(e)).count() == r.outcomes.len()
+        };
         let off_why = rows
             .iter()
-            .find(|(r, _)| r.effort == "off" && samples(r).is_empty())
-            .and_then(|(r, _)| r.outcomes.iter().find_map(|o| o.as_ref().err()).cloned());
+            .find(|(r, _)| refused_off(r))
+            .and_then(|(r, _)| errors(r).into_iter().next());
         let off_refused = off_why.is_some();
-        rows.retain(|(r, _)| !(r.effort == "off" && samples(r).is_empty()));
-        if let Some((r, _)) = rows.iter().find(|(r, _)| samples(r).is_empty()) {
-            let why = r
-                .outcomes
-                .iter()
-                .find_map(|o| o.as_ref().err())
-                .cloned()
-                .unwrap_or_default();
+        rows.retain(|(r, _)| !refused_off(r));
+        if let Some((r, _)) = rows.iter().find(|(r, _)| samples(r).len() < 2) {
+            let why = errors(r).into_iter().next().unwrap_or_default();
             return self.push(Finding::new(
                 G,
                 "reasoning-effect",

@@ -1409,3 +1409,21 @@ async fn a_level_the_server_would_not_answer_is_not_called_fine() {
     assert_eq!(f.status, Status::Info, "{}", f.title);
     assert!(f.title.contains("`high`"), "{}", f.title);
 }
+
+/// A busy server says nothing about a level or about `off`: nothing is judged, and no fix is offered.
+#[tokio::test]
+async fn a_busy_server_is_not_taken_for_a_refusal() {
+    for busy in ["none", "medium"] {
+        let (r, _) = reasoning_of(
+            Quirks {
+                levels: Some(&["none", "low", "medium", "high"]),
+                unwell: Some(busy),
+                ..Quirks::default()
+            },
+            r#"["low", "medium", "high"], "off": "none""#,
+        )
+        .await;
+        assert_eq!(status(&r, "reasoning-effect"), Status::Info, "{busy}");
+        assert!(r.fix.is_empty(), "{busy}: {:?}", r.fix);
+    }
+}

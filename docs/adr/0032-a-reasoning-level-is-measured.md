@@ -30,8 +30,11 @@ reordered the ladder on that noise.
 The full probe measures what it accepted: three requests per level at temperature 0, plus no effort, `off`, and a
 made-up level when the server takes one. A last run with no temperature is only reported, for a client that sends none.
 
-Two levels differ only when their samples do not overlap and their medians are more than a fifth apart. So a level is
-called ignored, or out of order, only on samples that say so, and the probe then suggests `levels`, `map` and `off`.
+A level is ignored when its median is within a fifth of the made-up one's, and only two declared levels that are count:
+one may be the honest default. A level is out of order when its samples do not overlap those of a lower one and their
+medians are more than a fifth apart. The suggestion changes only what was found wrong: `off` alone leaves `levels` and
+`map`, and the user's `map` entries stay. Nothing is judged when a declared level could not be tried or a value answered
+fewer than two of its three requests, and only a 4xx counts as `off` refused.
 
 ## Consequences
 
