@@ -35,6 +35,9 @@ export type Row = {
 
 export type Totals = { requests: number; inputTokens: number; outputTokens: number }
 
+// A claim of a reply that nothing it ran backs (`claimCheck`).
+export type Claim = { claim: string; why: string }
+
 export type Status = {
   ok: boolean
   mode: 'mmate' | 'claude' | 'off'
@@ -54,6 +57,9 @@ export type Status = {
   delegates?: { haiku?: Route; sonnet?: Route; opus?: Route }
   totals?: { claude?: Totals; other?: Totals }
   savedUsd?: number
+  // `claimCheck` is on, and this session's flagged claims, oldest first.
+  claimCheck?: boolean
+  claims?: Claim[]
   rows: Row[]
 }
 

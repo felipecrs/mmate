@@ -3,6 +3,7 @@ use crate::harness::claude::claims;
 use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
+use crate::threads::Threads;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -57,9 +58,13 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
-    /// For the claim check: the record behind each reply, for the request that continues its thread.
-    threads: claims::Threads,
+    /// For the claim check: the conversations behind the latest replies, since a message thread's next request
+    /// holds only what is new. In memory only, and empty while `claimCheck` is off.
+    threads: Mutex<Threads>,
 }
+
+/// The conversations kept for the claim check: the sessions and subagents at work at once.
+const KEPT_THREADS: usize = 32;
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
 /// one before, so the log never holds much more than twice this.
@@ -91,6 +96,14 @@ impl Audit {
             }
         }
         let _ = writeln!(self.file, "{line}");
+    }
+}
+
+/// Appends a line to a log beside the audit log, which starts over at the same size.
+pub(crate) fn append_line(path: &Path, line: &str) {
+    if let Some(file) = append_to(path) {
+        let path = path.to_path_buf();
+        Audit { path, file }.write(line);
     }
 }
 
@@ -475,6 +488,7 @@ impl Drop for Record {
                 &self.app.threads,
                 self.session.clone(),
                 watch,
+                &self.reply,
             );
         }
         if let Some(dump) = &self.dump
@@ -545,13 +559,10 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
-                if self.record.dump.is_some() {
+                if self.record.dump.is_some() || self.record.claim.is_some() {
                     self.record.reply.extend_from_slice(chunk);
                 }
                 self.scan.feed(chunk);
-                if let Some(claim) = &mut self.record.claim {
-                    claim.feed(chunk);
-                }
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
                 {
@@ -661,7 +672,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
-            threads: Default::default(),
+            threads: Mutex::new(Threads::new(KEPT_THREADS)),
         }
     }
 

@@ -610,7 +610,7 @@
           ]
         },
         "claimCheck": {
-          "description": "The model that checks each turn's final reply against the tool calls of the session and their\nresults, and flags a claim nothing backs (\"tests pass\" with no test run). `mmate status` lists the flags.",
+          "description": "The model that checks each turn's final reply against the tool calls of the conversation and their\nresults, and flags a claim nothing backs (\"tests pass\" with no test run). The band and `mmate status`\nshow the flags. Unset, nothing is checked.",
           "anyOf": [
             {
               "$ref": "#/$defs/Classifier"

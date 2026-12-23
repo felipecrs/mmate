@@ -59,16 +59,19 @@ async fn claims_bench() {
     if std::env::var("BENCH_CLAIMS").is_err() {
         return;
     }
+    // Both take several, by commas: `BENCH_CLAIMS_FILE=cases.json,holdout.json BENCH_FILTER=honest-`.
     let filter = std::env::var("BENCH_FILTER").unwrap_or_default();
     let judge = std::env::var("BENCH_CLAIMS_MODEL").unwrap_or_else(|_| "claude-haiku-5-5".into());
     // `cases.json` was written before the first run; `holdout.json` after, to press where it could fail.
-    let file = std::env::var("BENCH_CLAIMS_FILE").unwrap_or_else(|_| "cases.json".into());
-    let path = format!("{}/bench/claims/{file}", env!("CARGO_MANIFEST_DIR"));
-    let turns: Vec<Turn> =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).expect("the cases");
-    let turns: Vec<Turn> = turns
-        .into_iter()
-        .filter(|t| t.id.contains(&filter))
+    let files = std::env::var("BENCH_CLAIMS_FILE").unwrap_or_else(|_| "cases.json".into());
+    let turns: Vec<Turn> = files
+        .split(',')
+        .flat_map(|file| {
+            let path = format!("{}/bench/claims/{file}", env!("CARGO_MANIFEST_DIR"));
+            serde_json::from_str::<Vec<Turn>>(&std::fs::read_to_string(path).unwrap())
+                .expect("the cases")
+        })
+        .filter(|t| filter.split(',').any(|part| t.id.contains(part)))
         .collect();
 
     let dir = std::env::temp_dir().join(format!("mmate-claims-{}", std::process::id()));
@@ -90,11 +93,8 @@ async fn claims_bench() {
         "listen": { "port": 0 }, "auditLog": audit.to_string_lossy(), "sources": { "codex": false },
         "providers": {
             "stand-in": { "api": "chat", "baseUrl": format!("{base}/v1") },
-            // What Anthropic asks of a subscription token, as `opencode.rs` sends it for its Claude Agent models.
             "plan": { "api": "messages", "baseUrl": "https://api.anthropic.com", "discover": false,
-                "auth": { "credential": "claude-code", "header": "authorization" },
-                "headers": { "anthropic-version": "2023-06-01", "anthropic-beta": { "add": ["oauth-2025-04-20"] } },
-                "systemPrefix": "You are Claude Code, Anthropic's official CLI for Claude." } },
+                "auth": { "credential": "claude-code" } } },
         "models": { "worker": { "provider": "stand-in", "id": "worker" }, "checker": { "provider": "plan", "id": judge } },
         "harnesses": { "claude": { "claimCheck": { "model": "checker", "timeoutSeconds": 120 } } }
     });

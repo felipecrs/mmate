@@ -68,7 +68,16 @@ pub(super) fn status(
         })
         .unwrap_or_default();
     mmate::usage::mark_replaced(&mut rows, &delegates, &claude::settings::DELEGATE_IDS);
-    let claims = claude::claims::flagged(&path, session.as_deref(), now, window);
+    let claim_check = cfg
+        .as_ref()
+        .is_some_and(|c| c.harnesses.claude.claim_check.is_some());
+    let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
+    if let Some(e) = failing.filter(|_| claim_check) {
+        problems.push(format!(
+            "claim check is failing: {}",
+            e.chars().take(160).collect::<String>()
+        ));
+    }
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -82,7 +91,7 @@ pub(super) fn status(
             .collect();
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
-        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claims": claims, "rows": rows });
+        let out = json!({ "ok": working, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
