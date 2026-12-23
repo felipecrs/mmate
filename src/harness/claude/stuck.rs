@@ -14,6 +14,7 @@ use super::settings::Stuck;
 use axum::http::HeaderMap;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -50,10 +51,11 @@ pub fn key(headers: &HeaderMap) -> Option<String> {
     })
 }
 
-/// What was decided for a client's request (`true`: the stronger model), kept on the request so the
-/// passes it makes through the router (a move, a `fallback` list) do not decide it again.
-#[derive(Clone, Copy)]
-pub struct Decided(pub bool);
+/// What was decided for a client's request, kept on it so the passes it makes through the router (a
+/// move, a `fallback` list) do not decide it again. `true`: it goes to the stronger model, and the first
+/// pass has yet to say so in the audit log.
+#[derive(Clone)]
+pub struct Decided(pub Arc<AtomicBool>);
 
 #[derive(Debug, PartialEq)]
 pub enum Turn {
@@ -66,6 +68,11 @@ pub enum Turn {
 }
 
 impl Tracker {
+    /// Whether no session was ever followed, so no thread can be on a model of this module's choosing.
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
+    }
+
     /// Which model answers this request. With no `rule` (`stuck` is off, or must not move this request)
     /// nothing is counted or moved, but a thread another model wrote is still asked for again.
     pub fn turn(&self, rule: Option<&Stuck>, session: &str, request: &Value) -> Turn {
@@ -137,7 +144,11 @@ impl Tracker {
 impl Session {
     /// Takes in the tool calls and results a request carries: the new ones of a thread, or all of them.
     fn learn(&mut self, rule: &Stuck, messages: &Value) {
-        for message in messages.as_array().into_iter().flatten() {
+        let messages = messages.as_array().map(Vec::as_slice).unwrap_or_default();
+        // Only what follows the last reply is new, and only that sets off a switch: a whole history sent
+        // again (a restart, a compaction) does not act on failures the session has left behind.
+        let new = messages.iter().rposition(|m| m["role"] == "assistant");
+        for (i, message) in messages.iter().enumerate() {
             for block in message["content"].as_array().into_iter().flatten() {
                 match block["type"].as_str() {
                     Some("tool_use") => {
@@ -165,7 +176,9 @@ impl Session {
                             *n += 1;
                             if *n >= rule.after.get() {
                                 *n = 0;
-                                self.escalated = Some((command.clone(), rule.turns.get()));
+                                if new.is_none_or(|new| i > new) {
+                                    self.escalated = Some((command.clone(), rule.turns.get()));
+                                }
                             }
                         }
                     }
@@ -333,6 +346,25 @@ mod tests {
         reply(&t, "strong", 2, "ls");
         // `native`, a usage limit or `stuck` removed from the config.
         assert_eq!(t.turn(None, "s", &result(2, true)), Turn::Resend);
+    }
+
+    #[test]
+    fn old_failures_in_a_history_sent_again_move_nothing() {
+        let call = |id: &str, command: &str, ok: bool| {
+            [
+                json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": id, "input": { "command": command } }] }),
+                json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": !ok, "content": "Exit code 1" }] }),
+            ]
+        };
+        // A restarted router gets the whole conversation: the failures are long behind the session.
+        let messages = [
+            call("a", "make", false),
+            call("b", "make", false),
+            call("c", "ls", true),
+        ];
+        let history = json!({ "model": "cheap", "tools": [{}], "messages": messages.concat() });
+        let t = Arc::new(Tracker::default());
+        assert_eq!(t.turn(Some(&rule(2, 2)), "s", &history), Turn::Own);
     }
 
     #[test]

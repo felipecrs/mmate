@@ -90,11 +90,11 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         router::spawn(cfg).await.unwrap()
     };
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let ask = async |router: SocketAddr, thread: Value, messages: Vec<Value>| {
+    let ask_as = async |session: &str, router: SocketAddr, thread: Value, messages: Vec<Value>| {
         let res = client
             .post(format!("http://{router}/v1/messages"))
             .header("content-type", "application/json")
-            .header("x-claude-code-session-id", "s")
+            .header("x-claude-code-session-id", session)
             .body(json!({ "model": "claude-haiku-5-5", "tools": [{ "name": "Bash" }], "thread": thread, "messages": messages }).to_string())
             .send()
             .await
@@ -104,6 +104,7 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         let body = String::from_utf8(res.bytes().await.unwrap().to_vec()).unwrap();
         (status, moved, body)
     };
+    let ask = async |router, thread, messages| ask_as("s", router, thread, messages).await;
     let create = json!({ "type": "create" });
     let history = vec![
         json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "make" } }] }),
@@ -138,6 +139,10 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(told(), Some(("claude-sonnet-5-6".to_string(), 1)));
+    // The reply named the thread and the command, so the next result alone is enough to go on there.
+    let next = json!({ "type": "continue", "previous_message_id": "msg_2" });
+    assert_eq!(ask(claude, next, vec![failed("t2")]).await.0, 200);
+    assert_eq!(asked.lock().unwrap().last().unwrap(), "claude-sonnet-5-6");
 
     // A model of the user's: the whole conversation goes to it, and the reply says so.
     let (mine, _b) = start("big", "").await;
@@ -163,9 +168,37 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         json!({ "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "make" } }] }),
         failed("t1"),
     ];
-    let (status, moved, _) = ask(down, json!({ "type": "create" }), history).await;
+    let (status, moved, _) =
+        ask_as("s-down", down, json!({ "type": "create" }), history.clone()).await;
     assert_eq!(*asked.lock().unwrap(), ["vendor/down", "vendor/big"]);
     assert_eq!((status, moved.unwrap()), (200, "big".parse().unwrap()));
+    // One request went to the stronger model, however many models it took to answer it.
+    let told_down = || {
+        let log = std::fs::read_to_string(&audit).unwrap_or_default();
+        mmate::usage::stuck(&log, router::now_ms(), 60_000, Some("s-down"))
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(told_down(), Some(("down".to_string(), 1)));
+
+    // A session `models` already sends to the stronger model has nowhere to move.
+    let (already, _e) = start("big", r#", "models": { "haiku": "big" }"#).await;
+    asked.lock().unwrap().clear();
+    let (status, moved, _) =
+        ask_as("s-already", already, json!({ "type": "create" }), history).await;
+    assert_eq!((status, moved), (200, None));
+    assert_eq!(*asked.lock().unwrap(), ["vendor/big"]);
+
+    // Asking for a Claude model that `models` sends elsewhere would not reach it.
+    let refused = Config::parse(
+        r#"{ "providers": { "p": { "api": "messages", "baseUrl": "http://127.0.0.1:1" } },
+             "models": { "big": { "provider": "p", "id": "vendor/big" } },
+             "harnesses": { "claude": { "models": { "sonnet": "big" }, "stuck": { "model": "claude-sonnet-5-6" } } } }"#,
+    );
+    assert!(
+        refused
+            .unwrap_err()
+            .contains("harnesses.claude.stuck.model")
+    );
 
     // A session on `native` asked for its own model alone, stuck or not.
     mode::set(Some(Mode::Native), None, Some("s-native")).unwrap();
