@@ -395,3 +395,23 @@ test('after a command kept failing the band says which model was asked', async (
   expect(toasts.filter(x => x.includes('kept failing'))).toHaveLength(1)
   await ui.unmount()
 })
+
+test("the band says back on Claude only once the limit's time has passed", async ($: any, on: any) => {
+  const key = 'status --json --minutes 1440 --session sid --model claude-sonnet-5-5'
+  const say = (limit: unknown) => ({ exitCode: 0, stdout: status({ limit, route: { model: 'claude-sonnet-5-5', via: 'claude' } }), stderr: '' })
+  const until = (seconds: number) => ({ model: 'LARGE-1', until: Math.floor(Date.now() / 1000) + seconds })
+  const answers = { ...ANSWERS, [key]: say(until(3600)) }
+  const { toasts } = await start($, on, '', 'http://x', [], answers)
+  const ui = await mount($)
+  const resets = () => toasts.filter(x => x.includes('has reset')).length
+  // Gone before its time (`/model`, `native`, a router restart): the limit has not reset.
+  answers[key] = say(null)
+  await ui.press({ key: 'reload' })
+  expect(resets()).toBe(0)
+  answers[key] = say(until(-1))
+  await ui.press({ key: 'reload' })
+  answers[key] = say(null)
+  await ui.press({ key: 'reload' })
+  expect(resets()).toBe(1)
+  await ui.unmount()
+})

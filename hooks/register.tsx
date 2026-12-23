@@ -60,7 +60,8 @@ const refresh = async ($: EngineInterface) => {
     if (next?.stuck && next.stuck.requests > (previous?.stuck?.requests ?? 0)) $.ui.toast(stuckLine(next.stuck))
     // Say when the session moves to the other model at Claude's usage limit, and when it comes back.
     if (next?.limit && !before) $.ui.toast(limitLine(next.limit))
-    else if (before && next?.route && !next.limit) $.ui.toast("Claude's usage limit has reset: back on Claude.")
+    // The status also drops the limit on `/model` or `native`: it is over only once its time has passed.
+    else if (before && next?.route && !next.limit && before.until * 1000 <= Date.now()) $.ui.toast("Claude's usage limit has reset: back on Claude.")
     // Check results stand until the next refresh of a routed session.
     if (next !== null) await update($, check, () => null)
   } catch {

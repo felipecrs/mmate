@@ -62,10 +62,15 @@ pub(super) fn status(
             Some(_) => return None,
             None => None,
         };
-        let health = claude::shim::health(&format!("{}:{}", c.listen.host, c.listen.port))?;
-        let until =
-            router::limit::limited_until(&health["claudeLimits"], claude_model, now / 1000)?;
-        Some((instead, until))
+        let query: Vec<String> = [("session", session.as_deref()), ("model", claude_model)]
+            .into_iter()
+            .filter_map(|(name, value)| Some(format!("{name}={}", value?)))
+            .collect();
+        let told = claude::shim::get(
+            &format!("{}:{}", c.listen.host, c.listen.port),
+            &format!("/__limit?{}", query.join("&")),
+        )?;
+        Some((instead, told["until"].as_u64()?))
     });
     if let (Some((instead, _)), Some(r), Some(cfg)) = (&limit, &mut route, &cfg) {
         let asked = r["model"].take();
@@ -331,8 +336,10 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         )
         .chain(t.claude.models.values().cloned())
         // The Auto mode judge answers a request of its own for every tool call: one that does not answer
-        // denies them all, and nothing else shows it until then.
+        // denies them all, and nothing else shows it until then. The model for Claude's usage limit
+        // is as silent until the limit is reached.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
+        .chain(t.claude.on_usage_limit.clone())
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();

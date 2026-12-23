@@ -43,9 +43,10 @@ against about $0.02 for one Sonnet request (modeled, not measured).
   sent again does not act on old failures.
 - A Claude `model` that `harnesses.claude.models` sends to another model is refused, and a session the
   map already sends to `model` is left alone.
-- The move uses `router/switch.rs` ([ADR 0033](0033-carry-on-at-the-usage-limit.md)), for a Claude
-  model too, after the 404 above. It is decided once per request, so a `fallback` list or
-  `onUsageLimit` does not decide it again.
+- A model of the user's is reached with `router/switch.rs`
+  ([ADR 0033](0033-carry-on-at-the-usage-limit.md)). A Claude model is renamed after the 404 above and
+  goes on as any request for it would, its usage limit included. Either way it is decided once per
+  request, so a `fallback` list or `onUsageLimit` does not decide it again.
 - `turns` counts requests sent, answered or not: a stronger model that cannot answer (a wrong id, a
   refused setting) must not hold the session.
 - State is in memory. A thread the router does not know is asked for again, so a restart costs each

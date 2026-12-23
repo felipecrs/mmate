@@ -206,6 +206,13 @@ pub fn stuck(
     Some((moved.last()?.clone(), moved.len() as u64))
 }
 
+/// Whether an audit line is of a request that did not fail. A refusal for the plan's usage limit that
+/// another model then answered is not a failure.
+pub fn went_well(line: &Value) -> bool {
+    line["planLimit"] == true
+        || line["status"].as_u64().is_some_and(|s| s < 400) && line["error"].is_null()
+}
+
 /// One entry per (target, model) seen in the last `window_ms`, most recently used first.
 /// `session` keeps one Claude Code session's requests (the audit log holds them all).
 pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Vec<Value> {
@@ -241,7 +248,7 @@ pub fn rows(log: &str, now_ms: u64, window_ms: u64, session: Option<&str>) -> Ve
             r["target"].as_str().unwrap_or("?").to_string(),
             model.to_string(),
         );
-        let ok = r["status"].as_u64().is_some_and(|s| s < 400) && r["error"].is_null();
+        let ok = went_well(&r);
         let row = by.entry(key).or_default();
         row.requests += 1;
         row.failed += u64::from(!ok);
