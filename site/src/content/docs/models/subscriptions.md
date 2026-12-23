@@ -62,10 +62,11 @@ mmate reads the token from `~/.codex/auth.json` each time, and renews it by runn
 
 ## A Claude plan
 
-`claude-code` reads the token of your own `claude auth login`, and sends the beta header and the
-system line Anthropic asks of it, so a Claude plan can answer for a model you route to it. When the
-token has expired, mmate runs `claude -p` once so that Claude Code renews it. opencode's Claude
-Agent models use this credential.
+`claude-code` reads the token of your own `claude auth login`. On a `messages` provider, mmate
+sends what Anthropic asks of that token (a bearer header, the API version, the OAuth beta and the
+Claude Code system line), so a Claude plan can answer for a model you route to it. What you set
+yourself in `auth.header`, `headers` or `systemPrefix` wins. When the token has expired, mmate runs
+`claude -p` once so that Claude Code renews it. opencode's Claude Agent models use this credential.
 
 ```jsonc
 {
