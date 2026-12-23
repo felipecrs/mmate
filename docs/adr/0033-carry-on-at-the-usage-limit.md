@@ -44,14 +44,23 @@ variable is read when Claude Code starts, so it cannot change when the limit is 
   `retry-after`, and at least 10 s so a clock ahead of Anthropic's does not send the next request back.
   `five_hour` and `seven_day` cover every Claude model; any other claim covers the family of the model
   that was refused, and another family that is limited too says so with its own 429.
-- Moving is one function, `router/switch.rs`: rename the model and send the request through the usual
-  path, which takes care of the thread and of the model's `fallback`.
+- A limit is one login's: it is kept under a hash of the request's credential header, so a session on
+  another account or an API key is not moved (its conversation would go to another provider without
+  Claude ever refusing it). A refreshed login token learns of the limit from one more refused request.
+- Moving is one function, `router/switch.rs`: rename the model and send the request on, past the limit
+  check, so it is never moved twice. The usual path takes care of the thread and of the model's
+  `fallback`.
+- A key of `models` is the user's model whatever its name reads like. Before, one such as
+  `claude-opus-api` followed Claude's family rule to Claude, and as `onUsageLimit` it moved a request
+  to itself until the router's stack overflowed.
 - A session on `native` asked for Claude alone and is not moved.
 - **Too big for the named model:** its `context` bounds the session from the start, like the `sonnet`
   and `opus` models. A window of 400,000 or more changes nothing by itself, so it never delays
   compaction. Under 100,000 cannot be honored, and `mmate doctor` says so.
-- **Saying so:** the router's health check lists the limits, and `mmate status` and the band show the
-  model that answers and until when, with a toast on the move and on the way back.
+- **Saying so:** the router's health check lists the limits and the sessions each has moved, and
+  `mmate status` and the band show those sessions the model that answers and until when, with a toast
+  on the move and, once the time has passed, on the way back. The refused request is logged as
+  `planLimit` and is not counted as a failure.
 - Limits are kept in memory. A router that restarts learns of one from its first refused request.
 
 ## Considered
