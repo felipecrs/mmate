@@ -51,7 +51,11 @@ The table at the end has a row per model. `same`, `close`, `part`, `differs` and
 calls literally: the same calls, the same files or commands with other arguments, fewer of the calls made
 at once, something else, or text on both sides. The next columns count the judge's verdicts. Then come the
 errors, the input, cached and output tokens, the time, and the price at list rates. A model with errors
-counts only the steps it answered, and `-` means the audit log does not say what a step took.
+counts only the steps it answered. `-` means the audit log does not say what a step took, or a model has no
+list price. A step a model's API cannot take counts as an error, and what was left out of the others is named
+under the table.
+
+The judge reads a digest: long arguments and outputs are cut in the middle, and it is told how much.
 
 ## What it cannot tell you
 
@@ -72,8 +76,10 @@ counts only the steps it answered, and `-` means the audit log does not say what
 - Claude Code sessions, on Claude's models or yours. A request that was translated for a provider is saved
   as Claude Code sent it, too.
 - Requests that offer no tools are not steps, and neither are Claude Code's prompt suggestions.
+- Web search and the other tools Anthropic runs are not offered to the replayed model: replaying runs nothing.
 - Not Copilot CLI or VS Code requests, which name no session, nor Codex on a `responses` provider, which
   are not saved.
 - Claude Code may keep a conversation on Anthropic's side and send only what is new. mmate rebuilds it
-  from the saved replies, so turn debugging on before the session starts. The last 200 requests are kept:
-  a longer session may replay only from a later point.
+  from the saved replies, so turn debugging on before the session starts. The last 200 requests are kept,
+  side requests and other sessions' included: a longer session replays only the steps whose whole
+  conversation is still saved, and says how many are not.

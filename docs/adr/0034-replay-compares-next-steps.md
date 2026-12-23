@@ -29,7 +29,7 @@ tools, so a saved request alone cannot be asked again.
 ## Decision
 
 - Replay is an inspection tool, `mmate debug replay`, and its docs say what it cannot tell.
-- Each step is replayed from the original history. No tool runs.
+- Each step is replayed from the original history. No tool runs, so tools Anthropic runs are not offered.
 - Calls are compared literally, and a judge is optional: blind, in both orders, with no verdict when they disagree.
 - A debug dump keeps the reply, and, when the provider got a translation, the request as the harness sent it.
   `src/threads.rs` rebuilds a thread's conversation from them.

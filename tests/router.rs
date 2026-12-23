@@ -1342,8 +1342,9 @@ async fn a_translated_request_is_saved_as_asked_and_loads_for_replay() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let (steps, left_out) = mmate::replay::load(&dir.join("dumps"), Some(&audit), None).unwrap();
-    assert_eq!((steps.len(), left_out), (2, 0));
+    let mmate::replay::Session { steps, other, .. } =
+        mmate::replay::load(&dir.join("dumps"), Some(&audit), None).unwrap();
+    assert_eq!((steps.len(), other), (2, 0));
     assert_eq!(steps[1].done.text, "hi");
     let step = &steps[0];
     assert_eq!(
@@ -1419,7 +1420,8 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let create = json!({ "system": "s", "tools": [{ "name": "Bash" }], "thread": { "type": "create" },
+    let create = json!({ "system": "s", "tools": [{ "name": "Bash" }, { "type": "advisor_20260301", "name": "advisor" }],
+        "thread": { "type": "create" },
         "messages": [{ "role": "user", "content": "go" },
             { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "sig" }, { "type": "text", "text": "ok" }] },
             { "role": "user", "content": "more" }] });
@@ -1431,15 +1433,35 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
     send("abc-1", json!({ "tools": [{ "name": "Bash" }],
         "messages": [{ "role": "user", "content": [{ "type": "text", "text": "[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]" }] }] }))
     .await;
+    // Claude Code's web search asks for a tool Anthropic runs, and nothing else.
+    send(
+        "abc-1",
+        json!({ "tools": [{ "type": "web_search_20250305", "name": "web_search" }],
+        "messages": [{ "role": "user", "content": "search" }] }),
+    )
+    .await;
+    // The start of this conversation is not saved.
+    send(
+        "abc-1",
+        json!({ "thread": { "type": "continue", "previous_message_id": "msg_999" },
+        "messages": [{ "role": "user", "content": "more" }] }),
+    )
+    .await;
 
     let dumps = dir.join("dumps");
     for file in std::fs::read_dir(&dumps).unwrap().flatten() {
         let text = std::fs::read_to_string(file.path()).unwrap();
         assert!(!text.contains("SECRET"), "{text}");
     }
-    let (steps, left_out) = mmate::replay::load(&dumps, Some(&audit), None).unwrap();
-    assert_eq!((steps.len(), left_out), (2, 1), "the suggestion is no step");
+    let found = mmate::replay::load(&dumps, Some(&audit), None).unwrap();
+    let steps = found.steps;
+    assert_eq!(
+        (steps.len(), found.other, found.lost),
+        (2, 2, 1),
+        "the suggestion and the web search are no steps"
+    );
     let whole = &steps[1].body;
+    assert_eq!(whole["tools"].as_array().unwrap().len(), 1);
     assert_eq!(whole["system"], "s");
     assert_eq!(whole["tools"][0]["name"], "Bash");
     assert_eq!(whole["messages"].as_array().unwrap().len(), 5);
@@ -1450,8 +1472,43 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
 
     let load = |session| mmate::replay::load(&dumps, None, Some(session));
     assert!(load("ab").err().unwrap().contains("2 saved sessions"));
-    assert_eq!(load("abd").unwrap().0.len(), 1);
+    assert_eq!(load("abd").unwrap().steps.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Replay holds a model to what the router would: a refusal is a failed step, and what is left out is said.
+#[tokio::test]
+async fn replay_refuses_and_names_what_the_router_would() {
+    init();
+    let gw = chat_gateway(Log::default()).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat" }} }} }}"#
+    ))
+    .unwrap();
+    let step = |content: Value| mmate::replay::Step {
+        session: "s".into(),
+        model: "claude-sonnet-x".into(),
+        body: json!({ "max_tokens": 9, "top_k": 1, "messages": [{ "role": "user", "content": content }] }),
+        headers: Default::default(),
+        done: Default::default(),
+        cost: None,
+    };
+    let steps = [
+        step(json!([{ "type": "document", "source": {} }])),
+        step(json!("go")),
+    ];
+    let mut out = String::new();
+    mmate::replay::run(&cfg, &steps, &["chat".into()], None, |line| {
+        out += line;
+        out.push('\n');
+    })
+    .await;
+    assert!(out.contains("a \"document\" block cannot be sent"), "{out}");
+    assert!(out.contains("chat: words"), "{out}");
+    assert!(out.contains("chat was asked without: top_k."), "{out}");
+    // Nothing is known of what the steps took, so no total is made up.
+    let taken = out.lines().find(|l| l.starts_with("taken")).unwrap();
+    assert!(taken.ends_with('-') && !taken.contains('$'), "{taken}");
 }
 
 /// A provider's request and the Claude one that took over are two requests: both stay on disk.

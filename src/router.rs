@@ -1862,6 +1862,10 @@ async fn chat_call(
     if !status.is_success() {
         record.status = status.as_u16();
         let bytes = res.bytes().await.unwrap_or_default();
+        // The refusal is what a dump is most often read for.
+        if record.dump.is_some() {
+            record.reply = bytes.to_vec();
+        }
         return json_response(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),

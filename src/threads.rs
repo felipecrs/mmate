@@ -117,8 +117,11 @@ impl Threads {
             let thread = &self.kept[self.continued(request)?];
             let mut messages = thread.messages.clone();
             messages.extend(request["messages"].as_array()?.iter().cloned());
-            whole["system"] = thread.system.clone();
-            whole["tools"] = thread.tools.clone();
+            for (key, kept) in [("system", &thread.system), ("tools", &thread.tools)] {
+                if !kept.is_null() {
+                    whole[key] = kept.clone();
+                }
+            }
             whole["messages"] = Value::Array(messages);
         }
         whole.as_object_mut()?.remove("thread");

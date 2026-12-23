@@ -781,8 +781,12 @@ fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
     let models = models.iter().map(named).collect::<Result<Vec<_>, _>>()?;
     let judge = judge.as_ref().map(named).transpose()?;
     let dir = dumps.unwrap_or_else(|| router::debug_dir(cfg).join("dumps"));
-    let (mut found, left_out) =
-        mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    let mmate::replay::Session {
+        steps: mut found,
+        other,
+        lost,
+    } = mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    let all = found.len();
     found.truncate(steps);
     if found.is_empty() {
         return Err(format!(
@@ -791,9 +795,14 @@ fn replay(cfg: &Config, a: ReplayArgs) -> Result<ExitCode, String> {
         ));
     }
     println!(
-        "Session {}: {} steps ({left_out} saved requests are no step), {} model(s): {} requests{}.\n",
+        "Session {}: {} of {all} steps ({other} saved requests are no step{}), {} model(s): {} requests{}.\n",
         found[0].session.chars().take(8).collect::<String>(),
         found.len(),
+        if lost == 0 {
+            String::new()
+        } else {
+            format!(", {lost} more lack the start of their conversation")
+        },
         models.len(),
         found.len() * models.len(),
         judge.as_ref().map_or(String::new(), |j| format!(
