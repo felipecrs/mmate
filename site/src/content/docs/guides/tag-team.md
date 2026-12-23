@@ -35,7 +35,8 @@ brings Opus back.
 
 ## What to expect
 
-- **Planning uses your Claude plan; the rest uses your provider.** `mmate status` and
+- **Planning uses your Claude plan; the Sonnet work uses your provider.** What Claude Code asks Haiku
+  for still goes to Claude unless you map `haiku` too. `mmate status` and
   [the band](/harnesses/claude-code/#the-band) show which model answered.
 - **All Sonnet work moves**, not only `opusplan`'s: `/model sonnet` and the subagents that run on
   Sonnet go to `big` too.
