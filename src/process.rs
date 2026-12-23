@@ -191,7 +191,7 @@ pub fn exe_path() -> io::Result<std::path::PathBuf> {
 
 /// The path to keep for later. mise and Homebrew install each version in a folder of its own, which an upgrade leaves
 /// behind and later removes; their `latest` and `opt` links follow the upgrade. The link is used only when it is
-/// this very file today, so a version pinned below the latest keeps its own path.
+/// this very file today, so a version pinned below the latest keeps its own path (a pin on the newest is followed).
 pub fn stable(path: std::path::PathBuf) -> std::path::PathBuf {
     let parts: Vec<&std::ffi::OsStr> = path.iter().collect();
     let real = path.canonicalize().ok();

@@ -812,7 +812,7 @@ pub fn edit_config(path: &Path, keys: &[&str], value: &str) -> Result<(), String
 /// Runs `mmate <args>` as a hidden child and reads the JSON it prints. A command that exits 1 because
 /// something is wrong (`check`, `doctor`) still prints its JSON.
 fn run_self(args: &[&str]) -> Result<Value, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = mmate::process::exe_path().map_err(|e| e.to_string())?;
     let out = mmate::process::hidden(std::process::Command::new(exe))
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -829,7 +829,7 @@ fn run_self(args: &[&str]) -> Result<Value, String> {
 
 /// Runs `mmate <args>` as a hidden child and returns the last line it printed, or why it failed.
 fn run_self_text(args: &[String]) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = mmate::process::exe_path().map_err(|e| e.to_string())?;
     let out = mmate::process::hidden(std::process::Command::new(exe))
         .args(args)
         .stdin(std::process::Stdio::null())

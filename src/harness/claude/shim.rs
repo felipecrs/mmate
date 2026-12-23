@@ -119,7 +119,7 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
 /// the port taken and exits, so a stray call is harmless.
 fn spawn_router(host_port: &str) -> Result<(), String> {
     let bin = recorded_bin()
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| process::exe_path().ok())
         .ok_or_else(|| "cannot find the mmate binary".to_string())?;
     process::keep_std_handles_private();
     let mut command = process::detached(Command::new(&bin));
@@ -1408,6 +1408,9 @@ mod tests {
         assert_eq!(recorded_bin(), None);
         record_bin().unwrap();
         assert_eq!(recorded_bin(), std::env::current_exe().ok());
+        // Removed since, as a version manager does with an old version.
+        std::fs::write(state_dir().join("bin"), "/no/such/mmate").unwrap();
+        assert_eq!(recorded_bin(), None);
         let _ = std::fs::remove_file(state_dir().join("bin"));
     }
 
