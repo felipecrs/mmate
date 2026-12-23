@@ -123,13 +123,12 @@ async fn call_once(client: &reqwest::Client, r: &Resolved<'_>, ask: &Ask<'_>) ->
         p.body["temperature"] = json!(t);
     }
     let temperature = p.body["temperature"].as_f64();
-    let mut req = client
+    // `headers` replaces, `header` adds: a second `anthropic-version` would be refused.
+    let req = client
         .post(&p.url)
         .header("content-type", "application/json")
-        .header("anthropic-version", "2023-06-01");
-    for (k, v) in &p.headers {
-        req = req.header(k, v);
-    }
+        .header("anthropic-version", "2023-06-01")
+        .headers(p.headers.clone());
     let started = Instant::now();
     let res = req
         .body(p.body.to_string())
