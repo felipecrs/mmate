@@ -31,7 +31,7 @@ enough when one of these changed:
 | How a session is launched (`src/harness/claude/`, `src/launch.rs`, `src/mode.rs`, `src/outside.rs`) or a new or changed config key: Claude Desktop's shim is a copy of the program, and an old copy refuses a key it does not know | `mmate install desktop`, then start a new session |
 | The band (`hooks/`, `.claude-plugin/`) | `mmate install plugin` |
 | The VS Code extension (`vscode/`, `wasm/`, and what `wasm/` builds from `src/`: config, translation, prompts) | `mmate install vscode`, then reload the window |
-| The PATH shims or the recorded path (`src/launch.rs`) | `mmate install shims` |
+| The PATH shims or the recorded path (`src/launch.rs`) | `mmate install shims`, only for those who use the shims: it adds them otherwise |
 | Settings `install` writes into a harness | `mmate install <target>` |
 | The macOS app identity (ADR 0029) | grant the permission again |
 
