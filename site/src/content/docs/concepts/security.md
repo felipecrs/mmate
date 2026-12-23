@@ -31,7 +31,7 @@ environment (`HTTPS_PROXY`), it connects through that proxy, with the user and p
 | A key from `auth.env` | The router's environment | Read when a request needs it. |
 | The audit log | `audit.jsonl` | The model, status, timings, token counts and session id. Never the conversation. `"auditLog": ""` turns it off. |
 | Debug dumps | `dumps/` | The whole request and its reply, conversation included, Claude's own too, without credentials. Only after `mmate debug on`; `mmate debug clear` deletes them. |
-| Claim check verdicts | `claims.jsonl`, beside the audit log | Time, session id and whether the reply was flagged. A flagged one adds the quoted claim and the reason; a failed check adds its error. Only while [`claimCheck`](/guides/claim-check/) is set. |
+| Claim check verdicts | `claims.jsonl`, beside the audit log | Time, session id and whether the reply was flagged. A flagged one adds the quoted claim and the reason; a failed check adds the kind of failure, such as a timeout or `http 429`. Only while [`claimCheck`](/guides/claim-check/) is set. |
 
 ## What a provider receives
 

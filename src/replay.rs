@@ -100,7 +100,7 @@ fn without_thinking(request: &mut Value) {
 }
 
 /// Claude Code asks what the user might type next with the whole conversation and its tools: no step of the work.
-fn is_suggestion(request: &Value) -> bool {
+pub(crate) fn is_suggestion(request: &Value) -> bool {
     let marked = |t: &str| t.starts_with("[SUGGESTION MODE:");
     request["messages"]
         .as_array()

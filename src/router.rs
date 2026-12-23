@@ -104,7 +104,8 @@ impl Audit {
                 self.file = file;
             }
         }
-        let _ = writeln!(self.file, "{line}");
+        // In one write: two verdicts appended at once must not share a line.
+        let _ = self.file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -1171,10 +1172,14 @@ fn thread_not_found(message: &str) -> Response<Body> {
     )
 }
 
+/// Whether a request goes to a model of the user's.
+fn to_own_model(cfg: &Config, body: &Value) -> bool {
+    matches!(route(cfg, body), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+}
+
 /// Whether a request continues a thread that a model of the user's cannot have.
 fn threadless(cfg: &Config, body: &Value) -> bool {
-    body["thread"]["type"] == "continue"
-        && matches!(route(cfg, body), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+    body["thread"]["type"] == "continue" && to_own_model(cfg, body)
 }
 
 async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
@@ -1322,7 +1327,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    if !counting && threadless(&cfg, &parsed) {
+    let own = to_own_model(&cfg, &parsed);
+    if !counting && own && parsed["thread"]["type"] == "continue" {
         return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
@@ -1345,7 +1351,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);
     let stuck_key = stuck_key.and_then(|_| stuck::key(&parts.headers));
     if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
-        record.claim = claims::watch(&app.threads, &parsed);
+        record.claim = claims::watch(&app.threads, &parsed, !own);
     }
     let to_claude = |mut record: Record, parsed: &Value| {
         record.watch = stuck_key
@@ -2047,8 +2053,8 @@ async fn chat_call(
                     message["safeguard_results"] = results;
                     record.judge = failed;
                 }
-                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
-                if record.dump.is_some() {
+                // `mmate debug replay` and the claim check read the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() || record.claim.is_some() {
                     record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)

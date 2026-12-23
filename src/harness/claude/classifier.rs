@@ -359,6 +359,17 @@ fn debug_review(
     calls: &[PendingCall],
     verdicts: &[Result<(String, String), Failure>],
 ) {
+    let review = calls.iter().zip(verdicts).map(|(c, v)| match v {
+        Ok((decision, reason)) => {
+            json!({ "id": c.id, "call": c.name, "decision": decision, "reason": reason })
+        }
+        Err(e) => json!({ "id": c.id, "call": c.name, "error": e.full() }),
+    });
+    debug_line(cfg, json!({ "review": review.collect::<Vec<_>>() }));
+}
+
+/// Appends `line`, with the time, to `debug.log` while the debug marker sits next to the audit log.
+pub(super) fn debug_line(cfg: &Config, mut line: Value) {
     use std::io::Write;
     let Some(dir) = cfg
         .audit_path()
@@ -369,13 +380,7 @@ fn debug_review(
     if !dir.join("debug").exists() {
         return;
     }
-    let line = json!({
-        "at": crate::router::iso(crate::router::now_ms()),
-        "review": calls.iter().zip(verdicts).map(|(c, v)| match v {
-            Ok((decision, reason)) => json!({ "id": c.id, "call": c.name, "decision": decision, "reason": reason }),
-            Err(e) => json!({ "id": c.id, "call": c.name, "error": e.full() }),
-        }).collect::<Vec<_>>(),
-    });
+    line["at"] = json!(crate::router::iso(crate::router::now_ms()));
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
