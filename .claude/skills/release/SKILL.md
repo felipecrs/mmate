@@ -61,6 +61,7 @@ Nothing: upgrade and carry on.
 - One line per change a user can notice, in their words, a handful in all. No pull request lists, code names,
   refactors, tests or CI. Leave out an empty section.
 - Leave out how to upgrade and the link to the full changes: CI adds them.
+- No package manager tips or troubleshooting, such as mise's waiting period or a pinned version.
 
 Show the notes and wait for an OK, unless you were asked to release without asking.
 
