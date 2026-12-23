@@ -77,6 +77,7 @@ pub(super) fn status(
         *r = claude::route::explain(cfg, instead, session.as_deref());
         r["model"] = asked;
     }
+    let stuck = mmate::usage::stuck(&log, now, window, session.as_deref());
     let delegates: Value = cfg
         .as_ref()
         .map(|cfg| {
@@ -120,7 +121,8 @@ pub(super) fn status(
         // What a session started from this environment gets: MMATE_MODE wins over the saved route,
         // and MMATE_BYPASS or MMATE_MODE=off leave mmate out on purpose.
         let limit = limit.map(|(model, until)| json!({ "model": model, "until": until }));
-        let out = json!({ "ok": working, "limit": limit, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
+        let stuck = stuck.map(|(model, requests)| json!({ "model": model, "requests": requests }));
+        let out = json!({ "ok": working, "limit": limit, "stuck": stuck, "mode": mode, "defaultMode": mmate::mode::effective("claude", None).name(), "launchMode": mmate::mode::at_launch("claude").name(), "bypass": launch::bypass_env(), "opencode": opencode, "windowMinutes": minutes, "problems": problems, "checkedAt": cache.as_ref().map(|c| c.0), "unrouted": unrouted, "route": route, "delegates": delegates, "totals": mmate::usage::split(&rows), "savedUsd": saved, "claimCheck": claim_check, "claims": claims, "rows": rows });
         println!("{out}");
     } else {
         println!(
@@ -141,6 +143,9 @@ pub(super) fn status(
                 left / 60,
                 left % 60
             );
+        }
+        if let Some((model, requests)) = &stuck {
+            println!("A command kept failing. Requests sent to {model}: {requests}");
         }
         if let Some(r) = &route {
             println!("{}", mmate::usage::route_line(r));
@@ -226,20 +231,35 @@ pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
         1 => "1 model".to_string(),
         n => format!("{n} models"),
     }));
-    if let Some(name) = &cfg.harnesses.claude.on_usage_limit {
-        if let Some(r) = cfg.resolve(name)
-            && r.model.context_or_assumed() < claude::window::MIN_COMPACT_WINDOW
-        {
+    let claude_settings = &cfg.harnesses.claude;
+    let moved_to = [
+        (
+            "onUsageLimit",
+            claude_settings.on_usage_limit.as_ref(),
+            "the limit lasts",
+        ),
+        (
+            "stuck.model",
+            claude_settings.stuck.as_ref().map(|s| &s.model),
+            "it answers",
+        ),
+    ];
+    for (key, name, meanwhile) in moved_to {
+        // A Claude model is not one of ours to check.
+        let Some((name, r)) = name.and_then(|n| Some((n, cfg.resolve(n)?))) else {
+            continue;
+        };
+        if r.model.context_or_assumed() < claude::window::MIN_COMPACT_WINDOW {
             out.push(Check::fail(format!(
-                "harnesses.claude.onUsageLimit: {name} holds {} tokens, under the {} Claude Code compacts at, so a long session will not fit it",
+                "harnesses.claude.{key}: {name} holds {} tokens, under the {} Claude Code compacts at, so a long session will not fit it",
                 r.model.context_or_assumed(),
                 claude::window::MIN_COMPACT_WINDOW
             )));
         }
-        if cfg.harnesses.claude.auto_mode.is_none() {
-            out.push(Check::info(
-                "harnesses.claude.onUsageLimit without autoMode: in Auto mode, commands are refused while the limit lasts",
-            ));
+        if claude_settings.auto_mode.is_none() {
+            out.push(Check::info(format!(
+                "harnesses.claude.{key} without autoMode: in Auto mode, commands are refused while {meanwhile}"
+            )));
         }
     }
     let used: std::collections::BTreeSet<&String> =
@@ -348,11 +368,12 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         )
         .chain(t.claude.models.values().cloned())
         // The Auto mode judge answers a request of its own for every tool call: one that does not answer
-        // denies them all, and nothing else shows it until then. The model for Claude's usage limit
-        // is as silent until the limit is reached.
+        // denies them all, and nothing else shows it until then. The models for Claude's usage limit and
+        // for a stuck session are as silent until then.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
         .chain(t.claude.on_usage_limit.clone())
         .chain(t.claude.claim_check.as_ref().map(|c| c.model.clone()))
+        .chain(t.claude.stuck.as_ref().map(|s| s.model.clone()))
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();

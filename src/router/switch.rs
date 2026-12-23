@@ -14,7 +14,18 @@ pub(super) fn request(parts: &Parts, body: Bytes) -> Request<Body> {
     *r.uri_mut() = parts.uri.clone();
     *r.headers_mut() = parts.headers.clone();
     r.headers_mut().remove("content-length");
+    // What was already decided for this request (`stuck::Decided`).
+    *r.extensions_mut() = parts.extensions.clone();
     r
+}
+
+/// Says in the reply which model answered a request that went to another than it asked for.
+pub(super) fn say(res: &mut Response<Body>, model: &str) {
+    if let Ok(v) = HeaderValue::from_str(model)
+        && !res.headers().contains_key("x-mmate-model")
+    {
+        res.headers_mut().insert("x-mmate-model", v);
+    }
 }
 
 /// Sends a request to the user's model `model` instead of the one it asks for. Renaming the model is all
@@ -31,10 +42,6 @@ pub(super) async fn to(
     // Not `handle`, which looks at the limit: a request that was moved is never moved again.
     let bytes = Bytes::from(body.to_string());
     let mut res = with_fallbacks(app, parts, bytes, Some(body)).await;
-    if let Ok(v) = HeaderValue::from_str(model)
-        && !res.headers().contains_key("x-mmate-model")
-    {
-        res.headers_mut().insert("x-mmate-model", v);
-    }
+    say(&mut res, model);
     res
 }

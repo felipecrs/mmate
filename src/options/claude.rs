@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
@@ -110,6 +111,26 @@ impl From<ClassifierSpec> for Classifier {
     }
 }
 
+fn three() -> NonZeroUsize {
+    NonZeroUsize::MIN.saturating_add(2)
+}
+
+/// When the same shell command fails `after` times, the next `turns` requests go to `model`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stuck {
+    /// The stronger model: one of yours, or a Claude model id such as `claude-opus-5-6` that `models`
+    /// does not send elsewhere. A session already on it is left alone.
+    pub model: String,
+    /// Failures of one command, with no success between, that count as stuck.
+    #[serde(default = "three")]
+    pub after: NonZeroUsize,
+    /// How many requests then go to `model` before the session's own model is back, answered or
+    /// not. The same command succeeding sends the session back sooner.
+    #[serde(default = "three")]
+    pub turns: NonZeroUsize,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClaudeSettings {
@@ -123,6 +144,9 @@ pub struct ClaudeSettings {
     pub models: BTreeMap<String, String>,
     /// The model that stands in for Claude Code's Auto mode check.
     pub auto_mode: Option<Classifier>,
+    /// Ask a stronger model while a command keeps failing. Switching costs a prompt cache write, and
+    /// no test shows it gets a session unstuck. Default: none.
+    pub stuck: Option<Stuck>,
     /// The model that checks each turn's final reply against the tool calls of the conversation and their
     /// results, and flags a claim nothing backs ("tests pass" with no test run). The band and `mmate status`
     /// show the flags. Unset, nothing is checked.
@@ -159,6 +183,7 @@ impl Default for ClaudeSettings {
             model: None,
             models: BTreeMap::new(),
             auto_mode: None,
+            stuck: None,
             claim_check: None,
             native: ClaudeIds::default(),
             fallback_to_native: false,

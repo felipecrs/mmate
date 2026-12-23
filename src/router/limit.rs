@@ -41,7 +41,7 @@ impl Limit {
 #[derive(Default)]
 pub(super) struct Limits(Mutex<Vec<Limit>>);
 
-fn login(headers: &HeaderMap) -> u64 {
+pub(super) fn login(headers: &HeaderMap) -> u64 {
     let mut hasher = DefaultHasher::new();
     (headers.get("authorization"), headers.get("x-api-key")).hash(&mut hasher);
     hasher.finish()
@@ -63,7 +63,7 @@ pub(super) fn reached_until(status: StatusCode, headers: &HeaderMap, now: u64) -
 impl Limits {
     /// Whether a limit of this login's covers `model`; notes the session it then moves, and forgets
     /// it under every other login, since it has changed accounts.
-    fn reached(&self, login: u64, model: &str, session: Option<&str>, now: u64) -> bool {
+    pub(super) fn reached(&self, login: u64, model: &str, session: Option<&str>, now: u64) -> bool {
         let mut limits = self.0.lock().unwrap();
         let mut reached = false;
         for limit in limits.iter_mut() {

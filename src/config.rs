@@ -986,6 +986,11 @@ impl Config {
         if let Some(c) = t.claude.auto_mode.as_mut() {
             out.push(("harnesses.claude.autoMode".into(), &mut c.model));
         }
+        if let Some(s) = t.claude.stuck.as_mut()
+            && !s.model.starts_with("claude-")
+        {
+            out.push(("harnesses.claude.stuck.model".into(), &mut s.model));
+        }
         if let Some(c) = t.claude.claim_check.as_mut() {
             out.push(("harnesses.claude.claimCheck".into(), &mut c.model));
         }
@@ -1030,6 +1035,20 @@ impl Config {
         }
         if let Some((path, name)) = missing {
             return Err(format!("{path}: {}", self.no_model(&name)));
+        }
+        // Only the router routes Claude Code; the WebAssembly build has no `harness`.
+        #[cfg(feature = "native")]
+        {
+            if let Some(s) = &self.harnesses.claude.stuck
+                && s.model.starts_with("claude-")
+                && self.resolve(&s.model).is_none()
+                && let Some(to) = crate::harness::claude::route::users_model(self, &s.model)
+            {
+                return Err(format!(
+                    "harnesses.claude.stuck.model: harnesses.claude.models sends \"{}\" to {to}: name {to}, or a Claude model it does not map",
+                    s.model
+                ));
+            }
         }
         for (handle, m) in &self.models {
             let key = format!("models.{handle}");

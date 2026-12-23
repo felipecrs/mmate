@@ -63,6 +63,14 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
     }
 }
 
+/// The user's model a request for `model` goes to while mmate routes it, through `models` or by name.
+pub fn users_model(cfg: &Config, model: &str) -> Option<String> {
+    match route_in(cfg, &json!({ "model": model }), Mode::On) {
+        Route::Tap { handle, .. } => cfg.resolve(&handle).map(|r| r.handle.to_string()),
+        Route::Native(_) => None,
+    }
+}
+
 /// Where a session's requests for `model` end up, for `status`: mmate or Claude, and which model.
 pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
     explain_in(cfg, model, session, mode::effective("claude", session))

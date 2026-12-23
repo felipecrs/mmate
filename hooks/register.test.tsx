@@ -403,6 +403,14 @@ test("at Claude's usage limit the band says which model answers, once as a toast
   await ui.unmount()
 })
 
+test('after a command kept failing the band says which model was asked', async ($: any, on: any) => {
+  const { toasts } = await start($, on, status({ stuck: { model: 'BIG-1', requests: 3 } }))
+  const ui = await mount($, 'vscode')
+  expect(await all(ui)).toContain('A command kept failing. Requests sent to BIG-1: 3')
+  expect(toasts.filter(x => x.includes('kept failing'))).toHaveLength(1)
+  await ui.unmount()
+})
+
 test("the band says back on Claude only once the limit's time has passed", async ($: any, on: any) => {
   const key = 'status --json --minutes 1440 --session sid --model claude-sonnet-5-5'
   const say = (limit: unknown) => ({ exitCode: 0, stdout: status({ limit, route: { model: 'claude-sonnet-5-5', via: 'claude' } }), stderr: '' })

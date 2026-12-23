@@ -38,6 +38,7 @@ export function parseStatus(stdout: string, stderr = ''): Status {
         : undefined,
     windowMinutes: n(s.windowMinutes),
     limit: s.limit && typeof s.limit === 'object' ? (s.limit as Status['limit']) : null,
+    stuck: s.stuck && typeof s.stuck === 'object' ? (s.stuck as Status['stuck']) : null,
     problems: Array.isArray(s.problems) ? s.problems.map(p => String(p)) : [],
     route: (s.route ?? null) as Route | null,
     delegates: (s.delegates ?? {}) as Status['delegates'],
@@ -65,6 +66,10 @@ export function unroutedStatus(stdout: string): Status | null {
 // Claude's plan limit moved the session: which model answers, and when Claude is tried again (local time).
 export const limitLine = (limit: { model: string; until: number }): string =>
   `Claude's usage limit is reached: ${limit.model} answers until ${new Date(n(limit.until) * 1000).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
+
+// A command kept failing and `harnesses.claude.stuck` sent requests to a stronger model.
+export const stuckLine = (stuck: { model: string; requests: number }): string =>
+  `A command kept failing. Requests sent to ${stuck.model}: ${n(stuck.requests)}`
 
 // The main loop's row: the newest one that says an effort level.
 export const effortRow = (rows: Row[]): Row | undefined => {

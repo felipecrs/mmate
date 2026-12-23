@@ -1,8 +1,9 @@
 use crate::config::{Api, Config, CountTokens, Resolved};
 use crate::harness::claude::claims;
-use crate::harness::claude::classifier;
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
+use crate::harness::claude::{classifier, stuck};
+use crate::mode::{self, Mode};
 use crate::threads::Threads;
 use axum::Router;
 use axum::body::Body;
@@ -17,7 +18,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -62,6 +63,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// What `harnesses.claude.stuck` remembers of each session.
+    stuck: Arc<stuck::Tracker>,
     /// For the claim check: the conversations behind the latest replies, since a message thread's next request
     /// holds only what is new. In memory only, and added to only while `claimCheck` is set.
     threads: Mutex<Threads>,
@@ -424,6 +427,10 @@ struct Record {
     plan_limit: bool,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
+    /// `harnesses.claude.stuck` moved this request to the stronger model.
+    stuck: Option<&'static str>,
+    /// Reads the reply for the commands and the thread `harnesses.claude.stuck` follows.
+    watch: Option<stuck::Watch>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
     timeout: Option<u64>,
     /// Set when `claimCheck` is on and the reply may end a turn: checked once it has ended.
@@ -459,6 +466,8 @@ impl Record {
             moves: false,
             plan_limit: false,
             judge: vec![],
+            stuck: None,
+            watch: None,
             timeout: None,
             claim: None,
         }
@@ -536,7 +545,7 @@ impl Drop for Record {
             "status": self.status, "ttfbMs": self.ttfb_ms, "totalMs": total as u64, "host": self.host,
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
-            "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "stuck": self.stuck, "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
             "planLimit": self.plan_limit.then_some(true),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
@@ -595,6 +604,9 @@ impl Stream for Tracked {
                     self.record.reply.extend_from_slice(chunk);
                 }
                 self.scan.feed(chunk);
+                if let Some(watch) = &mut self.record.watch {
+                    watch.feed(chunk);
+                }
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
                 {
@@ -708,6 +720,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            stuck: Default::default(),
             threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
         }
@@ -1042,20 +1055,67 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
         return serve(State(app), req).await;
     }
-    let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+    let (mut parts, body) = req.into_parts();
+    let Ok(mut bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
         return error_response(StatusCode::BAD_REQUEST, "cannot read the request body");
     };
     let cfg = app.cfg();
-    let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    let mut parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // The Claude model `stuck` renamed this request to.
+    let mut renamed = None;
+    // Stuck on a failing command: decided once per request of Claude Code's, and not for one that
+    // `serve` will have sent again with the whole conversation.
+    if parts.extensions.get::<stuck::Decided>().is_none()
+        && (cfg.harnesses.claude.stuck.is_some() || !app.stuck.is_empty())
+        && let Some(body) = &mut parsed
+        && harness_of(&parts.headers, false) == Some("claude")
+        && let Some(key) = stuck::key(&parts.headers)
+        && !threadless(&cfg, body)
+    {
+        let native = mode::effective("claude", mode::session_of(body).as_deref()) == Mode::Native;
+        let rule = cfg.harnesses.claude.stuck.as_ref().filter(|rule| {
+            let asked = body["model"].as_str().unwrap_or_default();
+            !native
+                // Not a session already on it, by name or through `models`.
+                && asked != rule.model
+                && crate::harness::claude::route::users_model(&cfg, asked).as_deref() != Some(&rule.model)
+                // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
+                && (cfg.resolve(&rule.model).is_some()
+                    || !app.limits.reached(limit::login(&parts.headers), &rule.model, None, now_ms() / 1000))
+        });
+        let turn = app.stuck.turn(rule, &key, body);
+        // Not audited: the resend is.
+        if turn == stuck::Turn::Resend {
+            return thread_not_found("mmate: this turn goes to another model");
+        }
+        let moved = rule.filter(|_| turn == stuck::Turn::Stronger);
+        let decided = Arc::new(AtomicBool::new(moved.is_some()));
+        parts.extensions.insert(stuck::Decided(decided));
+        if let Some(rule) = moved {
+            // A model of the user's is a move like any other.
+            if cfg.resolve(&rule.model).is_some() {
+                return switch::to(app, &parts, body.take(), &rule.model).await;
+            }
+            // Claude's own goes on as a request for it would, its usage limit included. `turn` only
+            // says `Stronger` for a request that is free to change model.
+            body["model"] = json!(rule.model);
+            bytes = Bytes::from(body.to_string());
+            renamed = Some(rule.model.clone());
+        }
+    }
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
-    if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
+    let mut res = if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
         && let Some(body) = &parsed
         && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
     {
-        return limit::answer(app, &parts, bytes, body, &claude, instead).await;
+        limit::answer(app, &parts, bytes, body, &claude, instead).await
+    } else {
+        with_fallbacks(app, &parts, bytes, parsed).await
+    };
+    if let Some(model) = renamed {
+        switch::say(&mut res, &model);
     }
-    with_fallbacks(app, &parts, bytes, parsed).await
+    res
 }
 
 /// Sends a model call where its route says, trying the model's `fallback` list in order while it answers
@@ -1098,6 +1158,28 @@ async fn with_fallbacks(
         return res;
     }
     unreachable!("the last model's answer is returned above")
+}
+
+/// What Anthropic answers for a thread it lost: Claude Code then sends the whole conversation.
+fn thread_not_found(message: &str) -> Response<Body> {
+    json_response(
+        StatusCode::NOT_FOUND,
+        &json!({ "type": "error", "error": {
+            "type": "not_found_error",
+            "message": message,
+            "details": { "error_code": "thread_not_found" },
+        } }),
+    )
+}
+
+/// Whether a request goes to a model of the user's.
+fn to_own_model(cfg: &Config, body: &Value) -> bool {
+    matches!(route(cfg, body), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+}
+
+/// Whether a request continues a thread that a model of the user's cannot have.
+fn threadless(cfg: &Config, body: &Value) -> bool {
+    body["thread"]["type"] == "continue" && to_own_model(cfg, body)
 }
 
 async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
@@ -1245,16 +1327,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    let own = || matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some());
-    if !counting && parsed["thread"]["type"] == "continue" && own() {
-        return json_response(
-            StatusCode::NOT_FOUND,
-            &json!({ "type": "error", "error": {
-                "type": "not_found_error",
-                "message": "mmate: this model has no thread, send the whole conversation",
-                "details": { "error_code": "thread_not_found" },
-            } }),
-        );
+    let own = to_own_model(&cfg, &parsed);
+    if !counting && own && parsed["thread"]["type"] == "continue" {
+        return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
@@ -1267,6 +1342,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
+    let decided = parts.extensions.get::<stuck::Decided>();
+    record.stuck = decided
+        .is_some_and(|d| d.0.swap(false, Ordering::SeqCst))
+        .then_some("stronger");
+    // Claude's replies name the threads and the commands the next requests only refer to.
+    let asked = model.clone().unwrap_or_default();
+    let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);
+    let stuck_key = stuck_key.and_then(|_| stuck::key(&parts.headers));
     // Not in `native` mode, which asks for Claude alone: nothing of the conversation goes to another model.
     if !counting
         && record.harness == Some("claude")
@@ -1276,9 +1359,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
             != crate::mode::Mode::Native
     {
-        record.claim = claims::watch(&app.threads, &parsed, !own());
+        record.claim = claims::watch(&app.threads, &parsed, !own);
     }
     let to_claude = |mut record: Record, parsed: &Value| {
+        record.watch = stuck_key
+            .as_deref()
+            .map(|key| stuck::Watch::new(app.stuck.clone(), key, &asked));
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         let headers = passthrough_headers(&parts.headers);
         // Claude is a provider too: `mmate debug replay` needs the requests it answered.
