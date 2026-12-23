@@ -228,7 +228,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     # After packslip, so the release goes up with its signed bundle or not at all.
-    needs: [build, packslip, extension, notes]
+    needs: [build, packslip, extension, notes, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # No `id-token`: the job that can change the release must not be able to sign as this workflow.
@@ -252,7 +252,7 @@ jobs:
 
           ---
 
-          Upgrade with \`mise upgrade\` (in a release's first 24 hours: \`mise use -g packslip:github.com/$GITHUB_REPOSITORY@${GITHUB_REF_NAME#v}\`) or \`brew upgrade mmate\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
+          Upgrade with \`mise upgrade\` (in a release's first 24 hours: \`mise upgrade --minimum-release-age 0d packslip:github.com/$GITHUB_REPOSITORY\`) or \`brew upgrade mmate\`. [All changes since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$GITHUB_REF_NAME).
           EOF
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file notes.md mmate* SHA256SUMS packslip.sigstore.json
 

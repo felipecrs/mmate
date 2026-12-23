@@ -14,7 +14,7 @@ upgrading. CI fails the release when the message has no "What you need to do".
 git fetch origin --tags
 git describe --tags --abbrev=0 origin/master   # the last release
 git log --oneline vLAST..origin/master
-gh run list --branch master --limit 1          # must have passed
+gh run list --workflow ci.yaml --branch master --limit 1   # must have passed
 ```
 
 Before 1.0: a new feature or anything that breaks raises the minor, fixes alone raise the patch.
@@ -28,9 +28,9 @@ enough when one of these changed:
 |---|---|
 | A config key removed or renamed (`schema/`, `src/config.rs`): an unknown key is refused | edit `config.jsonc`: show before and after |
 | A command, flag or environment variable (`src/main.rs`) | change their scripts: show both |
-| What Claude Desktop's shim does (`src/harness/claude/shim.rs`): it is a copy of the program | `mmate install desktop`, then start a new session |
+| Anything Claude Desktop's shim runs at launch (`src/harness/claude/shim.rs`, `src/launch.rs`, `src/mode.rs`, a new or changed config key): it is a copy of the program, and an old copy refuses a key it does not know | `mmate install desktop`, then start a new session |
 | The band (`hooks/`, `.claude-plugin/`) | `mmate install plugin` |
-| The VS Code extension (`vscode/`, `wasm/`) | `mmate install vscode`, then reload the window |
+| The VS Code extension (`vscode/`, `wasm/`, and what `wasm/` builds from `src/`: config, translation, prompts) | `mmate install vscode`, then reload the window |
 | The PATH shims or the recorded path (`src/launch.rs`) | `mmate install shims` |
 | Settings `install` writes into a harness | `mmate install <target>` |
 | The macOS app identity (ADR 0029) | grant the permission again |
@@ -82,5 +82,5 @@ gh release view vX.Y.Z
 ```
 
 The release holds six archives, `mmate.vsix`, `SHA256SUMS` and `packslip.sigstore.json`, and the `homebrew-tap` job
-pushed the formula. When the run fails before the release exists, fix it, delete the tag (`git push origin :vX.Y.Z`)
-and tag again. Never move the tag of a published release: release the next version.
+pushed the formula. When the run fails before the release exists, fix it, delete the tag (`git push origin :vX.Y.Z`
+and `git tag -d vX.Y.Z`) and tag again. Never move the tag of a published release: release the next version.
