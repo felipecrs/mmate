@@ -125,18 +125,21 @@ fn debug_dir_when_on(app: &App) -> Option<PathBuf> {
     dir.join("debug").exists().then_some(dir)
 }
 
-const KEPT_DUMPS: usize = 30;
+// `mmate debug replay` reads a whole session back.
+const KEPT_DUMPS: usize = 200;
 
 /// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
 /// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
-/// this is the request to look at.
+/// this is the request to look at. `asked` is the request as the harness sent it, when the provider got
+/// a translation of it: `mmate debug replay` asks that one of another model.
 fn dump_request(
     app: &App,
     record: &mut Record,
-    provider: &crate::config::Provider,
+    provider: Option<&crate::config::Provider>,
     url: &str,
     headers: &HeaderMap,
     body: &[u8],
+    asked: Option<(&Value, &HeaderMap)>,
 ) {
     let Some(dir) = debug_dir_when_on(app).map(|d| d.join("dumps")) else {
         return;
@@ -144,7 +147,7 @@ fn dump_request(
     // The provider's own key header, and any header filled in from the environment, can hold a
     // secret as well as the usual ones.
     let from_env = |name: &str| {
-        provider.headers.iter().any(|(n, v)| {
+        provider.iter().flat_map(|p| &p.headers).any(|(n, v)| {
             n.eq_ignore_ascii_case(name)
                 && matches!(v, Some(crate::config::HeaderSetting::Value(v)) if v.contains("${"))
         })
@@ -152,15 +155,25 @@ fn dump_request(
     let shown: serde_json::Map<String, Value> = headers
         .iter()
         .map(|(k, v)| {
-            let secret = matches!(
-                k.as_str(),
-                "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
-            ) || provider
-                .auth
-                .header
-                .as_deref()
-                .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
-                || from_env(k.as_str());
+            let secret = match provider {
+                // Claude Code can add headers of the user's own, a gateway's token among them: of its request
+                // to Claude, only the headers known to hold no secret are shown.
+                None => !matches!(
+                    k.as_str(),
+                    "anthropic-beta" | "anthropic-version" | "content-type" | "user-agent"
+                ),
+                Some(p) => {
+                    matches!(
+                        k.as_str(),
+                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                    ) || p
+                        .auth
+                        .header
+                        .as_deref()
+                        .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
+                        || from_env(k.as_str())
+                }
+            };
             let value = if secret {
                 "<redacted>"
             } else {
@@ -180,15 +193,26 @@ fn dump_request(
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(8)
         .collect();
+    // A fallback to Claude sends the same request a second time: the provider's stays on disk.
+    let again = if record.dump.is_some() {
+        "-fallback"
+    } else {
+        ""
+    };
     let name = format!(
-        "{}-{:04}-{session}.json",
+        "{}-{:04}-{session}{again}.json",
         iso(record.started_ms).replace([':', '.'], "-"),
         record.id,
     );
-    let dump = json!({
+    let mut dump = json!({
         "at": iso(record.started_ms), "id": record.id, "session": record.session,
         "handle": record.handle, "url": crate::upstream::redacted(url), "headers": shown, "body": body,
     });
+    // Of the harness's headers only the betas change what its request may hold, and they hold no secret.
+    if let Some((body, headers)) = asked {
+        let beta = headers.get("anthropic-beta").and_then(|v| v.to_str().ok());
+        dump["asked"] = json!({ "body": body, "beta": beta });
+    }
     let path = dir.join(name);
     if std::fs::create_dir_all(&dir).is_err()
         || std::fs::write(&path, serde_json::to_vec_pretty(&dump).unwrap_or_default()).is_err()
@@ -371,6 +395,9 @@ struct Record {
     upstream_effort: Option<String>,
     /// The file `mmate debug` wrote this request to, while debugging is on.
     dump: Option<String>,
+    /// The reply as the client got it, to be added to `dump`: a thread's next request holds only what is new, so
+    /// `mmate debug replay` cannot rebuild the conversation without it.
+    reply: Vec<u8>,
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
@@ -407,6 +434,7 @@ impl Record {
             effort: None,
             upstream_effort: None,
             dump: None,
+            reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
             moves: false,
@@ -451,8 +479,25 @@ fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<
         .then(|| (output as f64 / (generating as f64 / 1000.0) * 10.0).round() / 10.0)
 }
 
+/// Adds the reply to a saved request.
+fn save_reply(dump: &str, reply: &[u8]) {
+    let Some(mut saved) = std::fs::read(dump)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return;
+    };
+    saved["reply"] = json!(String::from_utf8_lossy(reply));
+    let _ = std::fs::write(dump, serde_json::to_vec_pretty(&saved).unwrap_or_default());
+}
+
 impl Drop for Record {
     fn drop(&mut self) {
+        if let Some(dump) = &self.dump
+            && !self.reply.is_empty()
+        {
+            save_reply(dump, &self.reply);
+        }
         let Some(file) = &self.app.audit else { return };
         let total = self.started.elapsed().as_millis();
         let line = json!({
@@ -517,6 +562,9 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
+                if self.record.dump.is_some() {
+                    self.record.reply.extend_from_slice(chunk);
+                }
                 self.scan.feed(chunk);
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
@@ -1191,13 +1239,26 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
-    let to_claude = |record: Record, parsed: &Value| {
+    let to_claude = |mut record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
+        let headers = passthrough_headers(&parts.headers);
+        // Claude is a provider too: `mmate debug replay` needs the requests it answered.
+        if !counting {
+            dump_request(
+                &app,
+                &mut record,
+                None,
+                &anthropic_url,
+                &headers,
+                &bytes,
+                None,
+            );
+        }
         app.forward(
             record,
             anthropic_url.clone(),
             parts.method.clone(),
-            passthrough_headers(&parts.headers),
+            headers,
             reqwest::Body::from(bytes),
         )
     };
@@ -1275,11 +1336,19 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
         let guard = guard_for(&app, &parsed, record.session.as_deref());
-        return chat_call(&app, record, &r, p, parsed["stream"] == true, guard).await;
+        return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;
     let plain = serde_json::to_vec(&p.body).expect("json value");
-    dump_request(&app, &mut record, r.provider, &p.url, &p.headers, &plain);
+    dump_request(
+        &app,
+        &mut record,
+        Some(r.provider),
+        &p.url,
+        &p.headers,
+        &plain,
+        (!counting).then_some((&parsed, &parts.headers)),
+    );
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -1762,18 +1831,20 @@ async fn chat_call(
     mut record: Record,
     r: &Resolved<'_>,
     p: crate::upstream::Prepared,
-    streaming: bool,
+    asked: (&Value, &HeaderMap),
     guard: Option<Guard>,
 ) -> Response<Body> {
     let id = &r.model.id;
+    let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
     dump_request(
         app,
         &mut record,
-        r.provider,
+        Some(r.provider),
         &p.url,
         &p.headers,
         p.body.to_string().as_bytes(),
+        Some(asked),
     );
     let mut headers = p.headers;
     let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
@@ -1797,6 +1868,10 @@ async fn chat_call(
     if !status.is_success() {
         record.status = status.as_u16();
         let bytes = res.bytes().await.unwrap_or_default();
+        // The refusal is what a dump is most often read for.
+        if record.dump.is_some() {
+            record.reply = bytes.to_vec();
+        }
         return json_response(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),
@@ -1860,6 +1935,10 @@ async fn chat_call(
                             .await;
                     message["safeguard_results"] = results;
                     record.judge = failed;
+                }
+                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() {
+                    record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)
             }

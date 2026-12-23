@@ -51,6 +51,12 @@ pub fn withdrawn(body: &Value) -> Vec<&str> {
     gone
 }
 
+/// Whether Anthropic defines the tool and may run it itself (web search and the like): a harness's own tools have no
+/// `type`, or `custom`.
+pub fn is_server_tool(tool: &Value) -> bool {
+    !tool["type"].is_null() && tool["type"] != "custom"
+}
+
 /// What a request asks for that its target API cannot take.
 #[derive(Debug, Default, PartialEq)]
 pub struct Gaps {
@@ -127,7 +133,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         .as_array()
         .into_iter()
         .flatten()
-        .any(|t| !t["type"].is_null() && t["type"] != "custom")
+        .any(is_server_tool)
     {
         out.dropped.push("server tools");
     }
