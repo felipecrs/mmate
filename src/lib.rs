@@ -31,4 +31,6 @@ pub mod probe;
 #[cfg(feature = "native")]
 pub mod process;
 #[cfg(feature = "native")]
+pub mod replay;
+#[cfg(feature = "native")]
 pub mod router;

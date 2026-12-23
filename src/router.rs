@@ -119,7 +119,8 @@ fn debug_dir_when_on(app: &App) -> Option<PathBuf> {
     dir.join("debug").exists().then_some(dir)
 }
 
-const KEPT_DUMPS: usize = 30;
+// `mmate replay` reads a whole session back.
+const KEPT_DUMPS: usize = 200;
 
 /// While debugging is on, write what is sent to a provider (URL, headers without credentials, and the
 /// whole body) to `dumps/` and point the audit line at it: when a provider rejects a request,
@@ -127,7 +128,7 @@ const KEPT_DUMPS: usize = 30;
 fn dump_request(
     app: &App,
     record: &mut Record,
-    provider: &crate::config::Provider,
+    provider: Option<&crate::config::Provider>,
     url: &str,
     headers: &HeaderMap,
     body: &[u8],
@@ -138,7 +139,7 @@ fn dump_request(
     // The provider's own key header, and any header filled in from the environment, can hold a
     // secret as well as the usual ones.
     let from_env = |name: &str| {
-        provider.headers.iter().any(|(n, v)| {
+        provider.iter().flat_map(|p| &p.headers).any(|(n, v)| {
             n.eq_ignore_ascii_case(name)
                 && matches!(v, Some(crate::config::HeaderSetting::Value(v)) if v.contains("${"))
         })
@@ -150,9 +151,7 @@ fn dump_request(
                 k.as_str(),
                 "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
             ) || provider
-                .auth
-                .header
-                .as_deref()
+                .and_then(|p| p.auth.header.as_deref())
                 .is_some_and(|h| h.eq_ignore_ascii_case(k.as_str()))
                 || from_env(k.as_str());
             let value = if secret {
@@ -365,6 +364,9 @@ struct Record {
     upstream_effort: Option<String>,
     /// The file `mmate debug` wrote this request to, while debugging is on.
     dump: Option<String>,
+    /// The reply as the client got it, to be added to `dump`: a thread's next request holds only what is new, so
+    /// `mmate replay` cannot rebuild the conversation without it.
+    reply: Vec<u8>,
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
@@ -397,6 +399,7 @@ impl Record {
             effort: None,
             upstream_effort: None,
             dump: None,
+            reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
             judge: vec![],
@@ -439,8 +442,25 @@ fn tokens_per_sec(output: u64, ttfb_ms: Option<u128>, total_ms: u128) -> Option<
         .then(|| (output as f64 / (generating as f64 / 1000.0) * 10.0).round() / 10.0)
 }
 
+/// Adds the reply to a saved request.
+fn save_reply(dump: &str, reply: &[u8]) {
+    let Some(mut saved) = std::fs::read(dump)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return;
+    };
+    saved["reply"] = json!(String::from_utf8_lossy(reply));
+    let _ = std::fs::write(dump, serde_json::to_vec_pretty(&saved).unwrap_or_default());
+}
+
 impl Drop for Record {
     fn drop(&mut self) {
+        if let Some(dump) = &self.dump
+            && !self.reply.is_empty()
+        {
+            save_reply(dump, &self.reply);
+        }
         let Some(file) = &self.app.audit else { return };
         let total = self.started.elapsed().as_millis();
         let line = json!({
@@ -504,6 +524,9 @@ impl Stream for Tracked {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
                 self.record.bytes += chunk.len() as u64;
+                if self.record.dump.is_some() {
+                    self.record.reply.extend_from_slice(chunk);
+                }
                 self.scan.feed(chunk);
                 if self.record.error.is_none()
                     && chunk.windows(LEAKED.len()).any(|w| w == LEAKED.as_bytes())
@@ -1140,13 +1163,18 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
-    let to_claude = |record: Record, parsed: &Value| {
+    let to_claude = |mut record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
+        let headers = passthrough_headers(&parts.headers);
+        // Claude is a provider too: `mmate replay` needs the requests it answered.
+        if !counting {
+            dump_request(&app, &mut record, None, &anthropic_url, &headers, &bytes);
+        }
         app.forward(
             record,
             anthropic_url.clone(),
             parts.method.clone(),
-            passthrough_headers(&parts.headers),
+            headers,
             reqwest::Body::from(bytes),
         )
     };
@@ -1228,7 +1256,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut p = p;
     let plain = serde_json::to_vec(&p.body).expect("json value");
-    dump_request(&app, &mut record, r.provider, &p.url, &p.headers, &plain);
+    dump_request(
+        &app,
+        &mut record,
+        Some(r.provider),
+        &p.url,
+        &p.headers,
+        &plain,
+    );
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -1719,7 +1754,7 @@ async fn chat_call(
     dump_request(
         app,
         &mut record,
-        r.provider,
+        Some(r.provider),
         &p.url,
         &p.headers,
         p.body.to_string().as_bytes(),

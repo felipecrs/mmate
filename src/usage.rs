@@ -312,7 +312,7 @@ pub fn split(rows: &[Value]) -> Value {
 }
 
 /// List price in dollars per million tokens (input, output) of a Claude model id; cache reads cost a tenth of input.
-fn price(claude_id: &str) -> Option<(f64, f64)> {
+pub fn price(claude_id: &str) -> Option<(f64, f64)> {
     [
         ("haiku", (0.10, 0.50)),
         ("sonnet", (2.0, 10.0)),

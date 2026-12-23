@@ -11,6 +11,7 @@ mod ladder;
 pub mod report;
 mod server;
 mod wire;
+pub use wire::{Block, Reply, Target};
 
 pub use checks::{Event, Finding, Opts, Report, Status, run as battery};
 

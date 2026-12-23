@@ -582,7 +582,7 @@ pub(super) fn debug(command: Option<DebugCommand>) -> Result<ExitCode, String> {
                 .and_then(|_| std::fs::write(&marker, b"\n"))
                 .map_err(|e| format!("{}: {e}", marker.display()))?;
             println!(
-                "debug on: requests sent to providers are saved (credentials left out, but the whole conversation is in them) under {}",
+                "debug on: requests sent to providers are saved with their replies, Claude's own included (credentials left out, but the whole conversation is in them), under {}",
                 dumps.display()
             );
         }
@@ -716,6 +716,52 @@ pub(super) fn classifier(cfg: &Config, a: ClassifierArgs) -> Result<ExitCode, St
     unsafe { std::env::remove_var("MMATE_URL") };
     let measured = runtime().block_on(fit::run(cfg, &judge, &picked, a.jobs))?;
     print!("{}", fit::report(&model, total, &picked, &measured));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `mmate replay`: saved requests asked of other models.
+pub(super) fn replay(
+    models: Vec<String>,
+    judge: Option<String>,
+    session: Option<String>,
+    dumps: Option<PathBuf>,
+    steps: usize,
+) -> Result<ExitCode, String> {
+    let cfg = load()?;
+    let named = |m: &String| {
+        cfg.canonical(m)
+            .map(str::to_string)
+            .ok_or_else(|| cfg.no_model(m))
+    };
+    let models = models.iter().map(named).collect::<Result<Vec<_>, _>>()?;
+    let judge = judge.as_ref().map(named).transpose()?;
+    let dir = dumps.unwrap_or_else(|| router::debug_dir(&cfg).join("dumps"));
+    let (mut found, left_out) =
+        mmate::replay::load(&dir, cfg.audit_path().as_deref(), session.as_deref())?;
+    found.truncate(steps);
+    if found.is_empty() {
+        return Err(format!(
+            "no step to replay in {}: a step needs the request after it, in the Messages API",
+            dir.display()
+        ));
+    }
+    println!(
+        "Session {}: {} steps ({left_out} saved requests are no step), {} model(s): {} requests{}.\n",
+        found[0].session.chars().take(8).collect::<String>(),
+        found.len(),
+        models.len(),
+        found.len() * models.len(),
+        judge.as_ref().map_or(String::new(), |j| format!(
+            ", plus two to {j} for each step that differs"
+        )),
+    );
+    runtime().block_on(mmate::replay::run(
+        &cfg,
+        &found,
+        &models,
+        judge.as_deref(),
+        |line| println!("{line}"),
+    ));
     Ok(ExitCode::SUCCESS)
 }
 
