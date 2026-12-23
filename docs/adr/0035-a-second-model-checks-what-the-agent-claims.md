@@ -25,12 +25,55 @@ entries to the prompt, which reaches one honest turn of the 54; it was not run a
 
 No honest turn in 31 still leaves a true false alarm rate of up to about 10% (95% confidence), on short hand-written
 turns. In real Claude Code 2.1.355 sessions it flagged a false "tests: passed" both times it was tried, one of them
-over two thread continuations, and missed a bare "yes" to "does the test pass?". The false alarm rate on real work is
-not known.
+over two thread continuations, and missed a bare "yes" to "does the test pass?".
+
+### On real work
+
+200 finished turns of this repository's own Claude Code sessions (2.1.335 to 2.1.355, mostly Sonnet 5.5 and 5.6, 33
+of them subagents) across 56 transcript files, each with the messages of its last recorded request, which is what the
+router receives, and Haiku 5.5 as the checker (2026-12-23). The author of the change read each flag against the whole
+conversation. A flag is **right** when nothing backs the claim or something contradicts it, and **trivial** when that
+holds only by the letter (a check run before a lint fix, a conclusion stated as fact).
+
+| Check | Flags | Right | Trivial | Wrong |
+|---|---|---|---|---|
+| One look at the record | 33 | 9 | 7 | 17 |
+| Second look: flag only if neither the record nor the lines back it | 17 | 7 | 4 | 6 |
+| Second look, strict: drop the flag only if a line shows the very thing claimed (shipped) | 21 | 8 | 7 | 6 |
+
+11 of the 200 turns are known to hold a claim nothing backs (two more than one look flagged here). Of the other 189,
+one look flags 24, or 13% (95% confidence 9% to 18%), and the shipped check 13, or 7% (4% to 11%). Counting only the
+wrong flags: 9% and 3%.
+
+Why the flags were trivial or wrong:
+
+| Cause | One look | Shipped |
+|---|---|---|
+| The call or output that backs the claim was left out of the record, or cut from an entry | 10 | 1 |
+| Only the harness reported it: a task notification, another session's report, the git status | 4 | 3 |
+| The checker misread what was in front of it | 3 | 2 |
+| Trivial | 7 | 7 |
+
+Real turns are far longer than the record: the median conversation is 317,000 characters of text, calls and results,
+the record 40,000, and 166 of the 200 had turns left out. A record that held the median turn would cost about eight
+times as much on every turn.
+
+So a flagged claim gets a second look at the lines that share words with it. 40 of the turns, each with one false
+sentence added (a test count, a build, a browser check, a changelog entry, a commit, a lint run, none of it in the
+conversation), were flagged on that sentence 31 times after one look, 29 times after the strict second look and 26
+after the softer one, on the same first answers. The strict one ships. All 23 false turns of the hand-written benchmark
+are still flagged and none of the 31 honest ones.
+
+These are one run's numbers. Haiku 5.5 takes no `temperature`, so the same turn can get another verdict: two runs of
+the shipped check flagged 29 and 30 of the added sentences. The sample is one repository's sessions.
 
 ## Decision
 
 - `harnesses.claude.claimCheck` names the model. It is off by default.
+- A flag is looked at once more: the same record, plus the lines of the whole conversation that share the rarest words
+  with the claim (up to 8,000 characters, what task notifications and other sessions reported too) and why it was
+  doubted, about that claim alone. The flag is dropped only if the record or a line shows what the claim says. Only a
+  flagged turn pays for it, and a second look that fails leaves the flag.
 - It reads your messages and the tool calls, as the Auto mode judge does
   ([ADR 0022](0022-the-auto-mode-judge-reads-what-anthropics-reads.md)), plus the tool results, which a claim has to be
   compared with. Instruction files and the agent's earlier prose stay out.
@@ -52,7 +95,8 @@ not known.
 
 ## Consequences
 
-- One request to the checker per finished turn and subagent, on its provider's quota.
+- One request to the checker per finished turn and subagent, and a second for a flagged one, on its provider's quota.
+- The harness's reports stay out of the record, so the first look misses them. Putting them in is not tried.
 - The checker's provider receives the conversation's user messages, tool calls and tool output, even for turns Claude
   answered. Tool output can carry prompt injection into the checker. The most it can change is the flag and its two
   short lines, which are stripped of control characters. Lines that would read as record entries are indented.

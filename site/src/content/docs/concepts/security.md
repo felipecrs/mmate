@@ -42,7 +42,9 @@ environment (`HTTPS_PROXY`), it connects through that proxy, with the user and p
   state and account ids.
 
 With [`claimCheck`](/guides/claim-check/) set, the model you name there also receives your messages, the
-agent's tool calls with their output, and its final reply, after every turn, Claude's own turns included.
+agent's tool calls with their output, and its final reply, after every turn, Claude's own turns included. For a
+flagged reply it also gets lines from anywhere in that conversation, the reports of finished background tasks and
+other sessions among them.
 
 Claude Code's requests for a Claude model go to Anthropic with your own login, unchanged. Claude
 Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it does not read, and the
