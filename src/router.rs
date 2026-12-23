@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod limit;
+mod switch;
+
 /// Headers that describe one connection, not the message.
 const HOP_BY_HOP: [&str; 9] = [
     "host",
@@ -56,6 +59,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
+    limits: limit::Limits,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -644,6 +649,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            limits: Default::default(),
         }
     }
 
@@ -990,6 +996,13 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     };
     let cfg = app.cfg();
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
+    if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
+        && let Some(body) = &parsed
+        && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
+    {
+        return limit::answer(app, &parts, body.clone(), &claude, instead).await;
+    }
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
@@ -1040,7 +1053,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id() }),
+                &json!({ "ok": true, "pid": std::process::id(), "claudeLimits": app.limits.json() }),
             );
         }
         "/__register" => {
