@@ -10,6 +10,7 @@
 //! turned on) is asked for again too, since it may be on the other model, and the failures are counted
 //! again from the conversation that comes back.
 
+use super::claims;
 use super::settings::Stuck;
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -37,14 +38,11 @@ struct Session {
 }
 
 /// Whose failures a request counts in: the session's, and each of its subagents' apart. `None` for a
-/// request that is not a step of the work (Claude Code's `auxiliary` class: titles, prompt suggestions,
-/// the Auto mode check; and `compaction`, the summary), and for a client that names no session.
+/// request that is not a turn of the work ([`claims::classed_as_a_turn`]: `auxiliary` ones are titles, prompt
+/// suggestions and the Auto mode check), and for a client that names no session.
 pub fn key(headers: &HeaderMap) -> Option<String> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    if matches!(
-        text("x-claude-code-request-class"),
-        Some("auxiliary" | "compaction")
-    ) {
+    if !claims::classed_as_a_turn(headers) {
         return None;
     }
     let session = text("x-claude-code-session-id")?;
