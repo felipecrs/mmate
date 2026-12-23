@@ -57,7 +57,7 @@ pub struct Auth {
     /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
-    /// token) for the others.
+    /// token) for the others and for the `claude-code` login.
     pub header: Option<String>,
 }
 
@@ -117,6 +117,40 @@ fn default_drop() -> Vec<String> {
 }
 
 impl Provider {
+    /// The `claude-code` login is a subscription token, not an API key, so it takes more than the key in
+    /// `x-api-key`: Anthropic answers 401 to that, 400 without a version and 429 without the system line.
+    /// What the config sets itself stays.
+    fn suit_claude_login(&mut self) {
+        if self.api != Api::Messages
+            || self.auth.env.is_some()
+            || self.auth.credential.as_deref() != Some(CLAUDE_CODE)
+        {
+            return;
+        }
+        self.auth
+            .header
+            .get_or_insert_with(|| "authorization".into());
+        self.system_prefix
+            .get_or_insert_with(|| CLAUDE_CODE_SYSTEM.into());
+        // The name as the config spells it, so that one header is not set twice.
+        let spelled = |name: &str| {
+            let key = self.headers.keys().find(|k| k.eq_ignore_ascii_case(name));
+            key.cloned().unwrap_or_else(|| name.to_string())
+        };
+        let (version, beta) = (spelled("anthropic-version"), spelled("anthropic-beta"));
+        self.headers
+            .entry(version)
+            .or_insert_with(|| Some(HeaderSetting::Value("2023-06-01".into())));
+        // An edit keeps the betas the client sent, which fields of its request need.
+        if let Some(HeaderSetting::Edit(edit)) = self
+            .headers
+            .entry(beta)
+            .or_insert_with(|| Some(HeaderSetting::Edit(HeaderEdit::default())))
+        {
+            edit.add.push(OAUTH_BETA.into());
+        }
+    }
+
     /// `path` under the base URL, ahead of any query the base URL carries (Azure's `?api-version=`).
     /// A `path` with a query of its own joins it.
     pub fn url(&self, path: &str) -> String {
@@ -590,6 +624,12 @@ pub struct Resolved<'a> {
 /// The credential name that stands for the Claude subscription `claude auth login` signed in.
 pub const CLAUDE_CODE: &str = "claude-code";
 
+/// First line of the system prompt Anthropic requires for a subscription token.
+pub const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
+
+/// The beta Claude Code sends with its subscription token.
+pub const OAUTH_BETA: &str = "oauth-2025-04-20";
+
 /// The credential name that stands for the ChatGPT sign-in of the Codex CLI (`codex login`).
 pub const CODEX: &str = "codex";
 
@@ -846,6 +886,7 @@ impl Config {
             .to_string();
         for (name, p) in config.providers.iter_mut() {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
+            p.suit_claude_login();
             for h in p.forward_headers.iter_mut() {
                 *h = h.to_ascii_lowercase();
                 if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {

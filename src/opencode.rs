@@ -11,7 +11,9 @@
 //!
 //! Models that use another API (OpenAI Responses, Google, Azure, ...) are left out for now.
 
-use crate::config::{Config, Model, Provider, default_config_path, state_dir};
+use crate::config::{
+    CLAUDE_CODE_SYSTEM, Config, Model, OAUTH_BETA, Provider, default_config_path, state_dir,
+};
 use crate::{auth, process, router};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader};
@@ -205,9 +207,6 @@ struct Entry {
 }
 
 /// Where a ChatGPT subscription sends its requests: the Codex backend, which speaks only Responses.
-/// First line of the system prompt Anthropic requires for a subscription token.
-pub const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
-
 const CLAUDE_AGENT_PACKAGE: &str = "@opencode/claude-agent";
 
 const CHATGPT_BASE: &str = "https://chatgpt.com/backend-api/codex";
@@ -279,10 +278,7 @@ fn assemble(entries: Vec<Entry>, version: Option<&str>) -> Value {
                 // What Anthropic asks of a subscription token: a bearer token, the OAuth beta, and a
                 // request that says it comes from Claude Code.
                 provider["auth"]["header"] = "authorization".into();
-                headers.insert(
-                    "anthropic-beta".into(),
-                    json!({ "add": ["oauth-2025-04-20"] }),
-                );
+                headers.insert("anthropic-beta".into(), json!({ "add": [OAUTH_BETA] }));
                 provider["systemPrefix"] = CLAUDE_CODE_SYSTEM.into();
             }
         }

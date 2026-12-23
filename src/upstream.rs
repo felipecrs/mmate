@@ -1214,6 +1214,40 @@ mod tests {
     }
 
     #[test]
+    fn the_claude_code_login_is_sent_as_a_subscription_token() {
+        let sent = |extra: &str| {
+            let c = Config::parse(&format!(
+                r#"{{ "sources": {{ "codex": false }}, "providers": {{ "c": {{ "api": "messages", "baseUrl": "http://c",
+                    "auth": {{ "credential": "claude-code" }} {extra} }} }}, "models": {{ "m": {{ "provider": "c", "id": "m" }} }} }}"#
+            ))
+            .unwrap();
+            let mut client = HeaderMap::new();
+            client.insert("anthropic-beta", "a".parse().unwrap());
+            client.insert("authorization", "Bearer client".parse().unwrap());
+            let token = |n: &str| (n == "claude-code").then(|| "token".to_string());
+            let r = c.handle("m").unwrap();
+            prepare(&r, &req("low"), &client, &env, &token, false)
+        };
+        let p = sent("");
+        assert_eq!(p.headers["authorization"], "Bearer token");
+        assert!(!p.headers.contains_key("x-api-key"));
+        assert_eq!(p.headers["anthropic-version"], "2023-06-01");
+        assert_eq!(p.headers["anthropic-beta"], "a,oauth-2025-04-20");
+        assert_eq!(
+            p.body["system"][0]["text"],
+            crate::config::CLAUDE_CODE_SYSTEM
+        );
+        // What the config sets stays, however it spells a header's name.
+        let p = sent(
+            r#", "systemPrefix": "mine", "headers": { "Anthropic-Version": "v", "Anthropic-Beta": { "remove": ["a"] } }"#,
+        );
+        assert_eq!(p.headers.get_all("anthropic-version").iter().count(), 1);
+        assert_eq!(p.headers["anthropic-version"], "v");
+        assert_eq!(p.headers["anthropic-beta"], "oauth-2025-04-20");
+        assert_eq!(p.body["system"][0]["text"], "mine");
+    }
+
+    #[test]
     fn the_claude_code_line_goes_first_once() {
         let line = "You are Claude Code.";
         let mut a = json!({ "system": "be brief" });
