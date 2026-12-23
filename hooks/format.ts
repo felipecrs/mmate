@@ -37,6 +37,7 @@ export function parseStatus(stdout: string, stderr = ''): Status {
         ? { enabled: s.opencode.enabled === true, installed: s.opencode.installed === true }
         : undefined,
     windowMinutes: n(s.windowMinutes),
+    limit: s.limit && typeof s.limit === 'object' ? (s.limit as Status['limit']) : null,
     problems: Array.isArray(s.problems) ? s.problems.map(p => String(p)) : [],
     route: (s.route ?? null) as Route | null,
     delegates: (s.delegates ?? {}) as Status['delegates'],
@@ -58,6 +59,10 @@ export function unroutedStatus(stdout: string): Status | null {
   const s = parseStatus(stdout)
   return s.unrouted?.length && !s.bypass && s.launchMode !== 'off' ? { ...s, notUsingMmate: true } : null
 }
+
+// Claude's plan limit moved the session: which model answers, and when Claude is tried again (local time).
+export const limitLine = (limit: { model: string; until: number }): string =>
+  `Claude's usage limit is reached: ${limit.model} answers until ${new Date(n(limit.until) * 1000).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`
 
 // The main loop's row: the newest one that says an effort level.
 export const effortRow = (rows: Row[]): Row | undefined => {

@@ -11,24 +11,39 @@ pub struct ContextLimits {
     pub auto_compact_at: Option<u64>,
 }
 
+/// Where Claude Code compacts a 1M model by itself
+/// ([its docs](https://code.claude.com/docs/en/model-config#compaction-near-400k-on-a-1m-model)).
+const CLAUDE_COMPACTS_AT: u64 = 400_000;
+
+/// The least window Claude Code compacts at: it takes a smaller one as this.
+pub const MIN_COMPACT_WINDOW: u64 = 100_000;
+
 /// The smallest window among the models that can be handed the session's whole conversation: the
-/// one it was launched with (`picked`: a mapped Claude id or a model), and the models behind the
-/// `sonnet` and `opus` aliases, which `/model` switches to mid-session. Not `haiku`: Claude Code
-/// gives it its own short requests (titles, summaries, the Explore subagent's fresh context), never
-/// the main conversation, so a small haiku window must not make an Opus session compact early.
-/// `None` when none of them declares a window, which leaves Claude Code's own defaults in charge.
+/// one it was launched with (`picked`: a mapped Claude id or a model), the models behind the
+/// `sonnet` and `opus` aliases, which `/model` switches to mid-session, and the `onUsageLimit` model.
+/// Not `haiku`: Claude Code gives it its own short requests (titles, summaries, the Explore subagent's
+/// fresh context), never the main conversation, so a small haiku window must not make an Opus session
+/// compact early. `None` when none of them sets one, which leaves Claude Code's own defaults in charge.
 ///
 /// Claude Code ignores `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for ids it recognizes (the mapped ids are
 /// Claude ids), so the auto-compact window is what actually bounds the session. Both get the same
 /// value.
 pub fn context_limits(cfg: &Config, picked: Option<&str>) -> ContextLimits {
     let s = &cfg.harnesses.claude;
-    let window = ["sonnet", "opus"]
+    let window_of = |h: &str| cfg.resolve(h).map(|r| r.model.context_or_assumed());
+    let own = ["sonnet", "opus"]
         .into_iter()
         .filter_map(|alias| s.delegate(alias).map(String::as_str))
         .chain(picked)
-        .filter_map(|h| cfg.resolve(h).map(|r| r.model.context_or_assumed()))
+        .filter_map(window_of)
         .min();
+    // A large `onUsageLimit` model must not push back where Claude Code compacts by itself.
+    let at_limit = s
+        .on_usage_limit
+        .as_deref()
+        .and_then(window_of)
+        .filter(|w| own.is_some() || *w < CLAUDE_COMPACTS_AT);
+    let window = own.into_iter().chain(at_limit).min();
     ContextLimits {
         window,
         auto_compact_at: window,
@@ -66,6 +81,23 @@ mod tests {
         // Another mapped Claude id the session was not launched on does not count.
         assert_eq!(context_limits(&c, None).window, Some(256000));
         assert_eq!(context_limits(&c, Some("small")).window, Some(128000));
+    }
+
+    #[test]
+    fn the_usage_limit_model_bounds_the_session_but_never_widens_it() {
+        let window = |claude: &str| context_limits(&cfg(claude), None).window;
+        // Smaller than where Claude Code compacts by itself: it must fit what the session grew to.
+        assert_eq!(window(r#"{ "onUsageLimit": "a" }"#), Some(256000));
+        // A larger one leaves Claude Code's default alone, and only tightens what the others set.
+        assert_eq!(window(r#"{ "onUsageLimit": "b" }"#), None);
+        assert_eq!(
+            window(r#"{ "models": { "sonnet": "a" }, "onUsageLimit": "b" }"#),
+            Some(256000)
+        );
+        assert_eq!(
+            window(r#"{ "models": { "sonnet": "b" }, "onUsageLimit": "small" }"#),
+            Some(128000)
+        );
     }
 
     #[test]

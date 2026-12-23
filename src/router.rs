@@ -5,6 +5,7 @@ use crate::harness::claude::{Route, route};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
@@ -18,6 +19,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod limit;
+mod switch;
 
 /// Headers that describe one connection, not the message.
 const HOP_BY_HOP: [&str; 9] = [
@@ -56,6 +60,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
+    limits: limit::Limits,
 }
 
 /// The size at which the audit log starts over: the full file becomes `<name>.1`, replacing the
@@ -368,6 +374,10 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
+    moves: bool,
+    /// It was refused so, and moved: not a failure.
+    plan_limit: bool,
     /// The tool calls of the reply that the Auto mode judge gave no verdict for, each with why.
     judge: Vec<String>,
     /// The `timeoutSeconds` of the model this request goes to, when it sets one: it replaces its provider's.
@@ -399,6 +409,8 @@ impl Record {
             dump: None,
             usage: Default::default(),
             dropped: vec![],
+            moves: false,
+            plan_limit: false,
             judge: vec![],
             timeout: None,
         }
@@ -451,6 +463,7 @@ impl Drop for Record {
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "planLimit": self.plan_limit.then_some(true),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
         if let Ok(mut audit) = file.lock() {
@@ -549,6 +562,10 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     strip_hop_by_hop(&mut headers);
     record.status = res.status().as_u16();
     let status = res.status();
+    if record.moves && limit::reached_until(status, res.headers(), now_ms() / 1000).is_some() {
+        record.plan_limit = true;
+        record.error = Some("Claude's usage limit is reached".into());
+    }
     let body = Body::from_stream(Tracked {
         inner: Box::pin(res.bytes_stream()),
         record,
@@ -614,6 +631,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            limits: Default::default(),
         }
     }
 
@@ -950,16 +968,27 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
         return error_response(StatusCode::BAD_REQUEST, "cannot read the request body");
     };
-    let again = |bytes: Bytes| {
-        let mut r = Request::new(Body::from(bytes));
-        *r.method_mut() = parts.method.clone();
-        *r.uri_mut() = parts.uri.clone();
-        *r.headers_mut() = parts.headers.clone();
-        r.headers_mut().remove("content-length");
-        r
-    };
     let cfg = app.cfg();
     let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
+    if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
+        && let Some(body) = &parsed
+        && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
+    {
+        return limit::answer(app, &parts, bytes, body, &claude, instead).await;
+    }
+    with_fallbacks(app, &parts, bytes, parsed).await
+}
+
+/// Sends a model call where its route says, trying the model's `fallback` list in order while it answers
+/// with a status that says it cannot.
+async fn with_fallbacks(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    parsed: Option<Value>,
+) -> Response<Body> {
+    let cfg = app.cfg();
     let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
@@ -974,15 +1003,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         _ => vec![],
     };
     if chain.is_empty() {
-        return retryable(serve(State(app), again(bytes)).await).await;
+        return retryable(serve(State(app), switch::request(parts, bytes)).await).await;
     }
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
         parsed["model"] = json!(handle);
-        let mut res =
-            retryable(serve(State(app.clone()), again(Bytes::from(parsed.to_string()))).await)
-                .await;
+        let request = switch::request(parts, Bytes::from(parsed.to_string()));
+        let mut res = retryable(serve(State(app.clone()), request).await).await;
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
@@ -1012,6 +1040,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 StatusCode::OK,
                 &json!({ "ok": true, "pid": std::process::id() }),
             );
+        }
+        // For `mmate status`. Apart from the health check, whose reply must stay small: the shim
+        // reads only 4 KiB of it.
+        "/__limit" => {
+            let query = req.uri().query().unwrap_or_default();
+            return json_response(StatusCode::OK, &app.limits.status(query, now_ms() / 1000));
         }
         "/__register" => {
             // A session's shim holds this open for its lifetime: open registrations are live
@@ -1148,6 +1182,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
+    record.moves = parts.extensions.get::<limit::Moves>().is_some();
     record.session = parts
         .headers
         .get("x-claude-code-session-id")

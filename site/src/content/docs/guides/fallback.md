@@ -40,4 +40,5 @@ started cannot fall back: the client has already seen part of it.
 `fallback` works for every harness, since it happens in the router. The one exception is Codex on a
 model whose provider speaks the Responses API: that request is forwarded as it is, with no chain. For the Claude Code aliases mapped
 in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
-falls back to your Claude login and so spends your subscription.
+falls back to your Claude login and so spends your subscription. For your Claude plan's own limit, see
+[Carry on at Claude's usage limit](/guides/usage-limit/).
