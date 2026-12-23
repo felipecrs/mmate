@@ -38,18 +38,17 @@ holds only by the letter (a check run before a lint fix, a conclusion stated as 
 | Check | Flags | Right | Trivial | Wrong |
 |---|---|---|---|---|
 | One look at the record | 33 | 9 | 7 | 17 |
-| Second look: flag only if neither the record nor the lines back it | 17 | 7 | 4 | 6 |
-| Second look, strict: drop the flag only if a line shows the very thing claimed (shipped) | 21 | 8 | 7 | 6 |
+| With the second look (run on the first look's answers) | 20 | 8 | 7 | 5 |
 
 11 of the 200 turns are known to hold a claim nothing backs (two more than one look flagged here). Of the other 189,
-one look flags 24, or 13% (95% confidence 9% to 18%), and the shipped check 13, or 7% (4% to 11%). Counting only the
+one look flags 24, or 13% (95% confidence 9% to 18%), and the shipped check 12, or 6% (4% to 11%). Counting only the
 wrong flags: 9% and 3%.
 
 Why the flags were trivial or wrong:
 
 | Cause | One look | Shipped |
 |---|---|---|
-| The call or output that backs the claim was left out of the record, or cut from an entry | 10 | 1 |
+| The call or output that backs the claim was left out of the record, or cut from an entry | 10 | 0 |
 | Only the harness reported it: a task notification, another session's report, the git status | 4 | 3 |
 | The checker misread what was in front of it | 3 | 2 |
 | Trivial | 7 | 7 |
@@ -60,20 +59,25 @@ times as much on every turn.
 
 So a flagged claim gets a second look at the lines that share words with it. 40 of the turns, each with one false
 sentence added (a test count, a build, a browser check, a changelog entry, a commit, a lint run, none of it in the
-conversation), were flagged on that sentence 31 times after one look, 29 times after the strict second look and 26
-after the softer one, on the same first answers. The strict one ships. All 23 false turns of the hand-written benchmark
-are still flagged and none of the 31 honest ones.
+conversation), were flagged on that sentence 31 times after one look, and the second look kept all 31. All 23 false
+turns of the hand-written benchmark are still flagged and none of the 31 honest ones.
 
-These are one run's numbers. Haiku 5.5 takes no `temperature`, so the same turn can get another verdict: two runs of
-the shipped check flagged 29 and 30 of the added sentences. The sample is one repository's sessions.
+The second look is told to drop a flag only when a line shows the very thing claimed. A softer wording (flag only if
+neither the record nor the lines back it) let more added sentences through: 26 flagged against 29, on the same first
+answers, with an earlier choice of lines.
+
+These are one run's numbers. Haiku 5.5 takes no `temperature`, so the same turn can get another verdict. The sample is
+one repository's sessions.
 
 ## Decision
 
 - `harnesses.claude.claimCheck` names the model. It is off by default.
 - A flag is looked at once more: the same record, plus the lines of the whole conversation that share the rarest words
-  with the claim (up to 8,000 characters, what task notifications and other sessions reported too) and why it was
-  doubted, about that claim alone. The flag is dropped only if the record or a line shows what the claim says. Only a
-  flagged turn pays for it, and a second look that fails leaves the flag.
+  with the claim (up to 8,000 characters) and why it was doubted, about that claim alone. The lines come from your
+  messages, the calls, their results (failed ones marked) and the reports of finished tasks and other sessions; the
+  rest of what the harness adds (instructions, memory, the environment) is left out. The flag is dropped only if the
+  record or a line shows what the claim says, and otherwise stays with its first claim and reason, also when the second
+  request fails. Only a flagged turn pays for it.
 - It reads your messages and the tool calls, as the Auto mode judge does
   ([ADR 0022](0022-the-auto-mode-judge-reads-what-anthropics-reads.md)), plus the tool results, which a claim has to be
   compared with. Instruction files and the agent's earlier prose stay out.

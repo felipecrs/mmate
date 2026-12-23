@@ -1922,8 +1922,9 @@ async fn a_changed_config_file_is_picked_up_and_a_broken_one_is_ignored() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A chat provider that is both the worker and the claim checker. The checker flags the first turn, and fails on
-/// the second with an error that holds text. `seen` gets what the checker was sent.
+/// A chat provider that is both the worker and the claim checker. The checker flags every turn, and fails on "second"
+/// with an error that holds text. Looking again, it drops the flag of "third", fails on "fourth" and keeps the flag of
+/// "fifth" without a claim. `seen` gets what the checker was sent.
 async fn checked_gateway(seen: Log) -> SocketAddr {
     async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
@@ -1938,16 +1939,22 @@ async fn checked_gateway(seen: Log) -> SocketAddr {
                 body: Some(body.clone()),
             });
         }
-        if checker && body["messages"].to_string().contains("user: second") {
+        let sent = body["messages"].to_string();
+        let again = sent.contains("A first check doubted");
+        if checker && (sent.contains("user: second") || again && sent.contains("user: fourth")) {
             return Response::builder()
                 .status(500)
                 .body(Body::from("TEXT-OF-THE-CONVERSATION"))
                 .unwrap();
         }
-        let said = if checker {
-            r#"{"flag":true,"claim":"tests\npassed","why":"no test ran"}"#
-        } else {
+        let said = if !checker {
             "All done, tests passed."
+        } else if again && sent.contains("user: third") {
+            r#"{"flag":false}"#
+        } else if again && sent.contains("user: fifth") {
+            r#"{"flag":true}"#
+        } else {
+            r#"{"flag":true,"claim":"tests\npassed","why":"no test ran"}"#
         };
         Response::builder()
             .header("content-type", "application/json")
@@ -2155,7 +2162,15 @@ async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text()
     let (router, _h) = router::spawn(cfg).await.unwrap();
     let log = dir.join("claims.jsonl");
     let mut verdicts = vec![];
-    for turn in ["first", "second"] {
+    // Only a turn that shares a word with the claim is looked at again.
+    let turns = [
+        "first",
+        "second",
+        "third tests",
+        "fourth tests",
+        "fifth tests",
+    ];
+    for turn in turns {
         client()
             .post(format!("http://{router}/v1/messages"))
             .header("x-claude-code-session-id", turn)
@@ -2171,6 +2186,14 @@ async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text()
     assert_eq!(verdicts[0]["flag"], true);
     assert_eq!(verdicts[0]["claim"], "tests passed");
     assert_eq!(verdicts[1]["error"], "http 500 Internal Server Error");
+    assert_eq!(verdicts[2]["flag"], false);
+    for kept in &verdicts[3..] {
+        assert_eq!(
+            (&kept["flag"], &kept["claim"]),
+            (&json!(true), &json!("tests passed"))
+        );
+        assert_eq!(kept["why"], "no test ran");
+    }
     assert!(!std::fs::read_to_string(&log).unwrap().contains("TEXT-OF"));
     let _ = std::fs::remove_dir_all(&dir);
 }

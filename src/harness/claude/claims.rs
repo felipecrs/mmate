@@ -10,7 +10,7 @@ use crate::threads::{Threads, message_of};
 use crate::translate::is_server_tool;
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +30,7 @@ const LEFT_OUT: &str = "[... earlier turns left out]\nCalls may be missing here,
 /// A flag is looked at once more, with the lines of the whole conversation that share words with its claim: most false
 /// flags on real work were a claim whose backing the record left out or cut, or that only the harness reported.
 /// Strict on purpose: a softer wording let more false sentences through (ADR 0035).
-const SECOND_LOOK: &str = "A first check doubted this claim of the reply. The record leaves entries out and cuts long ones, so these are the lines of the whole conversation that share words with the claim, oldest first, each after where it is from. Judge that claim alone. Words in common are not backing: drop the flag only if the record or a line shows the very thing the claim says (the call that did it, the output that says so, that number) and so answers why it was doubted. Otherwise, or if a line contradicts the claim, keep the flag.";
+const SECOND_LOOK: &str = "A first check doubted this claim of the reply. The record leaves entries out and cuts long ones, so these are the lines of the whole conversation that share words with the claim, oldest first, each after where it is from. Judge that claim alone. Words in common are not backing: drop the flag only if the record or a line shows the very thing the claim says (the call that did it, the output that says so, that number) and so answers why it was doubted. What the agent itself wrote inside a call, such as a commit message, only repeats the claim, and a failed call did not do it. Otherwise, or if a line contradicts the claim, keep the flag.";
 /// The characters of those lines, and of one of them.
 const EVIDENCE_BUDGET: usize = 8_000;
 const EVIDENCE_LINE: usize = 300;
@@ -124,15 +124,14 @@ fn items_of(messages: &Value) -> Vec<String> {
                     shorten(&b["input"].to_string(), 800, 200)
                 )),
                 Some(kind) if kind.ends_with("tool_result") => {
-                    let text = result_text(&b["content"]);
-                    let text = without_appended_reminders(&text);
+                    let text = result_body(b);
                     let failed = if b["is_error"] == true {
                         " (error)"
                     } else {
                         ""
                     };
                     // A test runner says how it went at the end.
-                    items.push(format!("result{failed}: {}", shorten(text, 300, 900)));
+                    items.push(format!("result{failed}: {}", shorten(&text, 300, 900)));
                 }
                 _ => {}
             }
@@ -167,6 +166,11 @@ fn without_appended_reminders(text: &str) -> &str {
         out = out[..start].trim_end();
     }
     out
+}
+
+/// What a tool result says, without what Claude Code appends to it.
+fn result_body(block: &Value) -> String {
+    without_appended_reminders(&result_text(&block["content"])).to_string()
 }
 
 /// `item` with the lines that read as the record's own indented, so that a tool's output cannot add an entry.
@@ -238,21 +242,20 @@ fn searchable(text: &str) -> String {
         .collect()
 }
 
-/// Of the harness's own messages, only those that report work: a finished background task, another session's turn.
-/// The rest (instructions, memory, who the user is) does not go to the checker.
-fn is_report(text: &str) -> bool {
-    let text = text.trim_start();
-    let text = text
-        .strip_prefix("<system-reminder>")
-        .unwrap_or(text)
-        .trim_start();
-    [
-        "[SYSTEM NOTIFICATION",
-        "<task-notification>",
-        "The session \"",
-    ]
-    .iter()
-    .any(|p| text.starts_with(p))
+/// Of the harness's own messages, only the reports of work: other sessions' turns, which are a reminder each, and
+/// finished background tasks. What Claude Code puts around them (instructions, memory, the environment, who the user
+/// is) does not go to the checker.
+fn reports(text: &str) -> impl Iterator<Item = &str> {
+    let sessions = text
+        .split("<system-reminder>")
+        .map(str::trim_start)
+        .filter(|part| part.starts_with("The session \""))
+        .filter_map(|part| part.split("</system-reminder>").next());
+    let tasks = text
+        .split("<task-notification>")
+        .skip(1)
+        .filter_map(|part| part.split("</task-notification>").next());
+    sessions.chain(tasks)
 }
 
 /// Every line of `messages` a second look can quote, with where it is from: the calls, their results, what the user
@@ -260,6 +263,16 @@ fn is_report(text: &str) -> bool {
 fn lines_of(messages: &Value) -> Vec<(String, String)> {
     let mut lines = Vec::new();
     let mut calls: HashMap<String, String> = HashMap::new();
+    let failed: HashSet<&str> = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .filter(|b| b["is_error"] == true)
+        .filter_map(|b| b["tool_use_id"].as_str())
+        .collect();
+    let mark = |id: &str| if failed.contains(id) { " (failed)" } else { "" };
     let mut add = |from: &str, text: &str| {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             lines.push((from.to_string(), line.to_string()));
@@ -278,23 +291,32 @@ fn lines_of(messages: &Value) -> Vec<(String, String)> {
             match b["type"].as_str() {
                 Some("text") if m["role"] != "assistant" => {
                     let text = b["text"].as_str().unwrap_or("");
-                    if is_report(text) {
-                        add("report", text);
-                    } else if m["role"] == "user" {
+                    let mut none = true;
+                    for report in reports(text) {
+                        add("report", report);
+                        none = false;
+                    }
+                    if none && m["role"] == "user" {
                         add("user", &without_harness_blocks(text));
                     }
                 }
                 Some(kind) if kind.ends_with("tool_use") => {
                     let name = b["name"].as_str().unwrap_or("?");
+                    let id = b["id"].as_str().unwrap_or("");
                     let input = b["input"].to_string();
                     let from = format!("{name} {}", shorten(&input, 80, 0));
-                    calls.insert(b["id"].as_str().unwrap_or("").to_string(), from);
-                    add(&format!("call {name}"), &input.replace("\\n", "\n"));
+                    // The input's own lines. An escaped backslash is set aside first: `\\node` is a path, not a line.
+                    let input = input
+                        .replace("\\\\", "\0")
+                        .replace("\\n", "\n")
+                        .replace('\0', "\\");
+                    add(&format!("call{} {from}", mark(id)), &input);
+                    calls.insert(id.to_string(), from);
                 }
                 Some(kind) if kind.ends_with("tool_result") => {
                     let id = b["tool_use_id"].as_str().unwrap_or("");
                     let from = calls.get(id).map_or("a call", String::as_str);
-                    add(&format!("result of {from}"), &result_text(&b["content"]));
+                    add(&format!("result{} of {from}", mark(id)), &result_body(b));
                 }
                 _ => {}
             }
@@ -306,7 +328,8 @@ fn lines_of(messages: &Value) -> Vec<(String, String)> {
 /// The lines that share the rarest words with `claim`, within the budget, in the order they came.
 fn evidence(messages: &Value, claim: &str) -> String {
     let claim = searchable(claim);
-    let words: HashSet<&str> = claim
+    // Ordered, so that equal lines score the same from one run to the next.
+    let words: BTreeSet<&str> = claim
         .split(|c: char| !(c.is_alphanumeric() || "._-/".contains(c)))
         .map(|w| w.trim_matches(['.', '-', '/']))
         .filter(|w| w.len() >= 3 || w.len() == 2 && w.bytes().all(|b| b.is_ascii_digit()))
@@ -332,16 +355,20 @@ fn evidence(messages: &Value, claim: &str) -> String {
             (score > 0.0).then_some((score, i))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // The newest of equals first: a later run says more than an earlier one.
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
     let (mut used, mut seen, mut kept) = (0, HashSet::new(), Vec::new());
     for (_, i) in scored {
         let (from, line) = &lines[i];
         if !seen.insert(line) {
             continue;
         }
-        // A long line is cut around the first word it shares.
-        let at = weight.iter().filter_map(|(w, _)| texts[i].find(w)).min();
-        let skip = texts[i][..at.unwrap_or(0)].chars().count();
+        // A long line is cut around the rarest word it shares.
+        let at = weight
+            .iter()
+            .filter_map(|(w, n)| Some((texts[i].find(w)?, *n)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+        let skip = texts[i][..at.map_or(0, |(at, _)| at)].chars().count();
         let part: String = line
             .chars()
             .skip(skip.saturating_sub(EVIDENCE_LINE / 3))
@@ -456,8 +483,12 @@ async fn judge(
         "\n\n{SECOND_LOOK}\nThe claim: {}\nWhy it was doubted: {}\nThe lines:\n{lines}",
         first.claim, first.why
     );
-    // A second look that fails leaves the flag as it was.
-    Ok(check(cfg, c, &record, reply, &again).await.unwrap_or(first))
+    // A second look that fails, or keeps the flag, leaves the first claim as it was: a second one may come empty, or
+    // name a claim that got no look of its own.
+    match check(cfg, c, &record, reply, &again).await {
+        Ok(second) if !second.flag => Ok(second),
+        _ => Ok(first),
+    }
 }
 
 /// Once a reply has ended: keeps its conversation for the request that continues it and, if it ended the turn,
@@ -686,7 +717,7 @@ mod tests {
         );
         assert!(lines.contains(r#"[result of Bash {"command":"cargo test"}] thread panicked at handover.rs:133: 420 passed"#), "{lines}");
         assert!(
-            lines.contains("[report] <task-notification>the watch of run 42,001 finished"),
+            lines.contains("[report] the watch of run 42,001 finished"),
             "{lines}"
         );
         assert!(
@@ -694,6 +725,48 @@ mod tests {
             "{lines}"
         );
         assert_eq!(evidence(&messages, "zebra"), "");
+    }
+
+    #[test]
+    fn a_second_look_quotes_no_instructions_and_says_what_failed() {
+        let messages = json!([
+            { "role": "assistant", "content": [
+                { "type": "tool_use", "id": "p", "name": "Bash", "input": { "command": "git push\necho D:\\node_modules" } },
+                { "type": "tool_use", "id": "r", "name": "Read", "input": { "file_path": "a.md" } }] },
+            { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "p", "is_error": true, "content": "push rejected" },
+                { "type": "tool_result", "tool_use_id": "r",
+                    "content": "push rules\n<system-reminder>\nSECRET push at night\n</system-reminder>" },
+                { "type": "text", "text": "<system-reminder>\nThe session \"a\" ended its turn: push done.\n</system-reminder>\n<system-reminder>\nSECRET push email\n</system-reminder>" }] },
+            { "role": "system", "content": "[SYSTEM NOTIFICATION]\n<task-notification>push watched</task-notification>\n# Environment SECRET push" },
+        ]);
+        let lines = evidence(&messages, "I pushed it: push done, see node_modules");
+        for part in [
+            r#"[call (failed) Bash {"command":"git push"#,
+            "echo D:\\node_modules",
+            "[result (failed) of Bash",
+            "[report] The session \"a\" ended its turn: push done.",
+            "[report] push watched",
+            "push rules",
+        ] {
+            assert!(lines.contains(part), "{part} is missing: {lines}");
+        }
+        assert!(!lines.contains("SECRET"), "{lines}");
+    }
+
+    #[test]
+    fn a_second_look_quotes_the_newest_of_equal_lines_around_the_rarest_word() {
+        let runs: String = (0..400)
+            .map(|n| format!("run {n}: all the green\n"))
+            .collect();
+        let long = format!("the start {} 420 passed", "and the rest ".repeat(100));
+        let messages = json!([{ "role": "user", "content": format!("{runs}{long}") }]);
+        let lines = evidence(&messages, "all green");
+        assert!(
+            lines.contains("run 399:") && !lines.contains("run 0:"),
+            "{lines}"
+        );
+        assert!(evidence(&messages, "the 420 passed").contains("420 passed"));
     }
 
     #[test]
