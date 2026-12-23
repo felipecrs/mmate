@@ -25,13 +25,14 @@ FLAG 5s ago unbacked claim: "tests: passed" (The agent edited calc.py but no cal
 
 A flag is a reason to look, and it can be wrong. Nothing is blocked, and the agent is not told. The check runs
 after the reply has reached you, so it adds no wait to the turn. When the check itself fails, `mmate status`
-says so.
+says so, and `mmate debug on` logs why in `debug.log`.
 
 ## What it reads
 
 The checker gets your messages, every tool call with what it returned, and the final reply. It does not get
-the agent's other prose, which is what it is checking. A long conversation is cut to the first request and the
-newest 40,000 characters of calls and results.
+the agent's other prose, which is what it is checking. A long result keeps its first 300 and last 900
+characters, and a long conversation is cut to the first request and the newest 40,000 characters of calls and
+results.
 
 That goes to the provider of the checker model, for every turn, whichever model answered the turn, Claude
 included. Pick a model whose provider may see your code. [Security model](/concepts/security/) lists what is

@@ -101,7 +101,8 @@ impl Audit {
                 self.file = file;
             }
         }
-        let _ = writeln!(self.file, "{line}");
+        // In one write: two verdicts appended at once must not share a line.
+        let _ = self.file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
@@ -1244,10 +1245,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    if !counting
-        && parsed["thread"]["type"] == "continue"
-        && matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
-    {
+    let own =
+        matches!(route(&cfg, &parsed), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some());
+    if !counting && parsed["thread"]["type"] == "continue" && own {
         return json_response(
             StatusCode::NOT_FOUND,
             &json!({ "type": "error", "error": {
@@ -1269,7 +1269,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         .as_str()
         .map(str::to_string);
     if !counting && record.harness == Some("claude") && cfg.harnesses.claude.claim_check.is_some() {
-        record.claim = claims::watch(&app.threads, &parsed);
+        record.claim = claims::watch(&app.threads, &parsed, !own);
     }
     let to_claude = |mut record: Record, parsed: &Value| {
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
@@ -1968,8 +1968,8 @@ async fn chat_call(
                     message["safeguard_results"] = results;
                     record.judge = failed;
                 }
-                // `mmate debug replay` reads the reply back; a streamed one is caught as it passes.
-                if record.dump.is_some() {
+                // `mmate debug replay` and the claim check read the reply back; a streamed one is caught as it passes.
+                if record.dump.is_some() || record.claim.is_some() {
                     record.reply = message.to_string().into_bytes();
                 }
                 json_response(StatusCode::OK, &message)

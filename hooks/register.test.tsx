@@ -196,7 +196,7 @@ test('a flagged claim gets its own line, and a mark when the band is folded', as
   await ui.unmount()
 })
 
-test('a shim-rewritten id shows the handle once, never LARGE-1 → LARGE-1',async ($: any, on: any) => {
+test('a shim-rewritten id shows the handle once, never LARGE-1 → LARGE-1', async ($: any, on: any) => {
   await start($, on, status({ route: { model: 'LARGE-1', via: 'mmate', handle: 'LARGE-1', upstreamModel: 'z-ai/glm-5.3' } }))
   const ui = await mount($, 'vscode')
   const t = await all(ui)

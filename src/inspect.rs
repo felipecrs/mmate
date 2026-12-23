@@ -100,13 +100,8 @@ pub(super) fn status(
                 .to_string(),
         );
     }
+    // A failing check is told of, and leaves `ok` alone: it stops no request.
     let (claims, failing) = claude::claims::report(&path, session.as_deref(), now, window);
-    if let Some(e) = failing.filter(|_| claim_check) {
-        problems.push(format!(
-            "claim check is failing: {}",
-            e.chars().take(160).collect::<String>()
-        ));
-    }
     let saved = mmate::usage::saved(&rows);
     let working = problems.is_empty() && rows.iter().all(|r| r["lastOk"] == true);
     if json {
@@ -148,6 +143,9 @@ pub(super) fn status(
         }
         if saved > 0.0 {
             println!("saved about ${saved:.2} at Claude list price (estimate, upper bound)");
+        }
+        if let Some(e) = failing.filter(|_| claim_check) {
+            println!("WARN claim check is failing: {e} ('mmate debug on' logs why)");
         }
         for c in &claims {
             println!(
@@ -344,6 +342,7 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         // is as silent until the limit is reached.
         .chain(t.claude.auto_mode.as_ref().map(|c| c.model.clone()))
         .chain(t.claude.on_usage_limit.clone())
+        .chain(t.claude.claim_check.as_ref().map(|c| c.model.clone()))
         .chain(harness::vscode::roles(cfg).into_values())
         .filter(|h| cfg.models.contains_key(h))
         .collect();
