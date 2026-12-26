@@ -155,6 +155,11 @@ pub fn request(body: &Value) -> Value {
     if let Some(e) = body["reasoning"]["effort"].as_str() {
         out["output_config"] = json!({ "effort": match e { "minimal" => "low", other => other } });
     }
+    let format = &body["text"]["format"];
+    if format["type"] == "json_schema" {
+        out["output_config"]["format"] =
+            json!({ "type": "json_schema", "schema": format["schema"] });
+    }
     let tools: Vec<Value> = body["tools"]
         .as_array()
         .into_iter()
@@ -529,6 +534,7 @@ mod tests {
     #[test]
     fn a_codex_conversation_becomes_an_anthropic_request() {
         let body = json!({ "model": "m", "instructions": "be brief", "stream": true, "reasoning": { "effort": "high" }, "parallel_tool_calls": false,
+            "text": { "format": { "type": "json_schema", "name": "codex_output_schema", "strict": true, "schema": { "type": "object" } } },
             "tools": [{ "type": "function", "name": "ls", "description": "d", "parameters": { "type": "object" } }, { "type": "web_search" }],
             "tool_choice": "auto",
             "input": [
@@ -541,6 +547,10 @@ mod tests {
         let r = request(&body);
         assert_eq!(r["system"], "be brief\n\ndev note");
         assert_eq!(r["output_config"]["effort"], "high");
+        assert_eq!(
+            r["output_config"]["format"]["schema"],
+            json!({ "type": "object" })
+        );
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
         assert_eq!(r["tool_choice"]["disable_parallel_tool_use"], true);
         let roles: Vec<&str> = r["messages"]

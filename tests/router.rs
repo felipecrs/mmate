@@ -1259,6 +1259,92 @@ async fn chat_gateway(seen: Log) -> SocketAddr {
 }
 
 #[tokio::test]
+async fn a_chat_provider_that_refuses_a_json_schema_is_asked_again_without_it() {
+    init();
+    // DeepSeek's words for it.
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let refused = !body["response_format"].is_null();
+        let limit = body["max_tokens"] == 1;
+        seen.lock().unwrap().push(Seen {
+            path: String::new(),
+            headers: HashMap::new(),
+            body: Some(body),
+        });
+        let (status, reply) = if refused {
+            (
+                400,
+                json!({ "error": { "message": "This response_format type is unavailable now" } }),
+            )
+        } else if limit {
+            (
+                400,
+                json!({ "error": { "message": "max_tokens is too small" } }),
+            )
+        } else {
+            (
+                200,
+                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
+            )
+        };
+        Response::builder()
+            .status(status)
+            .body(Body::from(reply.to_string()))
+            .unwrap()
+    }
+    let seen = Log::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handler).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-schema-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let ask = |max_tokens: u64| {
+        call(
+            &r,
+            "/v1/messages",
+            json!({ "model": "vendor/chat", "max_tokens": max_tokens, "messages": [{ "role": "user", "content": "hi" }],
+                "output_config": { "format": { "type": "json_schema", "schema": { "type": "object" } } } }),
+        )
+    };
+
+    assert_eq!(json(ask(9).await).await["content"][0]["text"], "hi");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    // A refusal of something else is the answer, after the one retry the schema's earns.
+    let res = ask(1).await;
+    assert_eq!(res.status(), 400);
+    assert!(res.text().await.unwrap().contains("max_tokens"));
+    assert_eq!(seen.lock().unwrap().len(), 4);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let first: Value = serde_json::from_str(
+        std::fs::read_to_string(&audit)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first["dropped"], json!(["output_config.format"]));
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[tokio::test]
 async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     init();
     let seen = Log::default();

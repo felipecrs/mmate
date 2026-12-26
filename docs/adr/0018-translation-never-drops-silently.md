@@ -54,3 +54,9 @@ session store of the router. A feature that needs memory gets an ADR first.
   past the check above. Those markers with no opening tag before them are a leak too. The call itself cannot be rebuilt:
   the tool's name went with the head, so an error to retry is all there is. A model writing about the format has
   written the opening tag first, and is not flagged.
+- 2026-12-26: a JSON schema (`output_config.format`) and `disable_parallel_tool_use` had no fate at all: the chat
+  translator never read them. They go as `response_format` and `parallel_tool_calls`. Some providers cannot take them
+  ([DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion) has no `json_schema`, nor do some Groq models)
+  and answer 400, which would fail requests that worked while the fields were lost. So the router reads the refusal,
+  sends the request again without the field it names, and logs it. A list of providers or a setting would be out of
+  date, or one more thing to find.

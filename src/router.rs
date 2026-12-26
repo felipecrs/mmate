@@ -2398,6 +2398,29 @@ impl Translator {
     }
 }
 
+/// Takes out of a chat request what a refusal says the provider cannot take, and names it for the audit log.
+/// DeepSeek says `response_format`; Groq says "response format `json_schema`".
+fn strip_refused(body: &mut Value, refusal: &str) -> Vec<&'static str> {
+    let format = ["response_format", "response format", "json_schema"];
+    [
+        ("response_format", &format[..], "output_config.format"),
+        (
+            "parallel_tool_calls",
+            &["parallel_tool_calls"],
+            "disable_parallel_tool_use",
+        ),
+    ]
+    .into_iter()
+    .filter(|(field, words, _)| {
+        words.iter().any(|w| refusal.contains(w))
+            && body
+                .as_object_mut()
+                .is_some_and(|o| o.remove(*field).is_some())
+    })
+    .map(|(_, _, name)| name)
+    .collect()
+}
+
 /// A model served through a chat-completions API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
@@ -2420,28 +2443,41 @@ async fn chat_call(
         p.body.to_string().as_bytes(),
         Some(asked),
     );
-    let mut headers = p.headers;
-    let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
+    let mut request = p.body;
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
-    let sent = app.client.post(&p.url).headers(headers).body(body).send();
-    let res = match tokio::time::timeout(limit, sent).await {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => {
-            let why = crate::upstream::why(&e);
-            record.status = 502;
-            record.error = Some(why.clone());
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("{} unreachable: {why}", r.provider_name),
-            );
+    let res = loop {
+        let mut headers = p.headers.clone();
+        let body =
+            crate::upstream::encode(r.provider, &mut headers, request.to_string().into_bytes());
+        let sent = app.client.post(&p.url).headers(headers).body(body).send();
+        let res = match tokio::time::timeout_at(deadline, sent).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                let why = crate::upstream::why(&e);
+                record.status = 502;
+                record.error = Some(why.clone());
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{} unreachable: {why}", r.provider_name),
+                );
+            }
+            Err(_) => return timed_out(record, limit),
+        };
+        let status = res.status();
+        if status.is_success() {
+            break res;
         }
-        Err(_) => return timed_out(record, limit),
-    };
-    let status = res.status();
-    if !status.is_success() {
-        record.status = status.as_u16();
         let bytes = res.bytes().await.unwrap_or_default();
+        // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
+        if p.api == Api::Chat && matches!(status.as_u16(), 400 | 422) {
+            let left = strip_refused(&mut request, &String::from_utf8_lossy(&bytes));
+            if !left.is_empty() {
+                record.dropped.extend(left);
+                continue;
+            }
+        }
+        record.status = status.as_u16();
         // The refusal is what a dump is most often read for.
         if record.dump.is_some() {
             record.reply = bytes.to_vec();
@@ -2450,7 +2486,7 @@ async fn chat_call(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),
         );
-    }
+    };
     if !streaming {
         record.status = 200;
         // A reply that is not streamed has no first token to wait for: the whole of it has `timeoutSeconds`.
