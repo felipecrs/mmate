@@ -96,12 +96,12 @@ pub fn is_server_tool(tool: &Value) -> bool {
     !tool["type"].is_null() && tool["type"] != "custom"
 }
 
-/// Why a request is refused whose only tools a translated request cannot carry: left out, the model gets a bare
-/// "search for X" and answers from memory, and the harness takes that for the result.
+/// Why a request is refused that the translation would leave with no tool: the model gets a bare "search for X" and
+/// answers from memory, and the harness takes that for the result.
 pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> String {
     let kinds: Vec<&str> = tools.iter().filter_map(|t| t["type"].as_str()).collect();
     format!(
-        "`{}` cannot be carried to a `{target}` provider and is all this request has, so the model could only make a result up; use a model on a `{instead}` provider that takes it",
+        "`{}` cannot be carried to a `{target}` provider and would leave the model no tool, so it could only make a result up; use a model on a `{instead}` provider that takes it",
         kinds.join("`, `")
     )
 }
@@ -238,8 +238,15 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         .into_iter()
         .partition(|t| is_server_tool(t));
     if !server.is_empty() {
-        // `tool_choice: none` asks for no search, so nothing is lost with the tool.
-        if client.is_empty() && body["tool_choice"]["type"] != "none" {
+        // The advisor is a second opinion, left out for every provider of the user's anyway (`upstream`): a reply
+        // without it makes nothing up. And `tool_choice: none` asks for no call, so nothing is lost with the tool.
+        let advisor = |t: &&Value| {
+            t["type"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("advisor_"))
+        };
+        if client.is_empty() && !server.iter().all(advisor) && body["tool_choice"]["type"] != "none"
+        {
             out.refused = Some(only_server_tools(&server, target, "messages"));
             return out;
         }
@@ -402,6 +409,9 @@ mod tests {
         // It asks for no call, so the answer is from memory on any API.
         body["tool_choice"] = json!({ "type": "none" });
         assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+        let advised =
+            json!({ "tools": [{ "type": "advisor_20260301", "name": "advisor" }], "messages": [] });
+        assert_eq!(gaps(&advised, Api::Chat, false).dropped, ["server tools"]);
     }
 
     #[test]

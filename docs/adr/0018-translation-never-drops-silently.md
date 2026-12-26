@@ -95,4 +95,6 @@ session store of the router. A feature that needs memory gets an ADR first.
   that for search results (DeepSeek V4.1 Flash named Rust 1.88, of June 2025, as the newest release). Refused, the
   tool call fails and says why. Beside other tools a server tool is left out and logged as before. So is
   `web_search` in Codex's requests (Codex 0.180.0 sends it beside its function tools), which had not been logged at
-  all. A chat client's `web_search_options` follows the same rule.
+  all. Only `function` tools count there, since no other is translated. A chat client's `web_search_options`
+  follows the same rule. The advisor alone is not refused: the router leaves it out for every provider of the
+  user's anyway, and a reply without it makes nothing up.

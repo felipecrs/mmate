@@ -79,8 +79,8 @@ const SERVER_TOOLS: [&str; 5] = [
     "mcp",
 ];
 
-/// What [`request`] leaves out of a Responses request's tools, for a model on a `target` provider: the server's ones,
-/// refused when the request has no other.
+/// The server tools of a Responses request, which [`request`] leaves out, for a model on a `target` provider: refused
+/// when that leaves it no tool. `request` carries `function` tools only.
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
     let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
@@ -93,7 +93,7 @@ pub fn gaps(body: &Value, target: &str) -> Gaps {
                 .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
         });
     if !server.is_empty() {
-        if other.is_empty() && body["tool_choice"] != "none" {
+        if !other.iter().any(|t| t["type"] == "function") && body["tool_choice"] != "none" {
             out.refused = Some(only_server_tools(&server, target, "responses"));
         } else {
             out.dropped.push("server tools");
@@ -625,9 +625,10 @@ mod tests {
     #[test]
     fn a_server_tool_is_left_out_beside_the_clients_and_refused_alone() {
         let search = json!({ "type": "web_search_preview_2025_03_11" });
-        let mixed = json!({ "tools": [{ "type": "custom", "name": "apply_patch" }, search] });
+        let mixed = json!({ "tools": [{ "type": "function", "name": "ls" }, search] });
         assert_eq!(gaps(&mixed, "chat").dropped, ["server tools"]);
-        let mut alone = json!({ "tools": [search] });
+        // A `custom` tool is not carried either: the model would have none.
+        let mut alone = json!({ "tools": [{ "type": "custom", "name": "apply_patch" }, search] });
         assert!(
             gaps(&alone, "chat")
                 .refused

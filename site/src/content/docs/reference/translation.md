@@ -17,7 +17,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged |
 | `top_k` | Left out and logged | Left out and logged |
-| Server tools (web search and the like) | Left out and logged; refused when the request has no other tool | Same |
+| Server tools (web search and the like) | Left out and logged; refused when that leaves no tool | Same |
 | `temperature`, `top_p`, `stop_sequences` | Carried | Left out and logged |
 | `redacted_thinking` and Anthropic's own server-side results | Skipped: they only record work Anthropic did | Same |
 | Documents, search results, any other block type | Refused | Refused |
@@ -29,6 +29,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **Refused** is a 400 that names what it refuses, and nothing is sent to the provider. A conversation
   with a PDF stops on a `chat` provider instead of losing the PDF. Use a model on the `messages` API
   for it.
+- **Server tools** are those with a `type` of Anthropic's or OpenAI's (`web_search`, `web_fetch`,
+  `bash`, `memory` and so on), as none has a translation. A request with nothing but the advisor is
+  answered without it.
 - Emulation is stateless: what it needs travels in a block the client sends back, never in memory
   of the router.
 
@@ -40,10 +43,10 @@ Anthropic and OpenAI run web search on their own servers, and a translated reque
   result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
   Without that tool the model answers from memory and Claude Code takes the answer for search results.
   To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
-  (an MCP server). With a `fallback` list, a fallback on another API refuses the search too, and its
-  refusal is the answer.
-- **Codex's `web_search`** goes with its other tools, so it is left out and logged. A request with
-  nothing else is refused, on a `chat` or `messages` model.
+  (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
+  fallback on another API refuses the search in place of the first model's error.
+- **Codex's `web_search`** goes with its function tools, so it is left out and logged. A request with
+  no function tool is refused, on a `chat` or `messages` model.
 - **A chat program's `web_search_options`** is left out and logged when the request has tools of its
   own, and refused when it has none, for a model that is not on a `chat` provider. A `chat` provider
   gets the request as it is.
