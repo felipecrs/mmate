@@ -32,7 +32,7 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     } else if path.starts_with("/broken") {
         let error = json!({ "error": { "message": "host down" } });
         if body["stream"] == true {
-            let role = json!({ "choices": [{ "delta": { "role": "assistant", "content": "" } }] });
+            let role = json!({ "choices": [{ "delta": { "role": "assistant", "name": "MiniMax AI", "content": "" } }] });
             (
                 200,
                 "text/event-stream",
@@ -254,6 +254,13 @@ async fn a_chat_client_reaches_every_model() {
         .await
         .unwrap();
     assert_eq!(slashed.status().as_u16(), 404);
+    let bare = client
+        .post(url("/audio/transcriptions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status().as_u16(), 404);
     let plain = client
         .post(url("/v1/chat/completions"))
         .header("content-type", "text/plain")
