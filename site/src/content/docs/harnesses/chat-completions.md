@@ -53,5 +53,7 @@ chat completion or as its stream, tool calls included.
 
 - The router listens on this machine only, and asks for no key.
 - A web page on another site cannot post here: the route takes `application/json` only and sends no
-  CORS headers. The router does not check the `Host` header, so a page that rebinds its own domain
-  name to this machine is not stopped.
+  CORS headers. A page that rebinds its own domain name to this machine is refused too, since the
+  router [checks the `Host` header](/concepts/security/#what-it-listens-on).
+- A program that reaches the router under another name, such as `host.docker.internal` from a
+  container, gets that refusal too. Use `127.0.0.1` or `localhost`.

@@ -9,13 +9,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::request::Parts;
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
 use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -861,6 +862,26 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
         && !authority.as_str().eq_ignore_ascii_case(&own)
 }
 
+/// The host a request names when it is neither this computer nor Anthropic's API, which reaches here through the proxy
+/// (ADR 0031). A web page can point its own domain name at 127.0.0.1 (DNS rebinding), is then same-origin with the
+/// router, and could call and read every route: what gives it away is that its requests still name that domain. The
+/// port is not looked at: a forwarded one differs, and none of these names can be rebound on any port. A request that
+/// names no host is not a browser's.
+fn foreign_host(req: &Request<Body>) -> Option<String> {
+    // The authority of the absolute form wins over `Host`, as for any proxy (RFC 9112, section 3.2.2).
+    let named = match req.uri().authority() {
+        Some(authority) => authority.to_string(),
+        None => String::from_utf8_lossy(req.headers().get("host")?.as_bytes()).into_owned(),
+    };
+    let ours = named.parse::<Authority>().is_ok_and(|authority| {
+        let host = authority.host().trim_matches(['[', ']']);
+        host.eq_ignore_ascii_case("localhost")
+            || host.eq_ignore_ascii_case("api.anthropic.com")
+            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    });
+    (!ours).then_some(named)
+}
+
 /// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
 /// started inside a session has that session's `HTTP_PROXY`, which is itself, so what it sends on would come back to it
 /// for ever (6,620 connections in a few seconds, in a test).
@@ -1096,6 +1117,13 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     }
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
+    }
+    // After the two above, which are for other hosts by design and which no web page can make a browser send.
+    if let Some(host) = foreign_host(&req) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            &format!("this router answers as 127.0.0.1 or localhost, not as {host}"),
+        );
     }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
         return serve(State(app), req).await;

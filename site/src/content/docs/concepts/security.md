@@ -13,6 +13,11 @@ This page says what it does with them.
 The router listens on `127.0.0.1`, port 8789 by default. `listen.host` must be a loopback address:
 mmate refuses any other. Other machines cannot reach the router.
 
+A web page cannot use it either. A page can point its own domain name at `127.0.0.1` (DNS rebinding)
+and would then be the router's own site to your browser, but its requests still name that domain, so
+the router answers them with a 403. It serves a request only when its `Host` is `localhost`, a
+loopback address or `api.anthropic.com` (Claude Code, through the proxy), on any port.
+
 Any program on your machine can: the router has no login of its own, because it holds only keys you
 gave it for models you chose. A program that can talk to the port can spend those keys, the same
 way a program that can read `credentials.json` can. Reading the file needs a program that runs as you or as an

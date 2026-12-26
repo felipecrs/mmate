@@ -34,6 +34,21 @@ Anthropic, so it keeps doing so for a request through the proxy to `api.anthropi
 `anthropic-version` header (Claude Code and Anthropic's SDKs send it), and for Codex's catalog fetch,
 which adds `?client_version=`.
 
+## Every route checks the `Host` header
+
+The `application/json` rule stops another site, not a page that rebinds its own domain name to
+`127.0.0.1`: to the browser that page is the router's own site, so it can post and read the reply on
+any route. Its requests still name its domain. So the router answers 403 unless the request names
+`localhost`, a loopback address or `api.anthropic.com`, the name Claude Code's requests carry through
+the proxy ([ADR 0031](0031-the-router-is-a-proxy-not-a-base-url.md)).
+
+- The port is not checked. A forwarded one differs, and none of those names can be rebound.
+- `CONNECT` and requests for another host are not checked: naming other hosts is what a proxy's client
+  does, and a browser sends neither unless the router is set up as its proxy.
+- A request with no `Host` is served. A browser always sends one.
+- A program that uses another name for this computer (`host.docker.internal`, a hosts-file alias) is
+  refused. There is no setting to allow one until someone needs it.
+
 ## Reasoning is not carried back
 
 A chat client cannot return a thinking block's signature, and there is nothing standard to hide it in.
@@ -47,5 +62,4 @@ reasoning". Dropping only some of a run is an error, so the router sends none of
 
 - A route that starts the router for a program that cannot: `mmate serve` is the way for now.
 - CORS headers. A web page must not be able to read what the router's keys can buy.
-- A `Host` check against DNS rebinding, which would have to cover every route of the router.
 - Prompt caching for a client that does not mark its own (a chat program, Codex) on a Claude model.

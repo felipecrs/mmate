@@ -560,6 +560,69 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert!(res.text().await.unwrap().contains("unreachable"));
 }
 
+/// A web page can point its own domain name at 127.0.0.1 (DNS rebinding) and call the router as its own site. Its
+/// requests still name that domain, so no route answers them. The names a program of this computer uses still work, on
+/// any port (a forwarded one differs); Claude Code's `api.anthropic.com` is the proxy test above.
+#[tokio::test]
+async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
+    let r = rig("", false).await;
+    let ask = |method: reqwest::Method, path: &str, host: &str| {
+        client()
+            .request(method, format!("http://{}{path}", r.router))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .body(json!({ "model": "glm", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
+            .send()
+    };
+    for path in [
+        "/__healthz",
+        "/__limit",
+        "/__register",
+        "/__refresh",
+        "/__models",
+        "/__vscode/plan",
+        "/__complete",
+        "/__edit",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1/responses",
+        "/v1/chat/completions",
+        "/v1/models",
+        "/api/hello",
+    ] {
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let res = ask(method.clone(), path, "rebound.example:8789")
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 403, "{method} {path}");
+            assert!(res.text().await.unwrap().contains("rebound.example"));
+        }
+    }
+    for host in [
+        "localhost.rebound.example",
+        "127.0.0.1.rebound.example",
+        "api.anthropic.com.rebound.example",
+        "192.168.1.2:8789",
+        "0.0.0.0:8789",
+        "",
+    ] {
+        let res = ask(reqwest::Method::GET, "/__healthz", host).await.unwrap();
+        assert_eq!(res.status(), 403, "{host}");
+    }
+    assert!(r.gateway.lock().unwrap().is_empty() && r.anthropic.lock().unwrap().is_empty());
+
+    for host in [
+        &r.router.to_string(),
+        "localhost:8789",
+        "LocalHost",
+        "127.0.0.2:1",
+        "[::1]:9000",
+    ] {
+        let res = ask(reqwest::Method::GET, "/__healthz", host).await.unwrap();
+        assert_eq!(res.status(), 200, "{host}");
+    }
+}
+
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
 /// `content-length` says. Gives up after ten seconds, so a router that never answers fails the test.
 async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {
@@ -1788,7 +1851,7 @@ async fn registrations_count_live_sessions() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
         .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {
@@ -1817,7 +1880,7 @@ async fn retiring_closes_registrations() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
         .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {
