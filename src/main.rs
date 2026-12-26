@@ -496,7 +496,7 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     // A copy of mmate named `claude`, or with the original it replaced beside it, is Desktop's shim:
     // every argument is Claude Code's, except the router the shim starts from its own file when the
-    // recorded binary is gone. Any other name (`mmate (1).exe`) is mmate.
+    // recorded binary is gone or older. Any other name (`mmate (1).exe`) is mmate.
     let installed_as_shim = std::env::current_exe().is_ok_and(|p| {
         matches!(
             p.file_name().and_then(|n| n.to_str()),

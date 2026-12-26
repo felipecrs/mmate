@@ -74,12 +74,12 @@ pub fn recorded_bin() -> Option<PathBuf> {
 /// `bin`, or this program when `bin` is an older mmate. Never the Desktop shim, which is named `claude`: run by its
 /// path, it is Claude Code.
 fn unless_older(bin: PathBuf, mine: &str) -> Option<PathBuf> {
-    if older_program(&bin, mine).is_none() {
+    let me = process::exe_path().ok();
+    // The record usually names this very program, which needs no asking.
+    if me.as_ref() == Some(&bin) || older_program(&bin, mine).is_none() {
         return Some(bin);
     }
-    process::exe_path()
-        .ok()
-        .filter(|me| me.file_stem().is_none_or(|name| name != "claude"))
+    me.filter(|me| me.file_stem().is_none_or(|name| name != "claude"))
 }
 
 fn record() -> Option<PathBuf> {
@@ -117,16 +117,7 @@ fn older(theirs: &str, mine: &str) -> bool {
 
 /// The version of the mmate at `program` when it is older than `mine`; `None` also when it does not say.
 fn older_program(program: &Path, mine: &str) -> Option<String> {
-    let out = process::hidden(Command::new(program))
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    let theirs = String::from_utf8_lossy(&out.stdout)
-        .strip_prefix("mmate ")?
-        .trim()
-        .to_string();
-    older(&theirs, mine).then_some(theirs)
+    crate::opencode::version_of(program.to_str()?).filter(|theirs| older(theirs, mine))
 }
 
 #[cfg(unix)]
@@ -151,23 +142,28 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
-    let mut started = false;
+    let (mut answered, mut started) = (false, false);
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
     for attempt in 0..60 {
         match health(&host_port) {
-            Some(router) => match not_outdated(&host_port, &router, VERSION) {
-                Ok(()) => return Ok(format!("http://{host_port}")),
-                // A router upgraded a moment ago takes a few seconds to hand over to its successor.
-                Err(why) if attempt >= 20 => return Err(why),
-                Err(_) => {}
-            },
+            Some(router) => {
+                answered = true;
+                match not_outdated(&host_port, &router, VERSION) {
+                    Ok(()) => return Ok(format!("http://{host_port}")),
+                    // A router upgraded a moment ago takes a few seconds to hand over to its successor.
+                    Err(why) if attempt >= 20 => return Err(why),
+                    Err(_) => {}
+                }
+            }
             None if !started => {
-                // Something else holds the port: the router started now could never bind it.
-                if TcpStream::connect(&host_port).is_ok() {
+                if TcpStream::connect(&host_port).is_err() {
+                    spawn_router(&host_port)?;
+                    started = true;
+                } else if !answered {
+                    // Something else holds the port: the router started now could never bind it. A router that did
+                    // answer can cut a reply while it hands over, so that one is waited for.
                     return Err(port_taken(cfg.listen.port));
                 }
-                spawn_router(&host_port)?;
-                started = true;
             }
             None => {}
         }
@@ -1077,7 +1073,9 @@ mod tests {
         assert!(e.contains("`mmate restart`"), "{e}");
         assert!(start(vec![new.clone()]).is_ok());
         // Upgraded a moment ago: the old one still answers while it hands over.
-        assert!(start(vec![old.clone(), old, new]).is_ok());
+        assert!(start(vec![old.clone(), old.clone(), new.clone()]).is_ok());
+        // A reply cut while it hands over is not another program on the port.
+        assert!(start(vec![old, String::new(), new]).is_ok());
 
         let named = |version: &str| {
             let router = serde_json::json!({ "ok": true, "pid": 1, "version": version });
@@ -1093,31 +1091,25 @@ mod tests {
         assert!(named("0.0.0-development").is_ok());
     }
 
+    /// Stands in for an older mmate: it only says `mmate 0.0`, which is below every release and below the `0.0.0` of the
+    /// build under test. A file of the repository, so no test holds it open for writing while another runs it.
+    #[cfg(windows)]
+    const OLDER: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        r"\tests\fixtures\older-mmate.cmd"
+    );
+    #[cfg(unix)]
+    const OLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/older-mmate");
+
     #[test]
     fn an_older_recorded_program_gives_way_to_this_one() {
-        let dir = folder("version");
-        #[cfg(windows)]
-        let (file, script) = ("mmate.cmd", "@echo mmate 0.14.0\r\n");
-        #[cfg(unix)]
-        let (file, script) = ("mmate", "#!/bin/sh\necho mmate 0.14.0\n");
-        write(&dir, file, script);
-        let program = dir.join(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let old = PathBuf::from(OLDER);
         assert_eq!(
-            unless_older(program.clone(), "0.17.0"),
+            unless_older(old.clone(), "0.17.0"),
             process::exe_path().ok()
         );
-        assert_eq!(
-            unless_older(program.clone(), "0.14.0"),
-            Some(program.clone())
-        );
-        assert_eq!(older_program(&program, "0.17.0").as_deref(), Some("0.14.0"));
-        assert_eq!(older_program(&dir.join("missing"), "0.17.0"), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(unless_older(old.clone(), "0.0"), Some(old));
+        assert_eq!(older_program(Path::new("no-such-mmate"), "0.17.0"), None);
     }
 
     /// What a command is told about its environment: the changes made so far, as `(name, value)`.
@@ -1562,6 +1554,9 @@ mod tests {
         // Removed since, as a version manager does with an old version.
         std::fs::write(state_dir().join("bin"), "/no/such/mmate").unwrap();
         assert_eq!(recorded_bin(), None);
+        // Older than the running one, as after an upgrade.
+        std::fs::write(state_dir().join("bin"), OLDER).unwrap();
+        assert_eq!(recorded_bin(), process::exe_path().ok());
         let _ = std::fs::remove_file(state_dir().join("bin"));
     }
 
