@@ -2418,11 +2418,13 @@ enum Translator {
 }
 
 impl Translator {
-    fn new(responses: bool, model: &str, hold: bool) -> Translator {
+    fn new(responses: bool, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
         if responses {
-            Translator::Responses(crate::translate::responses::Stream::new(model, hold))
+            Translator::Responses(
+                crate::translate::responses::Stream::new(model, hold).offering(offered),
+            )
         } else {
-            Translator::Chat(crate::translate::chat::Stream::new(model, hold))
+            Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
         }
     }
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -2470,6 +2472,7 @@ async fn chat_call(
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
+    let offered = crate::translate::callable_tools(asked.0);
     dump_request(
         app,
         &mut record,
@@ -2547,10 +2550,15 @@ async fn chat_call(
             Err(_) => return timed_out(record, limit),
         };
         record.bytes = bytes.len() as u64;
+        // Why the model stopped: a call in its text is only made from a reply it finished.
+        let mut finish = None;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
         let parsed = if responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
-                Ok(v) => Ok(crate::translate::responses::response(&v, id)),
+                Ok(v) => {
+                    finish = Some(crate::translate::responses::finish(&v).to_string());
+                    Ok(crate::translate::responses::response(&v, id))
+                }
                 Err(e) => return json_response(StatusCode::BAD_GATEWAY, &e),
             }
         } else {
@@ -2564,21 +2572,26 @@ async fn chat_call(
                     }
                     None => {
                         record.host = crate::translate::chat::host_of(&v);
+                        finish = v["choices"][0]["finish_reason"]
+                            .as_str()
+                            .filter(|f| !f.is_empty())
+                            .map(str::to_string);
                         Ok(crate::translate::chat::response(&v, id))
                     }
                 },
                 Err(e) => Err(e),
             }
         };
+        let parsed = parsed.map(|mut message| {
+            crate::translate::textcall::recover(&mut message, &offered, finish.as_deref());
+            message
+        });
         return match parsed {
             Ok(message)
                 if message["content"].as_array().is_some_and(|c| {
+                    let text: String = c.iter().filter_map(|b| b["text"].as_str()).collect();
                     c.iter().all(|b| b["type"] != "tool_use")
-                        && crate::translate::chat::leaked_call(
-                            &c.iter()
-                                .filter_map(|b| b["text"].as_str())
-                                .collect::<String>(),
-                        )
+                        && crate::translate::chat::left_a_call(&text, &offered)
                 }) =>
             {
                 // 529 is Anthropic's "overloaded": the harness retries it.
@@ -2611,7 +2624,8 @@ async fn chat_call(
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(Translator::new(responses, id, guard.is_some())));
+    let hold = guard.is_some();
+    let translator = Arc::new(Mutex::new(Translator::new(responses, id, hold, offered)));
     let (live, last) = (translator.clone(), translator.clone());
     let mut chunks = Box::pin(
         res.bytes_stream()
@@ -2620,12 +2634,13 @@ async fn chat_call(
     // Held until its first token, so `timeoutSeconds` covers the wait for it. An error event ends the wait too:
     // nothing will come after it.
     let failed = |b: &[u8]| b.windows(12).any(|w| w == b"event: error");
-    let (mut held, token) =
-        match until_first_token(&mut chunks, deadline, carries_token, failed).await {
-            None => return timed_out(record, limit),
-            Some(Err(e)) => return dropped_connection(record, r.provider_name, &e),
-            Some(Ok(read)) => read,
-        };
+    // A ping says a call written as text is streaming, held back until it is whole.
+    let said = |b: &[u8]| carries_token(b) || b.windows(11).any(|w| w == b"event: ping");
+    let (mut held, token) = match until_first_token(&mut chunks, deadline, said, failed).await {
+        None => return timed_out(record, limit),
+        Some(Err(e)) => return dropped_connection(record, r.provider_name, &e),
+        Some(Ok(read)) => read,
+    };
     record.host = translator.lock().unwrap().host();
     if !token {
         // No token came: the stream ended, or failed. What it ends with says which: an error is an error
@@ -2755,6 +2770,18 @@ async fn spawn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_translators_are_told_the_tools() {
+        let tool = serde_json::json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let chat: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let responses: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        for (is_responses, reply) in [(false, chat), (true, responses)] {
+            let mut t = Translator::new(is_responses, "m", false, vec![tool.clone()]);
+            let out = String::from_utf8(t.feed(reply)).unwrap();
+            assert!(out.contains("\"stop_reason\":\"tool_use\""), "{out}");
+        }
+    }
 
     /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`: with each alone
     /// and in pairs, the proxy it chose saw 12 requests and the other none (2.1.353).

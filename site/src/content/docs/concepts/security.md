@@ -58,6 +58,13 @@ Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it 
 plain-HTTP requests of a session's programs for other hosts are passed on to them. Nothing else is passed
 through ([How it works](/concepts/how-it-works/#the-router), [Remote Control](/harnesses/claude-code/#remote-control)).
 
+## Tool calls a model writes as text
+
+Some open models write a tool call into their reply instead of calling the tool. Where the router translates a reply,
+it makes such text the call when it is a complete one, the last thing in a finished reply and outside code blocks, so
+your harness runs it like any other call, under the same permissions. A reply that ends by quoting a call outside a
+code block would run it too ([ADR 0018](https://github.com/felipecrs/mmate/blob/master/docs/adr/0018-translation-never-drops-silently.md)).
+
 ## Failing closed
 
 If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason instead

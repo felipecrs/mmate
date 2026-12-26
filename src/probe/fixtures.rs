@@ -220,6 +220,8 @@ pub const LEAKED_CALLS: &[(&str, &str)] = &[
     ("<|tool_call", "`<|tool_call...|>` markers"),
     ("<｜tool▁call", "DeepSeek style tool call markers"),
     ("<minimax:tool_call>", "MiniMax style tool call tags"),
+    ("<invoke name=", "`<invoke>` tags"),
+    ("<｜DSML｜", "DeepSeek DSML tags"),
     ("functools[", "Phi style `functools[...]`"),
     // What is left of a GLM call whose head the server ate.
     ("<arg_key>", "GLM style `<arg_key>` and `<arg_value>` tags"),
