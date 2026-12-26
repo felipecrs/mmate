@@ -85,10 +85,12 @@ fn blocks_of(body: &Value) -> impl Iterator<Item = &Value> {
 
 /// Whether anything in the request is marked for Anthropic's prompt cache.
 fn marks_cache(body: &Value) -> bool {
-    !body["cache_control"].is_null()
+    let marked = |b: &Value| !b["cache_control"].is_null();
+    marked(body)
         || blocks_of(body)
             .chain(body["tools"].as_array().into_iter().flatten())
-            .any(|b| !b["cache_control"].is_null())
+            // The parts of a tool result can carry their own.
+            .any(|b| marked(b) || b["content"].as_array().into_iter().flatten().any(marked))
 }
 
 /// Marks the request of a client that cannot mark its own (a chat program, Codex), so that Anthropic caches its
@@ -250,6 +252,15 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thinking_block_takes_no_marker() {
+        let mut body = json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "text", "text": "a" }, { "type": "thinking", "thinking": "t", "signature": "s" }] }] });
+        mark_cache(&mut body);
+        let said = &body["messages"][0]["content"];
+        assert!(said[0]["cache_control"].is_object() && said[1]["cache_control"].is_null());
+    }
     use serde_json::json;
 
     #[test]

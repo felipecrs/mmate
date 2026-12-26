@@ -54,13 +54,17 @@ input price. The router now marks their translated requests:
   default five minutes.
 - **On blocks, not the [top-level field](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching).** Claude Code marks blocks, so a
   `messages` provider that serves it takes them; Amazon Bedrock (`bedrock-runtime`) answers 400 to the
-  top-level field; and a `chat` provider with `cacheControl: true` passes block markers on.
-- **A request that marks anything is left as it is**, the top-level field included: the client decided.
+  top-level field; and a `chat` provider with `cacheControl: true` passes block markers on. That path keeps
+  them on text only: a tool result loses its own, so a tool loop there is cached up to the system prompt.
+- **A request that marks anything is left as it is**, the top-level field included, and so is one whose
+  provider or model sets `cache_control` in `body`: the client or the config decided, and Anthropic refuses
+  a block marker that lives a shorter time than the top-level one.
 - **A provider that takes no markers gets none, and nothing is logged.** They are added after the check of
   what the target can take, because they were not the client's.
 
 A cache write costs 1.25 times the input price and a read a tenth of it or less
-([pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing)). A conversation saves from its second turn. A one-off request above the
+([pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing)). A conversation saves from its second turn when that turn comes within five minutes; after
+a longer pause it writes the cache again. A one-off request above the
 model's [minimum length](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations) pays a quarter more for its input; below it nothing is
 written and nothing changes.
 

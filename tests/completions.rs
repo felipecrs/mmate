@@ -301,9 +301,14 @@ async fn a_client_that_marks_no_cache_gets_one() {
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
               "providers": {{
                 "local": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false }},
-                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }} }},
+                "relay": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false, "cacheControl": true }},
+                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }},
+                "hourly": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false,
+                    "body": {{ "cache_control": {{ "type": "ephemeral", "ttl": "1h" }} }} }} }},
               "models": {{ "small": {{ "provider": "local", "id": "vendor/small" }},
-                "smart": {{ "provider": "claude", "id": "claude-x" }} }},
+                "passing": {{ "provider": "relay", "id": "vendor/passing" }},
+                "smart": {{ "provider": "claude", "id": "claude-x" }},
+                "hour": {{ "provider": "hourly", "id": "claude-y" }} }},
               "harnesses": {{ "claude": {{ "anthropic": "{base}/native" }} }} }}"#,
         json!(audit.to_string_lossy())
     ))
@@ -362,6 +367,44 @@ async fn a_client_that_marks_no_cache_gets_one() {
     )
     .await;
     assert_eq!((&sent["cache_control"], markers(&sent)), (&mark, 1));
+
+    // A tool loop ends in a tool result, which takes the marker.
+    let codex = json!({ "model": "smart", "instructions": "be brief", "input": [
+        { "type": "message", "role": "user", "content": "hi" },
+        { "type": "function_call", "call_id": "c1", "name": "a", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "done" } ] });
+    let sent = ask("/v1/responses", codex).await;
+    assert_eq!(sent["messages"][2]["content"][0]["type"], "tool_result");
+    assert_eq!(sent["messages"][2]["content"][0]["cache_control"], mark);
+
+    // A marker on a part inside a tool result is the client's too.
+    let call =
+        json!({ "id": "c1", "type": "function", "function": { "name": "a", "arguments": "{}" } });
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "smart", "messages": [{ "role": "system", "content": "s" }, { "role": "user", "content": "hi" },
+            { "role": "assistant", "tool_calls": [call] },
+            { "role": "tool", "tool_call_id": "c1", "content": [{ "type": "text", "text": "r", "cache_control": mark }] }] }),
+    )
+    .await;
+    assert_eq!(markers(&sent), 1);
+
+    // A `body` that sets the top-level field has decided: a block marker's shorter lifetime would be refused.
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "hour", "messages": [{ "role": "user", "content": "hi" }] }),
+    )
+    .await;
+    assert_eq!(sent["cache_control"]["ttl"], "1h");
+    assert_eq!(markers(&sent), 1);
+
+    // A chat provider that takes markers gets them.
+    let sent = ask(
+        "/v1/responses",
+        json!({ "model": "passing", "instructions": "be brief", "input": "hi" }),
+    )
+    .await;
+    assert_eq!(sent["messages"][0]["content"][0]["cache_control"], mark);
 
     // A provider that takes no markers gets none, and nothing the client did not send is logged as dropped.
     let sent = ask(

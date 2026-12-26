@@ -1563,7 +1563,10 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         }
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
-    if parts.extensions.get::<Unmarked>().is_some() {
+    // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
+    let set = |body: &Option<Value>| body.as_ref().is_some_and(|b| !b["cache_control"].is_null());
+    if parts.extensions.get::<Unmarked>().is_some() && !set(&r.provider.body) && !set(&r.model.body)
+    {
         crate::translate::mark_cache(&mut parsed);
     }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
