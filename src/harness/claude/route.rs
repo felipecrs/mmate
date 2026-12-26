@@ -1,7 +1,7 @@
 //! Which model a Claude Code request is for: an alias id, a mapped Claude id, or a model.
 
 use super::settings::DELEGATE_IDS;
-use crate::config::{CLAUDE_LEVELS, Config};
+use crate::config::{CLAUDE_LEVELS, Config, Profile};
 use crate::mode::{self, Mode};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -16,14 +16,56 @@ pub enum Route {
     },
 }
 
-pub fn route(cfg: &Config, body: &Value) -> Route {
-    let session = mode::session_of(body);
-    route_in(cfg, body, mode::effective("claude", session.as_deref()))
+/// The mode a session's requests are routed in. A profile session asked for your models when it started, so the
+/// saved modes are for other sessions: only `mmate mode --session` changes its route.
+pub fn mode_of(session: Option<&str>, profile: Option<&Profile>) -> Mode {
+    match profile {
+        Some(_) => mode::of_session(session).unwrap_or(Mode::On),
+        None => mode::effective("claude", session),
+    }
 }
 
-fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
+/// The model `profile` answers a request for `model` with: any Claude model id or alias, its `models` entry (by id,
+/// else by family) or else its `model`. `None` for a model of your own, which stays as asked.
+pub fn profile_model<'a>(cfg: &Config, profile: &'a Profile, model: &str) -> Option<&'a str> {
+    if cfg.handle(model).is_some() {
+        return None;
+    }
+    let alias = DELEGATE_IDS.iter().find(|(alias, id)| {
+        *id == model || *alias == model || (model.starts_with("claude-") && model.contains(alias))
+    });
+    let claude = alias.is_some()
+        || model.starts_with("claude-")
+        || cfg.harnesses.claude.models.contains_key(model);
+    claude.then(|| {
+        profile
+            .models
+            .get(model)
+            .or_else(|| alias.and_then(|(alias, _)| profile.models.get(*alias)))
+            .unwrap_or(&profile.model)
+            .as_str()
+    })
+}
+
+pub fn route(cfg: &Config, body: &Value, profile: Option<&Profile>) -> Route {
+    let session = mode::session_of(body);
+    route_in(cfg, body, mode_of(session.as_deref(), profile), profile)
+}
+
+fn route_in(cfg: &Config, body: &Value, mode: Mode, profile: Option<&Profile>) -> Route {
     let model = body["model"].as_str().unwrap_or("");
     let s = &cfg.harnesses.claude;
+    // A profile answers for Claude, so never from Claude, `fallbackToNative` or not. A session switched to
+    // `native` asks for Claude again.
+    if let Some(handle) = profile
+        .filter(|_| mode != Mode::Native)
+        .and_then(|p| profile_model(cfg, p, model))
+    {
+        return Route::Tap {
+            handle: handle.into(),
+            fallback: None,
+        };
+    }
     if let Some((alias, _)) = DELEGATE_IDS.iter().find(|(_, id)| *id == model) {
         let claude = s.native.get(alias).cloned().expect("known alias");
         let target = s.delegate(alias).filter(|_| mode != Mode::Native);
@@ -64,19 +106,30 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode) -> Route {
 }
 
 /// The user's model a request for `model` goes to while mmate routes it, through `models` or by name.
-pub fn users_model(cfg: &Config, model: &str) -> Option<String> {
-    match route_in(cfg, &json!({ "model": model }), Mode::On) {
+pub fn users_model(cfg: &Config, model: &str, profile: Option<&Profile>) -> Option<String> {
+    match route_in(cfg, &json!({ "model": model }), Mode::On, profile) {
         Route::Tap { handle, .. } => cfg.resolve(&handle).map(|r| r.handle.to_string()),
         Route::Native(_) => None,
     }
 }
 
 /// Where a session's requests for `model` end up, for `status`: mmate or Claude, and which model.
-pub fn explain(cfg: &Config, model: &str, session: Option<&str>) -> Value {
-    explain_in(cfg, model, session, mode::effective("claude", session))
+pub fn explain(
+    cfg: &Config,
+    model: &str,
+    session: Option<&str>,
+    profile: Option<&Profile>,
+) -> Value {
+    explain_in(cfg, model, session, mode_of(session, profile), profile)
 }
 
-fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> Value {
+fn explain_in(
+    cfg: &Config,
+    model: &str,
+    session: Option<&str>,
+    mode: Mode,
+    profile: Option<&Profile>,
+) -> Value {
     let user_id = json!({ "session_id": session }).to_string();
     // `/model sonnet` is the alias Claude Code resolves to the delegate id.
     let sent = DELEGATE_IDS
@@ -85,7 +138,7 @@ fn explain_in(cfg: &Config, model: &str, session: Option<&str>, mode: Mode) -> V
         .map_or(model, |(_, id)| *id);
     let body = json!({ "model": sent, "metadata": { "user_id": user_id } });
     let claude = |id: &str| json!({ "model": model, "via": "claude", "claudeModel": id, "effort": null, "context": null, "maxOutput": null });
-    match route_in(cfg, &body, mode) {
+    match route_in(cfg, &body, mode, profile) {
         Route::Native(id) => claude(id.as_deref().unwrap_or(model)),
         Route::Tap { handle, .. } => match cfg.resolve(&handle) {
             Some(r) => {
@@ -122,6 +175,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_profile_answers_every_claude_model_and_keeps_your_names() {
+        let cfg = Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "messages", "baseUrl": "http://x" } },
+                 "models": { "big": { "provider": "p", "id": "v/big" }, "small": { "provider": "p", "id": "v/small" },
+                             "other": { "provider": "p", "id": "v/other" } },
+                 "harnesses": { "claude": { "models": { "sonnet": "other", "claude-opus-5-5": "other" }, "fallbackToNative": true } },
+                 "profiles": { "u": { "model": "big", "models": { "haiku": "small", "claude-opus-4-1": "other" } } } }"#,
+        )
+        .unwrap();
+        let p = &cfg.profiles["u"];
+        let answer = |model: &str, mode: Mode| match route_in(
+            &cfg,
+            &json!({ "model": model }),
+            mode,
+            Some(p),
+        ) {
+            Route::Tap { handle, fallback } => {
+                assert_eq!(fallback, None, "{model}");
+                Some(handle)
+            }
+            Route::Native(_) => None,
+        };
+        let on = |model: &str| answer(model, Mode::On);
+        for id in [
+            "claude-sonnet-5-5",
+            "claude-opus-9-9",
+            "claude-fable-5-1",
+            "claude-opus-5-5",
+            "mmate-opus",
+            "opus",
+        ] {
+            assert_eq!(on(id).as_deref(), Some("big"), "{id}");
+        }
+        assert_eq!(on("claude-haiku-4-5-20251001").as_deref(), Some("small"));
+        assert_eq!(on("mmate-haiku").as_deref(), Some("small"));
+        assert_eq!(on("claude-opus-4-1").as_deref(), Some("other"));
+        // Your own names stay as asked, and a name that is nobody's is left to the usual rules.
+        assert_eq!(on("other").as_deref(), Some("other"));
+        assert_eq!(on("gpt-5").as_deref(), Some("gpt-5"));
+        // A session switched to `native` gets Claude back.
+        assert_eq!(answer("claude-haiku-5-5", Mode::Native), None);
+    }
+
+    #[test]
     fn explain_says_whether_mmate_or_claude_answers() {
         let cfg = Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
@@ -129,7 +226,7 @@ mod tests {
                  "harnesses": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
-        let e = |m: &str| explain_in(&cfg, m, None, Mode::On);
+        let e = |m: &str| explain_in(&cfg, m, None, Mode::On, None);
         assert_eq!(e("mmate-sonnet")["handle"], "A");
         assert_eq!(e("claude-haiku-5-5")["upstreamModel"], "vendor/a");
         assert_eq!(e("claude-opus-5-5")["via"], "claude");

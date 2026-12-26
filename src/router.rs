@@ -1,5 +1,7 @@
-use crate::config::{Api, Config, CountTokens, Resolved};
+use crate::config::{Api, Config, CountTokens, Profile, Resolved};
 use crate::harness::claude::claims;
+use crate::harness::claude::profile::PROFILE_HEADER;
+use crate::harness::claude::route::{mode_of, users_model};
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
 use crate::harness::claude::{classifier, stuck};
@@ -1045,7 +1047,31 @@ async fn through_proxy(proxy: &Intercept, target: &str) -> Result<tokio::net::Tc
 
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
-async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response<Body> {
+    // The session's profile, named by the header `mmate run` adds. The header never leaves for a provider: it is
+    // taken out of the request here, and the profile kept beside it.
+    if let Some(name) = req.headers_mut().remove(PROFILE_HEADER) {
+        let cfg = app.cfg();
+        let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+        match cfg.profiles.get(&name) {
+            Some(profile) => {
+                req.extensions_mut().insert(profile.clone());
+            }
+            // Never answered by Claude instead: the session asked for a model of yours.
+            None if is_model_call(req.method(), req.uri().path())
+                && !is_for_another_host(&cfg, req.uri()) =>
+            {
+                let mut record = Record::new(&app, req.method(), req.uri().path(), None);
+                let message =
+                    format!("no profile \"{name}\" in the config ('mmate run' lists them)");
+                record.target = "-".into(); // nothing was sent to any provider
+                record.status = 400;
+                record.error = Some(message.clone());
+                return error_response(StatusCode::BAD_REQUEST, &message);
+            }
+            None => {}
+        }
+    }
     if req.method() == Method::CONNECT {
         return tunnel(&app, req).await;
     }
@@ -1070,15 +1096,17 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         && let Some(body) = &mut parsed
         && harness_of(&parts.headers, false) == Some("claude")
         && let Some(key) = stuck::key(&parts.headers)
-        && !threadless(&cfg, body)
+        && !threadless(&cfg, body, parts.extensions.get())
     {
-        let native = mode::effective("claude", mode::session_of(body).as_deref()) == Mode::Native;
+        let profile = parts.extensions.get::<Profile>().cloned();
+        let profile = profile.as_ref();
+        let native = mode_of(mode::session_of(body).as_deref(), profile) == Mode::Native;
         let rule = cfg.harnesses.claude.stuck.as_ref().filter(|rule| {
             let asked = body["model"].as_str().unwrap_or_default();
             !native
                 // Not a session already on it, by name or through `models`.
                 && asked != rule.model
-                && crate::harness::claude::route::users_model(&cfg, asked).as_deref() != Some(&rule.model)
+                && users_model(&cfg, asked, profile).as_deref() != Some(&rule.model)
                 // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
                 && (cfg.resolve(&rule.model).is_some()
                     || !app.limits.reached(limit::login(&parts.headers), &rule.model, None, now_ms() / 1000))
@@ -1097,7 +1125,9 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
                 return switch::to(app, &parts, body.take(), &rule.model).await;
             }
             // Claude's own goes on as a request for it would, its usage limit included. `turn` only
-            // says `Stronger` for a request that is free to change model.
+            // says `Stronger` for a request that is free to change model. Your `stuck` rule asked for it, so a
+            // profile does not answer it.
+            parts.extensions.remove::<Profile>();
             body["model"] = json!(rule.model);
             bytes = Bytes::from(body.to_string());
             renamed = Some(rule.model.clone());
@@ -1106,7 +1136,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
     let mut res = if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
         && let Some(body) = &parsed
-        && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
+        && let Some(claude) =
+            limit::claude_model(&cfg, route(&cfg, body, parts.extensions.get()), body)
     {
         limit::answer(app, &parts, bytes, body, &claude, instead).await
     } else {
@@ -1127,7 +1158,8 @@ async fn with_fallbacks(
     parsed: Option<Value>,
 ) -> Response<Body> {
     let cfg = app.cfg();
-    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
+    let profile = parts.extensions.get();
+    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p, profile)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
             .resolve(&handle)
@@ -1173,13 +1205,18 @@ fn thread_not_found(message: &str) -> Response<Body> {
 }
 
 /// Whether a request goes to a model of the user's.
-fn to_own_model(cfg: &Config, body: &Value) -> bool {
-    matches!(route(cfg, body), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+fn to_own_model(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
+    matches!(route(cfg, body, profile), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
 }
 
 /// Whether a request continues a thread that a model of the user's cannot have.
-fn threadless(cfg: &Config, body: &Value) -> bool {
-    body["thread"]["type"] == "continue" && to_own_model(cfg, body)
+fn threadless(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
+    body["thread"]["type"] == "continue" && to_own_model(cfg, body, profile)
+}
+
+/// Whether a request asks a model for a reply, or to count its tokens.
+fn is_model_call(method: &Method, path: &str) -> bool {
+    *method == Method::POST && matches!(path, "/v1/messages" | "/v1/messages/count_tokens")
 }
 
 async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
@@ -1288,7 +1325,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
 
     let counting = path == "/v1/messages/count_tokens";
-    let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
+    let is_model_call = is_model_call(req.method(), &path);
     let (parts, body) = req.into_parts();
     let cfg = app.cfg();
     let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
@@ -1327,7 +1364,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    let own = to_own_model(&cfg, &parsed);
+    let profile = parts.extensions.get::<Profile>();
+    let own = to_own_model(&cfg, &parsed, profile);
     if !counting && own && parsed["thread"]["type"] == "continue" {
         return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
@@ -1356,7 +1394,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         && cfg.harnesses.claude.claim_check.is_some()
         && cfg.audit_path().is_some()
         && claims::classed_as_a_turn(&parts.headers)
-        && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
+        && mode_of(crate::mode::session_of(&parsed).as_deref(), profile)
             != crate::mode::Mode::Native
     {
         record.claim = claims::watch(&app.threads, &parsed, !own);
@@ -1389,7 +1427,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     };
 
     // Delegate ids stand for a configured model, or for Claude when the session chose that.
-    let (handle, claude_fallback) = match route(&cfg, &parsed) {
+    let (handle, claude_fallback) = match route(&cfg, &parsed, profile) {
         Route::Native(claude) => {
             if let Some(claude) = claude {
                 parsed["model"] = Value::String(claude.clone());

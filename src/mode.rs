@@ -55,12 +55,15 @@ fn read(path: &PathBuf) -> Option<Mode> {
         .and_then(|t| Mode::parse(&t))
 }
 
+/// The mode `mmate mode --session` set for this session, if it did.
+pub fn of_session(session: Option<&str>) -> Option<Mode> {
+    session.and_then(session_file).and_then(|f| read(&f))
+}
+
 /// The session's own mode, else its harness's, else the global one, else `on`. Unreadable or unknown
 /// content means the next one.
 pub fn effective(harness: &str, session: Option<&str>) -> Mode {
-    session
-        .and_then(session_file)
-        .and_then(|f| read(&f))
+    of_session(session)
         .or_else(|| read(&global_file(Some(harness))))
         .or_else(|| read(&global_file(None)))
         .unwrap_or(Mode::On)

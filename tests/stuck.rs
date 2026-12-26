@@ -155,7 +155,7 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     let (limited, _c) = start("claude-opus-5-6", r#", "onUsageLimit": "big""#).await;
     asked.lock().unwrap().clear();
     ask(limited, create.clone(), history.clone()).await;
-    ask(limited, create, history).await;
+    ask(limited, create, history.clone()).await;
     assert_eq!(
         *asked.lock().unwrap(),
         ["claude-opus-5-6", "vendor/big", "claude-haiku-5-5"]
@@ -183,10 +183,51 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     // A session `models` already sends to the stronger model has nowhere to move.
     let (already, _e) = start("big", r#", "models": { "haiku": "big" }"#).await;
     asked.lock().unwrap().clear();
-    let (status, moved, _) =
-        ask_as("s-already", already, json!({ "type": "create" }), history).await;
+    let (status, moved, _) = ask_as(
+        "s-already",
+        already,
+        json!({ "type": "create" }),
+        history.clone(),
+    )
+    .await;
     assert_eq!((status, moved), (200, None));
     assert_eq!(*asked.lock().unwrap(), ["vendor/big"]);
+
+    // In a profile session your model answers Claude's names, but the Claude model your `stuck` rule names still
+    // goes to Claude.
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+              "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://{upstream}" }} }},
+              "models": {{ "big": {{ "provider": "p", "id": "vendor/big" }} }},
+              "profiles": {{ "u": {{ "model": "big" }} }},
+              "harnesses": {{ "claude": {{ "anthropic": "http://{upstream}",
+                                          "stuck": {{ "model": "claude-sonnet-5-6", "after": 1, "turns": 1 }} }} }} }}"#
+    ))
+    .unwrap();
+    let (profiled, _f) = router::spawn(cfg).await.unwrap();
+    asked.lock().unwrap().clear();
+    let tools = json!([{ "name": "Bash" }]);
+    for messages in [vec![], history.clone(), history.clone()] {
+        client
+            .post(format!("http://{profiled}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", "s-profile")
+            .header("x-mmate-profile", "u")
+            .body(
+                json!({ "model": "claude-haiku-5-5", "tools": tools, "messages": messages })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["vendor/big", "claude-sonnet-5-6", "vendor/big"]
+    );
 
     // Asking for a Claude model that `models` sends elsewhere would not reach it.
     let refused = Config::parse(

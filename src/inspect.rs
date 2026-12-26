@@ -49,11 +49,19 @@ pub(super) fn status(
     let (now, window) = (router::now_ms(), minutes.saturating_mul(60_000));
     let log = mmate::usage::recent(&path, now, window);
     let mut rows = mmate::usage::rows(&log, now, window, session.as_deref());
-    let mode = mmate::mode::effective("claude", session.as_deref()).name();
+    // Inside a `mmate run` session, the environment names its profile.
+    let profile = std::env::var(claude::profile::HEADERS)
+        .ok()
+        .and_then(|headers| {
+            let name = claude::profile::profile_in(&headers)?;
+            cfg.as_ref()?.profiles.get(name).cloned()
+        });
+    let profile = profile.as_ref();
+    let mode = claude::route::mode_of(session.as_deref(), profile).name();
     let mut route = cfg
         .as_ref()
         .zip(model)
-        .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref()));
+        .map(|(cfg, model)| claude::route::explain(cfg, &model, session.as_deref(), profile));
     // While the plan's limit is reached, the router answers Claude's models with `onUsageLimit`.
     let limit = cfg.as_ref().filter(|_| mode != "native").and_then(|c| {
         let instead = c.harnesses.claude.on_usage_limit.clone()?;
@@ -74,7 +82,7 @@ pub(super) fn status(
     });
     if let (Some((instead, _)), Some(r), Some(cfg)) = (&limit, &mut route, &cfg) {
         let asked = r["model"].take();
-        *r = claude::route::explain(cfg, instead, session.as_deref());
+        *r = claude::route::explain(cfg, instead, session.as_deref(), profile);
         r["model"] = asked;
     }
     let stuck = mmate::usage::stuck(&log, now, window, session.as_deref());
@@ -84,7 +92,7 @@ pub(super) fn status(
             claude::settings::DELEGATE_IDS
                 .iter()
                 .map(|(alias, _)| {
-                    let to = claude::route::explain(cfg, alias, session.as_deref());
+                    let to = claude::route::explain(cfg, alias, session.as_deref(), profile);
                     (alias.to_string(), to)
                 })
                 .collect::<serde_json::Map<_, _>>()

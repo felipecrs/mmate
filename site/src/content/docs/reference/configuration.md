@@ -50,6 +50,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 | `models` | Changes to models and models of your own, by name. A key that is the name of a model (`provider/openrouter/z-ai/glm-5`) changes the fields it sets; any other key is a model of yours under that name and needs a `provider` and an `id`. A key that gives both replaces the model it names. |
 | `sources` | Where other models come from: `opencode` and `codex`. |
 | `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
+| `profiles` | Named ways to open Claude Code on one of your models, with [`mmate run`](/harnesses/claude-code/#profiles). |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
 
@@ -105,6 +106,19 @@ other name is a new model and needs `provider` and `id`.
 | `body` | Merged over the provider's `body`. |
 | `instructions` | Replaces the provider's `instructions` for this model; empty turns them off. |
 | `timeoutSeconds` | Replaces the provider's `timeoutSeconds` for this model: a small model with a `fallback` wants a faster switch-over than a large patient one on the same provider. |
+<!-- /generated -->
+
+## `profiles.<name>`
+
+`mmate run <name>` opens Claude Code on the profile's model. A name is lowercase letters, digits, `-` and `_`
+([Profiles](/harnesses/claude-code/#profiles)).
+
+<!-- generated: Profile -->
+| Key | Meaning |
+|-----|---------|
+| `model` | The model that answers the session: the one it starts on, and every Claude model Claude Code asks for on its own (subagents, background requests, web search). Your own model names stay as asked. |
+| `args` | Arguments for Claude Code, put before yours. |
+| `models` | Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the model that answers for it in this profile instead of `model`. |
 <!-- /generated -->
 
 ## `sources`

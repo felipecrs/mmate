@@ -2,10 +2,10 @@
 //! router when it is down, points Claude Code at it and then runs the original binary: the model
 //! ids Claude Code was given reach the router unchanged, which maps them per request.
 
-use super::window;
+use super::{profile, window};
 #[cfg(windows)]
 use crate::config::local_app_data;
-use crate::config::{Config, default_config_path, state_dir};
+use crate::config::{Config, Profile, default_config_path, state_dir};
 use crate::outside;
 use crate::process;
 use std::ffi::OsString;
@@ -28,7 +28,7 @@ pub const MARKER: &str = "mmate claude shim";
 /// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
 /// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
 /// which maps it per request (and can send it to Claude instead after `mode claude`).
-pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
+pub fn launch_model(args: &[OsString], cfg: &Config, profile: Option<&Profile>) -> Option<String> {
     let mut pending = false;
     for arg in args {
         let text = arg.to_str();
@@ -39,6 +39,9 @@ pub fn launch_model(args: &[OsString], cfg: &Config) -> Option<String> {
         };
         // A picker entry, or one of your models by its handle or its bare name.
         if let Some(v) = value {
+            if let Some(handle) = profile.and_then(|p| super::route::profile_model(cfg, p, v)) {
+                return Some(handle.to_string());
+            }
             if let Some(handle) = cfg.harnesses.claude.models.get(v) {
                 return Some(handle.clone());
             }
@@ -303,16 +306,27 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
-    start(original_of(&exe), &args[0], args[1..].to_vec(), true)
+    start(original_of(&exe), &args[0], args[1..].to_vec(), true, None)
 }
 
 /// Runs Claude Code from `real` under the router: the shim does it for the binary it replaced,
 /// `mmate claude` for the one found on the PATH.
 pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
-    start(real, name, rest, false)
+    start(real, name, rest, false, None)
 }
 
-fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
+/// `launch` for `mmate run`: the session runs on the profile `name`, in mode `on`.
+pub fn launch_profile(real: PathBuf, rest: Vec<OsString>, name: &str) -> ! {
+    start(real, &"claude".into(), rest, false, Some(name))
+}
+
+fn start(
+    real: PathBuf,
+    name: &OsString,
+    mut rest: Vec<OsString>,
+    shim: bool,
+    profile: Option<&str>,
+) -> ! {
     let mut command = Command::new(&real);
     #[cfg(unix)]
     {
@@ -331,13 +345,31 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
 
     // Predictable: `off` is the one way to run plain Claude Code. A broken config or router stops the
     // launch with the reason, never a silent run on the Claude subscription.
-    let mode = crate::mode::at_launch("claude");
+    // A profile asks for your models, so the saved mode is not asked.
+    let mode = match profile {
+        Some(_) => crate::mode::Mode::On,
+        None => crate::mode::at_launch("claude"),
+    };
     let start_outside = if mode != crate::mode::Mode::Off {
         let cfg = Config::load(&default_config_path())
             .unwrap_or_else(|e| refuse(&format!("cannot load the config: {e}")));
+        let profile = profile.map(|name| {
+            let found = cfg.profiles.get(name);
+            (
+                name,
+                found.unwrap_or_else(|| refuse(&format!("no profile \"{name}\""))),
+            )
+        });
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         let cwd = std::env::current_dir().unwrap_or_default();
         let env = |k: &str| std::env::var(k).ok();
+        if let Some((name, _)) = profile {
+            let shell = env(profile::HEADERS);
+            let (user, managed) = (claude_dir(), managed_dir());
+            rest = profile::with_header(rest, name, &cwd, &user, &managed, shell)
+                .unwrap_or_else(|e| refuse(&e));
+        }
+        let profile = profile.map(|(_, profile)| profile);
         match proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env) {
             Some(why) => {
                 // The router as the base URL, as before Remote Control: Claude Code would send the request around it.
@@ -352,10 +384,10 @@ fn start(real: PathBuf, name: &OsString, rest: Vec<OsString>, shim: bool) -> ! {
         register(url.trim_start_matches("http://"));
         // Claude Code keeps its own model names (`sonnet` is the Sonnet it knows): the router decides
         // from the id each request carries which of them your models answer.
-        let picked = launch_model(&rest, &cfg);
+        let picked = launch_model(&rest, &cfg, profile);
         // Claude Code sizes and compacts the session from these: the smallest window among the
         // models it can reach, so a mid-session flip never outgrows the model that answers.
-        let limits = window::context_limits(&cfg, picked.as_deref());
+        let limits = window::context_limits(&cfg, picked.as_deref(), profile);
         // Only when your models answer: `native` leaves Claude's own models, with their own windows, in charge.
         let boundary = limits
             .auto_compact_at
@@ -439,47 +471,16 @@ fn settings_with_proxy(
     managed: &Path,
 ) -> Option<String> {
     let sets_a_proxy = |text: &str| {
-        // Claude Code takes a file that starts with a byte order mark (PowerShell 5 and Notepad write one), JSON does not.
-        let text = text.trim_start_matches('\u{feff}');
-        let Ok(serde_json::Value::Object(settings)) = serde_json::from_str(text) else {
-            return false;
-        };
-        settings
-            .get("env")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|env| {
-                env.keys().any(|name| {
-                    ["http_proxy", "https_proxy", "no_proxy"]
-                        .iter()
-                        .any(|proxy| name.eq_ignore_ascii_case(proxy))
-                })
+        env_of(text).is_some_and(|env| {
+            env.keys().any(|name| {
+                ["http_proxy", "https_proxy", "no_proxy"]
+                    .iter()
+                    .any(|proxy| name.eq_ignore_ascii_case(proxy))
             })
+        })
     };
-    let mut files = vec![
-        user.join("settings.json"),
-        cwd.join(".claude").join("settings.json"),
-        cwd.join(".claude").join("settings.local.json"),
-        managed.join("managed-settings.json"),
-    ];
-    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
-        files.push(root.join(".claude").join("settings.local.json"));
-        // In a worktree `.git` is a file that points into the main checkout, where Claude Code keeps the local file.
-        if let Some(main) = std::fs::read_to_string(root.join(".git"))
-            .ok()
-            .and_then(|link| main_checkout(&link))
-        {
-            files.push(main.join(".claude").join("settings.local.json"));
-        }
-    }
-    let mut dropped_in: Vec<PathBuf> = std::fs::read_dir(managed.join("managed-settings.d"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    dropped_in.sort();
-    files.extend(dropped_in);
+    let mut files = settings_files(cwd, user);
+    files.extend(managed_files(managed));
     // `--settings <file-or-json>`, or `--settings=<file-or-json>`.
     let mut args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
     while let Some(arg) = args.next() {
@@ -502,6 +503,55 @@ fn settings_with_proxy(
         .into_iter()
         .find(|file| std::fs::read_to_string(file).is_ok_and(|text| sets_a_proxy(&text)))
         .map(|file| file.display().to_string())
+}
+
+/// The `env` block of a settings file of Claude Code.
+pub(super) fn env_of(text: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    // Claude Code takes a file that starts with a byte order mark (PowerShell 5 and Notepad write one), JSON does not.
+    let settings = serde_json::from_str(text.trim_start_matches('\u{feff}'));
+    match settings {
+        Ok(serde_json::Value::Object(mut settings)) => match settings.remove("env")? {
+            serde_json::Value::Object(env) => Some(env),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The settings files of the project in `cwd` and of the user, highest precedence first: the local one (also at the
+/// root of the repository and, in a worktree, of the main checkout), the project's shared one, the user's.
+pub(super) fn settings_files(cwd: &Path, user: &Path) -> Vec<PathBuf> {
+    let local = |dir: &Path| dir.join(".claude").join("settings.local.json");
+    let mut files = vec![local(cwd)];
+    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
+        files.push(local(root));
+        // In a worktree `.git` is a file that points into the main checkout, where Claude Code keeps the local file.
+        if let Some(main) = std::fs::read_to_string(root.join(".git"))
+            .ok()
+            .and_then(|link| main_checkout(&link))
+        {
+            files.push(local(&main));
+        }
+    }
+    files.push(cwd.join(".claude").join("settings.json"));
+    files.push(user.join("settings.json"));
+    files
+}
+
+/// The managed settings files, which outrank every other, the one that wins first: the drop-ins, last one first, then
+/// the managed file.
+pub(super) fn managed_files(managed: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(managed.join("managed-settings.d"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    files.sort();
+    files.reverse();
+    files.push(managed.join("managed-settings.json"));
+    files
 }
 
 /// The main checkout a worktree's `.git` file points into: `gitdir: <main>/.git/worktrees/<name>`.
@@ -1383,30 +1433,47 @@ mod tests {
         assert_eq!(
             launch_model(
                 &os(&["--effort=low", "--model=claude-haiku-4-5-20251001", "-p"]),
-                &c
+                &c,
+                None
             )
             .as_deref(),
             Some("glm")
         );
         assert_eq!(
-            launch_model(&os(&["--model", "claude-fable-5-1", "x"]), &c).as_deref(),
+            launch_model(&os(&["--model", "claude-fable-5-1", "x"]), &c, None).as_deref(),
             Some("flash")
         );
         assert_eq!(
-            launch_model(&os(&["--model=glm"]), &c).as_deref(),
+            launch_model(&os(&["--model=glm"]), &c, None).as_deref(),
             Some("glm")
         );
         // The handle itself, too.
         assert_eq!(
-            launch_model(&os(&["--model=glm"]), &c).as_deref(),
+            launch_model(&os(&["--model=glm"]), &c, None).as_deref(),
             Some("glm")
         );
     }
 
     #[test]
+    fn a_profile_answers_the_launched_claude_model() {
+        let mut c = cfg();
+        c.profiles.insert(
+            "u".into(),
+            serde_json::from_str(r#"{ "model": "flash", "models": { "opus": "glm" } }"#).unwrap(),
+        );
+        let picked = |model| launch_model(&os(&["--model", model]), &c, c.profiles.get("u"));
+        assert_eq!(picked("sonnet").as_deref(), Some("flash"));
+        assert_eq!(picked("claude-opus-5-5").as_deref(), Some("glm"));
+        assert_eq!(picked("glm").as_deref(), Some("glm"));
+    }
+
+    #[test]
     fn other_models_and_values_are_left_alone() {
         let c = cfg();
-        assert_eq!(launch_model(&os(&["--model=claude-sonnet-5-5"]), &c), None);
+        assert_eq!(
+            launch_model(&os(&["--model=claude-sonnet-5-5"]), &c, None),
+            None
+        );
         assert_eq!(
             launch_model(
                 &os(&[
@@ -1414,7 +1481,8 @@ mod tests {
                     "--append-system-prompt",
                     "claude-fable-5-1"
                 ]),
-                &c
+                &c,
+                None
             ),
             None
         );

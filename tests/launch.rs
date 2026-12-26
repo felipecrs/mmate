@@ -29,7 +29,7 @@ impl Setup {
         std::fs::write(
             dir.join("config.jsonc"),
             format!(
-                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }}, "models": {{ "m1": {{ "provider": "p", "id": "x" }} }} }}"#
+                r#"{{ "listen": {{ "port": {port} }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }}, "models": {{ "m1": {{ "provider": "p", "id": "x" }} }}, "profiles": {{ "u": {{ "model": "m1", "args": ["--dangerously-skip-permissions"] }} }} }}"#
             ),
         )
         .unwrap();
@@ -179,6 +179,66 @@ fn claude_starts_with_its_requests_going_to_the_router() {
     assert!(seen.contains("-p hi"), "{seen}");
     let plain = s.run("claude", &["-p", "hi"], true);
     assert!(!plain.contains("127.0.0.1"), "{plain}");
+}
+
+/// `mmate run <profile>` starts Claude Code on the profile's model, its header in `--settings`, whatever the saved
+/// mode says, and refuses rather than start Claude Code on the subscription.
+#[test]
+fn a_profile_starts_claude_on_its_model_with_its_header() {
+    let s = Setup::new();
+    // A saved `off` is for other sessions.
+    std::fs::create_dir_all(s.dir.join("state")).unwrap();
+    std::fs::write(s.dir.join("state").join("mode"), "off").unwrap();
+    let tool = s.tool();
+    let (seen, _) = s.run_with("run", &["u", "-p", "hi"], false, |c| {
+        c.env("MMATE_REAL_CLAUDE", &tool)
+            .env_remove("ANTHROPIC_CUSTOM_HEADERS");
+    });
+    assert!(seen.contains("x-mmate-profile: u"), "{seen}");
+    assert!(
+        seen.contains("--model m1 --dangerously-skip-permissions -p hi"),
+        "{seen}"
+    );
+    assert!(seen.contains("URL http://api.anthropic.com"), "{seen}");
+
+    let run = |args: &[&str], bypass: bool| {
+        let mut c = Command::new(MMATE);
+        c.arg("run")
+            .args(args)
+            .current_dir(&s.dir)
+            .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+            .env("MMATE_STATE", s.dir.join("state"))
+            .env("MMATE_REAL_CLAUDE", &tool)
+            .env("SEEN", s.dir.join("seen.txt"))
+            .env_remove("MMATE_MODE")
+            .env_remove("MMATE_BYPASS");
+        if bypass {
+            c.env("MMATE_BYPASS", "1");
+        }
+        let out = c.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let _ = std::fs::remove_file(s.dir.join("seen.txt"));
+    let (code, out, _) = run(&[], false);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.contains("u  m1  (--dangerously-skip-permissions)"),
+        "{out}"
+    );
+    let (code, _, err) = run(&["nope"], false);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("no profile \"nope\"") && err.contains("u  m1"),
+        "{err}"
+    );
+    let (code, _, err) = run(&["u"], true);
+    assert_eq!(code, Some(78), "{err}");
+    assert!(err.contains("subscription"), "{err}");
+    assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
 }
 
 /// Claude Code takes `HTTPS_PROXY` before `HTTP_PROXY`, so both are the router, and a proxy of the user's own in the
