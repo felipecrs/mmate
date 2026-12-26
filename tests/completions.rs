@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 
 /// A chat provider under `/chat`, one that is rate limited under `/limited`, one that takes a request and then
-/// fails under `/broken`, and Anthropic (which takes no `temperature`) under the rest.
+/// fails under `/broken`, and Anthropic (which takes no `temperature` above 1) under the rest.
 async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     let headers = req.headers().clone();
@@ -52,10 +52,11 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         (
             200,
             "application/json",
-            json!({ "id": "c", "object": "chat.completion", "choices": [] }).to_string(),
+            json!({ "id": "c", "object": "chat.completion", "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 9 } })
+                .to_string(),
         )
-    } else if body.get("temperature").is_some() {
-        let error = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "`temperature` is deprecated for this model." } });
+    } else if body["temperature"].as_f64().is_some_and(|t| t > 1.0) {
+        let error = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "`temperature`: range is 0 to 1" } });
         (400, "application/json", error.to_string())
     } else if body["stream"] == true {
         let events = [
@@ -154,13 +155,18 @@ async fn a_chat_client_reaches_every_model() {
 
     // A sampling setting the model refuses is left off and the request sent again.
     let mut warm = hi("smart");
-    warm["temperature"] = json!(0.2);
+    warm["temperature"] = json!(1.5);
     warm["prompt_cache_key"] = json!("conv-1");
     let res = ask(warm).await.unwrap();
     assert_eq!(res.status().as_u16(), 200);
     let (_, headers, body) = sent();
     assert!(body.get("temperature").is_none());
     assert_eq!(headers["x-session-affinity"], "conv-1");
+    // It was that value the model refused: the next one still goes through.
+    let mut mild = hi("smart");
+    mild["temperature"] = json!(0.5);
+    ask(mild).await.unwrap();
+    assert_eq!(sent().2["temperature"], 0.5);
 
     let mut streamed = hi("smart");
     streamed["stream"] = json!(true);
@@ -252,6 +258,13 @@ async fn a_chat_client_reaches_every_model() {
         .await
         .unwrap();
     assert_eq!(preflight.status().as_u16(), 405);
+    let doubled = client
+        .post(url("/v1/v1/chat/completions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(doubled.status().as_u16(), 404);
     assert!(log.lock().unwrap().is_empty());
     // Anthropic's clients and Codex still get what they got before.
     list("/v1/models", true).await;
@@ -271,5 +284,6 @@ async fn a_chat_client_reaches_every_model() {
     }
     assert!(log_text.contains("\"seed\""), "{log_text}");
     assert!(log_text.contains("\"temperature\""), "{log_text}");
+    assert!(log_text.contains("\"outputTokens\":9"), "{log_text}");
     let _ = std::fs::remove_file(&audit);
 }

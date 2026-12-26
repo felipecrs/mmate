@@ -231,13 +231,24 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
             leave_out(&mut dropped, "message name");
         }
         match m["role"].as_str().unwrap_or_default() {
-            "system" | "developer" => system.extend(
-                blocks(&m["content"], &mut dropped)?
-                    .into_iter()
-                    .filter(|b| b["type"] == "text"),
-            ),
+            "system" | "developer" => {
+                let said = blocks(&m["content"], &mut dropped)?;
+                if said.iter().any(|b| b["type"] != "text") {
+                    return Err("a system message takes text only".into());
+                }
+                system.extend(said);
+            }
             "user" => push(&mut messages, "user", blocks(&m["content"], &mut dropped)?),
             "assistant" => {
+                if !m["function_call"].is_null() {
+                    return Err(
+                        "`function_call` is the old form of `tool_calls`: send `tool_calls` instead"
+                            .into(),
+                    );
+                }
+                if !m["audio"].is_null() {
+                    return Err("only text replies are supported".into());
+                }
                 // Reasoning a client sends back carries no signature, which Anthropic would need.
                 if ["reasoning_content", "reasoning", "reasoning_details"]
                     .iter()
@@ -297,13 +308,7 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
     let format = &body["response_format"];
     match format["type"].as_str() {
         None | Some("text") => {}
-        // Emulated: the Messages API has no JSON mode without a schema.
-        Some("json_object") => {
-            system.push(
-                json!({ "type": "text", "text": "Reply with one JSON object and nothing else." }),
-            );
-        }
-        Some("json_schema") => {
+        Some("json_schema") if !format["json_schema"]["schema"].is_null() => {
             let asked = &format["json_schema"];
             if asked["strict"] == true {
                 leave_out(&mut dropped, "strict");
@@ -317,6 +322,12 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
                 schema["description"] = json!(d);
             }
             out["output_config"]["format"] = json!({ "type": "json_schema", "schema": schema });
+        }
+        // Emulated: the Messages API has no JSON mode without a schema.
+        Some("json_object" | "json_schema") => {
+            system.push(
+                json!({ "type": "text", "text": "Reply with one JSON object and nothing else." }),
+            );
         }
         Some(other) => return Err(format!("response_format \"{other}\" is not supported")),
     }
@@ -680,6 +691,14 @@ mod tests {
             (
                 json!({ "messages": [{ "role": "user", "content": [{ "type": "input_audio" }] }] }),
                 "input_audio",
+            ),
+            (
+                json!({ "messages": [{ "role": "system", "content": [{ "type": "image_url", "image_url": { "url": "http://x/y.png" } }] }] }),
+                "text only",
+            ),
+            (
+                json!({ "messages": [{ "role": "assistant", "function_call": { "name": "a" } }] }),
+                "send `tool_calls`",
             ),
         ] {
             let mut body = json!({ "messages": user });

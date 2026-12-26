@@ -10,7 +10,8 @@ mmate already had providers that speak it, but no route a client could call.
 
 ## Decision
 
-`POST /v1/chat/completions` takes a model of the user's, with no pass-through, as `/v1/responses` does.
+`POST /v1/chat/completions` takes a model of the user's, with no pass-through, as `/v1/responses` does. A request through the
+proxy to `api.anthropic.com` is not mmate's to answer: it goes to Anthropic, as it did before.
 
 - **A `chat` provider gets the client's body**, with the model's quirks applied by the same code that
   applies them to Claude Code's requests. Translating it to Messages and back would lose what Messages
@@ -20,9 +21,10 @@ mmate already had providers that speak it, but no route a client could call.
 - **Fallbacks** run in the chat handler, so each model of the chain takes whichever of the two paths fits.
   A chat provider's reply is held until it says something, as the translated chat path holds it, so one
   that accepts a request and then fails still hands over.
-- **A sampling setting a model refuses** is taken off and the request sent again, once, as inline
-  completions do. Chat programs send `temperature` by habit, and recent Claude models refuse it.
-- **OpenAI's other APIs** (embeddings, legacy completions, audio, images) are answered 404 here. Passed
+- **A sampling setting a model refuses** is taken off and the request sent again. Chat programs send
+  `temperature` by habit, and recent Claude models refuse it. Unlike inline completions, nothing is
+  remembered: a program's own value can be what was refused (above 1, or beside `top_p`).
+- **OpenAI's own paths** (embeddings, legacy completions, audio, images) are answered 404 here. Passed
   on like any unknown path, they took the program's key to Anthropic.
 - **The route takes `application/json` only.** A browser must then ask before posting from another
   site, and the router never says yes.

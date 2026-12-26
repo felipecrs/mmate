@@ -1265,21 +1265,32 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if req.method() == Method::POST && matches!(path.as_str(), "/v1/responses" | "/responses") {
         return responses_call(app, req).await;
     }
-    // Every method: a browser's preflight must not be passed on to Anthropic, which might allow it.
-    if matches!(path.as_str(), "/v1/chat/completions" | "/chat/completions") {
-        return completions_call(app, req).await;
-    }
-    // OpenAI's other APIs, which Anthropic has none of: passed on, they would take the client's key there.
-    if matches!(
-        path.as_str(),
-        "/v1/embeddings" | "/v1/completions" | "/v1/moderations" | "/embeddings" | "/completions"
-    ) || path.starts_with("/v1/audio/")
-        || path.starts_with("/v1/images/")
-    {
-        return openai_error(
-            StatusCode::NOT_FOUND,
-            "mmate: not served here; POST /v1/chat/completions",
-        );
+    // Through the proxy to api.anthropic.com, these are Anthropic's to answer.
+    if req.uri().host() != Some("api.anthropic.com") {
+        // Every method: a browser's preflight must not be passed on to Anthropic, which might allow it.
+        if matches!(
+            path.trim_end_matches('/'),
+            "/v1/chat/completions" | "/chat/completions"
+        ) {
+            return completions_call(app, req).await;
+        }
+        // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there.
+        if matches!(
+            path.as_str(),
+            "/v1/embeddings"
+                | "/v1/completions"
+                | "/v1/moderations"
+                | "/embeddings"
+                | "/completions"
+        ) || path.starts_with("/v1/audio/")
+            || path.starts_with("/v1/images/")
+            || path.contains("/chat/completions")
+        {
+            return openai_error(
+                StatusCode::NOT_FOUND,
+                "mmate: not served here; POST /v1/chat/completions",
+            );
+        }
     }
     // A chat client lists and reads the models. One that speaks to Anthropic (through the proxy, or with its
     // version header) gets Anthropic's, and Codex, which names its own version, its own catalog.
@@ -2085,6 +2096,7 @@ fn chat_token(chunk: &[u8]) -> bool {
     let said = |v: &Value| match v {
         Value::String(s) => !s.is_empty(),
         Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
         _ => false,
     };
     String::from_utf8_lossy(chunk)
@@ -2093,15 +2105,9 @@ fn chat_token(chunk: &[u8]) -> bool {
         .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
         .any(|v| {
             v["choices"].as_array().into_iter().flatten().any(|c| {
-                [
-                    "content",
-                    "reasoning_content",
-                    "reasoning",
-                    "tool_calls",
-                    "refusal",
-                ]
-                .iter()
-                .any(|k| said(&c["delta"][*k]))
+                c["delta"]
+                    .as_object()
+                    .is_some_and(|d| d.iter().any(|(k, v)| k != "role" && said(v)))
             })
         })
 }
@@ -2188,6 +2194,8 @@ async fn completions_forward(
     }
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
+    // Without a length the reply is read to its end, where its usage is counted.
+    headers.remove("content-length");
     record.status = status.as_u16();
     // A provider can accept a request and then say it failed. Read until it says something, or for a reply that is
     // not streamed, all of it: nothing has gone to the client, so the failure can still be a status a fallback takes.
@@ -2219,11 +2227,13 @@ async fn completions_forward(
     response
 }
 
-/// Takes the sampling settings out of a request, and says which it had.
-fn strip_sampling(body: &mut Value) -> Vec<&'static str> {
+/// Takes the sampling settings a refusal names out of a request, and says which.
+fn strip_sampling(body: &mut Value, refusal: &str) -> Vec<&'static str> {
     ["temperature", "top_p", "top_k"]
         .into_iter()
-        .filter(|k| body.as_object_mut().is_some_and(|o| o.remove(*k).is_some()))
+        .filter(|k| {
+            refusal.contains(k) && body.as_object_mut().is_some_and(|o| o.remove(*k).is_some())
+        })
         .collect()
 }
 
@@ -2252,14 +2262,6 @@ async fn completions_pivot(
     if lost {
         dropped.push("reasoning_effort");
     }
-    // A model that refuses a sampling setting is asked without it, as inline completions are, and remembered.
-    if app
-        .no_temperature
-        .lock()
-        .is_ok_and(|s| s.contains(r.handle))
-    {
-        dropped.extend(strip_sampling(&mut anthropic));
-    }
     let mut headers = parts.headers.clone();
     headers.remove("content-length");
     headers.insert("content-type", HeaderValue::from_static("application/json"));
@@ -2287,18 +2289,17 @@ async fn completions_pivot(
         let bytes = axum::body::to_bytes(reply, MAX_BODY)
             .await
             .unwrap_or_default();
-        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        let message = v["error"]["message"].as_str().unwrap_or("the model failed");
-        if head.status == StatusCode::BAD_REQUEST
-            && ["temperature", "top_p", "top_k"]
-                .iter()
-                .any(|k| message.contains(k))
-        {
-            let left = strip_sampling(&mut anthropic);
+        // The provider's error whatever its shape, as `chat_call` reads it.
+        let v = crate::translate::chat::error(head.status.as_u16(), &bytes);
+        let message = v["error"]["message"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .unwrap_or("the model failed");
+        // A sampling setting the model refuses is left off and the request sent again. Not remembered: the refusal
+        // may be about this request's value (a `temperature` above 1, or one beside `top_p`).
+        if head.status == StatusCode::BAD_REQUEST {
+            let left = strip_sampling(&mut anthropic, message);
             if !left.is_empty() {
-                if let Ok(mut set) = app.no_temperature.lock() {
-                    set.insert(r.handle.to_string());
-                }
                 dropped.extend(left);
                 continue;
             }

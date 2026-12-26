@@ -65,6 +65,8 @@ impl Req {
         let session = text("session");
         let harness = text("harness").unwrap_or_else(|| match v["path"].as_str() {
             Some("/v1/responses") => "codex".into(),
+            // A chat program names its session too.
+            Some("/v1/chat/completions") => "other".into(),
             // Lines written before the router recorded the harness: only Claude Code names a session.
             _ if session.is_some() => "claude".into(),
             _ => "other".into(),
@@ -891,6 +893,12 @@ mod tests {
             ]
         );
         assert!(s.sessions[0].id.is_none());
+    }
+
+    #[test]
+    fn a_chat_programs_session_is_not_claude_codes() {
+        let log = r#"{"at":"2026-12-08T19:59:00.000Z","path":"/v1/chat/completions","model":"a","session":"s","status":200}"#;
+        assert_eq!(snapshot(log, 60).sessions[0].harness, "other");
     }
 
     #[test]

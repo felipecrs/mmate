@@ -35,7 +35,8 @@ chat completion or as its stream, tool calls included.
 - **Refused**, with the reason: more than one choice (`n`), log probabilities, audio, files,
   custom tools and the old `functions` fields.
 - **Left out**, and named in the audit log: penalties, `seed`, `logit_bias`, `metadata`, `user` and
-  other fields these APIs have no place for, `strict`, and reasoning the program sends back.
+  other fields these APIs have no place for, `strict`, and reasoning the program sends back. A field
+  mmate does not know is logged as `unknown fields`.
 - **Emulated**: `response_format: json_object` becomes an instruction to reply with JSON, and
   `tool_choice: allowed_tools` offers only those tools.
 
