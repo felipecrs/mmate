@@ -1678,10 +1678,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
 
     if !counting {
         let gaps = crate::translate::gaps(&parsed, r.provider.api, r.provider.cache_control);
-        if let Some(why) = gaps.refused {
+        let client = parts.extensions.get::<ClientRefused>().map(|c| c.0.clone());
+        if let Some(why) = client.or(gaps.refused) {
             record.status = 400;
             record.error = Some(why.clone());
-            return error_response(StatusCode::BAD_REQUEST, &format!("mmate: {why}"));
+            return error_response(StatusCode::BAD_REQUEST, &why);
         }
         record.dropped = gaps.dropped;
         if let Some(left) = parts.extensions.get::<ClientDropped>() {
@@ -2105,9 +2106,22 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     {
         inner = inner.header("x-claude-code-session-id", id);
     }
+    // The translation carries no tool OpenAI runs itself.
+    let target = if r.provider.api == Api::Chat {
+        "chat"
+    } else {
+        "messages"
+    };
+    let mut left = crate::translate::codex::gaps(&parsed, target);
     // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
     if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
-        inner = inner.extension(ClientDropped(vec!["strict"]));
+        left.dropped.push("strict");
+    }
+    if !left.dropped.is_empty() {
+        inner = inner.extension(ClientDropped(left.dropped));
+    }
+    if let Some(why) = left.refused {
+        inner = inner.extension(ClientRefused(why));
     }
     let inner = inner
         .header("content-type", "application/json")
@@ -2155,9 +2169,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
 #[derive(Clone)]
 struct Unmarked;
 
-/// The fields of a chat request left out on the way to the Messages API, for the audit line.
+/// The fields of a client's request left out on the way to the Messages API, for the audit line.
 #[derive(Clone)]
 struct ClientDropped(Vec<&'static str>);
+
+/// Why a client's request is refused for what the translation to the Messages API would lose.
+#[derive(Clone)]
+struct ClientRefused(String);
 
 /// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
 /// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).

@@ -221,6 +221,10 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
     {
         return Err("only text replies are supported".into());
     }
+    // OpenAI's web search, run on its side. With no tool of the client's, the request is the search.
+    if !body["web_search_options"].is_null() && body["tools"].as_array().is_none_or(Vec::is_empty) {
+        return Err("`web_search_options` cannot be carried to this model, so it could only make the results up; use a model on a `chat` provider that searches".into());
+    }
 
     let mut system: Vec<Value> = vec![];
     let mut messages: Vec<Value> = vec![];
@@ -720,6 +724,7 @@ mod tests {
             (json!({ "logprobs": true }), "log probabilities"),
             (json!({ "functions": [] }), "send `tools`"),
             (json!({ "modalities": ["text", "audio"] }), "text replies"),
+            (json!({ "web_search_options": {} }), "make the results up"),
             (json!({ "tools": [{ "type": "custom" }] }), "function tools"),
             (json!({ "tool_choice": "required" }), "there is none"),
             (

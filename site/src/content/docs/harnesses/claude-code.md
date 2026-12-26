@@ -74,7 +74,8 @@ Everything after the name goes to Claude Code (`mmate run uncensored -p "fix the
 profiles. `mmate run` adds `--model` for the profile's `model` (unless you name one) and its `args` before yours.
 
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
-  subagents, agent definitions that name a full Claude id, background requests and web search. `models` lists the
+  subagents, agent definitions that name a full Claude id, background requests and web search (which fails on a model
+  that is not on the `messages` API, see [Web search](/reference/translation/#web-search)). `models` lists the
   exceptions, by alias (`haiku`, `sonnet`, `opus`) or Claude model id. Names of your models stay as asked, so `/model`
   can still switch to another of them. A name that starts with `claude-` counts as a Claude id even when it is a key of
   `models`, unless `profiles.<name>.models` lists it.

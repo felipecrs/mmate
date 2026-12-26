@@ -4,6 +4,7 @@
 //! A provider that speaks Responses is forwarded as is instead (see the router).
 
 use super::completions::marked;
+use super::{Gaps, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -66,6 +67,39 @@ pub(super) fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
         return;
     }
     messages.push(json!({ "role": role, "content": blocks }));
+}
+
+/// Tools OpenAI runs itself, by the start of their `type` (some are dated). Codex has only `web_search`; the others
+/// are from the [Responses types](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/tool.py).
+const SERVER_TOOLS: [&str; 5] = [
+    "web_search",
+    "file_search",
+    "code_interpreter",
+    "image_generation",
+    "mcp",
+];
+
+/// What [`request`] leaves out of a Responses request's tools, for a model on a `target` provider: the server's ones,
+/// refused when the request has no other.
+pub fn gaps(body: &Value, target: &str) -> Gaps {
+    let mut out = Gaps::default();
+    let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .partition(|t| {
+            t["type"]
+                .as_str()
+                .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
+        });
+    if !server.is_empty() {
+        if other.is_empty() && body["tool_choice"] != "none" {
+            out.refused = Some(only_server_tools(&server, target, "responses"));
+        } else {
+            out.dropped.push("server tools");
+        }
+    }
+    out
 }
 
 /// Anthropic request for a Responses one.
@@ -586,6 +620,22 @@ mod tests {
             "image/png"
         );
         assert_eq!(r["messages"][2]["content"][0]["tool_use_id"], "c1");
+    }
+
+    #[test]
+    fn a_server_tool_is_left_out_beside_the_clients_and_refused_alone() {
+        let search = json!({ "type": "web_search_preview_2025_03_11" });
+        let mixed = json!({ "tools": [{ "type": "custom", "name": "apply_patch" }, search] });
+        assert_eq!(gaps(&mixed, "chat").dropped, ["server tools"]);
+        let mut alone = json!({ "tools": [search] });
+        assert!(
+            gaps(&alone, "chat")
+                .refused
+                .unwrap()
+                .contains("web_search_preview")
+        );
+        alone["tool_choice"] = json!("none");
+        assert_eq!(gaps(&alone, "chat").refused, None);
     }
 
     #[test]
