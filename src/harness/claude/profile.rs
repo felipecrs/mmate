@@ -1,4 +1,4 @@
-//! What `mmate run` adds to Claude Code: a header on every request that names the session's profile to the router.
+//! What `mmate run` adds to Claude Code: headers on every request that name the session's profile to the router.
 
 use super::shim::{env_of, managed_files, settings_files};
 use crate::auth::write_private;
@@ -6,9 +6,14 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The header `mmate run` adds; the router takes it out of the request.
 pub const PROFILE_HEADER: &str = "x-mmate-profile";
+
+/// When the session was started on the profile, in milliseconds since 1970: a mode chosen for it before that no
+/// longer holds. The router takes this one out too.
+pub const SINCE_HEADER: &str = "x-mmate-profile-since";
 
 /// Claude Code's variable for headers of your own, one `Name: Value` per line.
 pub const HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
@@ -33,6 +38,28 @@ pub fn profile_in(headers: &str) -> Option<&str> {
     })
 }
 
+/// Whether `line` is a header `mmate run` adds.
+fn added_by_mmate(line: &str) -> bool {
+    line.split_once(':').is_some_and(|(name, _)| {
+        [PROFILE_HEADER, SINCE_HEADER]
+            .iter()
+            .any(|ours| name.trim().eq_ignore_ascii_case(ours))
+    })
+}
+
+/// The value Claude Code would give `variable` from a settings `env`: any JSON value as text, under any casing of
+/// the name, since Windows has one variable for all of them.
+fn value_of(env: &Map<String, Value>, variable: &str) -> Option<String> {
+    let (_, value) = env
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case(variable) && !value.is_null())?;
+    Some(
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string),
+    )
+}
+
 /// What to start Claude Code with so that its requests name the profile.
 pub struct Named {
     pub args: Vec<OsString>,
@@ -40,7 +67,7 @@ pub struct Named {
     pub headers: Option<String>,
 }
 
-/// Adds the header of profile `name` to `ANTHROPIC_CUSTOM_HEADERS`, keeping the ones you set, and refuses settings that
+/// Adds the headers of profile `name` to `ANTHROPIC_CUSTOM_HEADERS`, keeping the ones you set, and refuses settings that
 /// would take the session past mmate.
 ///
 /// A settings file's `env` replaces the shell's variable, and `--settings` outranks the files (2.1.358, ADR 0038), so
@@ -108,7 +135,7 @@ pub fn with_header(
             .iter()
             .chain(&yours_block)
             .chain(&files)
-            .find_map(|(source, env)| Some((source.as_str(), env.get(variable)?.as_str()?)))
+            .find_map(|(source, env)| Some((source.as_str(), value_of(env, variable)?)))
     };
 
     let refused = |source: &str, variable: &str| {
@@ -124,7 +151,7 @@ pub fn with_header(
     }
     for variable in CLOUDS {
         let (source, value) = match set_by(variable) {
-            Some((source, value)) => (source, value.to_string()),
+            Some(set) => set,
             None => ("your environment", env(variable).unwrap_or_default()),
         };
         if !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false") {
@@ -132,7 +159,10 @@ pub fn with_header(
         }
     }
     // Managed settings outrank `--settings`, so their value would replace ours.
-    if let Some((source, _)) = managed.iter().find(|(_, env)| env.contains_key(HEADERS)) {
+    if let Some((source, _)) = managed
+        .iter()
+        .find(|(_, env)| value_of(env, HEADERS).is_some())
+    {
         return Err(format!(
             "{source} sets {HEADERS}, which would replace the profile's header: a profile cannot run here"
         ));
@@ -140,20 +170,26 @@ pub fn with_header(
 
     // The value Claude Code would have used, plus ours. A profile of the session this one started from is replaced.
     let current = set_by(HEADERS)
-        .map(|(_, value)| value.to_string())
+        .map(|(_, value)| value)
         .or_else(|| env(HEADERS))
         .unwrap_or_default();
-    let ours = format!("{PROFILE_HEADER}: {name}");
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let ours = [
+        format!("{PROFILE_HEADER}: {name}"),
+        format!("{SINCE_HEADER}: {since}"),
+    ];
     let headers = current
         .lines()
-        .filter(|line| !line.trim().is_empty() && profile_in(line).is_none())
-        .chain([ours.as_str()])
+        .filter(|line| !line.trim().is_empty() && !added_by_mmate(line))
+        .chain(ours.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join("\n");
 
     let in_yours = yours_block
         .as_ref()
-        .is_some_and(|(_, env)| env.contains_key(HEADERS));
+        .is_some_and(|(_, env)| value_of(env, HEADERS).is_some());
     match yours {
         Some((at, before, _)) if in_yours => {
             if !inline {
@@ -161,7 +197,10 @@ pub fn with_header(
                     "your `--settings` file sets {HEADERS}, and mmate does not rewrite a file of yours: pass those settings as JSON"
                 ));
             }
-            settings["env"][HEADERS] = headers.into();
+            if let Some(env) = settings["env"].as_object_mut() {
+                env.retain(|key, _| !key.eq_ignore_ascii_case(HEADERS));
+                env.insert(HEADERS.into(), headers.into());
+            }
             args[at] = format!("{before}{settings}").into();
             Ok(Named {
                 args,
@@ -169,7 +208,10 @@ pub fn with_header(
             })
         }
         Some(_) => {
-            if let Some((source, _)) = files.iter().find(|(_, env)| env.contains_key(HEADERS)) {
+            if let Some((source, _)) = files
+                .iter()
+                .find(|(_, env)| value_of(env, HEADERS).is_some())
+            {
                 return Err(format!(
                     "{source} sets {HEADERS}, and Claude Code takes only one `--settings`: move those headers into your `--settings` JSON, or drop `--settings`"
                 ));
@@ -188,9 +230,7 @@ pub fn with_header(
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
             let file = state.join("profiles").join(format!("{digest}.json"));
-            if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
-                write_private(&file, &text)?;
-            }
+            write_private(&file, &text)?;
             args.splice(0..0, [OsString::from("--settings"), file.into_os_string()]);
             Ok(Named {
                 args,
@@ -222,7 +262,7 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let headers = named.headers.clone().unwrap_or_else(|| {
+        let mut headers = named.headers.clone().unwrap_or_else(|| {
             let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
             let at = args[..end]
                 .iter()
@@ -240,7 +280,16 @@ mod tests {
             let settings: Value = serde_json::from_str(&text).unwrap();
             settings["env"][HEADERS].as_str().unwrap().to_string()
         });
-        Ok((args, named.headers, headers))
+        // The time differs each run: checked here, then left out of what the tests compare.
+        let since = format!("\n{SINCE_HEADER}: ");
+        let at = headers.rfind(&since).expect("a time");
+        assert!(headers[at + since.len()..].parse::<u128>().unwrap() > 0);
+        headers.truncate(at);
+        let mut environment = named.headers;
+        if let Some(value) = &mut environment {
+            value.truncate(value.rfind(&since).expect("a time"));
+        }
+        Ok((args, environment, headers))
     }
 
     fn folder(name: &str) -> std::path::PathBuf {
@@ -330,7 +379,9 @@ mod tests {
         );
         let merged: Value = serde_json::from_str(&out[3]).unwrap();
         assert_eq!(merged["model"], "m");
-        assert_eq!(merged["env"][HEADERS], "Mine: 1\nx-mmate-profile: u");
+        let written = merged["env"][HEADERS].as_str().unwrap();
+        let ours = "Mine: 1\nx-mmate-profile: u\nx-mmate-profile-since: ";
+        assert!(written.starts_with(ours), "{written}");
         // A file of yours that sets it is not rewritten.
         set(&dir, "h.json", json!({ HEADERS: "Mine: 1" }));
         assert!(run(&dir, &["--settings", "h.json"], &[]).is_err());
@@ -371,6 +422,14 @@ mod tests {
             json!({ "CLAUDE_CODE_USE_VERTEX": "" }),
         );
         assert!(run(&dir, &[], &[]).is_ok());
+        // As Claude Code reads them: a number is its text, and Windows takes any casing of the name.
+        for env in [
+            json!({ "CLAUDE_CODE_USE_BEDROCK": 1 }),
+            json!({ "claude_code_use_bedrock": true }),
+        ] {
+            let settings = json!({ "env": env }).to_string();
+            assert!(error(&["--settings", &settings], &[]).contains("CLAUDE_CODE_USE_BEDROCK"));
+        }
         set(
             &dir,
             "managed/managed-settings.json",

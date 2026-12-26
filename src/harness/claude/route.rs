@@ -28,7 +28,14 @@ pub fn mode_of(session: Option<&str>, profile: Option<&Profile>) -> Mode {
 /// The model `profile` answers a request for `model` with: any Claude model id or alias, its `models` entry (by id,
 /// else by family) or else its `model`. `None` for a model of your own, which stays as asked.
 pub fn profile_model<'a>(cfg: &Config, profile: &'a Profile, model: &str) -> Option<&'a str> {
-    if cfg.handle(model).is_some() {
+    if model == profile.model {
+        return Some(&profile.model);
+    }
+    // Your own names stay. A `claude-` id is not one, even as a key of `models`: Claude Code sends those on its own.
+    let own = !model.starts_with("claude-")
+        && !profile.models.contains_key(model)
+        && cfg.handle(model).is_some();
+    if own || profile.keep.as_deref() == Some(model) {
         return None;
     }
     let alias = DELEGATE_IDS.iter().find(|(alias, id)| {
@@ -179,9 +186,10 @@ mod tests {
         let cfg = Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "messages", "baseUrl": "http://x" } },
                  "models": { "big": { "provider": "p", "id": "v/big" }, "small": { "provider": "p", "id": "v/small" },
-                             "other": { "provider": "p", "id": "v/other" } },
+                             "other": { "provider": "p", "id": "v/other" }, "claude-paid": { "provider": "p", "id": "v/paid" },
+                             "claude-kept": { "provider": "p", "id": "v/kept" } },
                  "harnesses": { "claude": { "models": { "sonnet": "other", "claude-opus-5-5": "other" }, "fallbackToNative": true } },
-                 "profiles": { "u": { "model": "big", "models": { "haiku": "small", "claude-opus-4-1": "other" } } } }"#,
+                 "profiles": { "u": { "model": "big", "models": { "haiku": "small", "claude-opus-4-1": "other", "claude-kept": "claude-kept" } } } }"#,
         )
         .unwrap();
         let p = &cfg.profiles["u"];
@@ -211,6 +219,9 @@ mod tests {
         assert_eq!(on("claude-haiku-4-5-20251001").as_deref(), Some("small"));
         assert_eq!(on("mmate-haiku").as_deref(), Some("small"));
         assert_eq!(on("claude-opus-4-1").as_deref(), Some("other"));
+        // A key of `models` named like a Claude id is still a Claude id, unless the profile lists it.
+        assert_eq!(on("claude-paid").as_deref(), Some("big"));
+        assert_eq!(on("claude-kept").as_deref(), Some("claude-kept"));
         // Your own names stay as asked, and a name that is nobody's is left to the usual rules.
         assert_eq!(on("other").as_deref(), Some("other"));
         assert_eq!(on("gpt-5").as_deref(), Some("gpt-5"));

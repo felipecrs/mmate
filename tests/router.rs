@@ -1395,6 +1395,34 @@ async fn a_profile_answers_claudes_models_with_yours_and_its_header_stays_home()
         assert!(!anthropic[1].headers.contains_key("x-mmate-profile"));
     }
 
+    // A `native` chosen before the session was started on the profile is forgotten; one chosen since is not.
+    for (session, since_offset, to_claude) in
+        [("s-old-native", 60_000, 0), ("s-new-native", -60_000, 1)]
+    {
+        set(Some(Mode::Native), None, Some(session)).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        let _ = client()
+            .post(format!("http://{}/v1/messages", r.router))
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .header("x-mmate-profile", "u")
+            .header("x-mmate-profile-since", (now + since_offset).to_string())
+            .body(session_body("claude-sonnet-5-5", session, json!({})).to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await;
+        set(None, None, Some(session)).unwrap();
+        let anthropic = r.anthropic.lock().unwrap();
+        assert_eq!(anthropic.len(), 2 + to_claude, "{session}");
+        assert!(
+            anthropic
+                .iter()
+                .all(|s| !s.headers.contains_key("x-mmate-profile-since"))
+        );
+    }
+
     // A profile that is gone is an error, not a quiet run on Claude.
     let res = call_profile(
         &r,
@@ -1410,8 +1438,8 @@ async fn a_profile_answers_claudes_models_with_yours_and_its_header_stays_home()
             .unwrap()
             .contains("no profile \"gone\"")
     );
-    assert_eq!(r.anthropic.lock().unwrap().len(), 2);
-    assert_eq!(r.gateway.lock().unwrap().len(), 5);
+    assert_eq!(r.anthropic.lock().unwrap().len(), 3);
+    assert_eq!(r.gateway.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

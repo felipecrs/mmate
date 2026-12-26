@@ -75,6 +75,9 @@ pub struct Profile {
     /// model that answers for it in this profile instead of `model`.
     #[serde(default)]
     pub models: BTreeMap<String, String>,
+    /// Per request, never from the config: a model your `stuck` rule put in it, which stays as asked.
+    #[serde(skip)]
+    pub keep: Option<String>,
 }
 
 fn default_classifier_timeout() -> u64 {

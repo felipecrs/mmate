@@ -200,9 +200,11 @@ fn a_profile_starts_claude_on_its_model_with_its_header() {
         .unwrap()
         .unwrap();
     let text = std::fs::read_to_string(settings.path()).unwrap();
-    assert_eq!(
-        text,
-        r#"{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x-mmate-profile: u"}}"#
+    assert!(
+        text.starts_with(
+            r#"{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x-mmate-profile: u\nx-mmate-profile-since: "#
+        ),
+        "{text}"
     );
     assert!(seen.contains("ARGS --settings "), "{seen}");
     assert!(!seen.contains("x-mmate-profile"), "{seen}");
@@ -249,6 +251,41 @@ fn a_profile_starts_claude_on_its_model_with_its_header() {
     let (code, _, err) = run(&["u"], true);
     assert_eq!(code, Some(78), "{err}");
     assert!(err.contains("subscription"), "{err}");
+    assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
+}
+
+/// A source build passes the version check whatever its age, and an old one would leave Claude ids to Claude.
+#[test]
+fn a_router_that_does_not_know_profiles_is_not_used_for_one() {
+    use std::io::{Read, Write};
+    let s = Setup::new();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", s.port)).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 1024]);
+            let body = r#"{"ok":true,"pid":1,"version":"0.0.0-development"}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let out = Command::new(MMATE)
+        .args(["run", "u"])
+        .current_dir(&s.dir)
+        .env("CLAUDE_CONFIG_DIR", s.dir.join("claude-config"))
+        .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+        .env("MMATE_STATE", s.dir.join("state"))
+        .env("MMATE_REAL_CLAUDE", s.tool())
+        .env("SEEN", s.dir.join("seen.txt"))
+        .env_remove("MMATE_MODE")
+        .env_remove("MMATE_BYPASS")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(err.contains("does not know profiles"), "{err}");
     assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
 }
 

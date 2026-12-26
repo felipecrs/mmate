@@ -17,11 +17,12 @@ Opening Claude Code on a model of one's own takes `--model` plus `ANTHROPIC_DEFA
 ## Decision
 
 - `profiles.<name>` names a `model`, `args` and `models` exceptions. `mmate run <name> [ARGS...]` starts Claude Code on it, in mode `on`.
-- The launcher adds `x-mmate-profile: <name>` to the headers the user already sets (a settings file, else the shell) and passes them in a `--settings` file of its own, in mmate's state folder, holding that one variable.
+- The launcher adds `x-mmate-profile: <name>` and `x-mmate-profile-since: <launch time>` to the headers the user already sets (a settings file, else the shell) and passes them in a `--settings` file of its own, in mmate's state folder, holding that one variable.
 - With a `--settings` of the user's, only one of the two can be passed. If theirs is JSON that sets the variable, the header is added to it. If nothing sets the variable, their argument is passed untouched and the header goes in the environment. Otherwise the launch is refused.
 - The launch is also refused when the session would go around mmate: managed settings set the variable, a settings source sets `ANTHROPIC_BASE_URL`, or a setting or the shell switches to a cloud provider.
-- The router answers every Claude alias or id of a request carrying the header with `models[id]`, else `models[alias]`, else `model`, with no fallback to Claude. Names of the user's own models are left as asked. A session later switched to `native` goes back to Claude.
-- The router takes the header off before anything else, so no provider sees it. A profile it does not know is a 400 on model requests, never a request to Claude. A router older than the launcher is already refused ([#42](https://github.com/felipecrs/mmate/pull/42)), so none ignores the header.
-- `autoMode`, `claimCheck`, `stuck` and `onUsageLimit` work as configured: a `stuck.model` that is a Claude id is asked of Claude.
+- The router answers every Claude alias or id of a request carrying the header with `models[id]`, else `models[alias]`, else `model`, with no fallback to Claude. Names of the user's own models are left as asked, except that a name starting with `claude-` is a Claude id even when it is a key of `models`: otherwise a `models` entry that sends `claude-opus-5-6` to a paid key answers the agent definitions that name it, and a profile's exception for that id is never read.
+- A session switched to `native` after it was started goes back to Claude. The router forgets a `native` chosen for it before the launch time: without that, resuming with `mmate run --resume` a session once switched to `native` sent its Claude ids to Claude (tried with a real `--resume`).
+- The router takes both headers off before anything else, so no provider sees them. A profile it does not know is a 400 on model requests, never a request to Claude. A release older than the launcher is already refused ([#42](https://github.com/felipecrs/mmate/pull/42)); a source build is not, so `mmate run` also asks the router's health check whether it knows profiles.
+- `autoMode`, `claimCheck`, `stuck` and `onUsageLimit` work as configured: a `stuck.model` that is a Claude id goes where it would without a profile.
 
 A session started from inside a profile session inherits the header from the environment, unless a settings file sets the variable.

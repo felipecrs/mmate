@@ -1,6 +1,6 @@
 use crate::config::{Api, Config, CountTokens, Profile, Resolved};
 use crate::harness::claude::claims;
-use crate::harness::claude::profile::PROFILE_HEADER;
+use crate::harness::claude::profile::{PROFILE_HEADER, SINCE_HEADER};
 use crate::harness::claude::route::{mode_of, users_model};
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
@@ -1121,19 +1121,29 @@ async fn through_proxy(proxy: &Intercept, target: &str) -> Result<tokio::net::Tc
 
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
+/// When the request's session was started on its profile.
+#[derive(Clone, Copy)]
+struct Since(std::time::SystemTime);
+
 async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response<Body> {
-    // The session's profile, named by the header `mmate run` adds. The header never leaves for a provider: it is
+    // The session's profile, named by the headers `mmate run` adds. They never leave for a provider: they are
     // taken out of the request here, and the profile kept beside it.
+    let since = req.headers_mut().remove(SINCE_HEADER);
     if let Some(name) = req.headers_mut().remove(PROFILE_HEADER) {
         let cfg = app.cfg();
         let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
         match cfg.profiles.get(&name) {
             Some(profile) => {
                 req.extensions_mut().insert(profile.clone());
+                if let Some(ms) = since.and_then(|v| v.to_str().ok()?.parse().ok()) {
+                    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+                    req.extensions_mut().insert(Since(at));
+                }
             }
             // Never answered by Claude instead: the session asked for a model of yours.
             None if is_model_call(req.method(), req.uri().path())
-                && !is_for_another_host(&cfg, req.uri()) =>
+                && !is_for_another_host(&cfg, req.uri())
+                && foreign_host(&cfg.listen.allowed_hosts, &req).is_none() =>
             {
                 let mut record = Record::new(&app, req.method(), req.uri().path(), None);
                 let message =
@@ -1170,6 +1180,12 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
     };
     let cfg = app.cfg();
     let mut parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // A mode chosen for this session before `mmate run` started it no longer holds.
+    if let Some(Since(since)) = parts.extensions.get()
+        && let Some(session) = parsed.as_ref().and_then(mode::session_of)
+    {
+        mode::forget_before(&session, *since);
+    }
     // The Claude model `stuck` renamed this request to.
     let mut renamed = None;
     // Stuck on a failing command: decided once per request of Claude Code's, and not for one that
@@ -1204,8 +1220,8 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
         parts.extensions.insert(stuck::Decided(decided));
         if let Some(rule) = moved {
             // Your `stuck` rule asked for this model, so a profile does not answer it with its own.
-            if cfg.handle(&rule.model).is_none() {
-                parts.extensions.remove::<Profile>();
+            if let Some(profile) = parts.extensions.get_mut::<Profile>() {
+                profile.keep = Some(rule.model.clone());
             }
             // A model of the user's is a move like any other.
             if cfg.resolve(&rule.model).is_some() {
@@ -1221,9 +1237,12 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
     let mut res = if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
         && let Some(body) = &parsed
-        && let Some(claude) =
-            limit::claude_model(&cfg, route(&cfg, body, parts.extensions.get()), body)
-    {
+        && let Some(claude) = limit::claude_model(
+            &cfg,
+            route(&cfg, body, parts.extensions.get()),
+            body,
+            parts.extensions.get(),
+        ) {
         limit::answer(app, &parts, bytes, body, &claude, instead).await
     } else {
         with_fallbacks(app, &parts, bytes, parsed).await
@@ -1390,7 +1409,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION") }),
+                // `mmate run` asks for `profiles`: a source build's version says nothing about its age.
+                &json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "profiles": true }),
             );
         }
         // For `mmate status`. Apart from the health check, whose reply must stay small: the shim

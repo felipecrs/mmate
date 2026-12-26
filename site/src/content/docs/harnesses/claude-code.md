@@ -76,16 +76,18 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
   subagents, agent definitions that name a full Claude id, background requests and web search. `models` lists the
   exceptions, by alias (`haiku`, `sonnet`, `opus`) or Claude model id. Names of your models stay as asked, so `/model`
-  can still switch to another of them.
+  can still switch to another of them. A name that starts with `claude-` counts as a Claude id even when it is a key of
+  `models`, unless `profiles.<name>.models` lists it.
 - It does not fall back to your Claude subscription: the saved [mode](#mode-on-native-or-off) is not read,
   `fallbackToNative` does not apply, and with `MMATE_BYPASS` or `MMATE_MODE=off` it refuses to start. A session you
-  switch to `native` with `mmate mode native --session ID` sends Claude models to Claude again, until you switch back.
-- `autoMode`, `claimCheck` and `stuck` work as configured, so a `stuck.model` that is a Claude id still goes to Claude.
-  `onUsageLimit` only matters for requests that do go to Claude.
-- The router learns the profile from a header, `x-mmate-profile`, which `mmate run` adds to
-  `ANTHROPIC_CUSTOM_HEADERS` beside the headers you set yourself. The router takes it off, so no provider sees it. A
-  request naming a profile the router does not know fails instead of going to Claude. A session started from inside one
-  inherits the header, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
+  switch to `native` with `mmate mode native --session ID` sends Claude models to Claude again, until you switch back
+  or resume it with `mmate run`, which starts it in mode `on`.
+- `autoMode`, `claimCheck` and `stuck` work as configured, so a `stuck.model` that is a Claude id goes where it would
+  without a profile. `onUsageLimit` only matters for requests that do go to Claude.
+- The router learns the profile from two headers, `x-mmate-profile` and `x-mmate-profile-since` (when the session
+  started), which `mmate run` adds to `ANTHROPIC_CUSTOM_HEADERS` beside the headers you set yourself. The router takes
+  both off, so no provider sees them. A request naming a profile the router does not know fails instead of going to
+  Claude. A session started from inside one inherits the headers, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
   ([ADR 0038](https://github.com/felipecrs/mmate/blob/master/docs/adr/0038-profiles-are-a-header-not-alias-variables.md)).
 
 `mmate run` refuses to start, with the reason, when the profile would not hold:
@@ -93,6 +95,7 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 - A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a
   cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like).
 - Managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
+- The running router does not know profiles, as an older source build does not: run `mmate restart`.
 - You pass `--settings` yourself and the two cannot be combined. Claude Code takes only one, and mmate does not rewrite
   a file of yours, because the `/path` [permission rules](https://code.claude.com/docs/en/permissions) in it are relative
   to its folder. So this happens when your `--settings` file sets `ANTHROPIC_CUSTOM_HEADERS`, or a settings file sets it

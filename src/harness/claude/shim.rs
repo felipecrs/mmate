@@ -367,6 +367,15 @@ fn start(
         let url = shared_router(&cfg).unwrap_or_else(|e| refuse(&e));
         let cwd = std::env::current_dir().unwrap_or_default();
         let env = |k: &str| std::env::var(k).ok();
+        // A source build passes the version check whatever its age, and one that does not know profiles would
+        // send Claude ids to Claude.
+        let host_port = url.trim_start_matches("http://");
+        if profile.is_some() && health(host_port).is_none_or(|router| router["profiles"] != true) {
+            eprintln!(
+                "mmate: the router on {host_port} does not know profiles: run `mmate restart`"
+            );
+            std::process::exit(78)
+        }
         if let Some((name, _)) = profile {
             let (user, managed) = (claude_dir(), managed_dir());
             let named = profile::with_header(rest, name, &cwd, &user, &managed, &state_dir(), env)
