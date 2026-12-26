@@ -729,12 +729,15 @@ async fn a_web_pages_request_is_refused_on_every_route() {
     }
     assert_eq!(r.gateway.lock().unwrap().len(), 14);
 
-    // Under a name in `listen.allowedHosts` a browser marks no `GET`, so the reload takes `POST` only.
+    // Under a name in `listen.allowedHosts` a browser marks no image's `GET`, so the reload takes `POST` only.
     let res = ask(reqwest::Method::GET, "/__refresh", &[]).await.unwrap();
     assert!(
         res.text().await.unwrap().contains("anthropic-1"),
         "a reload"
     );
+    // `mmate refresh` posts it.
+    let res = ask(reqwest::Method::POST, "/__refresh", &[]).await.unwrap();
+    assert!(res.text().await.unwrap().contains(r#""ok":true"#));
 }
 
 /// `listen.allowedHosts` adds names (a container's `host.docker.internal`) to the ones the router answers to, and a

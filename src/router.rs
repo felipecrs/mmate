@@ -1406,7 +1406,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             }));
             return Response::new(body);
         }
-        // `POST` only: under a name in `listen.allowedHosts` a browser does not mark a page's `GET`.
+        // `POST` only: under a name in `listen.allowedHosts` a browser does not mark a page's image or link.
         "/__refresh" if req.method() == Method::POST => {
             // Reads opencode and every provider's model list now (the band's Refresh button, `mmate
             // refresh`), then answers with what was found. The file, not the loaded config: the
@@ -2109,8 +2109,8 @@ async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             "mmate: POST a chat completion here",
         );
     }
-    // A web page can post `text/plain` to another origin without asking first. JSON makes the browser ask, and the
-    // answer above is never yes.
+    // A web page is refused before this (ADR 0039). An extension without permissions is not, and can post `text/plain`
+    // without asking first. JSON makes the browser ask, and the answer above is never yes.
     let json = parts
         .headers
         .get("content-type")
