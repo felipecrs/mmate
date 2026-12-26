@@ -32,7 +32,7 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     } else if path.starts_with("/broken") {
         let error = json!({ "error": { "message": "host down" } });
         if body["stream"] == true {
-            let role = json!({ "choices": [{ "delta": { "role": "assistant", "content": "" } }] });
+            let role = json!({ "choices": [{ "delta": { "role": "assistant", "name": "MiniMax AI", "content": "" } }] });
             (
                 200,
                 "text/event-stream",
@@ -156,11 +156,14 @@ async fn a_chat_client_reaches_every_model() {
     // A sampling setting the model refuses is left off and the request sent again.
     let mut warm = hi("smart");
     warm["temperature"] = json!(1.5);
+    warm["top_p"] = json!(0.9);
     warm["prompt_cache_key"] = json!("conv-1");
     let res = ask(warm).await.unwrap();
     assert_eq!(res.status().as_u16(), 200);
     let (_, headers, body) = sent();
     assert!(body.get("temperature").is_none());
+    // Only the setting the refusal names is left off.
+    assert_eq!(body["top_p"], 0.9);
     assert_eq!(headers["x-session-affinity"], "conv-1");
     // It was that value the model refused: the next one still goes through.
     let mut mild = hi("smart");
@@ -244,6 +247,20 @@ async fn a_chat_client_reaches_every_model() {
         .await
         .unwrap();
     assert_eq!(embeddings.status().as_u16(), 404);
+    let slashed = client
+        .post(url("/v1/embeddings/"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(slashed.status().as_u16(), 404);
+    let bare = client
+        .post(url("/audio/transcriptions"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status().as_u16(), 404);
     let plain = client
         .post(url("/v1/chat/completions"))
         .header("content-type", "text/plain")
@@ -272,6 +289,18 @@ async fn a_chat_client_reaches_every_model() {
     log.lock().unwrap().clear();
     list("/v1/models?client_version=1.0.0", false).await;
     assert_eq!(sent().0, "/native/v1/models");
+    // Through the proxy, a request to api.anthropic.com is Anthropic's, whatever its path.
+    let proxied = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(format!("http://{router}")).unwrap())
+        .build()
+        .unwrap();
+    proxied
+        .post("http://api.anthropic.com/v1/chat/completions")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sent().0, "/native/v1/chat/completions");
 
     // What did not reach the model is in the audit line.
     let mut log_text = String::new();
