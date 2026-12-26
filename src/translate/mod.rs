@@ -116,14 +116,32 @@ pub fn mark_cache(body: &mut Value) {
     {
         block["cache_control"] = mark.clone();
     }
-    // A thinking block takes no marker.
+    // The last block that takes a marker, which may be before the last message.
     if let Some(block) = body
         .get_mut("messages")
         .and_then(Value::as_array_mut)
-        .and_then(|messages| messages.last_mut()?.get_mut("content")?.as_array_mut())
-        .and_then(|blocks| blocks.iter_mut().rev().find(|b| b["type"] != "thinking"))
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(|m| m.get_mut("content")?.as_array_mut())
+        .flat_map(|blocks| blocks.iter_mut().rev())
+        .find(|b| takes_marker(b))
     {
         block["cache_control"] = mark;
+    }
+}
+
+/// Anthropic takes no marker on a thinking block or on an empty one. An empty tool result is passed over too:
+/// the docs do not say, and a marker just before it caches as much.
+fn takes_marker(block: &Value) -> bool {
+    let empty = |v: &Value| {
+        v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty)
+    };
+    match block["type"].as_str() {
+        Some("thinking") => false,
+        Some("text") => !empty(&block["text"]),
+        Some("tool_result") => !empty(&block["content"]),
+        _ => true,
     }
 }
 
@@ -261,7 +279,6 @@ mod tests {
         let said = &body["messages"][0]["content"];
         assert!(said[0]["cache_control"].is_object() && said[1]["cache_control"].is_null());
     }
-    use serde_json::json;
 
     #[test]
     fn a_block_with_no_translation_is_refused_and_one_that_is_only_a_record_is_not() {

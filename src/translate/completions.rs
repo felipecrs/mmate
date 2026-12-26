@@ -75,7 +75,7 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
 }
 
 /// `block` with the `cache_control` marker the client put on `from`. A provider that takes none has it logged.
-fn marked(mut block: Value, from: &Value) -> Value {
+pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     if !from["cache_control"].is_null() {
         block["cache_control"] = from["cache_control"].clone();
     }
@@ -280,6 +280,19 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
                 );
             }
             other => return Err(format!("messages of role \"{other}\" are not supported")),
+        }
+        // Some clients (LiteLLM) mark the message, not a part of it: that is its last block.
+        if !m["cache_control"].is_null() {
+            let block = if matches!(m["role"].as_str(), Some("system" | "developer")) {
+                system.last_mut()
+            } else {
+                messages
+                    .last_mut()
+                    .and_then(|m| m["content"].as_array_mut()?.last_mut())
+            };
+            if let Some(block) = block {
+                block["cache_control"] = m["cache_control"].clone();
+            }
         }
     }
 

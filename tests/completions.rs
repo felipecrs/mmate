@@ -406,6 +406,72 @@ async fn a_client_that_marks_no_cache_gets_one() {
     .await;
     assert_eq!(sent["messages"][0]["content"][0]["cache_control"], mark);
 
+    // A Responses client's own markers go on as it put them, and the router adds none.
+    let hour = json!({ "type": "ephemeral", "ttl": "1h" });
+    for (asked, at) in [
+        (
+            json!({ "model": "smart", "cache_control": hour, "input": "hi" }),
+            "/cache_control",
+        ),
+        (
+            json!({ "model": "smart", "input": [{ "role": "user", "content": [{ "type": "input_text", "text": "hi", "cache_control": hour }] }] }),
+            "/messages/0/content/0/cache_control",
+        ),
+        (
+            json!({ "model": "smart", "input": [{ "role": "developer", "cache_control": hour, "content": "d" }, { "role": "user", "content": "hi" }] }),
+            "/system/0/cache_control",
+        ),
+        (
+            json!({ "model": "smart", "input": "hi", "tools": [{ "type": "function", "name": "a", "cache_control": hour }] }),
+            "/tools/0/cache_control",
+        ),
+        (
+            json!({ "model": "smart", "input": [{ "role": "user", "content": "hi" }, { "type": "function_call", "call_id": "c1", "name": "a", "arguments": "{}" },
+            { "type": "function_call_output", "call_id": "c1", "output": "done", "cache_control": hour }] }),
+            "/messages/2/content/0/cache_control",
+        ),
+    ] {
+        let sent = ask("/v1/responses", asked).await;
+        assert_eq!(sent.pointer(at), Some(&hour), "{sent}");
+        assert_eq!(markers(&sent), 1, "{sent}");
+    }
+    // Some clients (LiteLLM) put a chat message's marker beside its content, not on a part of it.
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "smart", "messages": [{ "role": "system", "content": "s", "cache_control": hour }, { "role": "user", "content": "hi" }] }),
+    )
+    .await;
+    assert_eq!(
+        (&sent["system"][0]["cache_control"], markers(&sent)),
+        (&hour, 1)
+    );
+
+    // Anthropic refuses a marker on an empty block: a tool that said nothing is marked before, at its call.
+    let codex = json!({ "model": "smart", "input": [
+        { "role": "user", "content": "hi" },
+        { "type": "function_call", "call_id": "c1", "name": "a", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "c1", "output": "" } ] });
+    let sent = ask("/v1/responses", codex).await;
+    assert_eq!(
+        sent["messages"][1]["content"][0]["cache_control"], mark,
+        "{sent}"
+    );
+    assert_eq!(markers(&sent), 1, "{sent}");
+
+    // What a client marked is logged as dropped when the provider takes no markers.
+    let sent = ask(
+        "/v1/responses",
+        json!({ "model": "small", "cache_control": hour, "input": "hi" }),
+    )
+    .await;
+    assert_eq!(markers(&sent), 0);
+    let lines = std::fs::read_to_string(&audit).unwrap();
+    assert!(
+        lines.lines().last().unwrap().contains("cache_control"),
+        "{lines}"
+    );
+    std::fs::remove_file(&audit).unwrap();
+
     // A provider that takes no markers gets none, and nothing the client did not send is logged as dropped.
     let sent = ask(
         "/v1/responses",
