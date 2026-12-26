@@ -121,9 +121,9 @@ echo SPROXY \"$HTTPS_PROXY\" >> \"$SEEN\"
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{stderr}");
         // A .cmd stand-in shows the quotes the way cmd.exe does; the harness itself is not asked about them.
-        let seen = std::fs::read_to_string(seen)
-            .unwrap_or_default()
-            .replace('"', "");
+        // Lossy: cmd.exe writes a path with "é" in the OEM code page.
+        let seen =
+            String::from_utf8_lossy(&std::fs::read(seen).unwrap_or_default()).replace('"', "");
         (seen, stderr)
     }
 }
@@ -181,7 +181,7 @@ fn claude_starts_with_its_requests_going_to_the_router() {
     assert!(!plain.contains("127.0.0.1"), "{plain}");
 }
 
-/// `mmate run <profile>` starts Claude Code on the profile's model, its header in `--settings`, whatever the saved
+/// `mmate run <profile>` starts Claude Code on the profile's model, its header in a `--settings` file, whatever the saved
 /// mode says, and refuses rather than start Claude Code on the subscription.
 #[test]
 fn a_profile_starts_claude_on_its_model_with_its_header() {
@@ -194,7 +194,18 @@ fn a_profile_starts_claude_on_its_model_with_its_header() {
         c.env("MMATE_REAL_CLAUDE", &tool)
             .env_remove("ANTHROPIC_CUSTOM_HEADERS");
     });
-    assert!(seen.contains("x-mmate-profile: u"), "{seen}");
+    let settings = std::fs::read_dir(s.dir.join("state").join("profiles"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let text = std::fs::read_to_string(settings.path()).unwrap();
+    assert_eq!(
+        text,
+        r#"{"env":{"ANTHROPIC_CUSTOM_HEADERS":"x-mmate-profile: u"}}"#
+    );
+    assert!(seen.contains("ARGS --settings "), "{seen}");
+    assert!(!seen.contains("x-mmate-profile"), "{seen}");
     assert!(
         seen.contains("--model m1 --dangerously-skip-permissions -p hi"),
         "{seen}"

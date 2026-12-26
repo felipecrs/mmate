@@ -317,6 +317,10 @@ pub fn launch(real: PathBuf, name: &OsString, rest: Vec<OsString>) -> ! {
 
 /// `launch` for `mmate run`: the session runs on the profile `name`, in mode `on`.
 pub fn launch_profile(real: PathBuf, rest: Vec<OsString>, name: &str) -> ! {
+    // With no Claude Code on the PATH, `real` is Desktop's, which may be the shim: run as itself it would start over
+    // without the profile.
+    let original = original_of(&real);
+    let real = if original.is_file() { original } else { real };
     start(real, &"claude".into(), rest, false, Some(name))
 }
 
@@ -364,10 +368,17 @@ fn start(
         let cwd = std::env::current_dir().unwrap_or_default();
         let env = |k: &str| std::env::var(k).ok();
         if let Some((name, _)) = profile {
-            let shell = env(profile::HEADERS);
             let (user, managed) = (claude_dir(), managed_dir());
-            rest = profile::with_header(rest, name, &cwd, &user, &managed, shell)
-                .unwrap_or_else(|e| refuse(&e));
+            let named = profile::with_header(rest, name, &cwd, &user, &managed, &state_dir(), env)
+                // Not `refuse`: a profile does not run with mmate off.
+                .unwrap_or_else(|e| {
+                    eprintln!("mmate: {e}");
+                    std::process::exit(78)
+                });
+            rest = named.args;
+            if let Some(headers) = named.headers {
+                command.env(profile::HEADERS, headers);
+            }
         }
         let profile = profile.map(|(_, profile)| profile);
         match proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env) {

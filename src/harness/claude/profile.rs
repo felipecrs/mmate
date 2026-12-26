@@ -1,7 +1,9 @@
 //! What `mmate run` adds to Claude Code: a header on every request that names the session's profile to the router.
 
 use super::shim::{env_of, managed_files, settings_files};
-use serde_json::{Value, json};
+use crate::auth::write_private;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -10,6 +12,16 @@ pub const PROFILE_HEADER: &str = "x-mmate-profile";
 
 /// Claude Code's variable for headers of your own, one `Name: Value` per line.
 pub const HEADERS: &str = "ANTHROPIC_CUSTOM_HEADERS";
+
+/// Claude Code's switches to a cloud provider, which it would then ask around mmate.
+const CLOUDS: [&str; 6] = [
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_VERTEX",
+];
 
 /// The profile named in `headers`, the value of `ANTHROPIC_CUSTOM_HEADERS`.
 pub fn profile_in(headers: &str) -> Option<&str> {
@@ -21,40 +33,46 @@ pub fn profile_in(headers: &str) -> Option<&str> {
     })
 }
 
-/// `args` with the header of profile `name` added to `ANTHROPIC_CUSTOM_HEADERS` through `--settings`. The shell
-/// variable is not enough: a settings file's `env` replaces it, and `--settings` outranks the files (2.1.358,
-/// ADR 0038). Claude Code takes only the last `--settings`, so yours is merged into rather than added beside, and
-/// the headers you already set stay.
+/// What to start Claude Code with so that its requests name the profile.
+pub struct Named {
+    pub args: Vec<OsString>,
+    /// `ANTHROPIC_CUSTOM_HEADERS` for its environment, when no `--settings` carries it.
+    pub headers: Option<String>,
+}
+
+/// Adds the header of profile `name` to `ANTHROPIC_CUSTOM_HEADERS`, keeping the ones you set, and refuses settings that
+/// would take the session past mmate.
 ///
-/// shortcut: your `--settings` file is passed on as JSON, so a path in it that is relative to the file would be read
-/// from the working folder, and a file of some 30 kB does not fit a Windows command line; write the merged JSON to a
-/// file when someone needs either.
+/// A settings file's `env` replaces the shell's variable, and `--settings` outranks the files (2.1.358, ADR 0038), so
+/// mmate passes a `--settings` file of its own that holds this one variable: no value of yours goes on the command line.
+/// Claude Code takes only one `--settings`. With one of yours, the header is written into it when it is JSON that sets
+/// the variable, and goes in the environment when nothing sets the variable. A file of yours is never rewritten: the
+/// `/path` rules in it are relative to its folder.
 pub fn with_header(
     mut args: Vec<OsString>,
     name: &str,
     cwd: &Path,
     user: &Path,
     managed: &Path,
-    shell: Option<String>,
-) -> Result<Vec<OsString>, String> {
-    // The last `--settings` before `--`, as (where, how many arguments, its value).
+    state: &Path,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Named, String> {
+    // The last `--settings` before `--`: the argument that holds its value, behind what, and the value.
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let mut yours = None;
-    let mut i = 0;
-    while i < end {
+    let yours = (0..end).rev().find_map(|i| {
         let arg = args[i].to_string_lossy();
-        if arg == "--settings" && i + 1 < end {
-            yours = Some((i, 2, args[i + 1].to_string_lossy().into_owned()));
-            i += 1;
-        } else if let Some(value) = arg.strip_prefix("--settings=") {
-            yours = Some((i, 1, value.to_string()));
+        if let Some(value) = arg.strip_prefix("--settings=") {
+            return Some((i, "--settings=", value.to_string()));
         }
-        i += 1;
-    }
+        (i > 0 && args[i - 1] == "--settings").then(|| (i, "", arg.into_owned()))
+    });
+    let inline = yours
+        .as_ref()
+        .is_some_and(|(_, _, value)| value.trim_start().starts_with('{'));
     let mut settings = match &yours {
         None => json!({}),
         Some((_, _, value)) => {
-            let text = if value.trim_start().starts_with('{') {
+            let text = if inline {
                 value.clone()
             } else {
                 std::fs::read_to_string(cwd.join(value))
@@ -63,83 +81,166 @@ pub fn with_header(
             serde_json::from_str(text.trim_start_matches('\u{feff}'))
                 .ok()
                 .filter(Value::is_object)
-                .ok_or("cannot add the profile to your `--settings`: it is not a JSON object")?
+                .ok_or("cannot read your `--settings`: it is not a JSON object")?
         }
     };
-
-    let header_of = |file: &Path| {
-        let env = env_of(&std::fs::read_to_string(file).ok()?)?;
-        Some(env.get(HEADERS)?.as_str()?.to_string())
+    let yours_env = match settings.get("env") {
+        None => None,
+        Some(Value::Object(env)) => Some(env.clone()),
+        Some(_) => return Err("cannot read your `--settings`: its `env` is not an object".into()),
     };
-    // Managed settings outrank `--settings`, so their value would replace ours.
-    if let Some(file) = managed_files(managed)
-        .iter()
-        .find(|file| header_of(file).is_some())
+
+    // The `env` blocks that apply, the one that wins first: managed, `--settings`, the project's files, the user's.
+    let blocks = |files: Vec<std::path::PathBuf>| -> Vec<(String, Map<String, Value>)> {
+        files
+            .iter()
+            .filter_map(|file| {
+                let env = env_of(&std::fs::read_to_string(file).ok()?)?;
+                Some((file.display().to_string(), env))
+            })
+            .collect()
+    };
+    let managed = blocks(managed_files(managed));
+    let files = blocks(settings_files(cwd, user));
+    let yours_block = yours_env.map(|env| ("your `--settings`".to_string(), env));
+    let set_by = |variable: &str| {
+        managed
+            .iter()
+            .chain(&yours_block)
+            .chain(&files)
+            .find_map(|(source, env)| Some((source.as_str(), env.get(variable)?.as_str()?)))
+    };
+
+    let refused = |source: &str, variable: &str| {
+        format!(
+            "{source} sets {variable}, which would take the session past mmate: a profile cannot run with it"
+        )
+    };
+    // The shell's base URL is replaced by the launcher; a settings file's is applied over it.
+    if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
+        && !url.is_empty()
     {
+        return Err(refused(source, "ANTHROPIC_BASE_URL"));
+    }
+    for variable in CLOUDS {
+        let (source, value) = match set_by(variable) {
+            Some((source, value)) => (source, value.to_string()),
+            None => ("your environment", env(variable).unwrap_or_default()),
+        };
+        if !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false") {
+            return Err(refused(source, variable));
+        }
+    }
+    // Managed settings outrank `--settings`, so their value would replace ours.
+    if let Some((source, _)) = managed.iter().find(|(_, env)| env.contains_key(HEADERS)) {
         return Err(format!(
-            "{} sets {HEADERS}, which would replace the profile's header: a profile cannot run here",
-            file.display()
+            "{source} sets {HEADERS}, which would replace the profile's header: a profile cannot run here"
         ));
     }
-    let env = settings
-        .as_object_mut()
-        .expect("checked above")
-        .entry("env")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("cannot add the profile to your `--settings`: its `env` is not an object")?;
-    // The value Claude Code would have used: the highest of yours, the files' and the shell's.
-    let current = env
-        .get(HEADERS)
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or_else(|| {
-            settings_files(cwd, user)
-                .iter()
-                .find_map(|file| header_of(file))
-        })
-        .or(shell)
+
+    // The value Claude Code would have used, plus ours. A profile of the session this one started from is replaced.
+    let current = set_by(HEADERS)
+        .map(|(_, value)| value.to_string())
+        .or_else(|| env(HEADERS))
         .unwrap_or_default();
-    // A profile of the session this one started from is replaced, not added to.
-    let mut lines: Vec<&str> = current
+    let ours = format!("{PROFILE_HEADER}: {name}");
+    let headers = current
         .lines()
         .filter(|line| !line.trim().is_empty() && profile_in(line).is_none())
-        .collect();
-    let ours = format!("{PROFILE_HEADER}: {name}");
-    lines.push(&ours);
-    env.insert(HEADERS.into(), lines.join("\n").into());
+        .chain([ours.as_str()])
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    let merged = [OsString::from("--settings"), settings.to_string().into()];
+    let in_yours = yours_block
+        .as_ref()
+        .is_some_and(|(_, env)| env.contains_key(HEADERS));
     match yours {
-        Some((at, len, _)) => {
-            args.splice(at..at + len, merged);
+        Some((at, before, _)) if in_yours => {
+            if !inline {
+                return Err(format!(
+                    "your `--settings` file sets {HEADERS}, and mmate does not rewrite a file of yours: pass those settings as JSON"
+                ));
+            }
+            settings["env"][HEADERS] = headers.into();
+            args[at] = format!("{before}{settings}").into();
+            Ok(Named {
+                args,
+                headers: None,
+            })
+        }
+        Some(_) => {
+            if let Some((source, _)) = files.iter().find(|(_, env)| env.contains_key(HEADERS)) {
+                return Err(format!(
+                    "{source} sets {HEADERS}, and Claude Code takes only one `--settings`: move those headers into your `--settings` JSON, or drop `--settings`"
+                ));
+            }
+            Ok(Named {
+                args,
+                headers: Some(headers),
+            })
         }
         None => {
-            args.splice(0..0, merged);
+            let text = json!({ "env": { HEADERS: headers } }).to_string();
+            // Named by what it holds, so a session never reads another's.
+            let digest: String = Sha256::digest(text.as_bytes())
+                .iter()
+                .take(8)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let file = state.join("profiles").join(format!("{digest}.json"));
+            if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+                write_private(&file, &text)?;
+            }
+            args.splice(0..0, [OsString::from("--settings"), file.into_os_string()]);
+            Ok(Named {
+                args,
+                headers: None,
+            })
         }
     }
-    Ok(args)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn run(cwd: &Path, args: &[&str], shell: Option<&str>) -> Result<(Vec<String>, Value), String> {
-        let user = cwd.join("user");
-        let managed = cwd.join("managed");
+    /// The arguments, the headers for the environment, and the headers Claude Code would end up with.
+    fn run(
+        cwd: &Path,
+        args: &[&str],
+        shell: &[(&str, &str)],
+    ) -> Result<(Vec<String>, Option<String>, String), String> {
         let args = args.iter().map(OsString::from).collect();
-        let out = with_header(args, "u", cwd, &user, &managed, shell.map(str::to_string))?;
-        let out: Vec<String> = out
+        let env = |k: &str| {
+            let found = shell.iter().find(|(name, _)| *name == k)?;
+            Some(found.1.to_string())
+        };
+        let (user, managed, state) = (cwd.join("user"), cwd.join("managed"), cwd.join("state"));
+        let named = with_header(args, "u", cwd, &user, &managed, &state, env)?;
+        let args: Vec<String> = named
+            .args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        let at = out
-            .iter()
-            .position(|a| a == "--settings")
-            .expect("settings");
-        let settings = serde_json::from_str(&out[at + 1]).unwrap();
-        Ok((out, settings))
+        let headers = named.headers.clone().unwrap_or_else(|| {
+            let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+            let at = args[..end]
+                .iter()
+                .rposition(|a| a.starts_with("--settings"))
+                .unwrap();
+            let value = match args[at].strip_prefix("--settings=") {
+                Some(value) => value.to_string(),
+                None => args[at + 1].clone(),
+            };
+            let text = if value.starts_with('{') {
+                value
+            } else {
+                std::fs::read_to_string(value).unwrap()
+            };
+            let settings: Value = serde_json::from_str(&text).unwrap();
+            settings["env"][HEADERS].as_str().unwrap().to_string()
+        });
+        Ok((args, named.headers, headers))
     }
 
     fn folder(name: &str) -> std::path::PathBuf {
@@ -151,6 +252,11 @@ mod tests {
         dir
     }
 
+    fn set(dir: &Path, file: &str, env: Value) {
+        let text = format!("\u{feff}{}", json!({ "env": env }));
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+
     #[test]
     fn the_profile_is_read_from_the_custom_headers() {
         assert_eq!(profile_in("X-A: 1\nX-Mmate-Profile:  u\n"), Some("u"));
@@ -159,86 +265,118 @@ mod tests {
     }
 
     #[test]
-    fn the_header_keeps_the_ones_that_would_have_applied() {
+    fn the_header_goes_in_a_file_of_mmates_own_with_the_ones_that_would_have_applied() {
         let dir = folder("merge");
-        let header = |args: &[&str], shell| {
-            run(&dir, args, shell).unwrap().1["env"][HEADERS]
-                .as_str()
-                .unwrap()
-                .to_string()
-        };
-        assert_eq!(header(&["-p", "hi"], None), "x-mmate-profile: u");
+        let headers = |shell: &[(&str, &str)]| run(&dir, &["-p", "hi"], shell).unwrap();
+        let (args, env, value) = headers(&[]);
+        assert_eq!((env, value.as_str()), (None, "x-mmate-profile: u"));
+        // Nothing but the path is on the command line.
+        assert_eq!(args.len(), 4);
+        assert!(!args[1].contains('{'), "{}", args[1]);
         // The shell's, and the profile of the session this one started from is replaced.
-        assert_eq!(
-            header(&[], Some("A: 1\nX-Mmate-Profile: other")),
-            "A: 1\nx-mmate-profile: u"
-        );
+        let shell = [(HEADERS, "A: 1\nX-Mmate-Profile: other")];
+        assert_eq!(headers(&shell).2, "A: 1\nx-mmate-profile: u");
         // A settings file replaces the shell's variable, and the local one outranks the shared and the user's.
-        let set = |file: &str, value: &str| {
-            let text = format!("\u{feff}{}", json!({ "env": { HEADERS: value } }));
-            std::fs::write(dir.join(file), text).unwrap();
-        };
-        set("user/settings.json", "User: 1");
-        assert_eq!(header(&[], Some("A: 1")), "User: 1\nx-mmate-profile: u");
-        set(".claude/settings.json", "Project: 1");
-        set(".claude/settings.local.json", "Local: 1");
-        assert_eq!(header(&[], None), "Local: 1\nx-mmate-profile: u");
-        // Yours outranks the files.
-        let yours = json!({ "env": { HEADERS: "Mine: 1" } }).to_string();
+        set(&dir, "user/settings.json", json!({ HEADERS: "User: 1" }));
         assert_eq!(
-            header(&["--settings", &yours], None),
-            "Mine: 1\nx-mmate-profile: u"
+            headers(&[(HEADERS, "A: 1")]).2,
+            "User: 1\nx-mmate-profile: u"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn your_settings_are_merged_into_not_added_beside() {
-        let dir = folder("yours");
-        std::fs::write(
-            dir.join("s.json"),
-            r#"{ "model": "m", "env": { "A": "1" } }"#,
-        )
-        .unwrap();
-        // The last one counts, as for Claude Code, and nothing else of yours moves.
-        let (args, settings) = run(
+        set(
             &dir,
-            &[
-                "--settings",
-                "{\"model\":\"ignored\"}",
-                "--settings=s.json",
-                "go",
-                "--",
-                "--settings",
-                "x",
-            ],
-            None,
-        )
-        .unwrap();
-        assert_eq!(settings, json!({ "model": "ignored" }));
-        assert_eq!(args.len(), 8);
-        let last: Value = serde_json::from_str(&args[3]).unwrap();
-        assert_eq!(last["model"], "m");
-        assert_eq!(last["env"]["A"], "1");
-        assert_eq!(last["env"][HEADERS], "x-mmate-profile: u");
-        assert_eq!(&args[4..], ["go", "--", "--settings", "x"]);
-        // What cannot be merged is refused, never dropped.
-        assert!(run(&dir, &["--settings", "missing.json"], None).is_err());
-        assert!(run(&dir, &["--settings", "{ nope"], None).is_err());
-        assert!(run(&dir, &["--settings", "{\"env\":\"x\"}"], None).is_err());
+            ".claude/settings.json",
+            json!({ HEADERS: "Project: 1" }),
+        );
+        set(
+            &dir,
+            ".claude/settings.local.json",
+            json!({ HEADERS: "Local: 1" }),
+        );
+        assert_eq!(headers(&[]).2, "Local: 1\nx-mmate-profile: u");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn managed_settings_that_set_the_headers_stop_the_launch() {
-        let dir = folder("managed");
-        std::fs::write(
-            dir.join("managed/managed-settings.json"),
-            json!({ "env": { HEADERS: "Org: 1" } }).to_string(),
-        )
-        .unwrap();
-        let error = run(&dir, &[], None).unwrap_err();
-        assert!(error.contains("managed-settings.json"), "{error}");
+    fn a_settings_of_yours_is_kept_as_it_is_unless_it_is_json_that_sets_the_headers() {
+        let dir = folder("yours");
+        let rules = r#"{ "permissions": { "deny": ["Read(/secrets/**)"] } }"#;
+        std::fs::write(dir.join("s.json"), rules).unwrap();
+        // Nothing sets the variable: your file is passed on, the header goes in the environment.
+        for args in [&["--settings", "s.json"][..], &["--settings=s.json"][..]] {
+            let (out, env, value) = run(&dir, args, &[(HEADERS, "A: 1")]).unwrap();
+            assert_eq!(out, args);
+            assert_eq!(env.as_deref(), Some("A: 1\nx-mmate-profile: u"));
+            assert_eq!(value, "A: 1\nx-mmate-profile: u");
+        }
+        // Yours sets it, as JSON: the last one counts, as for Claude Code, and nothing else moves.
+        let mine = json!({ "model": "m", "env": { HEADERS: "Mine: 1" } }).to_string();
+        let args = [
+            "--settings",
+            "s.json",
+            "--settings",
+            &mine,
+            "--",
+            "--settings",
+            "x",
+        ];
+        let (out, env, _) = run(&dir, &args, &[]).unwrap();
+        assert_eq!(env, None);
+        assert_eq!(
+            (&out[..3], &out[4..]),
+            (
+                &["--settings", "s.json", "--settings"].map(String::from)[..],
+                &["--", "--settings", "x"].map(String::from)[..]
+            )
+        );
+        let merged: Value = serde_json::from_str(&out[3]).unwrap();
+        assert_eq!(merged["model"], "m");
+        assert_eq!(merged["env"][HEADERS], "Mine: 1\nx-mmate-profile: u");
+        // A file of yours that sets it is not rewritten.
+        set(&dir, "h.json", json!({ HEADERS: "Mine: 1" }));
+        assert!(run(&dir, &["--settings", "h.json"], &[]).is_err());
+        // A settings file sets it and you pass your own: only one `--settings` counts.
+        set(&dir, "user/settings.json", json!({ HEADERS: "User: 1" }));
+        assert!(run(&dir, &["--settings", "s.json"], &[]).is_err());
+        // What cannot be read is refused, never dropped.
+        assert!(run(&dir, &["--settings", "missing.json"], &[]).is_err());
+        assert!(run(&dir, &["--settings", "{ nope"], &[]).is_err());
+        assert!(run(&dir, &["--settings", "{\"env\":\"x\"}"], &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_that_would_take_the_session_past_mmate_stop_the_launch() {
+        let dir = folder("past");
+        let error = |args: &[&str], shell: &[(&str, &str)]| run(&dir, args, shell).unwrap_err();
+        // Set to nothing, or switched off, is not set.
+        let off = [
+            ("CLAUDE_CODE_USE_BEDROCK", "0"),
+            ("CLAUDE_CODE_USE_VERTEX", ""),
+        ];
+        assert!(run(&dir, &[], &off).is_ok());
+        assert!(error(&[], &[("CLAUDE_CODE_USE_BEDROCK", "1")]).contains("your environment"));
+        let base =
+            json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.anthropic.com" } }).to_string();
+        assert!(error(&["--settings", &base], &[]).contains("ANTHROPIC_BASE_URL"));
+        set(
+            &dir,
+            "user/settings.json",
+            json!({ "CLAUDE_CODE_USE_VERTEX": "true" }),
+        );
+        assert!(error(&[], &[]).contains("CLAUDE_CODE_USE_VERTEX"));
+        // A higher file that switches it off wins.
+        set(
+            &dir,
+            ".claude/settings.json",
+            json!({ "CLAUDE_CODE_USE_VERTEX": "" }),
+        );
+        assert!(run(&dir, &[], &[]).is_ok());
+        set(
+            &dir,
+            "managed/managed-settings.json",
+            json!({ HEADERS: "Org: 1" }),
+        );
+        assert!(error(&[], &[]).contains("managed-settings.json"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10,14 +10,18 @@ Opening Claude Code on a model of one's own takes `--model` plus `ANTHROPIC_DEFA
 
 **The header arrives on every request of the model API tried.** With `ANTHROPIC_CUSTOM_HEADERS` set, a stand-in received it on the main turn, a subagent that inherits the model, a subagent with a full id (`claude-opus-5-6`), the web search sub-request, WebFetch's summary (`claude-haiku-5-5`), the turn after a background task's notification, and an interactive session's background requests. The [docs](https://code.claude.com/docs/en/env-vars) do not say which requests carry it.
 
-**Where it has to be set.** A settings file's `env.ANTHROPIC_CUSTOM_HEADERS` replaces the shell's value. `--settings` outranks user and project settings, merging `env` key by key, and a second `--settings` replaces the first entirely. So the header goes into `--settings`, into the user's own one if they passed one.
+**Where it has to be set.** A settings file's `env.ANTHROPIC_CUSTOM_HEADERS` replaces the shell's value. `--settings` outranks user and project settings, merging `env` key by key, and a second `--settings` replaces the first entirely.
+
+**A `--settings` file cannot be rewritten in place of the user's.** A `/path` [permission rule](https://code.claude.com/docs/en/permissions) in it is relative to the file's folder. With the file's JSON passed inline, a `Read(/secrets/**)` deny rule stopped applying (2.1.358, under `--dangerously-skip-permissions`). Inline JSON also puts whatever it holds, such as a bearer token in a custom header, on the command line.
 
 ## Decision
 
 - `profiles.<name>` names a `model`, `args` and `models` exceptions. `mmate run <name> [ARGS...]` starts Claude Code on it, in mode `on`.
-- The launcher adds `x-mmate-profile: <name>` to the headers the user already sets (their `--settings`, else a settings file, else the shell). Managed settings that set the variable outrank `--settings`, so the launch is refused.
-- The router answers every Claude alias or id of a request carrying it with `models[id]`, else `models[alias]`, else `model`, with no fallback to Claude. Names of the user's own models are left as asked. A session later switched to `native` goes back to Claude.
+- The launcher adds `x-mmate-profile: <name>` to the headers the user already sets (a settings file, else the shell) and passes them in a `--settings` file of its own, in mmate's state folder, holding that one variable.
+- With a `--settings` of the user's, only one of the two can be passed. If theirs is JSON that sets the variable, the header is added to it. If nothing sets the variable, their argument is passed untouched and the header goes in the environment. Otherwise the launch is refused.
+- The launch is also refused when the session would go around mmate: managed settings set the variable, a settings source sets `ANTHROPIC_BASE_URL`, or a setting or the shell switches to a cloud provider.
+- The router answers every Claude alias or id of a request carrying the header with `models[id]`, else `models[alias]`, else `model`, with no fallback to Claude. Names of the user's own models are left as asked. A session later switched to `native` goes back to Claude.
 - The router takes the header off before anything else, so no provider sees it. A profile it does not know is a 400 on model requests, never a request to Claude. A router older than the launcher is already refused ([#42](https://github.com/felipecrs/mmate/pull/42)), so none ignores the header.
 - `autoMode`, `claimCheck`, `stuck` and `onUsageLimit` work as configured: a `stuck.model` that is a Claude id is asked of Claude.
 
-A session started from inside a profile session inherits the header from the environment.
+A session started from inside a profile session inherits the header from the environment, unless a settings file sets the variable.

@@ -1165,14 +1165,16 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
         let decided = Arc::new(AtomicBool::new(moved.is_some()));
         parts.extensions.insert(stuck::Decided(decided));
         if let Some(rule) = moved {
+            // Your `stuck` rule asked for this model, so a profile does not answer it with its own.
+            if cfg.handle(&rule.model).is_none() {
+                parts.extensions.remove::<Profile>();
+            }
             // A model of the user's is a move like any other.
             if cfg.resolve(&rule.model).is_some() {
                 return switch::to(app, &parts, body.take(), &rule.model).await;
             }
             // Claude's own goes on as a request for it would, its usage limit included. `turn` only
-            // says `Stronger` for a request that is free to change model. Your `stuck` rule asked for it, so a
-            // profile does not answer it.
-            parts.extensions.remove::<Profile>();
+            // says `Stronger` for a request that is free to change model.
             body["model"] = json!(rule.model);
             bytes = Bytes::from(body.to_string());
             renamed = Some(rule.model.clone());

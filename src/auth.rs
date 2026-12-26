@@ -309,10 +309,15 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
     write_file(path, file)
 }
 
-/// Writes the file beside itself first and renames it, created private so the keys are never in a
-/// file others can read, not even for a moment.
 fn write_file(path: &Path, mut file: File) -> Result<(), String> {
     file.version = version();
+    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
+    write_private(path, &text)
+}
+
+/// Writes `text` beside `path` first and renames it there, created private so a key in it is never in a file others can
+/// read, not even for a moment.
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         #[cfg(unix)]
@@ -321,8 +326,8 @@ fn write_file(path: &Path, mut file: File) -> Result<(), String> {
             let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
-    let temporary = path.with_extension("json.tmp");
+    // Two launches can write the same file at once.
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     #[cfg(unix)]
     {
         use std::io::Write;

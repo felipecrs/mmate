@@ -194,17 +194,19 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     assert_eq!(*asked.lock().unwrap(), ["vendor/big"]);
 
     // In a profile session your model answers Claude's names, but the Claude model your `stuck` rule names still
-    // goes to Claude.
+    // goes to Claude, even when it is also the upstream id of a model of yours. The saved mode is not asked.
     let cfg = Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
               "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://{upstream}" }} }},
-              "models": {{ "big": {{ "provider": "p", "id": "vendor/big" }} }},
+              "models": {{ "big": {{ "provider": "p", "id": "vendor/big" }},
+                           "paid": {{ "provider": "p", "id": "claude-sonnet-5-6" }} }},
               "profiles": {{ "u": {{ "model": "big" }} }},
               "harnesses": {{ "claude": {{ "anthropic": "http://{upstream}",
                                           "stuck": {{ "model": "claude-sonnet-5-6", "after": 1, "turns": 1 }} }} }} }}"#
     ))
     .unwrap();
     let (profiled, _f) = router::spawn(cfg).await.unwrap();
+    mode::set(Some(Mode::Native), None, None).unwrap();
     asked.lock().unwrap().clear();
     let tools = json!([{ "name": "Bash" }]);
     for messages in [vec![], history.clone(), history.clone()] {
@@ -228,6 +230,7 @@ async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
         *asked.lock().unwrap(),
         ["vendor/big", "claude-sonnet-5-6", "vendor/big"]
     );
+    mode::set(None, None, None).unwrap();
 
     // Asking for a Claude model that `models` sends elsewhere would not reach it.
     let refused = Config::parse(
