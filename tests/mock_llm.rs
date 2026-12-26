@@ -164,7 +164,7 @@ async fn a_responses_client_reaches_every_kind_of_model() {
     ));
     assert!(
         seen.iter()
-            .any(|r| r.path == "/v1/messages" && r.json["system"] == "be brief")
+            .any(|r| r.path == "/v1/messages" && r.json["system"][0]["text"] == "be brief")
     );
     // An unknown model is the client's mistake, said in OpenAI's error shape.
     let (status, body) = codex(router, asks("nope", false)).await;

@@ -24,7 +24,7 @@ const LEFT_OUT: [&str; 13] = [
 ];
 
 /// Fields that are carried, or that say which session this is (`prompt_cache_key`, read by the router).
-const CARRIED: [&str; 21] = [
+const CARRIED: [&str; 22] = [
     "model",
     "messages",
     "stream",
@@ -41,6 +41,7 @@ const CARRIED: [&str; 21] = [
     "reasoning_effort",
     "response_format",
     "prompt_cache_key",
+    "cache_control",
     // Each refused below when it asks for something.
     "n",
     "logprobs",
@@ -74,7 +75,7 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
 }
 
 /// `block` with the `cache_control` marker the client put on `from`. A provider that takes none has it logged.
-fn marked(mut block: Value, from: &Value) -> Value {
+pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     if !from["cache_control"].is_null() {
         block["cache_control"] = from["cache_control"].clone();
     }
@@ -280,6 +281,19 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
             }
             other => return Err(format!("messages of role \"{other}\" are not supported")),
         }
+        // Some clients (LiteLLM) mark the message, not a part of it: that is its last block.
+        if !m["cache_control"].is_null() {
+            let block = if matches!(m["role"].as_str(), Some("system" | "developer")) {
+                system.last_mut()
+            } else {
+                messages
+                    .last_mut()
+                    .and_then(|m| m["content"].as_array_mut()?.last_mut())
+            };
+            if let Some(block) = block {
+                block["cache_control"] = m["cache_control"].clone();
+            }
+        }
     }
 
     let max = [&body["max_completion_tokens"], &body["max_tokens"]]
@@ -287,7 +301,7 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         .find_map(Value::as_u64);
     // The Messages API needs a limit.
     let mut out = json!({ "messages": messages, "max_tokens": max.unwrap_or(32000) });
-    for k in ["temperature", "top_p", "top_k"] {
+    for k in ["temperature", "top_p", "top_k", "cache_control"] {
         if !body[k].is_null() {
             out[k] = body[k].clone();
         }

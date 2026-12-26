@@ -1148,7 +1148,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return error_response(
             StatusCode::FORBIDDEN,
             &format!(
-                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without its port to `listen.allowedHosts` in mmate's config"
+                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without port or brackets to `listen.allowedHosts` in mmate's config"
             ),
         );
     }
@@ -1623,6 +1623,13 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             record.dropped.extend(&left.0);
         }
     }
+    // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
+    // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
+    let set = |body: &Option<Value>| body.as_ref().is_some_and(|b| !b["cache_control"].is_null());
+    if parts.extensions.get::<Unmarked>().is_some() && !set(&r.provider.body) && !set(&r.model.body)
+    {
+        crate::translate::mark_cache(&mut parsed);
+    }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;
@@ -2039,6 +2046,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     let inner = inner
         .header("content-type", "application/json")
+        .extension(Unmarked)
         .body(Body::from(anthropic.to_string()))
         .expect("request");
     let res = Box::pin(handle(State(app), inner)).await;
@@ -2077,6 +2085,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     });
     event_stream(Body::from_stream(chunks.chain(tail)))
 }
+
+/// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
+#[derive(Clone)]
+struct Unmarked;
 
 /// The fields of a chat request left out on the way to the Messages API, for the audit line.
 #[derive(Clone)]
@@ -2347,6 +2359,7 @@ async fn completions_pivot(
             .method(Method::POST)
             .uri("/v1/messages")
             .extension(ClientDropped(dropped.clone()))
+            .extension(Unmarked)
             .body(Body::from(anthropic.to_string()))
             .expect("request");
         *inner.headers_mut() = headers.clone();
