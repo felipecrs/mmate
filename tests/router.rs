@@ -1259,27 +1259,22 @@ async fn chat_gateway(seen: Log) -> SocketAddr {
 }
 
 #[tokio::test]
-async fn a_chat_provider_that_refuses_a_json_schema_is_asked_again_without_it() {
+async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_again_without_it() {
     init();
-    // DeepSeek's words for it.
     async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let refused = !body["response_format"].is_null();
-        let limit = body["max_tokens"] == 1;
-        seen.lock().unwrap().push(Seen {
-            path: String::new(),
-            headers: HashMap::new(),
-            body: Some(body),
-        });
-        let (status, reply) = if refused {
+        let (status, reply) = if !body["response_format"].is_null() {
+            // Gemini's words, which name no field.
             (
                 400,
-                json!({ "error": { "message": "This response_format type is unavailable now" } }),
+                json!({ "error": { "message": "Function calling with a response mime type: 'application/json' is unsupported" } }),
             )
-        } else if limit {
+        } else if !body["parallel_tool_calls"].is_null() {
+            (422, json!({ "detail": "extra inputs are not permitted" }))
+        } else if body["max_tokens"] == 1 {
             (
                 400,
                 json!({ "error": { "message": "max_tokens is too small" } }),
@@ -1290,6 +1285,11 @@ async fn a_chat_provider_that_refuses_a_json_schema_is_asked_again_without_it() 
                 json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
             )
         };
+        seen.lock().unwrap().push(Seen {
+            path: String::new(),
+            headers: HashMap::new(),
+            body: Some(body),
+        });
         Response::builder()
             .status(status)
             .body(Body::from(reply.to_string()))
@@ -1314,33 +1314,46 @@ async fn a_chat_provider_that_refuses_a_json_schema_is_asked_again_without_it() 
         anthropic: Log::default(),
         anthropic_dropped: Arc::default(),
     };
-    let ask = |max_tokens: u64| {
-        call(
-            &r,
-            "/v1/messages",
-            json!({ "model": "vendor/chat", "max_tokens": max_tokens, "messages": [{ "role": "user", "content": "hi" }],
-                "output_config": { "format": { "type": "json_schema", "schema": { "type": "object" } } } }),
-        )
+    let ask = |extra: Value| {
+        let mut body = json!({ "model": "vendor/chat", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" }] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&r, "/v1/messages", body)
     };
+    let format = json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } });
 
-    assert_eq!(json(ask(9).await).await["content"][0]["text"], "hi");
-    assert_eq!(seen.lock().unwrap().len(), 2);
-    // A refusal of something else is the answer, after the one retry the schema's earns.
-    let res = ask(1).await;
+    let res = ask(json!({ "output_config": format })).await;
+    assert_eq!(json(res).await["content"][0]["text"], "hi");
+    let res = ask(json!({ "tools": [{ "name": "a", "input_schema": {} }],
+        "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    // A refusal of something else is still the answer.
+    let res = ask(json!({ "max_tokens": 1, "output_config": format })).await;
     assert_eq!(res.status(), 400);
     assert!(res.text().await.unwrap().contains("max_tokens"));
-    assert_eq!(seen.lock().unwrap().len(), 4);
+    let res = call(&r, "/v1/responses", json!({ "model": "vendor/chat", "input": "hi",
+        "text": { "format": { "type": "json_schema", "name": "n", "strict": true, "schema": { "type": "object" } } } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(seen.lock().unwrap().len(), 8);
 
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let first: Value = serde_json::from_str(
-        std::fs::read_to_string(&audit)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(first["dropped"], json!(["output_config.format"]));
+    let dropped: Vec<Value> = std::fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["dropped"].clone())
+        .collect();
+    assert_eq!(
+        dropped,
+        [
+            json!(["output_config.format"]),
+            json!(["disable_parallel_tool_use"]),
+            Value::Null,
+            json!(["strict", "output_config.format"]),
+        ]
+    );
     let _ = std::fs::remove_file(&audit);
 }
 

@@ -1972,6 +1972,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     {
         inner = inner.header("x-claude-code-session-id", id);
     }
+    // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
+    if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
+        inner = inner.extension(ClientDropped(vec!["strict"]));
+    }
     let inner = inner
         .header("content-type", "application/json")
         .body(Body::from(anthropic.to_string()))
@@ -2398,29 +2402,6 @@ impl Translator {
     }
 }
 
-/// Takes out of a chat request what a refusal says the provider cannot take, and names it for the audit log.
-/// DeepSeek says `response_format`; Groq says "response format `json_schema`".
-fn strip_refused(body: &mut Value, refusal: &str) -> Vec<&'static str> {
-    let format = ["response_format", "response format", "json_schema"];
-    [
-        ("response_format", &format[..], "output_config.format"),
-        (
-            "parallel_tool_calls",
-            &["parallel_tool_calls"],
-            "disable_parallel_tool_use",
-        ),
-    ]
-    .into_iter()
-    .filter(|(field, words, _)| {
-        words.iter().any(|w| refusal.contains(w))
-            && body
-                .as_object_mut()
-                .is_some_and(|o| o.remove(*field).is_some())
-    })
-    .map(|(_, _, name)| name)
-    .collect()
-}
-
 /// A model served through a chat-completions API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
@@ -2444,6 +2425,14 @@ async fn chat_call(
         Some(asked),
     );
     let mut request = p.body;
+    // What not every chat provider takes, the likelier refusal first. A refusal may not say which it was (Gemini
+    // speaks of a "response mime type"), so on a 400 or 422 the next one is left out and the request sent again.
+    // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
+    const OPTIONAL: [(&str, &str); 2] = [
+        ("response_format", "output_config.format"),
+        ("parallel_tool_calls", "disable_parallel_tool_use"),
+    ];
+    let mut left_out = vec![];
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
     let res = loop {
@@ -2466,16 +2455,19 @@ async fn chat_call(
         };
         let status = res.status();
         if status.is_success() {
+            // Only now is it known that what was left out is what the provider refused.
+            record.dropped.extend(left_out);
             break res;
         }
         let bytes = res.bytes().await.unwrap_or_default();
-        // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
-        if p.api == Api::Chat && matches!(status.as_u16(), 400 | 422) {
-            let left = strip_refused(&mut request, &String::from_utf8_lossy(&bytes));
-            if !left.is_empty() {
-                record.dropped.extend(left);
-                continue;
-            }
+        if p.api == Api::Chat
+            && matches!(status.as_u16(), 400 | 422)
+            && let Some((field, name)) = OPTIONAL.iter().find(|(f, _)| request.get(*f).is_some())
+            && let Some(map) = request.as_object_mut()
+        {
+            map.remove(*field);
+            left_out.push(*name);
+            continue;
         }
         record.status = status.as_u16();
         // The refusal is what a dump is most often read for.
