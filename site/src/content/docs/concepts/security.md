@@ -30,6 +30,12 @@ and, through the proxy only, to `api.anthropic.com` (Claude Code), on any port.
 such as a container. It is empty by default. List only a name whose DNS you trust: whoever controls it
 can point a web page at the router under that name.
 
+Nor can a web page use it by calling `127.0.0.1` directly. A browser marks a page's request with an
+`Origin` or a `Sec-Fetch-Site` header, and the router answers it with a 403 on every route, a page
+served by `localhost` included. A browser extension or a desktop app, whose origin is its own
+(`chrome-extension://…`, a Tauri app's `http://tauri.localhost`), is served, whatever
+permissions an extension has.
+
 ## What it keeps
 
 | What | Where | Notes |
@@ -57,6 +63,13 @@ Claude Code's requests for a Claude model go to Anthropic with your own login, u
 Code's HTTPS (sign-in, Remote Control) passes through the router as a tunnel it does not read, and the
 plain-HTTP requests of a session's programs for other hosts are passed on to them. Nothing else is passed
 through ([How it works](/concepts/how-it-works/#the-router), [Remote Control](/harnesses/claude-code/#remote-control)).
+
+## Tool calls a model writes as text
+
+Some open models write a tool call into their reply instead of calling the tool. Where the router translates a reply,
+it makes such text the call when it is a complete one, the last thing in a finished reply and outside code blocks, so
+your harness runs it like any other call, under the same permissions. A reply that ends by quoting a call outside a
+code block would run it too ([ADR 0018](https://github.com/felipecrs/mmate/blob/master/docs/adr/0018-translation-never-drops-silently.md)).
 
 ## Failing closed
 

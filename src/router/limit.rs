@@ -4,8 +4,9 @@
 //! Anthropic's documentation ([ADR 0033](../../docs/adr/0033-carry-on-at-the-usage-limit.md)).
 
 use super::{App, now_ms, retryable, serve, switch};
-use crate::config::Config;
+use crate::config::{Config, Profile};
 use crate::harness::claude::Route;
+use crate::harness::claude::route::mode_of;
 use crate::mode::{self, Mode};
 use axum::body::{Body, Bytes};
 use axum::extract::State;
@@ -150,9 +151,14 @@ impl Limits {
 
 /// The Claude model a request would be answered by. `None` for one of the user's models, and in
 /// `native` mode, where the session asked for Claude alone.
-pub(super) fn claude_model(cfg: &Config, route: Route, body: &Value) -> Option<String> {
+pub(super) fn claude_model(
+    cfg: &Config,
+    route: Route,
+    body: &Value,
+    profile: Option<&Profile>,
+) -> Option<String> {
     let session = mode::session_of(body);
-    if mode::effective("claude", session.as_deref()) == Mode::Native {
+    if mode_of(session.as_deref(), profile) == Mode::Native {
         return None;
     }
     match route {

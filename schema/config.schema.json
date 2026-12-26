@@ -39,6 +39,13 @@
       "description": "What each harness adds on top of the shared models.",
       "$ref": "#/$defs/Harnesses"
     },
+    "profiles": {
+      "description": "Named ways to open Claude Code on one of your models (`mmate run <name>`). A name is lowercase\nletters, digits, `-` and `_`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
     "listen": {
       "description": "Where the router listens. The shim starts it on demand on the first session and reuses a\nrunning one, so a fixed port, not 0.",
       "$ref": "#/$defs/Listen"
@@ -854,6 +861,36 @@
         }
       },
       "additionalProperties": false
+    },
+    "Profile": {
+      "description": "A way to open Claude Code on one of your models: `mmate run <name>`.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The model that answers the session: the one it starts on, and every Claude model Claude Code asks\nfor on its own (subagents, background requests, web search). Your own model names stay as asked.",
+          "type": "string"
+        },
+        "args": {
+          "description": "Arguments for Claude Code, put before yours.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "models": {
+          "description": "Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the\nmodel that answers for it in this profile instead of `model`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ]
     },
     "Listen": {
       "type": "object",

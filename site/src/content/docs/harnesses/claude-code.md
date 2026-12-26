@@ -58,6 +58,49 @@ The keys are of two kinds:
 
 To plan on Claude and write code with your model, map `sonnet` and use [`opusplan`](/guides/tag-team/).
 
+## Profiles
+
+A profile opens Claude Code on one of your models with one short command:
+
+```jsonc partial
+{ "profiles": { "uncensored": { "model": "big", "args": ["--dangerously-skip-permissions"], "models": { "haiku": "fast" } } } }
+```
+
+```sh
+mmate run uncensored
+```
+
+Everything after the name goes to Claude Code (`mmate run uncensored -p "fix the test"`), and `mmate run` lists your
+profiles. `mmate run` adds `--model` for the profile's `model` (unless you name one) and its `args` before yours.
+
+- The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
+  subagents, agent definitions that name a full Claude id, background requests and web search. `models` lists the
+  exceptions, by alias (`haiku`, `sonnet`, `opus`) or Claude model id. Names of your models stay as asked, so `/model`
+  can still switch to another of them. A name that starts with `claude-` counts as a Claude id even when it is a key of
+  `models`, unless `profiles.<name>.models` lists it.
+- It does not fall back to your Claude subscription: the saved [mode](#mode-on-native-or-off) is not read,
+  `fallbackToNative` does not apply, and with `MMATE_BYPASS` or `MMATE_MODE=off` it refuses to start. A session you
+  switch to `native` with `mmate mode native --session ID` sends Claude models to Claude again, until you switch back
+  or resume it with `mmate run`, which starts it in mode `on`.
+- `autoMode`, `claimCheck` and `stuck` work as configured, so a `stuck.model` that is a Claude id goes where it would
+  without a profile. `onUsageLimit` only matters for requests that do go to Claude.
+- The router learns the profile from two headers, `x-mmate-profile` and `x-mmate-profile-since` (when the session
+  started), which `mmate run` adds to `ANTHROPIC_CUSTOM_HEADERS` beside the headers you set yourself. The router takes
+  both off, so no provider sees them. A request naming a profile the router does not know fails instead of going to
+  Claude. A session started from inside one inherits the headers, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
+  ([ADR 0038](https://github.com/felipecrs/mmate/blob/master/docs/adr/0038-profiles-are-a-header-not-alias-variables.md)).
+
+`mmate run` refuses to start, with the reason, when the profile would not hold:
+
+- A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a
+  cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like).
+- Managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
+- The running router does not know profiles, as an older source build does not: run `mmate restart`.
+- You pass `--settings` yourself and the two cannot be combined. Claude Code takes only one, and mmate does not rewrite
+  a file of yours, because the `/path` [permission rules](https://code.claude.com/docs/en/permissions) in it are relative
+  to its folder. So this happens when your `--settings` file sets `ANTHROPIC_CUSTOM_HEADERS`, or a settings file sets it
+  and you pass any `--settings` that does not. Put those headers in a `--settings` given as JSON.
+
 ## Claude Desktop's Code tab
 
 ```sh
@@ -195,7 +238,8 @@ The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and
 conversation can land on: the one it started on, the models mapped to `sonnet` and `opus`, and the
 [`onUsageLimit`](/guides/usage-limit/) and [`stuck`](/guides/stuck/) models (only when they are under
 400,000 tokens or another model already sets a limit, so they never widen Claude Code's own). Not
-`haiku`'s: Claude Code gives it only short requests of its own. Claude Code ignores the first
+`haiku`'s: Claude Code gives it only short requests of its own. In a [profile](#profiles) session, `sonnet` and `opus`
+are the profile's models and `onUsageLimit` does not count. Claude Code ignores the first
 variable for Claude ids, so the auto-compact window is what bounds the session.
 
 Only a session that starts on `on` gets the limit. In `native` and `off` Claude's own models answer, so

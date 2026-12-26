@@ -13,6 +13,7 @@ pub mod chat;
 pub mod codex;
 pub mod completions;
 pub mod responses;
+pub mod textcall;
 
 use crate::config::Api;
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
 const SKIPPED_BLOCKS: [&str; 8] = [
-    // `tool_addition` and `tool_removal` (mid-conversation tool changes) are acted on in `withdrawn`: the
+    // `tool_addition` and `tool_removal` (mid-conversation tool changes) are acted on in `definitions`: the
     // `tools` array is rebuilt on every request, so the block itself says nothing the target needs.
     "tool_addition",
     "tool_removal",
@@ -40,7 +41,11 @@ const CARRIED_BLOCKS: [&str; 5] = ["text", "image", "thinking", "tool_use", "too
 pub fn withdrawn(body: &Value) -> Vec<&str> {
     let mut gone: Vec<&str> = vec![];
     for b in blocks_of(body) {
-        let Some(name) = b["tool"]["name"].as_str() else {
+        let tool = &b["tool"];
+        let Some(name) = tool["name"]
+            .as_str()
+            .or(tool["definition"]["name"].as_str())
+        else {
             continue;
         };
         match b["type"].as_str() {
@@ -50,6 +55,39 @@ pub fn withdrawn(body: &Value) -> Vec<&str> {
         }
     }
     gone
+}
+
+/// The tools a request offers: `tools`, and those a message defines (`tool_addition` with a `tool_definition`), the
+/// newest definition of a name winning, less the ones withdrawn.
+/// <https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages>
+pub fn definitions(body: &Value) -> Vec<&Value> {
+    let mut tools: Vec<&Value> = body["tools"].as_array().into_iter().flatten().collect();
+    for b in blocks_of(body).filter(|b| b["type"] == "tool_addition") {
+        let new = &b["tool"]["definition"];
+        if new.is_null() {
+            continue;
+        }
+        match tools.iter_mut().find(|t| t["name"] == new["name"]) {
+            Some(old) => *old = new,
+            None => tools.push(new),
+        }
+    }
+    let gone = withdrawn(body);
+    tools.retain(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)));
+    tools
+}
+
+/// The [`definitions`] the harness runs itself: a tool Anthropic runs has nothing to translate to.
+pub fn client_tools(body: &Value) -> impl Iterator<Item = &Value> {
+    definitions(body).into_iter().filter(|t| !is_server_tool(t))
+}
+
+/// What a call the model writes into its text may be made into: nothing when the request asks for no call.
+pub fn callable_tools(body: &Value) -> Vec<Value> {
+    if body["tool_choice"]["type"] == "none" {
+        return vec![];
+    }
+    client_tools(body).cloned().collect()
 }
 
 /// Whether Anthropic defines the tool and may run it itself (web search and the like): a harness's own tools have no
@@ -165,7 +203,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             ));
             return out;
         }
-        if kind == "tool_addition" {
+        if kind == "tool_addition" && b["tool"]["definition"].is_null() {
             drop_once(&mut out, "tool_addition");
         }
         if kind == "tool_result" {
@@ -186,12 +224,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
     if marks_cache(body) && !(cache_markers && api == Api::Chat) {
         out.dropped.push("cache_control");
     }
-    if body["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(is_server_tool)
-    {
+    if definitions(body).into_iter().any(is_server_tool) {
         out.dropped.push("server tools");
     }
     if !body["top_k"].is_null() {
@@ -238,10 +271,14 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "tool_reference and tool_addition (tools surfaced mid-conversation)",
             "dropped, and logged: the target already has every tool",
         ),
+        (
+            "a tool defined mid-conversation (tool_definition)",
+            "emulated: added to the tools list",
+        ),
         ("tool_removal", "emulated: the tool leaves the tools list"),
         (
             "a tool call a chat model wrote into its text",
-            "retried by the harness: the turn ends in an overloaded error, not a normal stop",
+            "emulated: an `<invoke>` call to an offered tool is made; else the turn ends in an overloaded error, which the harness retries",
         ),
         (
             "documents, search results, other block types",
@@ -320,6 +357,27 @@ mod tests {
         }
         // `b` is gone; `a` was removed and added back, so it stays.
         assert_eq!(withdrawn(&body), ["b"]);
+    }
+
+    #[test]
+    fn a_defined_tool_is_carried_and_one_removed_can_be_defined_again() {
+        let change = |kind: &str, tool: Value| json!({ "role": "system", "content": [{ "type": kind, "tool": tool }] });
+        let defined = |t: Value| json!({ "type": "tool_definition", "definition": t });
+        let body = json!({ "messages": [
+            change("tool_addition", defined(json!({ "name": "a", "input_schema": {} }))),
+            change("tool_removal", json!({ "type": "tool_reference", "name": "a" })),
+            change("tool_addition", defined(json!({ "name": "a", "input_schema": {} }))),
+            change("tool_addition", defined(json!({ "type": "web_search_20250305", "name": "web_search" })))] });
+        assert_eq!(definitions(&body).len(), 2);
+        assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+    }
+
+    #[test]
+    fn a_written_call_is_only_made_into_a_tool_the_harness_runs_and_the_request_lets_be_called() {
+        let mut body = json!({ "tools": [{ "name": "ls", "input_schema": {} }, { "type": "web_search_20250305", "name": "web_search" }] });
+        assert_eq!(callable_tools(&body), [body["tools"][0].clone()]);
+        body["tool_choice"] = json!({ "type": "none" });
+        assert!(callable_tools(&body).is_empty());
     }
 
     #[test]

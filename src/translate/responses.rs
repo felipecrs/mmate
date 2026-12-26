@@ -127,13 +127,7 @@ pub fn request(body: &Value, model: &str) -> Value {
     if format["type"] == "json_schema" {
         out["text"] = json!({ "format": { "type": "json_schema", "name": "reply", "schema": format["schema"], "strict": false } });
     }
-    let gone = super::withdrawn(body);
-    let tools: Vec<Value> = body["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["type"].is_null() || t["type"] == "custom")
-        .filter(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)))
+    let tools: Vec<Value> = super::client_tools(body)
         .map(|t| json!({ "type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"], "strict": false }))
         .collect();
     if !tools.is_empty() {
@@ -177,7 +171,8 @@ fn usage(u: &Value) -> Value {
         "prompt_tokens_details": { "cached_tokens": u["input_tokens_details"]["cached_tokens"] } })
 }
 
-fn finish(response: &Value) -> &'static str {
+/// The chat `finish_reason` of a Responses object.
+pub fn finish(response: &Value) -> &'static str {
     let calls = response["output"]
         .as_array()
         .is_some_and(|o| o.iter().any(|i| i["type"] == "function_call"));
@@ -187,6 +182,8 @@ fn finish(response: &Value) -> &'static str {
         "length"
     } else if response["incomplete_details"]["reason"] == "content_filter" {
         "content_filter"
+    } else if response["status"] == "incomplete" {
+        "incomplete"
     } else {
         "stop"
     }
@@ -279,6 +276,8 @@ pub struct Stream {
     buffer: Vec<u8>,
     /// Item ids of the tool calls so far: a call's chat index is its place here.
     calls: Vec<String>,
+    /// The response's own id, for the message's and for those of calls made from its text.
+    id: Option<String>,
     failed: bool,
 }
 
@@ -288,8 +287,15 @@ impl Stream {
             chat: chat::Stream::new(model, hold_tail),
             buffer: vec![],
             calls: vec![],
+            id: None,
             failed: false,
         }
+    }
+
+    /// [`chat::Stream::offering`].
+    pub fn offering(mut self, tools: Vec<Value>) -> Stream {
+        self.chat = self.chat.offering(tools);
+        self
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -315,7 +321,8 @@ impl Stream {
         finish: Option<&str>,
         usage: Option<Value>,
     ) {
-        let mut c = json!({ "id": "resp", "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] });
+        let id = self.id.as_deref().unwrap_or("resp");
+        let mut c = json!({ "id": id, "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] });
         if let Some(u) = usage {
             c["usage"] = u;
         }
@@ -327,6 +334,10 @@ impl Stream {
             return;
         }
         match v["type"].as_str().unwrap_or("") {
+            "response.created" => {
+                let id = v["response"]["id"].as_str();
+                self.id = id.map(|i| i.trim_start_matches("resp_").to_string());
+            }
             "response.reasoning_summary_text.delta" => {
                 self.chunk(out, json!({ "reasoning_content": v["delta"] }), None, None)
             }
@@ -467,6 +478,32 @@ mod tests {
         assert_eq!(r["input"][4]["output"], "Error: a.txt");
         assert_eq!(r["input"][5]["content"][0]["type"], "input_image");
         assert_eq!(r["input"][5]["content"][1]["type"], "input_text");
+    }
+
+    #[test]
+    fn a_written_call_is_made_with_an_id_of_its_own_reply() {
+        let id_of = |response: &str| {
+            let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
+            let mut s = Stream::new("m", false).offering(vec![tool]);
+            let out = s.feed(&sse(&[
+                json!({ "type": "response.created", "response": { "id": response } }),
+                json!({ "type": "response.output_text.delta", "delta": "<invoke name=\"ls\">\n</invoke>" }),
+                json!({ "type": "response.completed", "response": { "status": "completed" } }),
+            ]));
+            let reply = crate::threads::message_of(&String::from_utf8(out).unwrap()).unwrap();
+            assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"));
+            reply.content[0]["id"].as_str().unwrap().to_string()
+        };
+        assert_eq!(id_of("resp_a"), "toolu_a_0");
+        assert_eq!(id_of("resp_b"), "toolu_b_0");
+    }
+
+    #[test]
+    fn a_response_cut_short_for_any_reason_is_not_a_finished_one() {
+        let r =
+            json!({ "status": "incomplete", "incomplete_details": { "reason": "something_new" } });
+        assert!(!super::super::textcall::ran_to_its_end(Some(finish(&r))));
+        assert_eq!(finish(&json!({ "status": "completed" })), "stop");
     }
 
     #[test]

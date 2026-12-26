@@ -1,5 +1,7 @@
-use crate::config::{Api, Config, CountTokens, Resolved};
+use crate::config::{Api, Config, CountTokens, Profile, Resolved};
 use crate::harness::claude::claims;
+use crate::harness::claude::profile::{PROFILE_HEADER, SINCE_HEADER};
+use crate::harness::claude::route::{mode_of, users_model};
 use crate::harness::claude::settings::Classifier;
 use crate::harness::claude::{Route, route};
 use crate::harness::claude::{classifier, stuck};
@@ -890,6 +892,26 @@ fn foreign_host(allowed: &[String], req: &Request<Body>) -> Option<String> {
     (!ours).then_some(named)
 }
 
+/// Whether a browser sends this for a web page. Such a page can post to 127.0.0.1 without asking first (a form,
+/// `text/plain`) and spend the user's keys, unable as it is to read the reply, and the router has no pages, so none of
+/// these is its own. A program sends no `Origin`, or one of its own scheme (an extension, a desktop app); a Tauri app
+/// on Windows sends `tauri.localhost`, a name that stays on this machine. A page's plain `GET` (an image, a link) has
+/// none either, but its `Sec-Fetch-Site` says that a site asked; VS Code's Electron `fetch` sends `none` (ADR 0039).
+fn from_a_web_page(headers: &HeaderMap) -> bool {
+    match headers.get("origin") {
+        // `null` is a sandboxed frame or a local file.
+        Some(origin) => match origin.as_bytes() {
+            b"http://tauri.localhost" | b"https://tauri.localhost" => false,
+            origin => {
+                origin == b"null" || origin.starts_with(b"http:") || origin.starts_with(b"https:")
+            }
+        },
+        None => headers
+            .get("sec-fetch-site")
+            .is_some_and(|site| site != "none"),
+    }
+}
+
 /// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
 /// started inside a session has that session's `HTTP_PROXY`, which is itself, so what it sends on would come back to it
 /// for ever (6,620 connections in a few seconds, in a test).
@@ -1119,20 +1141,62 @@ async fn through_proxy(proxy: &Intercept, target: &str) -> Result<tokio::net::Tc
 
 /// A model call with fallbacks: the model's `fallback` list is tried in order while it answers with a status
 /// that says it cannot (the failed attempts are in the audit log), and the reply says which model answered.
-async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+/// When the request's session was started on its profile.
+#[derive(Clone, Copy)]
+struct Since(std::time::SystemTime);
+
+async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response<Body> {
+    // The session's profile, named by the headers `mmate run` adds. They never leave for a provider: they are
+    // taken out of the request here, and the profile kept beside it.
+    let since = req.headers_mut().remove(SINCE_HEADER);
+    if let Some(name) = req.headers_mut().remove(PROFILE_HEADER) {
+        let cfg = app.cfg();
+        let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+        match cfg.profiles.get(&name) {
+            Some(profile) => {
+                req.extensions_mut().insert(profile.clone());
+                if let Some(ms) = since.and_then(|v| v.to_str().ok()?.parse().ok()) {
+                    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+                    req.extensions_mut().insert(Since(at));
+                }
+            }
+            // Never answered by Claude instead: the session asked for a model of yours.
+            None if is_model_call(req.method(), req.uri().path())
+                && !is_for_another_host(&cfg, req.uri())
+                && foreign_host(&cfg.listen.allowed_hosts, &req).is_none() =>
+            {
+                let mut record = Record::new(&app, req.method(), req.uri().path(), None);
+                let message =
+                    format!("no profile \"{name}\" in the config ('mmate run' lists them)");
+                record.target = "-".into(); // nothing was sent to any provider
+                record.status = 400;
+                record.error = Some(message.clone());
+                return error_response(StatusCode::BAD_REQUEST, &message);
+            }
+            None => {}
+        }
+    }
     if req.method() == Method::CONNECT {
         return tunnel(&app, req).await;
     }
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
     }
-    // After the two above, which are for other hosts by design and which no web page can make a browser send.
+    // The checks below are for requests to the router itself. The two above forward to other hosts, as a proxy must:
+    // a browser that a session drives through this one names the site under test as its `Origin`, and a page cannot make
+    // a browser without that proxy setting send either form.
     if let Some(host) = foreign_host(&app.cfg().listen.allowed_hosts, &req) {
         return error_response(
             StatusCode::FORBIDDEN,
             &format!(
                 "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without port or brackets to `listen.allowedHosts` in mmate's config"
             ),
+        );
+    }
+    if from_a_web_page(req.headers()) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "this router takes no requests from a web page",
         );
     }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
@@ -1144,6 +1208,12 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     };
     let cfg = app.cfg();
     let mut parsed = serde_json::from_slice::<Value>(&bytes).ok();
+    // A mode chosen for this session before `mmate run` started it no longer holds.
+    if let Some(Since(since)) = parts.extensions.get()
+        && let Some(session) = parsed.as_ref().and_then(mode::session_of)
+    {
+        mode::forget_before(&session, *since);
+    }
     // The Claude model `stuck` renamed this request to.
     let mut renamed = None;
     // Stuck on a failing command: decided once per request of Claude Code's, and not for one that
@@ -1153,15 +1223,17 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         && let Some(body) = &mut parsed
         && harness_of(&parts.headers, false) == Some("claude")
         && let Some(key) = stuck::key(&parts.headers)
-        && !threadless(&cfg, body)
+        && !threadless(&cfg, body, parts.extensions.get())
     {
-        let native = mode::effective("claude", mode::session_of(body).as_deref()) == Mode::Native;
+        let profile = parts.extensions.get::<Profile>().cloned();
+        let profile = profile.as_ref();
+        let native = mode_of(mode::session_of(body).as_deref(), profile) == Mode::Native;
         let rule = cfg.harnesses.claude.stuck.as_ref().filter(|rule| {
             let asked = body["model"].as_str().unwrap_or_default();
             !native
                 // Not a session already on it, by name or through `models`.
                 && asked != rule.model
-                && crate::harness::claude::route::users_model(&cfg, asked).as_deref() != Some(&rule.model)
+                && users_model(&cfg, asked, profile).as_deref() != Some(&rule.model)
                 // Not to a Claude model at its usage limit: `onUsageLimit` has just moved off it.
                 && (cfg.resolve(&rule.model).is_some()
                     || !app.limits.reached(limit::login(&parts.headers), &rule.model, None, now_ms() / 1000))
@@ -1175,6 +1247,10 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         let decided = Arc::new(AtomicBool::new(moved.is_some()));
         parts.extensions.insert(stuck::Decided(decided));
         if let Some(rule) = moved {
+            // Your `stuck` rule asked for this model, so a profile does not answer it with its own.
+            if let Some(profile) = parts.extensions.get_mut::<Profile>() {
+                profile.keep = Some(rule.model.clone());
+            }
             // A model of the user's is a move like any other.
             if cfg.resolve(&rule.model).is_some() {
                 return switch::to(app, &parts, body.take(), &rule.model).await;
@@ -1189,8 +1265,12 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     // Opt-in: a request for a Claude model goes to Claude, or to the user's model while the plan's limit is reached.
     let mut res = if let Some(instead) = &cfg.harnesses.claude.on_usage_limit
         && let Some(body) = &parsed
-        && let Some(claude) = limit::claude_model(&cfg, route(&cfg, body), body)
-    {
+        && let Some(claude) = limit::claude_model(
+            &cfg,
+            route(&cfg, body, parts.extensions.get()),
+            body,
+            parts.extensions.get(),
+        ) {
         limit::answer(app, &parts, bytes, body, &claude, instead).await
     } else {
         with_fallbacks(app, &parts, bytes, parsed).await
@@ -1210,7 +1290,8 @@ async fn with_fallbacks(
     parsed: Option<Value>,
 ) -> Response<Body> {
     let cfg = app.cfg();
-    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p)) {
+    let profile = parts.extensions.get();
+    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p, profile)) {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
             .resolve(&handle)
@@ -1256,13 +1337,18 @@ fn thread_not_found(message: &str) -> Response<Body> {
 }
 
 /// Whether a request goes to a model of the user's.
-fn to_own_model(cfg: &Config, body: &Value) -> bool {
-    matches!(route(cfg, body), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
+fn to_own_model(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
+    matches!(route(cfg, body, profile), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
 }
 
 /// Whether a request continues a thread that a model of the user's cannot have.
-fn threadless(cfg: &Config, body: &Value) -> bool {
-    body["thread"]["type"] == "continue" && to_own_model(cfg, body)
+fn threadless(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
+    body["thread"]["type"] == "continue" && to_own_model(cfg, body, profile)
+}
+
+/// Whether a request asks a model for a reply, or to count its tokens.
+fn is_model_call(method: &Method, path: &str) -> bool {
+    *method == Method::POST && matches!(path, "/v1/messages" | "/v1/messages/count_tokens")
 }
 
 /// Whether a request is from a client of Anthropic's API, or is Codex asking for its own catalog.
@@ -1310,23 +1396,22 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         if matches!(bare, "/v1/chat/completions" | "/chat/completions") {
             return completions_call(app, req).await;
         }
-        // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there.
+        // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there. By segment,
+        // so that a doubled or trailing slash does not let one through.
+        let mut segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.first() == Some(&"v1") {
+            segments.remove(0);
+        }
         if matches!(
-            bare,
-            "/v1/embeddings"
-                | "/v1/completions"
-                | "/v1/moderations"
-                | "/embeddings"
-                | "/completions"
-                | "/moderations"
-        ) || ["/v1/audio/", "/v1/images/", "/audio/", "/images/"]
-            .iter()
-            .any(|p| path.starts_with(p))
-            || path.contains("/chat/completions")
+            segments.first(),
+            Some(
+                &("embeddings" | "completions" | "moderations" | "audio" | "images" | "responses")
+            )
+        ) || segments.windows(2).any(|w| w == ["chat", "completions"])
         {
             return openai_error(
                 StatusCode::NOT_FOUND,
-                "mmate: not served here; POST /v1/chat/completions",
+                "mmate: not served here; POST /v1/chat/completions or /v1/responses",
             );
         }
     }
@@ -1351,7 +1436,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION") }),
+                // `mmate run` asks for `profiles`: a source build's version says nothing about its age.
+                &json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "profiles": true }),
             );
         }
         // For `mmate status`. Apart from the health check, whose reply must stay small: the shim
@@ -1379,7 +1465,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             }));
             return Response::new(body);
         }
-        "/__refresh" => {
+        // `POST` only: under a name in `listen.allowedHosts` a browser does not mark a page's image or link.
+        "/__refresh" if req.method() == Method::POST => {
             // Reads opencode and every provider's model list now (the band's Refresh button, `mmate
             // refresh`), then answers with what was found. The file, not the loaded config: the
             // band may have just switched opencode on or off.
@@ -1441,7 +1528,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
 
     let counting = path == "/v1/messages/count_tokens";
-    let is_model_call = req.method() == Method::POST && (path == "/v1/messages" || counting);
+    let is_model_call = is_model_call(req.method(), &path);
     let (parts, body) = req.into_parts();
     let cfg = app.cfg();
     let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
@@ -1480,7 +1567,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // Claude Code may keep the conversation in a thread on Anthropic's side and send only the new
     // messages (`continue`). A model of the user's has no such thread, so this answers as Anthropic does
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
-    let own = to_own_model(&cfg, &parsed);
+    let profile = parts.extensions.get::<Profile>();
+    let own = to_own_model(&cfg, &parsed, profile);
     if !counting && own && parsed["thread"]["type"] == "continue" {
         return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
@@ -1509,7 +1597,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         && cfg.harnesses.claude.claim_check.is_some()
         && cfg.audit_path().is_some()
         && claims::classed_as_a_turn(&parts.headers)
-        && crate::mode::effective("claude", crate::mode::session_of(&parsed).as_deref())
+        && mode_of(crate::mode::session_of(&parsed).as_deref(), profile)
             != crate::mode::Mode::Native
     {
         record.claim = claims::watch(&app.threads, &parsed, !own);
@@ -1542,7 +1630,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     };
 
     // Delegate ids stand for a configured model, or for Claude when the session chose that.
-    let (handle, claude_fallback) = match route(&cfg, &parsed) {
+    let (handle, claude_fallback) = match route(&cfg, &parsed, profile) {
         Route::Native(claude) => {
             if let Some(claude) = claude {
                 parsed["model"] = Value::String(claude.clone());
@@ -2081,8 +2169,8 @@ async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             "mmate: POST a chat completion here",
         );
     }
-    // A web page can post `text/plain` to another origin without asking first. JSON makes the browser ask, and the
-    // answer above is never yes.
+    // A web page is refused before this (ADR 0039). An extension without permissions is not, and can post `text/plain`
+    // without asking first. JSON makes the browser ask, and the answer above is never yes.
     let json = parts
         .headers
         .get("content-type")
@@ -2418,11 +2506,13 @@ enum Translator {
 }
 
 impl Translator {
-    fn new(responses: bool, model: &str, hold: bool) -> Translator {
+    fn new(responses: bool, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
         if responses {
-            Translator::Responses(crate::translate::responses::Stream::new(model, hold))
+            Translator::Responses(
+                crate::translate::responses::Stream::new(model, hold).offering(offered),
+            )
         } else {
-            Translator::Chat(crate::translate::chat::Stream::new(model, hold))
+            Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
         }
     }
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -2470,6 +2560,7 @@ async fn chat_call(
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
+    let offered = crate::translate::callable_tools(asked.0);
     dump_request(
         app,
         &mut record,
@@ -2547,10 +2638,15 @@ async fn chat_call(
             Err(_) => return timed_out(record, limit),
         };
         record.bytes = bytes.len() as u64;
+        // Why the model stopped: a call in its text is only made from a reply it finished.
+        let mut finish = None;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
         let parsed = if responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
-                Ok(v) => Ok(crate::translate::responses::response(&v, id)),
+                Ok(v) => {
+                    finish = Some(crate::translate::responses::finish(&v).to_string());
+                    Ok(crate::translate::responses::response(&v, id))
+                }
                 Err(e) => return json_response(StatusCode::BAD_GATEWAY, &e),
             }
         } else {
@@ -2564,21 +2660,26 @@ async fn chat_call(
                     }
                     None => {
                         record.host = crate::translate::chat::host_of(&v);
+                        finish = v["choices"][0]["finish_reason"]
+                            .as_str()
+                            .filter(|f| !f.is_empty())
+                            .map(str::to_string);
                         Ok(crate::translate::chat::response(&v, id))
                     }
                 },
                 Err(e) => Err(e),
             }
         };
+        let parsed = parsed.map(|mut message| {
+            crate::translate::textcall::recover(&mut message, &offered, finish.as_deref());
+            message
+        });
         return match parsed {
             Ok(message)
                 if message["content"].as_array().is_some_and(|c| {
+                    let text: String = c.iter().filter_map(|b| b["text"].as_str()).collect();
                     c.iter().all(|b| b["type"] != "tool_use")
-                        && crate::translate::chat::leaked_call(
-                            &c.iter()
-                                .filter_map(|b| b["text"].as_str())
-                                .collect::<String>(),
-                        )
+                        && crate::translate::chat::left_a_call(&text, &offered)
                 }) =>
             {
                 // 529 is Anthropic's "overloaded": the harness retries it.
@@ -2611,7 +2712,8 @@ async fn chat_call(
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(Translator::new(responses, id, guard.is_some())));
+    let hold = guard.is_some();
+    let translator = Arc::new(Mutex::new(Translator::new(responses, id, hold, offered)));
     let (live, last) = (translator.clone(), translator.clone());
     let mut chunks = Box::pin(
         res.bytes_stream()
@@ -2620,12 +2722,13 @@ async fn chat_call(
     // Held until its first token, so `timeoutSeconds` covers the wait for it. An error event ends the wait too:
     // nothing will come after it.
     let failed = |b: &[u8]| b.windows(12).any(|w| w == b"event: error");
-    let (mut held, token) =
-        match until_first_token(&mut chunks, deadline, carries_token, failed).await {
-            None => return timed_out(record, limit),
-            Some(Err(e)) => return dropped_connection(record, r.provider_name, &e),
-            Some(Ok(read)) => read,
-        };
+    // A ping says a call written as text is streaming, held back until it is whole.
+    let said = |b: &[u8]| carries_token(b) || b.windows(11).any(|w| w == b"event: ping");
+    let (mut held, token) = match until_first_token(&mut chunks, deadline, said, failed).await {
+        None => return timed_out(record, limit),
+        Some(Err(e)) => return dropped_connection(record, r.provider_name, &e),
+        Some(Ok(read)) => read,
+    };
     record.host = translator.lock().unwrap().host();
     if !token {
         // No token came: the stream ended, or failed. What it ends with says which: an error is an error
@@ -2755,6 +2858,18 @@ async fn spawn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_translators_are_told_the_tools() {
+        let tool = serde_json::json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let chat: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let responses: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        for (is_responses, reply) in [(false, chat), (true, responses)] {
+            let mut t = Translator::new(is_responses, "m", false, vec![tool.clone()]);
+            let out = String::from_utf8(t.feed(reply)).unwrap();
+            assert!(out.contains("\"stop_reason\":\"tool_use\""), "{out}");
+        }
+    }
 
     /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`: with each alone
     /// and in pairs, the proxy it chose saw 12 requests and the other none (2.1.353).

@@ -58,6 +58,8 @@ a page of that origin listed the models and got a reply from `/v1/messages`; wit
   alias, a forwarded LAN address) is refused unless `listen.allowedHosts` lists it. The list takes bare
   names or addresses, is empty by default and applies on a config reload. Nothing is on it for the user: whoever
   controls a name's DNS can rebind it.
+- A page that posts to `127.0.0.1` itself passes this check.
+  [ADR 0039](0039-the-router-takes-no-requests-from-a-web-page.md) refuses it.
 
 ## Reasoning is not carried back
 
