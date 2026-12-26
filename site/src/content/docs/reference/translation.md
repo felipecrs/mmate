@@ -12,6 +12,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | What Claude Code sends | `chat` | `responses` |
 |------------------------|--------|-------------|
 | Text, images, tool calls and results | Carried | Carried |
+| A JSON schema for the reply, one tool call at a time | Carried; left out and logged if the provider refuses it | Carried |
 | Images inside a tool result | Emulated: sent in a user message after the result | Same |
 | Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged |
@@ -22,7 +23,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Documents, search results, any other block type | Refused | Refused |
 
 - **Left out and logged** features only change speed or cost, never the meaning of the request. The
-  audit line has them under `dropped`.
+  audit line has them under `dropped`. The exception is a JSON schema or the one-tool-call limit a
+  `chat` provider refuses with a 400 (DeepSeek takes no schema): the request is sent again without it,
+  as the reply is more use than the error.
 - **Refused** is a 400 that names the block, and nothing is sent to the provider. A conversation with
   a PDF stops on a `chat` provider instead of losing the PDF. Use a model on the `messages` API for it.
 - Emulation is stateless: what it needs travels in a block the client sends back, never in memory
