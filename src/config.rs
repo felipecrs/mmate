@@ -456,8 +456,8 @@ pub struct Listen {
     pub port: u16,
     /// More names the router answers to, on any port, such as `host.docker.internal` for a program in a container. It
     /// refuses a request that names any other host than `localhost` or a loopback address, so that a web page cannot
-    /// reach it by DNS rebinding, and whoever controls the DNS of a name listed here can. Bare names only: no scheme,
-    /// port, path or wildcard.
+    /// reach it by DNS rebinding, and whoever controls the DNS of a name listed here can. Bare names and addresses only:
+    /// no scheme, port, path, wildcard or brackets.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
 }
@@ -853,14 +853,12 @@ impl Config {
             ));
         }
         let bare = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
-        if let Some(name) = config
-            .listen
-            .allowed_hosts
-            .iter()
-            .find(|name| name.is_empty() || !name.bytes().all(bare))
-        {
+        if let Some(name) = config.listen.allowed_hosts.iter().find(|name| {
+            name.parse::<std::net::Ipv6Addr>().is_err()
+                && (name.is_empty() || !name.bytes().all(bare))
+        }) {
             return Err(format!(
-                "listen.allowedHosts: \"{name}\" is not a bare host name; give the name alone, such as \"host.docker.internal\", with no scheme, port, path or wildcard"
+                "listen.allowedHosts: \"{name}\" is not a bare host name; give the name alone, such as \"host.docker.internal\", with no scheme, port, path, wildcard or brackets"
             ));
         }
         config.harnesses.claude.anthropic = config
@@ -1549,7 +1547,7 @@ mod tests {
     #[test]
     fn allowed_hosts_are_bare_names() {
         let hosts = |list: &str| with(&format!(r#""listen": {{ "allowedHosts": {list} }}"#));
-        assert!(hosts(r#"["host.docker.internal", "My_Box", "192.168.1.2"]"#).is_ok());
+        assert!(hosts(r#"["host.docker.internal", "My_Box", "192.168.1.2", "fd00::1"]"#).is_ok());
         for name in [
             "",
             "http://box",

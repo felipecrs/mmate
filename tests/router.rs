@@ -749,8 +749,10 @@ async fn an_allowed_host_is_answered_and_a_reload_adds_one() {
     assert!(res.text().await.unwrap().contains("listen.allowedHosts"));
 
     assert_eq!(ask("mybox").await.unwrap().status(), 403);
-    state.reload(config(r#"["mybox"]"#));
-    assert_eq!(ask("mybox:1").await.unwrap().status(), 200);
+    state.reload(config(r#"["mybox", "fd00::1"]"#));
+    for host in ["mybox:1", "[fd00::1]:9000"] {
+        assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
+    }
     assert_eq!(ask("host.docker.internal").await.unwrap().status(), 403);
 }
 

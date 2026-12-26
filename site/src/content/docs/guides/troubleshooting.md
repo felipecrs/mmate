@@ -58,5 +58,5 @@ needed. The same files can be [replayed on another model](/guides/replay/).
 | `mmate install` says another program holds the file | Close Claude Desktop, or wait for your antivirus, and run it again. |
 | The port is in use by another program | Set `"listen": { "port": N }` in the config. |
 | An opencode model is missing | `mmate refresh` reads opencode and every provider again. `mmate models` lists what the router has. |
-| A config edit has no effect | A file that does not load is ignored and the previous config keeps serving; `mmate doctor` shows the error. `listen` and `auditLog` are read at start: `mmate restart`. |
+| A config edit has no effect | A file that does not load is ignored and the previous config keeps serving; `mmate doctor` shows the error. `listen.host`, `listen.port` and `auditLog` are read at start: `mmate restart`. |
 | A model answers wrongly after a switch from Claude | Switching mid-session can fail on thinking-block signatures. Start a new session. |

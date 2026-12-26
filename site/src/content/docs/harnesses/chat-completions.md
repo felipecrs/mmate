@@ -65,5 +65,6 @@ chat completion or as its stream, tool calls included.
 - A program that reaches the router under another name or address gets that refusal too. For one in a
   container that uses `host.docker.internal`, list the name in your config:
   `"listen": { "allowedHosts": ["host.docker.internal"] }`. The router still listens on loopback only,
-  so where that name leads to another address, as with Docker Engine on Linux, the container also needs
-  [host networking](https://docs.docker.com/engine/network/drivers/host/).
+  so that name has to lead there. With Docker Engine on Linux it does not: use
+  [host networking](https://docs.docker.com/engine/network/drivers/host/) and `127.0.0.1` there, which
+  needs no setting.
