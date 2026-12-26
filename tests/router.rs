@@ -190,7 +190,7 @@ async fn call(r: &Rig, path: &str, body: Value) -> reqwest::Response {
     client()
         .post(format!("http://{}{path}", r.router))
         .header("content-type", "application/json")
-        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-version", "2000-01-01")
         .header("authorization", "Bearer sk-ant-oat-SECRET-LOGIN")
         .header("x-api-key", "sk-ant-api-SECRET-KEY")
         .header("cookie", "session=SECRET-COOKIE")
@@ -219,15 +219,11 @@ async fn provider_models_get_no_client_credentials() {
     assert!(text.contains("gateway-2"));
     let seen = r.gateway.lock().unwrap()[0].clone();
     assert_eq!(seen.path, "/prefix/path/v1/messages");
-    for name in [
-        "authorization",
-        "x-api-key",
-        "cookie",
-        "anthropic-beta",
-        "anthropic-version",
-    ] {
+    for name in ["authorization", "x-api-key", "cookie", "anthropic-beta"] {
         assert!(!seen.headers.contains_key(name), "{name} leaked");
     }
+    // The router's own, which the Messages API requires, not the client's.
+    assert_eq!(seen.headers["anthropic-version"], "2023-06-01");
     assert!(!format!("{seen:?}").contains("SECRET"));
     assert_eq!(seen.headers["x-static"], "fixed");
     assert_eq!(seen.headers["x-from-env"], "tester");

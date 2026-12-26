@@ -14,10 +14,13 @@ The router listens on `127.0.0.1:8789` by default (`listen`). The `/__` routes a
 | `POST /v1/messages` | Anthropic Messages: Claude Code, Copilot CLI, and anything that speaks it. |
 | `POST /v1/messages/count_tokens` | Token counting, following each provider's `countTokens`. |
 | `POST /v1/responses` | OpenAI Responses: Codex. |
+| `POST /v1/chat/completions` | OpenAI Chat Completions: [anything else](/harnesses/chat-completions/). |
+| `GET /v1/models`, `/v1/models/{id}` | Your models, for those programs. A request that names an `anthropic-version` or Codex's `client_version` goes to Anthropic, as before. |
 
 A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
 model (`claude-…`) goes to Anthropic with the harness's own login; any other unknown model gets a 404
-that names the closest model. `/v1/responses` has no pass-through.
+that names the closest model. `/v1/responses` and `/v1/chat/completions` have no pass-through, and OpenAI's paths that Anthropic
+has no use for (`/v1/embeddings` and the like) get a 404.
 
 ## mmate's routes
 

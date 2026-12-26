@@ -55,6 +55,7 @@ Use mmate when a harness does not offer the model you want:
 - Codex or Copilot CLI on models that are not OpenAI's or GitHub's.
 - VS Code chat, inline completions and next edit suggestions on a model you choose.
 - The same models, keys and fallbacks in every harness, defined once.
+- Any other program that speaks only the [Chat Completions API](https://mmate.felipecrs.com/harnesses/chat-completions/).
 
 Skip it when one harness and one endpoint that speaks that harness's API is all you need: set the harness's
 base URL. Anthropic does not support routing Claude Code to other models through a gateway, so a

@@ -118,10 +118,14 @@ pub fn request(body: &Value, model: &str) -> Value {
         "store": false,
         "include": ["reasoning.encrypted_content"],
         "reasoning": { "summary": "auto" },
-        "parallel_tool_calls": true,
+        "parallel_tool_calls": body["tool_choice"]["disable_parallel_tool_use"] != true,
     });
     if !body["max_tokens"].is_null() {
         out["max_output_tokens"] = body["max_tokens"].clone();
+    }
+    let format = &body["output_config"]["format"];
+    if format["type"] == "json_schema" {
+        out["text"] = json!({ "format": { "type": "json_schema", "name": "reply", "schema": format["schema"], "strict": false } });
     }
     let gone = super::withdrawn(body);
     let tools: Vec<Value> = body["tools"]
@@ -393,6 +397,20 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_json_schema_and_one_tool_call_at_a_time_reach_the_responses_api() {
+        let schema = json!({ "type": "object" });
+        let body = json!({ "messages": [{ "role": "user", "content": "hi" }],
+            "output_config": { "format": { "type": "json_schema", "schema": schema } },
+            "tools": [{ "name": "a", "input_schema": {} }],
+            "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } });
+        let out = request(&body, "m");
+        assert_eq!(out["text"]["format"]["schema"], schema);
+        assert_eq!(out["parallel_tool_calls"], false);
+        let plain = request(&json!({ "messages": [] }), "m");
+        assert_eq!(plain["parallel_tool_calls"], true);
+    }
 
     fn sse(events: &[Value]) -> Vec<u8> {
         events
