@@ -511,6 +511,15 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     );
     assert_eq!(r.anthropic.lock().unwrap().len(), 1);
 
+    // For a Responses client the router asks itself, and that request is not refused for the host the client named.
+    via.post("http://api.anthropic.com/v1/responses")
+        .header("content-type", "application/json")
+        .body(json!({ "model": "glm", "input": "hi" }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.gateway.lock().unwrap().len(), 2);
+
     // Another host's plain HTTP (a tool of the session, `HTTP_PROXY` sends it here) is passed on to that host, with
     // what the tool sent, and Anthropic never sees it.
     let res = via
@@ -548,6 +557,10 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
         "it never reached the host"
     );
 
+    // The `Host` check is for what the router serves itself: a proxy's client names other hosts by design.
+    let res = via.get("http://example.invalid/").send().await.unwrap();
+    assert_eq!(res.status(), 502);
+
     // A host that is not there is a 502 that names it, not a hang.
     let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let gone_addr = gone.local_addr().unwrap();
@@ -559,6 +572,114 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
         .unwrap();
     assert_eq!(res.status(), 502);
     assert!(res.text().await.unwrap().contains("unreachable"));
+}
+
+/// A web page can point its own domain name at 127.0.0.1 (DNS rebinding) and call the router as its own site. Its
+/// requests still name that domain, so no route answers them. The names a program of this computer uses still work, on
+/// any port (a forwarded one differs); Claude Code's `api.anthropic.com` is taken through the proxy only (the test above).
+#[tokio::test]
+async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
+    let r = rig("", false).await;
+    let ask = |method: reqwest::Method, path: &str, host: &str| {
+        client()
+            .request(method, format!("http://{}{path}", r.router))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .body(json!({ "model": "glm", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
+            .send()
+    };
+    for path in [
+        "/__healthz",
+        "/__limit",
+        "/__register",
+        "/__refresh",
+        "/__models",
+        "/__vscode/plan",
+        "/__complete",
+        "/__edit",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+        "/v1/responses",
+        "/v1/chat/completions",
+        "/v1/models",
+        "/api/hello",
+    ] {
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let res = ask(method.clone(), path, "rebound.example:8789")
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 403, "{method} {path}");
+            assert!(res.text().await.unwrap().contains("rebound.example"));
+        }
+    }
+    for host in [
+        "localhost.rebound.example",
+        "127.0.0.1.rebound.example",
+        "api.anthropic.com.rebound.example",
+        "api.anthropic.com",
+        "192.168.1.2:8789",
+        "0.0.0.0:8789",
+        "",
+    ] {
+        let res = ask(reqwest::Method::GET, "/__healthz", host).await.unwrap();
+        assert_eq!(res.status(), 403, "{host}");
+    }
+    assert!(r.gateway.lock().unwrap().is_empty() && r.anthropic.lock().unwrap().is_empty());
+
+    for host in [
+        &r.router.to_string(),
+        "localhost:8789",
+        "LocalHost",
+        "127.0.0.2:1",
+        "[::1]:9000",
+    ] {
+        let res = ask(reqwest::Method::GET, "/__healthz", host).await.unwrap();
+        assert_eq!(res.status(), 200, "{host}");
+    }
+    // No browser leaves `Host` out, so a request without one is not a web page's.
+    use tokio::io::AsyncWriteExt;
+    let mut bare = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    bare.write_all(b"GET /__healthz HTTP/1.0\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_reply(&mut bare).await;
+    assert!(head.starts_with("HTTP/1.0 200"), "{head}");
+}
+
+/// `listen.allowedHosts` adds names (a container's `host.docker.internal`) to the ones the router answers to, and a
+/// config reload is enough for it.
+#[tokio::test]
+async fn an_allowed_host_is_answered_and_a_reload_adds_one() {
+    init();
+    let config = |names: &str| {
+        Config::parse(&format!(
+            r#"{{ "listen": {{ "port": 0, "allowedHosts": {names} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#
+        ))
+        .unwrap()
+    };
+    let (app, state) = router::app(config(r#"["Host.Docker.Internal"]"#));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = |host: &'static str| {
+        client()
+            .get(format!("http://{addr}/__healthz"))
+            .header("host", host)
+            .send()
+    };
+    for host in ["host.docker.internal:8789", "HOST.docker.internal"] {
+        assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
+    }
+    let res = ask("host.docker.internal.rebound.example").await.unwrap();
+    assert_eq!(res.status(), 403);
+    assert!(res.text().await.unwrap().contains("listen.allowedHosts"));
+
+    assert_eq!(ask("mybox").await.unwrap().status(), 403);
+    state.reload(config(r#"["mybox", "fd00::1"]"#));
+    for host in ["mybox:1", "[fd00::1]:9000"] {
+        assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
+    }
+    assert_eq!(ask("host.docker.internal").await.unwrap().status(), 403);
 }
 
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
@@ -1002,6 +1123,62 @@ async fn every_model_request_lands_in_the_audit_log_without_secrets() {
     );
     assert!(!text.contains("SECRET"));
     let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn a_reply_that_is_not_streamed_has_its_usage_counted() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // A whole body, so it arrives with a `content-length`.
+    let app = Router::new().fallback(|| async {
+        r#"{"type":"message","usage":{"input_tokens":12,"output_tokens":77}}"#
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-whole-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "messages", "baseUrl": format!("http://{up}") } },
+            "models": { "mine": { "provider": "g", "id": "mine" } },
+            "harnesses": { "claude": { "anthropic": format!("http://{up}") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    // A provider's model and Claude's own: both are passed through as they come.
+    for model in ["mine", "claude-opus-5-5"] {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == model).await;
+        assert_eq!(
+            (
+                line["inputTokens"].as_u64(),
+                line["outputTokens"].as_u64(),
+                line["ttfbMs"].is_u64()
+            ),
+            (Some(12), Some(77), true),
+            "{line}"
+        );
+    }
+    // A `HEAD` reply has no body to count, and its length is all it says of one.
+    let head = client()
+        .head(format!("http://{router}/api/hello"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.headers()["content-length"], "65");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -2022,7 +2199,7 @@ async fn registrations_count_live_sessions() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
         .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {
@@ -2051,7 +2228,7 @@ async fn retiring_closes_registrations() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     use std::io::Write;
     let mut shim = std::net::TcpStream::connect(addr).unwrap();
-    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: x\r\n\r\n")
+    shim.write_all(b"GET /__register HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
         .unwrap();
     for _ in 0..50 {
         if state.clients.load(Ordering::SeqCst) == 1 {

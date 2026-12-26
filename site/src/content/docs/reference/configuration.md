@@ -18,7 +18,7 @@ mmate checks the whole file when it loads it. An unknown key is refused, and so 
 names a model that does not exist; the error gives the file and the key path, such as
 `harnesses.vscode.roles.nextEdit: no model "gone"; see 'mmate models'`. There is no migration from older
 versions. Edits are picked up within a couple of seconds, and a file that does not load is ignored
-while the previous config keeps serving. `listen` and `auditLog` are read when the router starts.
+while the previous config keeps serving. `listen.host`, `listen.port` and `auditLog` are read when the router starts.
 
 ## Example
 
@@ -51,7 +51,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 | `sources` | Where other models come from: `opencode` and `codex`. |
 | `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
 | `profiles` | Named ways to open Claude Code on one of your models, with [`mmate run`](/harnesses/claude-code/#profiles). |
-| `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. |
+| `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. `allowedHosts` lists [more names the router answers to](/concepts/security/#what-it-listens-on), such as `["host.docker.internal"]`: bare names or addresses, on any port. Empty by default. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
 
 ## `providers.<name>`

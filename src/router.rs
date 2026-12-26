@@ -11,13 +11,14 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::request::Parts;
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use bytes::Bytes;
 use futures_util::Stream;
 use hyper_util::client::proxy::matcher::{Intercept, Matcher};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -685,6 +686,11 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
+    // With a length hyper stops at the last byte, so the body is never read to its end, where usage is counted.
+    // A `HEAD` reply has no body to read, and its length is all it says of one.
+    if record.method != "HEAD" {
+        headers.remove("content-length");
+    }
     record.status = res.status().as_u16();
     let status = res.status();
     if record.moves && limit::reached_until(status, res.headers(), now_ms() / 1000).is_some() {
@@ -710,10 +716,11 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
-    /// Swaps in a reloaded config. What was bound at start (`listen`, the audit file) stays.
+    /// Swaps in a reloaded config. What was bound at start (the address, the audit file) stays.
     pub fn reload(&self, mut cfg: Config) {
         let current = self.cfg();
-        cfg.listen = current.listen.clone();
+        cfg.listen.host.clone_from(&current.listen.host);
+        cfg.listen.port = current.listen.port;
         cfg.audit_log = current.audit_log.clone();
         *self.cfg.write().unwrap() = Arc::new(cfg);
     }
@@ -861,6 +868,28 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
     let own = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     !authority.host().eq_ignore_ascii_case("api.anthropic.com")
         && !authority.as_str().eq_ignore_ascii_case(&own)
+}
+
+/// The host a request names when it is neither this computer nor in `listen.allowedHosts`. A web page can point its own
+/// domain name at 127.0.0.1 (DNS rebinding), is then same-origin with the router, and could call and read every route:
+/// what gives it away is that its requests still name that domain. The port is not looked at: a forwarded one differs,
+/// and neither `localhost` nor a loopback address can be rebound on any port. A request that names no host is not a
+/// browser's.
+fn foreign_host(allowed: &[String], req: &Request<Body>) -> Option<String> {
+    // No web page can make a browser send the absolute form, and of those only the router's own requests and the ones
+    // for Anthropic's API (ADR 0031) get this far (`is_for_another_host`). A plain `Host` naming the API is not taken:
+    // whoever controls DNS could rebind it, and no caller sends one.
+    if req.uri().scheme().is_some() {
+        return None;
+    }
+    let named = String::from_utf8_lossy(req.headers().get("host")?.as_bytes()).into_owned();
+    let ours = named.parse::<Authority>().is_ok_and(|authority| {
+        let host = authority.host().trim_matches(['[', ']']);
+        host.eq_ignore_ascii_case("localhost")
+            || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            || allowed.iter().any(|name| name.eq_ignore_ascii_case(host))
+    });
+    (!ours).then_some(named)
 }
 
 /// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
@@ -1122,6 +1151,15 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
     }
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
+    }
+    // After the two above, which are for other hosts by design and which no web page can make a browser send.
+    if let Some(host) = foreign_host(&app.cfg().listen.allowed_hosts, &req) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            &format!(
+                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without port or brackets to `listen.allowedHosts` in mmate's config"
+            ),
+        );
     }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
         return serve(State(app), req).await;
@@ -1741,7 +1779,7 @@ async fn model_text(
     for attempt in 0..2 {
         let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
         for (k, v) in headers {
-            if k != "content-length" && k != "content-type" {
+            if k != "host" && k != "content-length" && k != "content-type" {
                 inner = inner.header(k, v);
             }
         }
@@ -2009,7 +2047,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     anthropic["stream"] = json!(streaming);
     let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
     for (k, v) in &parts.headers {
-        if k != "content-length" && k != "content-type" {
+        if k != "host" && k != "content-length" && k != "content-type" {
             inner = inner.header(k, v);
         }
     }
