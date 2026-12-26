@@ -2,12 +2,23 @@
 //! all, and the others must leave quietly (exit 0), not as a failure that makes their caller give up.
 
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
 
+/// One test of this file at a time, on macOS. It has no `pipe2`, so std marks a new pipe close-on-exec only after
+/// making it: a command another test starts in between keeps the pipe, and so does the router it starts. `output()`
+/// then waits for that router to leave, 10 s or more, instead of for its own command.
+// TODO: remove once https://github.com/rust-lang/rust/issues/95584 is fixed in the toolchain in use.
+fn alone() -> Option<MutexGuard<'static, ()>> {
+    static ONE: Mutex<()> = Mutex::new(());
+    cfg!(target_os = "macos").then(|| ONE.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 #[test]
 fn a_second_router_on_a_taken_port_exits_quietly() {
+    let _alone = alone();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -98,6 +109,7 @@ fn text(out: &std::process::Output) -> String {
 /// starting a second one. `mmate stop` stops only the router this state folder started.
 #[test]
 fn start_runs_one_router_and_stop_stops_only_its_own() {
+    let _alone = alone();
     let (dir, port) = private("start");
     let first = mmate(&dir, &dir, &["start"]);
     assert!(first.status.success(), "{}", text(&first));
@@ -135,6 +147,7 @@ fn start_runs_one_router_and_stop_stops_only_its_own() {
 /// router that can never bind it.
 #[test]
 fn a_port_held_by_another_program_fails_at_once() {
+    let _alone = alone();
     let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = holder.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -182,6 +195,7 @@ fn a_port_held_by_another_program_fails_at_once() {
 #[test]
 fn attach_stays_while_its_input_is_open_and_ends_with_it() {
     use std::io::{BufRead, BufReader};
+    let _alone = alone();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

@@ -931,6 +931,8 @@ pub mod tests_support {
                 }
             }
             let root = std::env::temp_dir().join(format!("mmate-tui-test-{}", std::process::id()));
+            // A process id comes back, and an earlier run's `credentials.json` with it.
+            let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("state")).unwrap();
             // Set before any test reads the folders: `mode::set` and the route files live there.
             unsafe {
