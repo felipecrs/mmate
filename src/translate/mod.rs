@@ -11,6 +11,7 @@
 
 pub mod chat;
 pub mod codex;
+pub mod completions;
 pub mod responses;
 
 use crate::config::Api;

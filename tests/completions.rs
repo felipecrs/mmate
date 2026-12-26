@@ -1,0 +1,184 @@
+//! `/v1/chat/completions` and `/v1/models`, for harnesses that speak the chat API only (ADR 0037).
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, Request, Response};
+use mmate::config::Config;
+use mmate::router;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
+
+/// A chat provider under `/chat`, one that is rate limited under `/limited`, Anthropic under the rest.
+async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> {
+    let path = req.uri().path().to_string();
+    let headers = req.headers().clone();
+    let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    log.lock()
+        .unwrap()
+        .push((path.clone(), headers, body.clone()));
+    let (status, kind, reply) = if path.starts_with("/limited") {
+        (
+            429,
+            "application/json",
+            json!({ "error": { "message": "no" } }).to_string(),
+        )
+    } else if path.ends_with("/chat/completions") {
+        (
+            200,
+            "application/json",
+            json!({ "id": "c", "object": "chat.completion", "choices": [] }).to_string(),
+        )
+    } else if body["stream"] == true {
+        let events = [
+            json!({ "type": "message_start", "message": { "id": "msg_1", "usage": { "input_tokens": 2 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "answered" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 3 } }),
+            json!({ "type": "message_stop" }),
+        ];
+        let sse = events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect();
+        (200, "text/event-stream", sse)
+    } else {
+        let message = json!({ "id": "msg_1", "type": "message", "role": "assistant", "stop_reason": "end_turn",
+            "content": [{ "type": "text", "text": "answered" }], "usage": { "input_tokens": 2, "output_tokens": 3 } });
+        (200, "application/json", message.to_string())
+    };
+    Response::builder()
+        .status(status)
+        .header("content-type", kind)
+        .body(Body::from(reply))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_chat_client_reaches_every_model() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit =
+        std::env::temp_dir().join(format!("mmate-completions-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{
+                "local": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false }},
+                "limited": {{ "api": "chat", "baseUrl": "{base}/limited/v1", "discover": false }},
+                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }} }},
+              "models": {{
+                "small": {{ "provider": "local", "id": "vendor/small" }},
+                "busy": {{ "provider": "limited", "id": "vendor/busy", "fallback": ["smart"] }},
+                "smart": {{ "provider": "claude", "id": "claude-x" }} }},
+              "harnesses": {{ "claude": {{ "anthropic": "{base}/native" }} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = |body: Value| {
+        client
+            .post(format!("http://{router}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer the-clients-own")
+            .body(body.to_string())
+            .send()
+    };
+    let sent = || log.lock().unwrap().last().cloned().unwrap();
+    let hi = |model: &str| json!({ "model": model, "seed": 7, "messages": [{ "role": "system", "content": "be brief" }, { "role": "user", "content": "hi" }] });
+
+    // A chat provider gets the client's request, with the upstream id and none of the client's key.
+    let res = ask(hi("small")).await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert!(res.text().await.unwrap().contains("chat.completion"));
+    let (path, headers, body) = sent();
+    assert_eq!(path, "/chat/v1/chat/completions");
+    assert_eq!(
+        (&body["model"], &body["seed"]),
+        (&json!("vendor/small"), &json!(7))
+    );
+    assert!(headers.get("authorization").is_none());
+
+    // Any other model is asked in its own API, and answers as a chat completion.
+    let res = ask(hi("smart")).await.unwrap();
+    let reply: Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    assert_eq!(reply["model"], "smart", "{reply}");
+    assert_eq!(reply["choices"][0]["message"]["content"], "answered");
+    assert_eq!(reply["choices"][0]["finish_reason"], "stop");
+    let (path, headers, body) = sent();
+    assert_eq!(path, "/anthropic/v1/messages");
+    assert_eq!(
+        (&body["model"], &body["system"]),
+        (&json!("claude-x"), &json!("be brief"))
+    );
+    assert!(headers.get("authorization").is_none() && body.get("seed").is_none());
+
+    let mut streamed = hi("smart");
+    streamed["stream"] = json!(true);
+    streamed["stream_options"] = json!({ "include_usage": true });
+    let res = ask(streamed).await.unwrap();
+    assert_eq!(res.headers()["content-type"], "text/event-stream");
+    let text = res.text().await.unwrap();
+    for needle in [
+        "chat.completion.chunk",
+        "\"content\":\"answered\"",
+        "\"total_tokens\":5",
+        "data: [DONE]",
+    ] {
+        assert!(text.contains(needle), "{needle} missing in {text}");
+    }
+
+    // A chat model at its limit hands over to a fallback on another API.
+    let res = ask(hi("busy")).await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(res.headers()["x-mmate-model"], "smart");
+    assert!(res.text().await.unwrap().contains("answered"));
+
+    let res = ask(hi("nope")).await.unwrap();
+    assert_eq!(res.status().as_u16(), 404);
+    assert!(res.text().await.unwrap().contains("nope"));
+
+    let list = |path: &str, anthropic: bool| {
+        let mut req = client.get(format!("http://{router}{path}"));
+        if anthropic {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
+        async move { req.send().await.unwrap().text().await.unwrap() }
+    };
+    let models: Value = serde_json::from_str(&list("/v1/models", false).await).unwrap();
+    let ids: Vec<&str> = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["busy", "small", "smart"]);
+    // Anthropic's clients and Codex still get what they got before.
+    list("/v1/models", true).await;
+    assert_eq!(sent().0, "/native/v1/models");
+    log.lock().unwrap().clear();
+    list("/v1/models?client_version=1.0.0", false).await;
+    assert_eq!(sent().0, "/native/v1/models");
+
+    // What did not reach the model is in the audit line.
+    let mut log_text = String::new();
+    for _ in 0..50 {
+        log_text = std::fs::read_to_string(&audit).unwrap_or_default();
+        if log_text.contains("\"seed\"") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(log_text.contains("\"seed\""), "{log_text}");
+    let _ = std::fs::remove_file(&audit);
+}

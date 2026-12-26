@@ -559,7 +559,11 @@ use crate::translate::chat::LEAKED_TOOL_CALL as LEAKED;
 
 /// The events that carry the first token of a reply: Anthropic's, and Responses' (what Codex gets from a
 /// provider that speaks it, passed through as it is).
-const TOKEN_EVENTS: [&str; 7] = [
+const TOKEN_EVENTS: [&str; 10] = [
+    // A chat stream passed through to a chat client. Its first chunk, with the role alone, matches none.
+    "\"delta\":{\"content\":",
+    "\"delta\":{\"reasoning",
+    "\"delta\":{\"tool_calls\":",
     "content_block_delta",
     "response.output_text.delta",
     "response.reasoning_text.delta",
@@ -1188,6 +1192,30 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if req.method() == Method::POST && matches!(path.as_str(), "/v1/responses" | "/responses") {
         return responses_call(app, req).await;
     }
+    if req.method() == Method::POST
+        && matches!(path.as_str(), "/v1/chat/completions" | "/chat/completions")
+    {
+        return completions_call(app, req).await;
+    }
+    // A chat client lists the models to choose from. One that speaks to Anthropic (through the proxy, or with its
+    // version header) gets Anthropic's list, and Codex, which names its own version, its own catalog.
+    if req.method() == Method::GET
+        && matches!(path.as_str(), "/v1/models" | "/models")
+        && req.uri().host() != Some("api.anthropic.com")
+        && !req.headers().contains_key("anthropic-version")
+        && !req
+            .uri()
+            .query()
+            .is_some_and(|q| q.contains("client_version"))
+    {
+        let models: Vec<Value> = app
+            .cfg()
+            .models
+            .iter()
+            .map(|(handle, m)| json!({ "id": handle, "object": "model", "created": 0, "owned_by": m.provider }))
+            .collect();
+        return json_response(StatusCode::OK, &json!({ "object": "list", "data": models }));
+    }
     let query = req
         .uri()
         .query()
@@ -1443,6 +1471,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             return error_response(StatusCode::BAD_REQUEST, &format!("mmate: {why}"));
         }
         record.dropped = gaps.dropped;
+        if let Some(left) = parts.extensions.get::<ClientDropped>() {
+            record.dropped.extend(&left.0);
+        }
     }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
@@ -1892,7 +1923,212 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let tail = futures_util::stream::once(async move {
         Ok::<Bytes, axum::Error>(Bytes::from(last.lock().unwrap().finish()))
     });
-    let mut response = Response::new(Body::from_stream(chunks.chain(tail)));
+    event_stream(Body::from_stream(chunks.chain(tail)))
+}
+
+/// The fields of a chat request left out on the way to the Messages API, for the audit line.
+#[derive(Clone)]
+struct ClientDropped(Vec<&'static str>);
+
+/// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
+/// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).
+async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+        Ok(b) => b,
+        Err(e) => {
+            return openai_error(
+                StatusCode::BAD_REQUEST,
+                &format!("cannot read request body: {e}"),
+            );
+        }
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return openai_error(StatusCode::BAD_REQUEST, "request body is not JSON");
+    };
+    let cfg = app.cfg();
+    let Some(asked) = parsed["model"].as_str() else {
+        return openai_error(StatusCode::BAD_REQUEST, "the request names no model");
+    };
+    let Some(mut first) = cfg.resolve(asked) else {
+        let why = format!("mmate: {}", cfg.no_model(asked));
+        return openai_error(StatusCode::NOT_FOUND, &why);
+    };
+    if !first.model.vision
+        && crate::upstream::has_new_image(&parsed)
+        && let Some(other) = first
+            .model
+            .image_model
+            .as_deref()
+            .and_then(|h| cfg.resolve(h))
+    {
+        first = other;
+    }
+    let chain: Vec<&str> = std::iter::once(first.handle)
+        .chain(first.model.fallback.iter().map(String::as_str))
+        .collect();
+    let last = chain.len() - 1;
+    for (i, handle) in chain.iter().enumerate() {
+        let r = cfg.resolve(handle).expect("a fallback names a model");
+        let mut res = if r.provider.api == Api::Chat {
+            completions_forward(&app, &parts, &r, &parsed, asked).await
+        } else {
+            completions_pivot(&app, &parts, &r, &parsed).await
+        };
+        if i < last && worth_a_fallback(res.status()) {
+            continue;
+        }
+        if last > 0
+            && let Ok(v) = HeaderValue::from_str(handle)
+        {
+            res.headers_mut().insert("x-mmate-model", v);
+        }
+        return res;
+    }
+    unreachable!("the last model's answer is returned above")
+}
+
+/// The request of a chat client, sent to a chat provider.
+async fn completions_forward(
+    app: &Arc<App>,
+    parts: &Parts,
+    r: &crate::config::Resolved<'_>,
+    body: &Value,
+    asked: &str,
+) -> Response<Body> {
+    let mut record = Record::new(
+        app,
+        &parts.method,
+        "/v1/chat/completions",
+        Some(asked.into()),
+    );
+    record.harness = harness_of(&parts.headers, false);
+    record.target = r.provider_name.to_string();
+    record.upstream_model = Some(r.model.id.clone());
+    record.timeout = r.model.timeout_seconds;
+    record.handle = Some(r.handle.to_string());
+    record.effort = body["reasoning_effort"].as_str().map(str::to_string);
+    record.session = crate::upstream::session_of(&parts.headers, Some(body));
+    let env = |n: &str| crate::auth::env(n);
+    let credential = |n: &str| crate::auth::api_key(n);
+    if let Some(message) =
+        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
+    {
+        record.status = 401;
+        record.error = Some(message.clone());
+        return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
+    }
+    let mut p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
+    record.upstream_effort = p.body["reasoning_effort"].as_str().map(str::to_string);
+    let plain = serde_json::to_vec(&p.body).expect("json value");
+    dump_request(
+        app,
+        &mut record,
+        Some(r.provider),
+        &p.url,
+        &p.headers,
+        &plain,
+        None,
+    );
+    let out = crate::upstream::encode(r.provider, &mut p.headers, plain);
+    retryable(
+        app.forward(
+            record,
+            p.url,
+            Method::POST,
+            p.headers,
+            reqwest::Body::from(out),
+        )
+        .await,
+    )
+    .await
+}
+
+/// The request of a chat client for a model on another API: asked of the router as an Anthropic one, and the
+/// reply turned back into a chat completion.
+async fn completions_pivot(
+    app: &Arc<App>,
+    parts: &Parts,
+    r: &crate::config::Resolved<'_>,
+    body: &Value,
+) -> Response<Body> {
+    let (mut anthropic, mut dropped) = match crate::translate::completions::request(body) {
+        Ok(translated) => translated,
+        Err(why) => return openai_error(StatusCode::BAD_REQUEST, &format!("mmate: {why}")),
+    };
+    anthropic["model"] = json!(r.handle);
+    let streaming = body["stream"] == true;
+    anthropic["stream"] = json!(streaming);
+    let off = anthropic["output_config"]["effort"] == "off";
+    if off && r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()) {
+        dropped.push("reasoning_effort");
+    }
+    let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
+    for (k, v) in &parts.headers {
+        if k != "content-length" && k != "content-type" {
+            inner = inner.header(k, v);
+        }
+    }
+    // A chat client may name its conversation in the body only, and providers route by session. Not as Claude
+    // Code's header, which would make this request look like Claude Code's.
+    if !parts.headers.contains_key("x-session-id")
+        && let Some(id) = crate::upstream::session_of(&parts.headers, Some(body))
+    {
+        inner = inner.header("x-session-id", id);
+    }
+    let inner = inner
+        .header("content-type", "application/json")
+        .extension(ClientDropped(dropped))
+        .body(Body::from(anthropic.to_string()))
+        .expect("request");
+    let res = retryable(Box::pin(serve(State(app.clone()), inner)).await).await;
+    let (head, reply) = res.into_parts();
+    if !head.status.is_success() {
+        let bytes = axum::body::to_bytes(reply, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let mut res = openai_error(
+            head.status,
+            v["error"]["message"].as_str().unwrap_or("the model failed"),
+        );
+        if let Some(wait) = head.headers.get("retry-after") {
+            res.headers_mut().insert("retry-after", wait.clone());
+        }
+        return res;
+    }
+    let created = now_ms() / 1000;
+    if !streaming {
+        let bytes = axum::body::to_bytes(reply, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        return match serde_json::from_slice::<Value>(&bytes) {
+            Ok(m) => json_response(
+                StatusCode::OK,
+                &crate::translate::completions::message(&m, r.handle, created),
+            ),
+            Err(_) => openai_error(StatusCode::BAD_GATEWAY, "the model sent no JSON"),
+        };
+    }
+    use futures_util::StreamExt;
+    let translator = Arc::new(Mutex::new(crate::translate::completions::Stream::new(
+        r.handle,
+        created,
+        body["stream_options"]["include_usage"] == true,
+    )));
+    let last = translator.clone();
+    let chunks = reply
+        .into_data_stream()
+        .map(move |c| c.map(|b| Bytes::from(translator.lock().unwrap().feed(&b))));
+    let tail = futures_util::stream::once(async move {
+        Ok::<Bytes, axum::Error>(Bytes::from(last.lock().unwrap().finish()))
+    });
+    event_stream(Body::from_stream(chunks.chain(tail)))
+}
+
+/// A reply of server-sent events that the router made.
+fn event_stream(body: Body) -> Response<Body> {
+    let mut response = Response::new(body);
     response.headers_mut().insert(
         "content-type",
         HeaderValue::from_static("text/event-stream"),

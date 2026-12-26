@@ -123,6 +123,10 @@ pub fn request(body: &Value, model: &str) -> Value {
     if !body["max_tokens"].is_null() {
         out["max_output_tokens"] = body["max_tokens"].clone();
     }
+    let format = &body["output_config"]["format"];
+    if format["type"] == "json_schema" {
+        out["text"] = json!({ "format": { "type": "json_schema", "name": "reply", "schema": format["schema"], "strict": false } });
+    }
     let gone = super::withdrawn(body);
     let tools: Vec<Value> = body["tools"]
         .as_array()

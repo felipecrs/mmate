@@ -2,8 +2,8 @@
 //! The router and `probe` both build requests here, so a measurement sees what Claude Code would.
 
 use crate::config::{
-    Api, CLAUDE_CODE, CLAUDE_CODE_SYSTEM, HeaderEdit, HeaderSetting, OAUTH_BETA, Off, Provider,
-    Reasoning, Resolved, expand_env,
+    Api, CLAUDE_CODE, CLAUDE_CODE_SYSTEM, HeaderEdit, HeaderSetting, Model, OAUTH_BETA, Off,
+    Provider, Reasoning, Resolved, expand_env,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
@@ -59,7 +59,7 @@ pub fn has_new_image(request: &Value) -> bool {
     fn any(v: &Value) -> bool {
         match v {
             Value::Array(items) => items.iter().any(any),
-            Value::Object(map) => map.get("type") == Some(&json!("image")) || map.values().any(any),
+            Value::Object(map) => map.get("type").is_some_and(is_image) || map.values().any(any),
             _ => false,
         }
     }
@@ -71,11 +71,16 @@ pub fn has_new_image(request: &Value) -> bool {
     })
 }
 
+/// The `type` of an image block of the Messages API, or of an image part of a chat request.
+fn is_image(kind: &Value) -> bool {
+    kind == "image" || kind == "image_url"
+}
+
 fn strip_images(v: &mut Value) {
     match v {
         Value::Array(items) => {
             for item in items.iter_mut() {
-                if item["type"] == "image" {
+                if is_image(&item["type"]) {
                     *item = json!({ "type": "text", "text": "[an image was here; this model cannot read images]" });
                 } else {
                     strip_images(item);
@@ -210,7 +215,7 @@ fn has_image(request: &Value) -> bool {
     fn any(v: &Value) -> bool {
         match v {
             Value::Array(items) => items.iter().any(any),
-            Value::Object(map) => map.get("type") == Some(&json!("image")) || map.values().any(any),
+            Value::Object(map) => map.get("type").is_some_and(is_image) || map.values().any(any),
             _ => false,
         }
     }
@@ -579,15 +584,118 @@ pub fn prepare(
     {
         add_system_prefix(&mut body, prefix);
     }
+    let session = session_of(client, None);
+    configure(p, m, &mut body, session.as_deref());
+    let url = match (p.api, count) {
+        (Api::Messages, false) => p.url("/v1/messages"),
+        (Api::Messages, true) => p.url("/v1/messages/count_tokens"),
+        (Api::Chat, _) => p.url("/chat/completions"),
+        (Api::Responses, _) => p.url("/responses"),
+    };
+    let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
+    mark(p, &mut headers, anthropic);
+    Prepared {
+        url,
+        headers,
+        body,
+        api: p.api,
+    }
+}
+
+/// What a chat provider is sent for a chat client's request: the client's own body, with the model's quirks
+/// applied as `prepare` applies them.
+pub fn prepare_chat(
+    r: &Resolved,
+    request: &Value,
+    client: &HeaderMap,
+    env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
+) -> Prepared {
+    let (p, m) = (r.provider, r.model);
+    let mut body = request.clone();
+    body["model"] = json!(m.id);
+    if !m.vision {
+        strip_images(&mut body);
+    }
+    if let Some(cap) = m.max_output {
+        for key in ["max_tokens", "max_completion_tokens"] {
+            if body[key].as_u64().is_some_and(|asked| asked > cap) {
+                body[key] = json!(cap);
+            }
+        }
+    }
+    if let Some(text) = m.instructions.as_ref().or(p.instructions.as_ref())
+        && !text.trim().is_empty()
+        && body["tools"].as_array().is_some_and(|t| !t.is_empty())
+        && body["tool_choice"] != "none"
+    {
+        add_chat_instructions(&mut body, text);
+    }
+    if let Some(rs) = &m.reasoning {
+        let asked = body["reasoning_effort"].as_str().map(|e| match e {
+            "none" => "off",
+            "minimal" if !rs.levels.iter().any(|l| l == e) => "low",
+            e => e,
+        });
+        match rs.effort.as_deref().or(asked).map(str::to_string) {
+            // No way to turn reasoning off: the provider reads what the client sent.
+            Some(level) if level == "off" && rs.off.is_none() => {}
+            Some(level) => {
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("reasoning_effort");
+                }
+                apply_reasoning(&mut body, rs, Api::Chat, Some(&level));
+            }
+            None => {}
+        }
+    }
+    let session = session_of(client, Some(request));
+    configure(p, m, &mut body, session.as_deref());
+    let mut headers = headers(client, session.as_deref(), p, env, credential);
+    mark(p, &mut headers, request);
+    Prepared {
+        url: p.url("/chat/completions"),
+        headers,
+        body,
+        api: Api::Chat,
+    }
+}
+
+/// Adds the configured instructions to the system message a chat request starts with, or starts it with one:
+/// some models take a single system message only.
+fn add_chat_instructions(body: &mut Value, text: &str) {
+    let Some(messages) = body["messages"].as_array_mut() else {
+        return;
+    };
+    if let Some(first) = messages
+        .first_mut()
+        .filter(|m| m["role"] == "system" || m["role"] == "developer")
+    {
+        match &mut first["content"] {
+            Value::String(s) => {
+                *s = format!("{s}\n\n{text}");
+                return;
+            }
+            Value::Array(parts) => {
+                parts.push(json!({ "type": "text", "text": text }));
+                return;
+            }
+            _ => {}
+        }
+    }
+    messages.insert(0, json!({ "role": "system", "content": text }));
+}
+
+/// The last steps of every body, whatever made it: what the config adds, renames, drops and rewrites.
+fn configure(p: &Provider, m: &Model, body: &mut Value, session: Option<&str>) {
     if let Some(over) = &p.body {
-        merge(&mut body, over);
+        merge(body, over);
     }
     if let Some(over) = &m.body {
-        merge(&mut body, over);
+        merge(body, over);
     }
-    let session = session_of(client, None);
-    if let (Some(path), Some(id)) = (&p.session_body, &session) {
-        set_path(&mut body, path, json!(id));
+    if let (Some(path), Some(id)) = (&p.session_body, session) {
+        set_path(body, path, json!(id));
     }
     if let Some(name) = &m.max_tokens_param
         && name != "max_tokens"
@@ -603,29 +711,20 @@ pub fn prepare(
         }
     }
     for rule in &p.replace {
-        replace_text(&mut body, rule.path.as_deref(), &rule.find, &rule.with);
+        replace_text(body, rule.path.as_deref(), &rule.find, &rule.with);
     }
-    let url = match (p.api, count) {
-        (Api::Messages, false) => p.url("/v1/messages"),
-        (Api::Messages, true) => p.url("/v1/messages/count_tokens"),
-        (Api::Chat, _) => p.url("/chat/completions"),
-        (Api::Responses, _) => p.url("/responses"),
-    };
-    let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
+}
+
+/// The headers that say what a request carries, for the providers that ask for them.
+fn mark(p: &Provider, headers: &mut HeaderMap, request: &Value) {
     if let Some(name) = &p.initiator_header {
-        let agent = last_message_is_tool_result(anthropic);
-        set_header(&mut headers, name, if agent { "agent" } else { "user" });
+        let agent = last_message_is_tool_result(request);
+        set_header(headers, name, if agent { "agent" } else { "user" });
     }
     if let Some(name) = &p.vision_header
-        && has_image(anthropic)
+        && has_image(request)
     {
-        set_header(&mut headers, name, "true");
-    }
-    Prepared {
-        url,
-        headers,
-        body,
-        api: p.api,
+        set_header(headers, name, "true");
     }
 }
 
