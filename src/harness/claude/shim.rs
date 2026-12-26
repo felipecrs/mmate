@@ -65,10 +65,21 @@ pub fn record_bin() -> Result<(), String> {
     std::fs::write(bin_file(), me.display().to_string()).map_err(|e| e.to_string())
 }
 
-/// The recorded program, unless it is older than this one: a record from before an upgrade (or from before `stable`)
-/// would start an old router.
+/// The program `install` recorded, for the router and `MMATE_BIN`; this one instead when the recorded one is older (a
+/// record from before an upgrade, or from before `stable`).
 pub fn recorded_bin() -> Option<PathBuf> {
-    record().filter(|bin| older_program(bin, VERSION).is_none())
+    unless_older(record()?, VERSION)
+}
+
+/// `bin`, or this program when `bin` is an older mmate. Never the Desktop shim, which is named `claude`: run by its
+/// path, it is Claude Code.
+fn unless_older(bin: PathBuf, mine: &str) -> Option<PathBuf> {
+    if older_program(&bin, mine).is_none() {
+        return Some(bin);
+    }
+    process::exe_path()
+        .ok()
+        .filter(|me| me.file_stem().is_none_or(|name| name != "claude"))
 }
 
 fn record() -> Option<PathBuf> {
@@ -91,7 +102,8 @@ pub fn stale_record() -> Option<crate::harness::Check> {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Whether version `theirs` is older than `mine`, number by number; a pre-release suffix is ignored.
+/// Whether version `theirs` is older than `mine`, number by number; a pre-release suffix is ignored. A build from source
+/// (`0.0.0-development`) is not: its version says nothing about its age.
 fn older(theirs: &str, mine: &str) -> bool {
     let numbers = |v: &str| {
         let release = v.split('-').next().unwrap_or(v);
@@ -100,7 +112,7 @@ fn older(theirs: &str, mine: &str) -> bool {
             .map(|n| n.parse().unwrap_or(0))
             .collect::<Vec<u32>>()
     };
-    numbers(theirs) < numbers(mine)
+    !theirs.ends_with("-development") && numbers(theirs) < numbers(mine)
 }
 
 /// The version of the mmate at `program` when it is older than `mine`; `None` also when it does not say.
@@ -139,22 +151,27 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
-    let url = format!("http://{host_port}");
-    if router_pid(&host_port).is_some() {
-        return not_outdated(&host_port, VERSION).map(|()| url);
-    }
-    // Something else holds the port: the router started now could never bind it.
-    if TcpStream::connect(&host_port).is_ok() {
-        return Err(port_taken(cfg.listen.port));
-    }
-    spawn_router(&host_port)?;
+    let mut started = false;
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
-    for _ in 0..60 {
-        std::thread::sleep(Duration::from_millis(250));
-        // An older session may have started its own router first.
-        if router_pid(&host_port).is_some() {
-            return not_outdated(&host_port, VERSION).map(|()| url);
+    for attempt in 0..60 {
+        match health(&host_port) {
+            Some(router) => match not_outdated(&host_port, &router, VERSION) {
+                Ok(()) => return Ok(format!("http://{host_port}")),
+                // A router upgraded a moment ago takes a few seconds to hand over to its successor.
+                Err(why) if attempt >= 20 => return Err(why),
+                Err(_) => {}
+            },
+            None if !started => {
+                // Something else holds the port: the router started now could never bind it.
+                if TcpStream::connect(&host_port).is_ok() {
+                    return Err(port_taken(cfg.listen.port));
+                }
+                spawn_router(&host_port)?;
+                started = true;
+            }
+            None => {}
         }
+        std::thread::sleep(Duration::from_millis(250));
     }
     Err(format!(
         "the router did not answer on {host_port} within 15 seconds of being started"
@@ -164,11 +181,8 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
 /// Refuses a router older than this mmate, which would silently drop what this one counts on (0.14.0 forwarded only the
 /// new messages of a Claude Code thread). One that names no version is from before routers did. It is not stopped here:
 /// a session is likely using it, since an on-demand router exits ten seconds after its last one.
-fn not_outdated(host_port: &str, mine: &str) -> Result<(), String> {
-    let Some(health) = get(host_port, "/__healthz") else {
-        return Ok(());
-    };
-    let theirs = health["version"].as_str();
+fn not_outdated(host_port: &str, router: &serde_json::Value, mine: &str) -> Result<(), String> {
+    let theirs = router["version"].as_str();
     if theirs.is_some_and(|theirs| !older(theirs, mine)) {
         return Ok(());
     }
@@ -230,14 +244,15 @@ pub fn port_taken(port: u16) -> String {
     )
 }
 
-/// The process id of the mmate router answering at `host_port`, from one tiny blocking GET of its
-/// health endpoint. `None` when nothing answers, or something that is not mmate's router.
+/// The process id of the mmate router answering at `host_port`. `None` when nothing answers, or something that is not
+/// mmate's router.
 pub fn router_pid(host_port: &str) -> Option<u32> {
-    let body = get(host_port, "/__healthz")?;
-    (body["ok"] == true)
-        .then(|| body["pid"].as_u64())??
-        .try_into()
-        .ok()
+    health(host_port)?["pid"].as_u64()?.try_into().ok()
+}
+
+/// What the router at `host_port` says of itself, from one tiny blocking GET of its health endpoint.
+fn health(host_port: &str) -> Option<serde_json::Value> {
+    get(host_port, "/__healthz").filter(|body| body["ok"] == true && body["pid"].is_u64())
 }
 
 /// The JSON a router at `host_port` answers `path` with, from one tiny blocking GET that reads only
@@ -1040,40 +1055,46 @@ mod tests {
     /// A newer launcher once reused a 0.14.0 router, which forwarded only the last message of a thread.
     #[test]
     fn a_router_older_than_the_launcher_is_refused_not_used() {
-        let router = |health: &'static str| {
+        // A router that answers its health check with each reply in turn, then with the last one.
+        let start = |replies: Vec<String>| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             std::thread::spawn(move || {
-                for mut s in listener.incoming().flatten() {
+                for (i, mut s) in listener.incoming().flatten().enumerate() {
                     let mut request = [0u8; 256];
                     let _ = s.read(&mut request);
-                    let _ = write!(s, "HTTP/1.1 200 OK\r\n\r\n{health}");
+                    let reply = &replies[i.min(replies.len() - 1)];
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\n\r\n{reply}");
                 }
             });
-            port
-        };
-        let start = |health| {
-            let port = router(health);
             let cfg = format!(r#"{{ "listen": {{ "port": {port} }} }}"#);
             shared_router(&Config::parse(&cfg).unwrap())
         };
         // Routers from before the health check named a version.
-        let e = start(r#"{"ok":true,"pid":1}"#).unwrap_err();
+        let old = r#"{"ok":true,"pid":1}"#.to_string();
+        let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
+        let e = start(vec![old.clone()]).unwrap_err();
         assert!(e.contains("`mmate restart`"), "{e}");
-        let same = format!(r#"{{"ok":true,"pid":1,"version":"{VERSION}"}}"#);
-        assert!(start(same.leak()).is_ok());
-        assert!(start(r#"{"ok":true,"pid":1,"version":"999.0.0"}"#).is_ok());
+        assert!(start(vec![new.clone()]).is_ok());
+        // Upgraded a moment ago: the old one still answers while it hands over.
+        assert!(start(vec![old.clone(), old, new]).is_ok());
 
-        assert!(older("0.14.0", "0.17.0"));
+        let named = |version: &str| {
+            let router = serde_json::json!({ "ok": true, "pid": 1, "version": version });
+            not_outdated("127.0.0.1:1", &router, "0.19.0")
+        };
+        let e = named("0.18.0").unwrap_err();
+        assert!(e.contains("older mmate (0.18.0)"), "{e}");
+        assert!(named("0.19.0").is_ok());
         // By number, not by text.
-        assert!(older("0.9.0", "0.17.0"));
-        assert!(!older("0.17.0", "0.17.0"));
-        assert!(!older("1.0.0", "0.17.0"));
+        assert!(named("0.100.0").is_ok());
+        assert!(named("0.9.0").is_err());
+        // A build from source says nothing about its age.
+        assert!(named("0.0.0-development").is_ok());
     }
 
-    /// What `recorded_bin` passes over: the program says it is older.
     #[test]
-    fn a_recorded_program_is_asked_its_version() {
+    fn an_older_recorded_program_gives_way_to_this_one() {
         let dir = folder("version");
         #[cfg(windows)]
         let (file, script) = ("mmate.cmd", "@echo mmate 0.14.0\r\n");
@@ -1086,8 +1107,15 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        assert_eq!(
+            unless_older(program.clone(), "0.17.0"),
+            process::exe_path().ok()
+        );
+        assert_eq!(
+            unless_older(program.clone(), "0.14.0"),
+            Some(program.clone())
+        );
         assert_eq!(older_program(&program, "0.17.0").as_deref(), Some("0.14.0"));
-        assert_eq!(older_program(&program, "0.14.0"), None);
         assert_eq!(older_program(&dir.join("missing"), "0.17.0"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

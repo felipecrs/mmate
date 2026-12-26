@@ -24,7 +24,9 @@ A router older than the mmate that finds it is refused, not used: it can silentl
 (0.14.0, started from the path `install` had recorded before an upgrade, forwarded only the new messages of a Claude
 Code thread: 86 input tokens where the request before had 57,799). It is not stopped for the user: an on-demand
 router exits ten seconds after its last session, so one still up is likely serving someone, whose requests would be cut.
-A recorded program that reports an older version is passed over the same way, and `mmate doctor` says so.
+The refusal waits five seconds first, since a router upgraded a moment ago is handing over to its successor. A recorded
+program that reports an older version is passed over, and `mmate doctor` says so. A build from source
+(`0.0.0-development`) never counts as older.
 
 ## Evidence
 
