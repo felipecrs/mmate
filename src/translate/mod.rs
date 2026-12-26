@@ -96,18 +96,18 @@ pub fn is_server_tool(tool: &Value) -> bool {
     !tool["type"].is_null() && tool["type"] != "custom"
 }
 
-/// Why a request is refused whose only tools are ones the server runs, which a translated request cannot carry: left
-/// out, the model gets a bare "search for X" and answers from memory, and the harness takes that for the result.
+/// Why a request is refused whose only tools a translated request cannot carry: left out, the model gets a bare
+/// "search for X" and answers from memory, and the harness takes that for the result.
 pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> String {
     let kinds: Vec<&str> = tools.iter().filter_map(|t| t["type"].as_str()).collect();
     format!(
-        "`{}` cannot run on a `{target}` provider and is all this request has, so the model could only make its result up; use a model on the `{instead}` API",
+        "`{}` cannot be carried to a `{target}` provider and is all this request has, so the model could only make a result up; use a model on a `{instead}` provider that takes it",
         kinds.join("`, `")
     )
 }
 
 /// What a request asks for that its target API cannot take.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gaps {
     /// A feature with no translation yet: the request is refused with this reason.
     pub refused: Option<String>,

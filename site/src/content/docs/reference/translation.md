@@ -40,7 +40,8 @@ Anthropic and OpenAI run web search on their own servers, and a translated reque
   result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
   Without that tool the model answers from memory and Claude Code takes the answer for search results.
   To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
-  (an MCP server).
+  (an MCP server). With a `fallback` list, a fallback on another API refuses the search too, and its
+  refusal is the answer.
 - **Codex's `web_search`** goes with its other tools, so it is left out and logged. A request with
   nothing else is refused, on a `chat` or `messages` model.
 - **A chat program's `web_search_options`** is left out and logged when the request has tools of its

@@ -717,6 +717,14 @@ mod tests {
     }
 
     #[test]
+    fn web_search_options_beside_a_tool_of_the_clients_is_left_out() {
+        let (_, dropped) = request(&json!({ "messages": [{ "role": "user", "content": "hi" }],
+            "web_search_options": {}, "tools": [{ "type": "function", "function": { "name": "a" } }] }))
+        .unwrap();
+        assert_eq!(dropped, ["web_search_options"]);
+    }
+
+    #[test]
     fn what_would_change_the_meaning_is_refused() {
         let user = json!([{ "role": "user", "content": "hi" }]);
         for (extra, why) in [
