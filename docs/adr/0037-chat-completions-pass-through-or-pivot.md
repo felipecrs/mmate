@@ -18,6 +18,14 @@ mmate already had providers that speak it, but no route a client could call.
 - **Any other model is asked through `/v1/messages`** inside the router, so its credential, translation,
   image model and audit line are the ones it already has. This is what `/v1/responses` does.
 - **Fallbacks** run in the chat handler, so each model of the chain takes whichever of the two paths fits.
+  A chat provider's reply is held until it says something, as the translated chat path holds it, so one
+  that accepts a request and then fails still hands over.
+- **A sampling setting a model refuses** is taken off and the request sent again, once, as inline
+  completions do. Chat programs send `temperature` by habit, and recent Claude models refuse it.
+- **OpenAI's other APIs** (embeddings, legacy completions, audio, images) are answered 404 here. Passed
+  on like any unknown path, they took the program's key to Anthropic.
+- **The route takes `application/json` only.** A browser must then ask before posting from another
+  site, and the router never says yes.
 
 `GET /v1/models` lists the models in OpenAI's shape. The router already forwarded that path to
 Anthropic, so it keeps doing so for a request through the proxy to `api.anthropic.com`, for one with an
@@ -37,3 +45,5 @@ reasoning". Dropping only some of a run is an error, so the router sends none of
 
 - A route that starts the router for a program that cannot: `mmate serve` is the way for now.
 - CORS headers. A web page must not be able to read what the router's keys can buy.
+- A `Host` check against DNS rebinding, which would have to cover every route of the router.
+- Prompt caching for a client that does not mark its own (a chat program, Codex) on a Claude model.

@@ -3,6 +3,7 @@
 //! request for a chat provider is passed through as it is, and every other model is reached through this,
 //! with Anthropic as the pivot (ADR 0037).
 
+use super::codex::push;
 use serde_json::{Value, json};
 
 /// Fields of a request that change cost, sampling or bookkeeping, not what is asked: left out, and logged.
@@ -72,6 +73,14 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
     )
 }
 
+/// `block` with the `cache_control` marker the client put on `from`. A provider that takes none has it logged.
+fn marked(mut block: Value, from: &Value) -> Value {
+    if !from["cache_control"].is_null() {
+        block["cache_control"] = from["cache_control"].clone();
+    }
+    block
+}
+
 /// The blocks of a message's content: a string, or text and image parts.
 fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>, String> {
     let text = |t: &str| json!({ "type": "text", "text": t });
@@ -85,9 +94,9 @@ fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>
                 "text" => p["text"]
                     .as_str()
                     .filter(|t| !t.is_empty())
-                    .map(|t| Ok(text(t))),
-                "refusal" => p["refusal"].as_str().map(|t| Ok(text(t))),
-                "image_url" => Some(image(p, dropped)),
+                    .map(|t| Ok(marked(text(t), p))),
+                "refusal" => p["refusal"].as_str().map(|t| Ok(marked(text(t), p))),
+                "image_url" => Some(image(p, dropped).map(|b| marked(b, p))),
                 other => Some(Err(format!(
                     "a \"{other}\" content part cannot be sent to this model"
                 ))),
@@ -111,22 +120,6 @@ fn tool_use(call: &Value) -> Result<Value, String> {
         _ => json!({ "invalid_arguments": arguments }),
     };
     Ok(json!({ "type": "tool_use", "id": call["id"], "name": function["name"], "input": input }))
-}
-
-fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
-    if blocks.is_empty() {
-        return;
-    }
-    // Anthropic wants alternating roles: consecutive messages of one role (tool results among them) are one.
-    if let Some(content) = messages
-        .last_mut()
-        .filter(|last| last["role"] == role)
-        .and_then(|last| last["content"].as_array_mut())
-    {
-        content.extend(blocks);
-        return;
-    }
-    messages.push(json!({ "role": role, "content": blocks }));
 }
 
 /// The `name` of a tool a chat request defines or names.
@@ -157,7 +150,7 @@ fn tools(body: &Value, out: &mut Value, dropped: &mut Vec<&'static str>) -> Resu
         if let Some(d) = function["description"].as_str() {
             t["description"] = json!(d);
         }
-        tools.push(t);
+        tools.push(marked(marked(t, function), tool));
     }
     let choice = &body["tool_choice"];
     let mut choice = match (choice.as_str(), choice["type"].as_str()) {
@@ -228,7 +221,7 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         return Err("only text replies are supported".into());
     }
 
-    let mut system: Vec<String> = vec![];
+    let mut system: Vec<Value> = vec![];
     let mut messages: Vec<Value> = vec![];
     for m in body["messages"]
         .as_array()
@@ -240,8 +233,8 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         match m["role"].as_str().unwrap_or_default() {
             "system" | "developer" => system.extend(
                 blocks(&m["content"], &mut dropped)?
-                    .iter()
-                    .filter_map(|b| b["text"].as_str().map(String::from)),
+                    .into_iter()
+                    .filter(|b| b["type"] == "text"),
             ),
             "user" => push(&mut messages, "user", blocks(&m["content"], &mut dropped)?),
             "assistant" => {
@@ -306,16 +299,29 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         None | Some("text") => {}
         // Emulated: the Messages API has no JSON mode without a schema.
         Some("json_object") => {
-            system.push("Reply with one JSON object and nothing else.".into());
+            system.push(
+                json!({ "type": "text", "text": "Reply with one JSON object and nothing else." }),
+            );
         }
         Some("json_schema") => {
-            out["output_config"]["format"] =
-                json!({ "type": "json_schema", "schema": format["json_schema"]["schema"] });
+            let asked = &format["json_schema"];
+            if asked["strict"] == true {
+                leave_out(&mut dropped, "strict");
+            }
+            let mut schema = asked["schema"].clone();
+            // The Messages API has no field for the description: it goes in the schema, which the model reads.
+            if let Some(d) = asked["description"].as_str()
+                && schema.is_object()
+                && schema["description"].is_null()
+            {
+                schema["description"] = json!(d);
+            }
+            out["output_config"]["format"] = json!({ "type": "json_schema", "schema": schema });
         }
         Some(other) => return Err(format!("response_format \"{other}\" is not supported")),
     }
     if !system.is_empty() {
-        out["system"] = json!(system.join("\n\n"));
+        out["system"] = Value::Array(system);
     }
     tools(body, &mut out, &mut dropped)?;
     Ok((out, dropped))
@@ -572,7 +578,10 @@ mod tests {
                 { "role": "tool", "tool_call_id": "c2", "content": [{ "type": "text", "text": "no" }] },
                 { "role": "user", "content": "and?" } ] });
         let (r, dropped) = request(&body).unwrap();
-        assert_eq!(r["system"], "be brief\n\ndev note");
+        assert_eq!(
+            (&r["system"][0]["text"], &r["system"][1]["text"]),
+            (&json!("be brief"), &json!("dev note"))
+        );
         assert_eq!(r["max_tokens"], 100);
         assert_eq!(r["stop_sequences"], json!(["END"]));
         assert_eq!(r["output_config"]["effort"], "low");
@@ -638,9 +647,24 @@ mod tests {
         let (r, _) = ask(json!({ "response_format": { "type": "json_object" },
             "tool_choice": { "type": "allowed_tools", "allowed_tools": { "mode": "required", "tools": [{ "type": "function", "function": { "name": "b" } }] } } }))
         .unwrap();
-        assert!(r["system"].as_str().unwrap().contains("JSON"));
+        assert!(r["system"][0]["text"].as_str().unwrap().contains("JSON"));
         assert_eq!(r["tool_choice"]["type"], "any");
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn markers_and_descriptions_are_carried_and_strict_is_named() {
+        let cache = json!({ "type": "ephemeral" });
+        let body = json!({ "messages": [{ "role": "system", "content": [{ "type": "text", "text": "s", "cache_control": cache }] },
+            { "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": cache }] }],
+            "tools": [{ "type": "function", "function": { "name": "a" }, "cache_control": cache }],
+            "response_format": { "type": "json_schema", "json_schema": { "name": "n", "description": "d", "strict": true, "schema": { "type": "object" } } } });
+        let (r, dropped) = request(&body).unwrap();
+        assert_eq!(r["system"][0]["cache_control"], cache);
+        assert_eq!(r["messages"][0]["content"][0]["cache_control"], cache);
+        assert_eq!(r["tools"][0]["cache_control"], cache);
+        assert_eq!(r["output_config"]["format"]["schema"]["description"], "d");
+        assert_eq!(dropped, ["strict"]);
     }
 
     #[test]

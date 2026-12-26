@@ -30,19 +30,27 @@ A model on a `chat` provider gets your request as it is, with the model's own se
 `instructions`, `body`, `drop` and `replace`.
 
 A model on a `messages` or `responses` provider is asked in that API, and the reply comes back as a
-chat completion or as its stream, tool calls and reasoning (`reasoning_content`) included.
+chat completion or as its stream, tool calls included.
 
 - **Refused**, with the reason: more than one choice (`n`), log probabilities, audio, files,
   custom tools and the old `functions` fields.
 - **Left out**, and named in the audit log: penalties, `seed`, `logit_bias`, `metadata`, `user` and
-  other fields these APIs have no place for, and reasoning the program sends back.
+  other fields these APIs have no place for, `strict`, and reasoning the program sends back.
 - **Emulated**: `response_format: json_object` becomes an instruction to reply with JSON, and
   `tool_choice: allowed_tools` offers only those tools.
 
-Claude 5 models refuse a `temperature` or `top_p` of the program's own. If yours sends one, add
-`"drop": ["safeguards", "metadata", "temperature", "top_p"]` to the provider or the model.
+## Claude models
+
+- A `temperature` or `top_p` that a model refuses is left off: the request is sent again without it,
+  and the audit log says so.
+- Recent Claude models refuse a forced tool (`tool_choice: required` or a named function), and a
+  `json_schema` needs `"additionalProperties": false` on every object. Their error comes back as it is.
+- Claude returns reasoning (`reasoning_content`) only when asked. Set
+  `"body": { "thinking": { "type": "adaptive", "display": "summarized" } }` on a model that takes it.
 
 ## Limits
 
 - The router listens on this machine only, and asks for no key.
-- A program that runs in a web page cannot call it: the router sends no CORS headers.
+- A web page on another site cannot post here: the route takes `application/json` only and sends no
+  CORS headers. The router does not check the `Host` header, so a page that rebinds its own domain
+  name to this machine is not stopped.

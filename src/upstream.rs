@@ -593,6 +593,17 @@ pub fn prepare(
         (Api::Responses, _) => p.url("/responses"),
     };
     let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
+    // The Messages API requires it, and the client's own is not passed on (a chat or Responses client sends none).
+    // What the config says, even `null`, wins.
+    if p.api == Api::Messages
+        && !headers.contains_key("anthropic-version")
+        && !p
+            .headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("anthropic-version"))
+    {
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+    }
     mark(p, &mut headers, anthropic);
     Prepared {
         url,
@@ -747,6 +758,30 @@ mod tests {
     }
     fn req(effort: &str) -> Value {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
+    }
+
+    #[test]
+    fn a_chat_clients_request_gets_the_models_settings() {
+        let models = r#"{ "m": { "provider": "o", "id": "v/m", "vision": false, "maxOutput": 100,
+            "instructions": "use tools well", "reasoning": { "levels": ["low", "high"] } } }"#;
+        let c = cfg(models, "");
+        let request = json!({ "model": "m", "max_tokens": 500, "reasoning_effort": "minimal",
+            "tools": [{ "type": "function", "function": { "name": "a" } }],
+            "messages": [{ "role": "system", "content": "be brief" },
+                { "role": "user", "content": [{ "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } }] }] });
+        let body = prepare_chat(
+            &c.resolve("m").unwrap(),
+            &request,
+            &HeaderMap::new(),
+            &env,
+            &no_credential,
+        )
+        .body;
+        assert_eq!(body["model"], "v/m");
+        assert_eq!(body["max_tokens"], 100);
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["messages"][0]["content"], "be brief\n\nuse tools well");
+        assert!(!body["messages"].to_string().contains("base64"));
     }
 
     #[test]

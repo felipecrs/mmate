@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 type Log = Arc<Mutex<Vec<(String, HeaderMap, Value)>>>;
 
-/// A chat provider under `/chat`, one that is rate limited under `/limited`, Anthropic under the rest.
+/// A chat provider under `/chat`, one that is rate limited under `/limited`, one that takes a request and then
+/// fails under `/broken`, and Anthropic (which takes no `temperature`) under the rest.
 async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> {
     let path = req.uri().path().to_string();
     let headers = req.headers().clone();
@@ -28,12 +29,34 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
             "application/json",
             json!({ "error": { "message": "no" } }).to_string(),
         )
+    } else if path.starts_with("/broken") {
+        let error = json!({ "error": { "message": "host down" } });
+        if body["stream"] == true {
+            let role = json!({ "choices": [{ "delta": { "role": "assistant", "content": "" } }] });
+            (
+                200,
+                "text/event-stream",
+                format!("data: {role}\n\ndata: {error}\n\n"),
+            )
+        } else {
+            (200, "application/json", error.to_string())
+        }
+    } else if path.ends_with("/chat/completions") && body["stream"] == true {
+        let chunk = json!({ "object": "chat.completion.chunk", "choices": [{ "delta": { "content": "streamed through" } }] });
+        (
+            200,
+            "text/event-stream",
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        )
     } else if path.ends_with("/chat/completions") {
         (
             200,
             "application/json",
             json!({ "id": "c", "object": "chat.completion", "choices": [] }).to_string(),
         )
+    } else if body.get("temperature").is_some() {
+        let error = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "`temperature` is deprecated for this model." } });
+        (400, "application/json", error.to_string())
     } else if body["stream"] == true {
         let events = [
             json!({ "type": "message_start", "message": { "id": "msg_1", "usage": { "input_tokens": 2 } } }),
@@ -75,11 +98,15 @@ async fn a_chat_client_reaches_every_model() {
               "providers": {{
                 "local": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false }},
                 "limited": {{ "api": "chat", "baseUrl": "{base}/limited/v1", "discover": false }},
-                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }} }},
+                "broken": {{ "api": "chat", "baseUrl": "{base}/broken/v1", "discover": false }},
+                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false, "sessionHeaders": ["x-session-affinity"] }} }},
               "models": {{
                 "small": {{ "provider": "local", "id": "vendor/small" }},
                 "busy": {{ "provider": "limited", "id": "vendor/busy", "fallback": ["smart"] }},
-                "smart": {{ "provider": "claude", "id": "claude-x" }} }},
+                "smart": {{ "provider": "claude", "id": "claude-x" }},
+                "flaky": {{ "provider": "broken", "id": "vendor/flaky", "fallback": ["smart"] }},
+                "blind": {{ "provider": "local", "id": "vendor/blind", "vision": false, "imageModel": "seeing", "fallback": ["smart"] }},
+                "seeing": {{ "provider": "limited", "id": "vendor/seeing" }} }},
               "harnesses": {{ "claude": {{ "anthropic": "{base}/native" }} }} }}"#,
         json!(audit.to_string_lossy())
     ))
@@ -118,10 +145,22 @@ async fn a_chat_client_reaches_every_model() {
     let (path, headers, body) = sent();
     assert_eq!(path, "/anthropic/v1/messages");
     assert_eq!(
-        (&body["model"], &body["system"]),
+        (&body["model"], &body["system"][0]["text"]),
         (&json!("claude-x"), &json!("be brief"))
     );
     assert!(headers.get("authorization").is_none() && body.get("seed").is_none());
+    // A chat client sends no version header, which the Messages API requires.
+    assert_eq!(headers["anthropic-version"], "2023-06-01");
+
+    // A sampling setting the model refuses is left off and the request sent again.
+    let mut warm = hi("smart");
+    warm["temperature"] = json!(0.2);
+    warm["prompt_cache_key"] = json!("conv-1");
+    let res = ask(warm).await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let (_, headers, body) = sent();
+    assert!(body.get("temperature").is_none());
+    assert_eq!(headers["x-session-affinity"], "conv-1");
 
     let mut streamed = hi("smart");
     streamed["stream"] = json!(true);
@@ -144,6 +183,28 @@ async fn a_chat_client_reaches_every_model() {
     assert_eq!(res.headers()["x-mmate-model"], "smart");
     assert!(res.text().await.unwrap().contains("answered"));
 
+    let mut streamed = hi("small");
+    streamed["stream"] = json!(true);
+    let res = ask(streamed).await.unwrap();
+    assert!(res.text().await.unwrap().contains("streamed through"));
+
+    // A provider that accepts and then fails still hands over, streamed or not.
+    for stream in [true, false] {
+        let mut request = hi("flaky");
+        request["stream"] = json!(stream);
+        let res = ask(request).await.unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(res.headers()["x-mmate-model"], "smart");
+        assert!(res.text().await.unwrap().contains("answered"));
+    }
+
+    // An image goes to the model's `imageModel`, and the `fallback` list is still the asked model's.
+    let mut seen = hi("blind");
+    seen["messages"] = json!([{ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": "data:image/png;base64,AA" } }] }]);
+    let res = ask(seen).await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    assert_eq!(res.headers()["x-mmate-model"], "smart");
+
     let res = ask(hi("nope")).await.unwrap();
     assert_eq!(res.status().as_u16(), 404);
     assert!(res.text().await.unwrap().contains("nope"));
@@ -162,7 +223,36 @@ async fn a_chat_client_reaches_every_model() {
         .iter()
         .map(|m| m["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["busy", "small", "smart"]);
+    assert_eq!(ids, ["blind", "busy", "flaky", "seeing", "small", "smart"]);
+    let one: Value = serde_json::from_str(&list("/v1/models/smart", false).await).unwrap();
+    assert_eq!(one["id"], "smart");
+
+    // Nothing else of a chat client's reaches Anthropic with its key, and a web page's preflight and `text/plain`
+    // post go nowhere.
+    log.lock().unwrap().clear();
+    let url = |path: &str| format!("http://{router}{path}");
+    let embeddings = client
+        .post(url("/v1/embeddings"))
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(embeddings.status().as_u16(), 404);
+    let plain = client
+        .post(url("/v1/chat/completions"))
+        .header("content-type", "text/plain")
+        .body(hi("small").to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status().as_u16(), 415);
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, url("/v1/chat/completions"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status().as_u16(), 405);
+    assert!(log.lock().unwrap().is_empty());
     // Anthropic's clients and Codex still get what they got before.
     list("/v1/models", true).await;
     assert_eq!(sent().0, "/native/v1/models");
@@ -180,5 +270,6 @@ async fn a_chat_client_reaches_every_model() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(log_text.contains("\"seed\""), "{log_text}");
+    assert!(log_text.contains("\"temperature\""), "{log_text}");
     let _ = std::fs::remove_file(&audit);
 }
