@@ -16,7 +16,7 @@ pub mod responses;
 pub mod textcall;
 
 use crate::config::Api;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
@@ -121,6 +121,68 @@ fn blocks_of(body: &Value) -> impl Iterator<Item = &Value> {
     system.chain(messages)
 }
 
+/// Whether anything in the request is marked for Anthropic's prompt cache.
+fn marks_cache(body: &Value) -> bool {
+    let marked = |b: &Value| !b["cache_control"].is_null();
+    marked(body)
+        || blocks_of(body)
+            .chain(body["tools"].as_array().into_iter().flatten())
+            // The parts of a tool result can carry their own.
+            .any(|b| marked(b) || b["content"].as_array().into_iter().flatten().any(marked))
+}
+
+/// Marks the request of a client that cannot mark its own (a chat program, Codex), so that Anthropic caches its
+/// prompt: at the end of what new conversations share (the instructions, else the tools), and at the end of the
+/// conversation, which the next turn reads. A request that marks anything is left as it is.
+pub fn mark_cache(body: &mut Value) {
+    if marks_cache(body) {
+        return;
+    }
+    let mark = json!({ "type": "ephemeral" });
+    if let Some(text) = body["system"].as_str() {
+        body["system"] = json!([{ "type": "text", "text": text }]);
+    }
+    let shared = if body["system"].is_array() {
+        "system"
+    } else {
+        "tools"
+    };
+    if let Some(block) = body
+        .get_mut(shared)
+        .and_then(Value::as_array_mut)
+        .and_then(|blocks| blocks.last_mut())
+    {
+        block["cache_control"] = mark.clone();
+    }
+    // The last block that takes a marker, which may be before the last message.
+    if let Some(block) = body
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(|m| m.get_mut("content")?.as_array_mut())
+        .flat_map(|blocks| blocks.iter_mut().rev())
+        .find(|b| takes_marker(b))
+    {
+        block["cache_control"] = mark;
+    }
+}
+
+/// Anthropic takes no marker on a thinking block or on an empty one. An empty tool result is passed over too:
+/// the docs do not say, and a marker just before it caches as much.
+fn takes_marker(block: &Value) -> bool {
+    let empty = |v: &Value| {
+        v.is_null() || v.as_str() == Some("") || v.as_array().is_some_and(Vec::is_empty)
+    };
+    match block["type"].as_str() {
+        Some("thinking") => false,
+        Some("text") => !empty(&block["text"]),
+        Some("tool_result") => !empty(&block["content"]),
+        _ => true,
+    }
+}
+
 /// Checks an Anthropic request against the API it is being translated to. `cache_markers` says the
 /// provider takes `cache_control` as it is.
 pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
@@ -159,13 +221,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             }
         }
     }
-    let has_cache_marker = blocks_of(body).any(|b| !b["cache_control"].is_null())
-        || body["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|t| !t["cache_control"].is_null());
-    if has_cache_marker && !(cache_markers && api == Api::Chat) {
+    if marks_cache(body) && !(cache_markers && api == Api::Chat) {
         out.dropped.push("cache_control");
     }
     if definitions(body).into_iter().any(is_server_tool) {
@@ -259,7 +315,15 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+
+    #[test]
+    fn a_thinking_block_takes_no_marker() {
+        let mut body = json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "text", "text": "a" }, { "type": "thinking", "thinking": "t", "signature": "s" }] }] });
+        mark_cache(&mut body);
+        let said = &body["messages"][0]["content"];
+        assert!(said[0]["cache_control"].is_object() && said[1]["cache_control"].is_null());
+    }
 
     #[test]
     fn a_block_with_no_translation_is_refused_and_one_that_is_only_a_record_is_not() {
