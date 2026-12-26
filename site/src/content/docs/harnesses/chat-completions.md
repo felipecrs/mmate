@@ -62,5 +62,5 @@ chat completion or as its stream, tool calls included.
 - A web page on another site cannot post here: the route takes `application/json` only and sends no
   CORS headers. A page that rebinds its own domain name to this machine is refused too, since the
   router [checks the `Host` header](/concepts/security/#what-it-listens-on).
-- A program that reaches the router under another name, such as `host.docker.internal` from a
-  container, gets that refusal too. Use `127.0.0.1` or `localhost`.
+- A program that reaches the router under another name or address, such as `host.docker.internal`
+  from a container, gets that refusal too. Use `127.0.0.1` or `localhost`.

@@ -547,6 +547,10 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
         "it never reached the host"
     );
 
+    // The `Host` check is for what the router serves itself: a proxy's client names other hosts by design.
+    let res = via.get("http://example.invalid/").send().await.unwrap();
+    assert_eq!(res.status(), 502);
+
     // A host that is not there is a 502 that names it, not a hang.
     let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let gone_addr = gone.local_addr().unwrap();
