@@ -38,6 +38,11 @@ fn init() {
                 "MMATE_STATE",
                 std::env::temp_dir().join(format!("mmate-test-{}", std::process::id())),
             );
+            // `/__refresh` reads the config again: never the one of the machine running the tests.
+            std::env::set_var(
+                "MMATE_CONFIG",
+                std::env::temp_dir().join("mmate-no-config.jsonc"),
+            );
         }
     });
 }
@@ -671,13 +676,15 @@ async fn a_web_pages_request_is_refused_on_every_route() {
         }
         req.send()
     };
-    let page: [&[(&str, &str)]; 6] = [
+    let page: [&[(&str, &str)]; 8] = [
         &[
             ("origin", "https://other.example"),
             ("sec-fetch-site", "cross-site"),
         ],
         &[("origin", "http://other.example")],
         &[("origin", "http://localhost:3000")],
+        &[("origin", "http://tauri.localhost.other.example")],
+        &[("origin", "http://tauri.localhost:3000")],
         // A sandboxed frame or a local file.
         &[("origin", "null")],
         // An image or a link: no `Origin`.
@@ -699,12 +706,15 @@ async fn a_web_pages_request_is_refused_on_every_route() {
     }
     assert!(r.gateway.lock().unwrap().is_empty() && r.anthropic.lock().unwrap().is_empty());
 
-    let program: [&[(&str, &str)]; 5] = [
+    let program: [&[(&str, &str)]; 7] = [
         &[],
         // Node's `fetch`, VS Code's by default.
         &[("sec-fetch-mode", "cors")],
         &[("sec-fetch-site", "none"), ("sec-fetch-mode", "no-cors")],
         &[("origin", "chrome-extension://abcdef")],
+        // A Tauri app on Windows, whose HTTP plugin adds its webview's origin.
+        &[("origin", "http://tauri.localhost")],
+        &[("origin", "https://tauri.localhost")],
         &[
             ("origin", "app://obsidian.md"),
             ("sec-fetch-site", "cross-site"),
@@ -717,7 +727,14 @@ async fn a_web_pages_request_is_refused_on_every_route() {
             assert_eq!(res.status(), 200, "{path} {headers:?}");
         }
     }
-    assert_eq!(r.gateway.lock().unwrap().len(), 10);
+    assert_eq!(r.gateway.lock().unwrap().len(), 14);
+
+    // Under a name in `listen.allowedHosts` a browser marks no `GET`, so the reload takes `POST` only.
+    let res = ask(reqwest::Method::GET, "/__refresh", &[]).await.unwrap();
+    assert!(
+        res.text().await.unwrap().contains("anthropic-1"),
+        "a reload"
+    );
 }
 
 /// `listen.allowedHosts` adds names (a container's `host.docker.internal`) to the ones the router answers to, and a
@@ -754,6 +771,14 @@ async fn an_allowed_host_is_answered_and_a_reload_adds_one() {
         assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
     }
     assert_eq!(ask("host.docker.internal").await.unwrap().status(), 403);
+
+    // A listed name is where a program may call the router, not a site that may: a page there is refused.
+    let res = client()
+        .get(format!("http://{addr}/__healthz"))
+        .header("host", "mybox:1")
+        .header("origin", "http://mybox:3000")
+        .send();
+    assert_eq!(res.await.unwrap().status(), 403);
 }
 
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its

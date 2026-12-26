@@ -10,16 +10,20 @@ The router holds the user's keys and asks for no login. A web page cannot read a
 
 The router answers 403 to a request a browser sends for a web page, on every route and method:
 
-- an `Origin` that is `null` or an `http:` or `https:` one;
+- an `Origin` that is `null` or an `http:` or `https:` one, except `http://tauri.localhost` and `https://tauri.localhost`;
 - with no `Origin`, a `Sec-Fetch-Site` other than `none` (a page's image or link).
 
 `CONNECT` and requests for another host are not checked, as for `Host`: a browser sends neither unless the router is set up as its proxy, and one that a session drives to test a site names that site as its `Origin`.
 
 An `Origin` with a scheme of its own (`chrome-extension:`, `app:`) is served. A web page cannot send one, and a program with the permission reads replies without CORS, so refusing it would break it.
 
+A Tauri app on Windows is such a program with an `http:` origin. Its [HTTP plugin](https://github.com/tauri-apps/plugins-workspace/blob/014cb2ce80d121d8517f71aec1ad446ee1aaa088/plugins/http/src/commands.rs#L500-L511) adds the webview's origin, which [Tauri](https://github.com/tauri-apps/tauri/blob/3da58562fd5bf671610d2d71d169665b44710498/crates/tauri/src/manager/mod.rs#L355-L368) makes `http://tauri.localhost` (or `https:`) on Windows and Android, and `tauri://localhost` elsewhere. A remote site cannot have it: [Chromium](https://github.com/chromium/chromium/blob/98e89df5c2e1d3aa59d154addde52a6960461ea1/net/base/url_util.cc) and [Firefox](https://github.com/mozilla-firefox/firefox/blob/300cd2a1df86beb0fe2708782c0862fc92b089a3/netwerk/dns/DNS.cpp#L257-L271) answer every `*.localhost` name with loopback themselves.
+
+`listen.allowedHosts` says which names programs may call the router by, not which pages may: a page served under a listed name is refused like any other. A browser marks no `GET` to such a name over plain `http:`, so a route that changes something takes `POST` only (`/__refresh`).
+
 ## Why not require `application/json` on the model routes
 
-It was the other candidate. It has to be added to every route that reaches a model, does nothing for a `GET` that changes something (`/__refresh`), and is not enough where the router passes a browser's preflight on to Anthropic's API, which can approve it. The chat completions route keeps its rule.
+It was the other candidate. It has to be added to every route that reaches a model, does nothing for `/__refresh`, which takes no body, and is not enough where the router passes a browser's preflight on to Anthropic's API, which can approve it. The chat completions route keeps its rule.
 
 ## What callers send
 
@@ -41,5 +45,6 @@ Go's [`http.CrossOriginProtection`](https://pkg.go.dev/net/http#CrossOriginProte
 
 ## Not covered
 
-- A browser too old for both headers on a `GET`. Every current one sends `Origin` on a post.
+- A `GET` with neither header: from a browser too old for them, or to a name in `listen.allowedHosts`. No `GET` route spends a key or reloads anything. Every current browser sends `Origin` on a post.
+- How Safari resolves `tauri.localhost` was not checked.
 - Another program on this computer, which can call the router as before ([security](../../site/src/content/docs/concepts/security.md)).

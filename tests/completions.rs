@@ -288,6 +288,7 @@ async fn a_chat_client_reaches_every_model() {
         "//v1/embeddings",
         "/v1/responses/",
         "/v1//responses",
+        "/v1/chat//completions",
     ] {
         let res = client.post(url(path)).body("{}").send().await.unwrap();
         assert_eq!(res.status().as_u16(), 404, "{path}");

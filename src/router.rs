@@ -887,16 +887,18 @@ fn foreign_host(allowed: &[String], req: &Request<Body>) -> Option<String> {
 
 /// Whether a browser sends this for a web page. Such a page can post to 127.0.0.1 without asking first (a form,
 /// `text/plain`) and spend the user's keys, unable as it is to read the reply, and the router has no pages, so none of
-/// these is its own. A program sends no `Origin`, or one of its own scheme (an extension, a desktop app). A page's
-/// plain `GET` (an image, a link) has none either, but its `Sec-Fetch-Site` says that a site asked; VS Code's Electron
-/// `fetch` sends `none` (ADR 0039).
+/// these is its own. A program sends no `Origin`, or one of its own scheme (an extension, a desktop app); a Tauri app
+/// on Windows sends `tauri.localhost`, a name that stays on this machine. A page's plain `GET` (an image, a link) has
+/// none either, but its `Sec-Fetch-Site` says that a site asked; VS Code's Electron `fetch` sends `none` (ADR 0039).
 fn from_a_web_page(headers: &HeaderMap) -> bool {
     match headers.get("origin") {
         // `null` is a sandboxed frame or a local file.
-        Some(origin) => {
-            let origin = origin.as_bytes();
-            origin == b"null" || origin.starts_with(b"http:") || origin.starts_with(b"https:")
-        }
+        Some(origin) => match origin.as_bytes() {
+            b"http://tauri.localhost" | b"https://tauri.localhost" => false,
+            origin => {
+                origin == b"null" || origin.starts_with(b"http:") || origin.starts_with(b"https:")
+            }
+        },
         None => headers
             .get("sec-fetch-site")
             .is_some_and(|site| site != "none"),
@@ -1139,8 +1141,9 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
     }
-    // After the two above, which are for other hosts by design and which no web page can make a browser send (a
-    // browser that a session drives through this proxy names the site it tests as its `Origin`).
+    // The checks below are for requests to the router itself. The two above forward to other hosts, as a proxy must:
+    // a browser that a session drives through this one names the site under test as its `Origin`, and a page cannot make
+    // a browser without that proxy setting send either form.
     if let Some(host) = foreign_host(&app.cfg().listen.allowed_hosts, &req) {
         return error_response(
             StatusCode::FORBIDDEN,
@@ -1332,12 +1335,16 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         }
         // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there. By segment,
         // so that a doubled or trailing slash does not let one through.
-        let mut segments = path.split('/').filter(|s| !s.is_empty()).peekable();
-        segments.next_if_eq(&"v1");
+        let mut segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.first() == Some(&"v1") {
+            segments.remove(0);
+        }
         if matches!(
-            segments.next(),
-            Some("embeddings" | "completions" | "moderations" | "audio" | "images" | "responses")
-        ) || path.contains("/chat/completions")
+            segments.first(),
+            Some(
+                &("embeddings" | "completions" | "moderations" | "audio" | "images" | "responses")
+            )
+        ) || segments.windows(2).any(|w| w == ["chat", "completions"])
         {
             return openai_error(
                 StatusCode::NOT_FOUND,
@@ -1394,7 +1401,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             }));
             return Response::new(body);
         }
-        "/__refresh" => {
+        // `POST` only: under a name in `listen.allowedHosts` a browser does not mark a page's `GET`.
+        "/__refresh" if req.method() == Method::POST => {
             // Reads opencode and every provider's model list now (the band's Refresh button, `mmate
             // refresh`), then answers with what was found. The file, not the loaded config: the
             // band may have just switched opencode on or off.
