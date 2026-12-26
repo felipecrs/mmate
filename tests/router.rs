@@ -510,6 +510,15 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     );
     assert_eq!(r.anthropic.lock().unwrap().len(), 1);
 
+    // For a Responses client the router asks itself, and that request is not refused for the host the client named.
+    via.post("http://api.anthropic.com/v1/responses")
+        .header("content-type", "application/json")
+        .body(json!({ "model": "glm", "input": "hi" }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.gateway.lock().unwrap().len(), 2);
+
     // Another host's plain HTTP (a tool of the session, `HTTP_PROXY` sends it here) is passed on to that host, with
     // what the tool sent, and Anthropic never sees it.
     let res = via
@@ -566,7 +575,7 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
 
 /// A web page can point its own domain name at 127.0.0.1 (DNS rebinding) and call the router as its own site. Its
 /// requests still name that domain, so no route answers them. The names a program of this computer uses still work, on
-/// any port (a forwarded one differs); Claude Code's `api.anthropic.com` is the proxy test above.
+/// any port (a forwarded one differs); Claude Code's `api.anthropic.com` is taken through the proxy only (the test above).
 #[tokio::test]
 async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
     let r = rig("", false).await;
@@ -606,6 +615,7 @@ async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
         "localhost.rebound.example",
         "127.0.0.1.rebound.example",
         "api.anthropic.com.rebound.example",
+        "api.anthropic.com",
         "192.168.1.2:8789",
         "0.0.0.0:8789",
         "",
@@ -625,6 +635,14 @@ async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
         let res = ask(reqwest::Method::GET, "/__healthz", host).await.unwrap();
         assert_eq!(res.status(), 200, "{host}");
     }
+    // No browser leaves `Host` out, so a request without one is not a web page's.
+    use tokio::io::AsyncWriteExt;
+    let mut bare = tokio::net::TcpStream::connect(r.router).await.unwrap();
+    bare.write_all(b"GET /__healthz HTTP/1.0\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, _) = read_reply(&mut bare).await;
+    assert!(head.starts_with("HTTP/1.0 200"), "{head}");
 }
 
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its

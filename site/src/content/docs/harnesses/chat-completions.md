@@ -63,4 +63,5 @@ chat completion or as its stream, tool calls included.
   CORS headers. A page that rebinds its own domain name to this machine is refused too, since the
   router [checks the `Host` header](/concepts/security/#what-it-listens-on).
 - A program that reaches the router under another name or address, such as `host.docker.internal`
-  from a container, gets that refusal too. Use `127.0.0.1` or `localhost`.
+  from a container, gets that refusal too. In a container, use
+  [host networking](https://docs.docker.com/engine/network/drivers/host/) and `127.0.0.1`.

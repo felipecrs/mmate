@@ -862,21 +862,21 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
         && !authority.as_str().eq_ignore_ascii_case(&own)
 }
 
-/// The host a request names when it is neither this computer nor Anthropic's API, which reaches here through the proxy
-/// (ADR 0031). A web page can point its own domain name at 127.0.0.1 (DNS rebinding), is then same-origin with the
-/// router, and could call and read every route: what gives it away is that its requests still name that domain. The
-/// port is not looked at: a forwarded one differs, and none of these names can be rebound on any port. A request that
-/// names no host is not a browser's.
+/// The host a request names when it is not this computer. A web page can point its own domain name at 127.0.0.1 (DNS
+/// rebinding), is then same-origin with the router, and could call and read every route: what gives it away is that its
+/// requests still name that domain. The port is not looked at: a forwarded one differs, and neither `localhost` nor a
+/// loopback address can be rebound on any port. A request that names no host is not a browser's.
 fn foreign_host(req: &Request<Body>) -> Option<String> {
-    // The authority of the absolute form wins over `Host`, as for any proxy (RFC 9112, section 3.2.2).
-    let named = match req.uri().authority() {
-        Some(authority) => authority.to_string(),
-        None => String::from_utf8_lossy(req.headers().get("host")?.as_bytes()).into_owned(),
-    };
+    // No web page can make a browser send the absolute form, and of those only the router's own requests and the ones
+    // for Anthropic's API (ADR 0031) get this far (`is_for_another_host`). A plain `Host` naming the API is not taken:
+    // whoever controls DNS could rebind it, and no caller sends one.
+    if req.uri().scheme().is_some() {
+        return None;
+    }
+    let named = String::from_utf8_lossy(req.headers().get("host")?.as_bytes()).into_owned();
     let ours = named.parse::<Authority>().is_ok_and(|authority| {
         let host = authority.host().trim_matches(['[', ']']);
         host.eq_ignore_ascii_case("localhost")
-            || host.eq_ignore_ascii_case("api.anthropic.com")
             || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
     });
     (!ours).then_some(named)
@@ -1720,7 +1720,7 @@ async fn model_text(
     for attempt in 0..2 {
         let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
         for (k, v) in headers {
-            if k != "content-length" && k != "content-type" {
+            if k != "host" && k != "content-length" && k != "content-type" {
                 inner = inner.header(k, v);
             }
         }
@@ -1988,7 +1988,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     anthropic["stream"] = json!(streaming);
     let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
     for (k, v) in &parts.headers {
-        if k != "content-length" && k != "content-type" {
+        if k != "host" && k != "content-length" && k != "content-type" {
             inner = inner.header(k, v);
         }
     }

@@ -39,11 +39,18 @@ which adds `?client_version=`.
 
 This route's `application/json` rule does not stop a page that rebinds its own domain name to
 `127.0.0.1`: to the browser that page is the router's own site, so it can post and read the reply on
-any route. Its requests still name its domain. So the router answers 403 unless the request names
-`localhost`, a loopback address or `api.anthropic.com`, the name Claude Code's requests carry through
-the proxy ([ADR 0031](0031-the-router-is-a-proxy-not-a-base-url.md)).
+any route. Its requests still name its domain. So the router answers 403 to a request that names
+another host than `localhost` or a loopback address. Claude Code's requests name `api.anthropic.com`
+and arrive in absolute form, as a proxy's client sends them
+([ADR 0031](0031-the-router-is-a-proxy-not-a-base-url.md)), so they pass.
 
-- The port is not checked. A forwarded one differs, and none of those names can be rebound.
+Measured with a headless Chrome 159 that resolved `rebound.example` to `127.0.0.1`: without the check,
+a page of that origin listed the models and got a reply from `/v1/messages`; with it, both are 403.
+
+- The port is not checked. A forwarded one differs, and neither `localhost` nor a loopback address can
+  be rebound on any port.
+- `api.anthropic.com` is taken in absolute form only. Whoever controls DNS could rebind a plain `Host`
+  naming it, and no caller sends one.
 - `CONNECT` and requests for another host are not checked: naming other hosts is what a proxy's client
   does, and a browser sends neither unless the router is set up as its proxy.
 - A request with no `Host` is served. A browser always sends one.

@@ -13,11 +13,6 @@ This page says what it does with them.
 The router listens on `127.0.0.1`, port 8789 by default. `listen.host` must be a loopback address:
 mmate refuses any other. Other machines cannot reach the router.
 
-A web page that points its own domain name at `127.0.0.1` (DNS rebinding) is refused. To your browser
-the router would then be that page's own site, but the requests still name the page's domain, and the
-router answers them with a 403. What it serves itself has to name `localhost`, a loopback address or
-`api.anthropic.com` (Claude Code, through the proxy), on any port.
-
 Any program on your machine can: the router has no login of its own, because it holds only keys you
 gave it for models you chose. A program that can talk to the port can spend those keys, the same
 way a program that can read `credentials.json` can. Reading the file needs a program that runs as you or as an
@@ -25,6 +20,11 @@ administrator; the port is open to every program and every user of the computer.
 The router is also the HTTP proxy of a Claude Code session, so a program that talks to the port can have it
 connect to any host and port too, as it could by connecting itself. With a proxy of your own in the router's
 environment (`HTTPS_PROXY`), it connects through that proxy, with the user and password in its URL.
+
+A web page that points its own domain name at `127.0.0.1` (DNS rebinding) is refused. To your browser
+the router would then be that page's own site, but its requests still name the page's domain, and a
+request that names another host gets a 403. The router answers to `localhost`, to loopback addresses
+and, through the proxy only, to `api.anthropic.com` (Claude Code), on any port.
 
 ## What it keeps
 
