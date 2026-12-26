@@ -6,7 +6,8 @@ sidebar:
 ---
 
 The router listens on `127.0.0.1:8789` by default (`listen`). The `/__` routes are mmate's own. A request
-whose `Host` is another name gets a 403, on every route ([why](/concepts/security/#what-it-listens-on)).
+whose `Host` is another name gets a 403, on every route, unless `listen.allowedHosts` lists it
+([why](/concepts/security/#what-it-listens-on)).
 
 ## Model APIs
 

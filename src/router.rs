@@ -709,10 +709,11 @@ impl App {
         self.cfg.read().unwrap().clone()
     }
 
-    /// Swaps in a reloaded config. What was bound at start (`listen`, the audit file) stays.
+    /// Swaps in a reloaded config. What was bound at start (the address, the audit file) stays.
     pub fn reload(&self, mut cfg: Config) {
         let current = self.cfg();
-        cfg.listen = current.listen.clone();
+        cfg.listen.host.clone_from(&current.listen.host);
+        cfg.listen.port = current.listen.port;
         cfg.audit_log = current.audit_log.clone();
         *self.cfg.write().unwrap() = Arc::new(cfg);
     }
@@ -862,11 +863,12 @@ fn is_for_another_host(cfg: &Config, uri: &Uri) -> bool {
         && !authority.as_str().eq_ignore_ascii_case(&own)
 }
 
-/// The host a request names when it is not this computer. A web page can point its own domain name at 127.0.0.1 (DNS
-/// rebinding), is then same-origin with the router, and could call and read every route: what gives it away is that its
-/// requests still name that domain. The port is not looked at: a forwarded one differs, and neither `localhost` nor a
-/// loopback address can be rebound on any port. A request that names no host is not a browser's.
-fn foreign_host(req: &Request<Body>) -> Option<String> {
+/// The host a request names when it is neither this computer nor in `listen.allowedHosts`. A web page can point its own
+/// domain name at 127.0.0.1 (DNS rebinding), is then same-origin with the router, and could call and read every route:
+/// what gives it away is that its requests still name that domain. The port is not looked at: a forwarded one differs,
+/// and neither `localhost` nor a loopback address can be rebound on any port. A request that names no host is not a
+/// browser's.
+fn foreign_host(allowed: &[String], req: &Request<Body>) -> Option<String> {
     // No web page can make a browser send the absolute form, and of those only the router's own requests and the ones
     // for Anthropic's API (ADR 0031) get this far (`is_for_another_host`). A plain `Host` naming the API is not taken:
     // whoever controls DNS could rebind it, and no caller sends one.
@@ -878,6 +880,7 @@ fn foreign_host(req: &Request<Body>) -> Option<String> {
         let host = authority.host().trim_matches(['[', ']']);
         host.eq_ignore_ascii_case("localhost")
             || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            || allowed.iter().any(|name| name.eq_ignore_ascii_case(host))
     });
     (!ours).then_some(named)
 }
@@ -1119,10 +1122,12 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return forward_to_host(app, req).await;
     }
     // After the two above, which are for other hosts by design and which no web page can make a browser send.
-    if let Some(host) = foreign_host(&req) {
+    if let Some(host) = foreign_host(&app.cfg().listen.allowed_hosts, &req) {
         return error_response(
             StatusCode::FORBIDDEN,
-            &format!("this router answers as 127.0.0.1 or localhost, not as {host}"),
+            &format!(
+                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without its port to `listen.allowedHosts` in mmate's config"
+            ),
         );
     }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {

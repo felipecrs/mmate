@@ -454,6 +454,12 @@ pub struct Listen {
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    /// More names the router answers to, on any port, such as `host.docker.internal` for a program in a container. It
+    /// refuses a request that names any other host than `localhost` or a loopback address, so that a web page cannot
+    /// reach it by DNS rebinding, and whoever controls the DNS of a name listed here can. Bare names only: no scheme,
+    /// port, path or wildcard.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for Listen {
@@ -461,6 +467,7 @@ impl Default for Listen {
         Listen {
             host: default_host(),
             port: default_port(),
+            allowed_hosts: Vec::new(),
         }
     }
 }
@@ -843,6 +850,17 @@ impl Config {
         {
             return Err(format!(
                 "listen.host: \"{host}\" is not a loopback address; the router serves this machine only (use \"127.0.0.1\")"
+            ));
+        }
+        let bare = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_');
+        if let Some(name) = config
+            .listen
+            .allowed_hosts
+            .iter()
+            .find(|name| name.is_empty() || !name.bytes().all(bare))
+        {
+            return Err(format!(
+                "listen.allowedHosts: \"{name}\" is not a bare host name; give the name alone, such as \"host.docker.internal\", with no scheme, port, path or wildcard"
             ));
         }
         config.harnesses.claude.anthropic = config
@@ -1525,6 +1543,28 @@ mod tests {
         for host in ["::1", "0.0.0.0", "::", "192.168.1.2", "example.com"] {
             let e = with(&format!(r#""listen": {{ "host": "{host}" }}"#)).unwrap_err();
             assert!(e.starts_with("listen.host:"), "{host}: {e}");
+        }
+    }
+
+    #[test]
+    fn allowed_hosts_are_bare_names() {
+        let hosts = |list: &str| with(&format!(r#""listen": {{ "allowedHosts": {list} }}"#));
+        assert!(hosts(r#"["host.docker.internal", "My_Box", "192.168.1.2"]"#).is_ok());
+        for name in [
+            "",
+            "http://box",
+            "box:8789",
+            "box/v1",
+            "*.internal",
+            "*",
+            " box",
+            "[::1]",
+        ] {
+            let e = hosts(&format!(r#"["ok", "{name}"]"#)).unwrap_err();
+            assert!(
+                e.starts_with(&format!("listen.allowedHosts: \"{name}\"")),
+                "{name}: {e}"
+            );
         }
     }
 

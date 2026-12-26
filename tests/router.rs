@@ -645,6 +645,40 @@ async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
     assert!(head.starts_with("HTTP/1.0 200"), "{head}");
 }
 
+/// `listen.allowedHosts` adds names (a container's `host.docker.internal`) to the ones the router answers to, and a
+/// config reload is enough for it.
+#[tokio::test]
+async fn an_allowed_host_is_answered_and_a_reload_adds_one() {
+    init();
+    let config = |names: &str| {
+        Config::parse(&format!(
+            r#"{{ "listen": {{ "port": 0, "allowedHosts": {names} }}, "auditLog": "", "sources": {{ "codex": false }} }}"#
+        ))
+        .unwrap()
+    };
+    let (app, state) = router::app(config(r#"["Host.Docker.Internal"]"#));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = |host: &'static str| {
+        client()
+            .get(format!("http://{addr}/__healthz"))
+            .header("host", host)
+            .send()
+    };
+    for host in ["host.docker.internal:8789", "HOST.docker.internal"] {
+        assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
+    }
+    let res = ask("host.docker.internal.rebound.example").await.unwrap();
+    assert_eq!(res.status(), 403);
+    assert!(res.text().await.unwrap().contains("listen.allowedHosts"));
+
+    assert_eq!(ask("mybox").await.unwrap().status(), 403);
+    state.reload(config(r#"["mybox"]"#));
+    assert_eq!(ask("mybox:1").await.unwrap().status(), 200);
+    assert_eq!(ask("host.docker.internal").await.unwrap().status(), 403);
+}
+
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its
 /// `content-length` says. Gives up after ten seconds, so a router that never answers fails the test.
 async fn read_reply(s: &mut tokio::net::TcpStream) -> (String, String) {

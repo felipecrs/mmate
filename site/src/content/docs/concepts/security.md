@@ -26,6 +26,10 @@ the router would then be that page's own site, but its requests still name the p
 request that names another host gets a 403. The router answers to `localhost`, to loopback addresses
 and, through the proxy only, to `api.anthropic.com` (Claude Code), on any port.
 
+`listen.allowedHosts` adds names to those, for a program that reaches this machine under another one,
+such as a container. It is empty by default. List only a name whose DNS you trust: whoever controls it
+can point a web page at the router under that name.
+
 ## What it keeps
 
 | What | Where | Notes |
