@@ -64,6 +64,10 @@ A cache write costs 1.25 times the input price and a read a tenth of it or less
 model's [minimum length](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations) pays a quarter more for its input; below it nothing is
 written and nothing changes.
 
+Measured on `claude-haiku-5-5` (about 2,680 input tokens; two turns each of chat completions and Responses):
+without markers no cache tokens were written or read; with them the first turn wrote 2,670 to 2,674, and the
+second read those and wrote 7 more.
+
 A system or developer message sent mid-conversation is moved up into the system prompt, as before, so it
 starts the cache over.
 
