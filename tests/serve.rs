@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 const MMATE: &str = env!("CARGO_BIN_EXE_mmate");
 
-/// One test of this file at a time. macOS has no `pipe2`, so std marks a new pipe close-on-exec only after making it:
-/// a command another test starts in between keeps the pipe, and so does the router it starts. `output()` then waits
-/// for that router to leave, 10 s or more, instead of for its own command.
-fn alone() -> MutexGuard<'static, ()> {
+/// One test of this file at a time, on macOS. It has no `pipe2`, so std marks a new pipe close-on-exec only after
+/// making it: a command another test starts in between keeps the pipe, and so does the router it starts. `output()`
+/// then waits for that router to leave, 10 s or more, instead of for its own command.
+// TODO: remove once https://github.com/rust-lang/rust/issues/95584 is fixed in the toolchain in use.
+fn alone() -> Option<MutexGuard<'static, ()>> {
     static ONE: Mutex<()> = Mutex::new(());
-    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+    cfg!(target_os = "macos").then(|| ONE.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 #[test]
