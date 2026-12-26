@@ -24,6 +24,11 @@ Codex marks nothing for [Anthropic's prompt cache](https://platform.claude.com/d
 provider, or to a `chat` provider with `cacheControl: true`. On a Claude model that caches the instructions
 and the end of the conversation for five minutes.
 
+`codex exec --output-schema` reaches your model too. Claude takes a
+[subset of JSON Schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules#unsupported-features),
+so there a schema with `minimum`, `oneOf` and the like is a 400 that says so. A `chat` provider that refuses a
+schema is asked again without it ([Translation](/reference/translation/)).
+
 ## Choose a model
 
 ```jsonc partial

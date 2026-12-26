@@ -1259,6 +1259,121 @@ async fn chat_gateway(seen: Log) -> SocketAddr {
 }
 
 #[tokio::test]
+async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_again_without_it() {
+    init();
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        // An o-series model, which takes a schema and names the field it refuses.
+        let o_series = body["max_tokens"] == 2;
+        let (status, reply) = if o_series && !body["parallel_tool_calls"].is_null() {
+            (
+                400,
+                json!({ "error": { "message": "Unsupported parameter: 'parallel_tool_calls'" } }),
+            )
+        } else if !o_series && !body["response_format"].is_null() {
+            // Gemini's words, which name no field.
+            (
+                400,
+                json!({ "error": { "message": "Function calling with a response mime type: 'application/json' is unsupported" } }),
+            )
+        } else if !body["parallel_tool_calls"].is_null() {
+            (422, json!({ "detail": "extra inputs are not permitted" }))
+        } else if body["max_tokens"] == 1 {
+            (
+                400,
+                json!({ "error": { "message": "max_tokens is too small" } }),
+            )
+        } else {
+            (
+                200,
+                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
+            )
+        };
+        seen.lock().unwrap().push(Seen {
+            path: String::new(),
+            headers: HashMap::new(),
+            body: Some(body),
+        });
+        Response::builder()
+            .status(status)
+            .body(Body::from(reply.to_string()))
+            .unwrap()
+    }
+    let seen = Log::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handler).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-schema-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let ask = |extra: Value| {
+        let mut body = json!({ "model": "vendor/chat", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" }] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&r, "/v1/messages", body)
+    };
+    let format = json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } });
+
+    let res = ask(json!({ "output_config": format })).await;
+    assert_eq!(json(res).await["content"][0]["text"], "hi");
+    let res = ask(json!({ "tools": [{ "name": "a", "input_schema": {} }],
+        "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    // Refusing the limit alone does not cost the schema.
+    let res = ask(json!({ "max_tokens": 2, "output_config": format, "tools": [{ "name": "a", "input_schema": {} }],
+        "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    assert!(
+        !seen.lock().unwrap().last().unwrap().body.as_ref().unwrap()["response_format"].is_null()
+    );
+    // A refusal of something else is still the answer.
+    let res = ask(json!({ "max_tokens": 1, "output_config": format })).await;
+    assert_eq!(res.status(), 400);
+    assert!(res.text().await.unwrap().contains("max_tokens"));
+    let res = call(&r, "/v1/responses", json!({ "model": "vendor/chat", "input": "hi",
+        "text": { "format": { "type": "json_schema", "name": "n", "strict": true, "schema": { "type": "object" } } } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(seen.lock().unwrap().len(), 10);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let dropped: Vec<Value> = std::fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["dropped"].clone())
+        .collect();
+    assert_eq!(
+        dropped,
+        [
+            json!(["output_config.format"]),
+            json!(["disable_parallel_tool_use"]),
+            json!(["disable_parallel_tool_use"]),
+            Value::Null,
+            json!(["strict", "output_config.format"]),
+        ]
+    );
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[tokio::test]
 async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     init();
     let seen = Log::default();

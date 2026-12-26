@@ -252,6 +252,14 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "dropped, and logged",
         ),
         ("top_k", "dropped, and logged"),
+        (
+            "a JSON schema for the reply, one tool call at a time",
+            if api == Api::Responses {
+                "native"
+            } else {
+                "native: dropped, and logged, when the provider refuses it"
+            },
+        ),
     ];
     v.push((
         "cache_control markers",
