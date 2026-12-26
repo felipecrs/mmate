@@ -43,9 +43,33 @@ The Messages API accepts a tool loop without them: Anthropic's
 reference says that dropping all the thinking blocks gives no error, and that "Claude loses that
 reasoning". Dropping only some of a run is an error, so the router sends none of them.
 
+## Prompt caching for a client that marks none
+
+Anthropic caches only what a request marks with `cache_control` ([prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)). Chat programs
+and Codex speak OpenAI's APIs, where caching needs no marking, so on a Claude model every turn paid the full
+input price. The router now marks their translated requests:
+
+- **Where:** the end of the system prompt, or of the tools when there is none, which new conversations share;
+  and the last block of the conversation that takes a marker, which the next turn reads. The lifetime is the
+  default five minutes.
+- **On blocks, not the [top-level field](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching).** Claude Code marks blocks, so a
+  `messages` provider that serves it takes them; Amazon Bedrock (`bedrock-runtime`) answers 400 to the
+  top-level field; and a `chat` provider with `cacheControl: true` passes block markers on.
+- **A request that marks anything is left as it is**, the top-level field included: the client decided.
+- **A provider that takes no markers gets none, and nothing is logged.** They are added after the check of
+  what the target can take, because they were not the client's.
+
+A cache write costs 1.25 times the input price and a read a tenth of it or less
+([pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing)). A conversation saves from its second turn. A one-off request above the
+model's [minimum length](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#cache-limitations) pays a quarter more for its input; below it nothing is
+written and nothing changes.
+
 ## Not done
 
 - A route that starts the router for a program that cannot: `mmate serve` is the way for now.
 - CORS headers. A web page must not be able to read what the router's keys can buy.
 - A `Host` check against DNS rebinding, which would have to cover every route of the router.
-- Prompt caching for a client that does not mark its own (a chat program, Codex) on a Claude model.
+- Markers on a chat program's request to a `chat` provider, which goes as it is: a Claude model behind one
+  (OpenRouter with `cacheControl: true`) is cached only when the program marks.
+- Keeping a system or developer message sent mid-conversation in its place: it is moved up into the system
+  prompt, which starts the cache over.

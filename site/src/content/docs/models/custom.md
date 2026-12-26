@@ -111,7 +111,8 @@ one backend, or cache by a key.
 
 `cacheControl: true` passes Anthropic's `cache_control` markers on to a `chat` provider as content
 parts, for providers that take them (OpenRouter does, for Anthropic and Gemini models). Without it
-the markers are left out, and the audit log says so (`dropped`).
+the markers are left out, and the audit log says so (`dropped`). Codex marks nothing, so the router
+marks its requests; without `cacheControl` those markers aren't sent either.
 [Translation](/reference/translation/) lists what else a translated request loses.
 
 ## Counting tokens

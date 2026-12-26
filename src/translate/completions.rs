@@ -24,7 +24,7 @@ const LEFT_OUT: [&str; 13] = [
 ];
 
 /// Fields that are carried, or that say which session this is (`prompt_cache_key`, read by the router).
-const CARRIED: [&str; 21] = [
+const CARRIED: [&str; 22] = [
     "model",
     "messages",
     "stream",
@@ -41,6 +41,7 @@ const CARRIED: [&str; 21] = [
     "reasoning_effort",
     "response_format",
     "prompt_cache_key",
+    "cache_control",
     // Each refused below when it asks for something.
     "n",
     "logprobs",
@@ -287,7 +288,7 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         .find_map(Value::as_u64);
     // The Messages API needs a limit.
     let mut out = json!({ "messages": messages, "max_tokens": max.unwrap_or(32000) });
-    for k in ["temperature", "top_p", "top_k"] {
+    for k in ["temperature", "top_p", "top_k", "cache_control"] {
         if !body[k].is_null() {
             out[k] = body[k].clone();
         }

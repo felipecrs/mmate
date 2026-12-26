@@ -15,7 +15,7 @@ pub mod completions;
 pub mod responses;
 
 use crate::config::Api;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
@@ -83,6 +83,48 @@ fn blocks_of(body: &Value) -> impl Iterator<Item = &Value> {
     system.chain(messages)
 }
 
+/// Whether anything in the request is marked for Anthropic's prompt cache.
+fn marks_cache(body: &Value) -> bool {
+    !body["cache_control"].is_null()
+        || blocks_of(body)
+            .chain(body["tools"].as_array().into_iter().flatten())
+            .any(|b| !b["cache_control"].is_null())
+}
+
+/// Marks the request of a client that cannot mark its own (a chat program, Codex), so that Anthropic caches its
+/// prompt: at the end of what new conversations share (the instructions, else the tools), and at the end of the
+/// conversation, which the next turn reads. A request that marks anything is left as it is.
+pub fn mark_cache(body: &mut Value) {
+    if marks_cache(body) {
+        return;
+    }
+    let mark = json!({ "type": "ephemeral" });
+    if let Some(text) = body["system"].as_str() {
+        body["system"] = json!([{ "type": "text", "text": text }]);
+    }
+    let shared = if body["system"].is_array() {
+        "system"
+    } else {
+        "tools"
+    };
+    if let Some(block) = body
+        .get_mut(shared)
+        .and_then(Value::as_array_mut)
+        .and_then(|blocks| blocks.last_mut())
+    {
+        block["cache_control"] = mark.clone();
+    }
+    // A thinking block takes no marker.
+    if let Some(block) = body
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
+        .and_then(|messages| messages.last_mut()?.get_mut("content")?.as_array_mut())
+        .and_then(|blocks| blocks.iter_mut().rev().find(|b| b["type"] != "thinking"))
+    {
+        block["cache_control"] = mark;
+    }
+}
+
 /// Checks an Anthropic request against the API it is being translated to. `cache_markers` says the
 /// provider takes `cache_control` as it is.
 pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
@@ -121,13 +163,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             }
         }
     }
-    let has_cache_marker = blocks_of(body).any(|b| !b["cache_control"].is_null())
-        || body["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|t| !t["cache_control"].is_null());
-    if has_cache_marker && !(cache_markers && api == Api::Chat) {
+    if marks_cache(body) && !(cache_markers && api == Api::Chat) {
         out.dropped.push("cache_control");
     }
     if body["tools"]

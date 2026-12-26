@@ -287,3 +287,89 @@ async fn a_chat_client_reaches_every_model() {
     assert!(log_text.contains("\"outputTokens\":9"), "{log_text}");
     let _ = std::fs::remove_file(&audit);
 }
+
+#[tokio::test]
+async fn a_client_that_marks_no_cache_gets_one() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-cache-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{
+                "local": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false }},
+                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }} }},
+              "models": {{ "small": {{ "provider": "local", "id": "vendor/small" }},
+                "smart": {{ "provider": "claude", "id": "claude-x" }} }},
+              "harnesses": {{ "claude": {{ "anthropic": "{base}/native" }} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = async |path: &str, body: Value| {
+        let res = client
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        res.text().await.unwrap();
+        log.lock().unwrap().last().cloned().unwrap().2
+    };
+    let mark = json!({ "type": "ephemeral" });
+    let markers = |b: &Value| b.to_string().matches("cache_control").count();
+
+    // The end of the instructions, which new conversations share, and the end of the conversation.
+    let chat = json!({ "model": "smart", "messages": [{ "role": "system", "content": "be brief" },
+        { "role": "user", "content": "hi" }, { "role": "assistant", "content": "yes" }, { "role": "user", "content": "more" }] });
+    let codex = json!({ "model": "smart", "instructions": "be brief", "input": "hi" });
+    for (path, asked) in [("/v1/chat/completions", chat), ("/v1/responses", codex)] {
+        let sent = ask(path, asked).await;
+        assert_eq!(sent["system"][0]["cache_control"], mark, "{path}");
+        let last = &sent["messages"].as_array().unwrap().last().unwrap()["content"];
+        assert_eq!(
+            last.as_array().unwrap().last().unwrap()["cache_control"],
+            mark
+        );
+        assert_eq!(markers(&sent), 2, "{path}");
+    }
+
+    // With tools and no instructions, the tools are the shared start. A client's own marker is all there is.
+    let tool = json!({ "type": "function", "function": { "name": "a" } });
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "smart", "tools": [tool], "messages": [{ "role": "user", "content": "hi" }] }),
+    )
+    .await;
+    assert_eq!(sent["tools"][0]["cache_control"], mark);
+    assert_eq!(markers(&sent), 2);
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "smart", "messages": [{ "role": "system", "content": "s" },
+            { "role": "user", "content": [{ "type": "text", "text": "hi", "cache_control": mark }] }] }),
+    )
+    .await;
+    assert_eq!(markers(&sent), 1);
+    let sent = ask(
+        "/v1/chat/completions",
+        json!({ "model": "smart", "cache_control": mark, "messages": [{ "role": "user", "content": "hi" }] }),
+    )
+    .await;
+    assert_eq!((&sent["cache_control"], markers(&sent)), (&mark, 1));
+
+    // A provider that takes no markers gets none, and nothing the client did not send is logged as dropped.
+    let sent = ask(
+        "/v1/responses",
+        json!({ "model": "small", "instructions": "be brief", "input": "hi" }),
+    )
+    .await;
+    assert_eq!(markers(&sent), 0);
+    let lines = std::fs::read_to_string(&audit).unwrap_or_default();
+    assert!(!lines.contains("cache_control"), "{lines}");
+}
