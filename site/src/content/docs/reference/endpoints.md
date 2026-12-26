@@ -25,7 +25,7 @@ that names the closest model. `/v1/responses` and `/v1/chat/completions` have no
 
 | Route | What it does |
 |-------|--------------|
-| `GET /__healthz` | `{ "ok": true, "pid": N }`. Used to find a running router. |
+| `GET /__healthz` | `{ "ok": true, "pid": N, "version": "X.Y.Z" }`. Used to find a running router and to refuse an older one. |
 | `POST /__register` | A session registers and stays connected. The router leaves ten seconds after the last one closes. |
 | `GET /__models` | The models as JSON: `handle` (the model), `id` (the upstream id), `name`, `label`, `family`, `provider`, the context window, output limit and vision. |
 | `GET /__vscode/plan` | The roles, the models and the VS Code settings that point at them. |
