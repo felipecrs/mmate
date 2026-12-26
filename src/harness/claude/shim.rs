@@ -142,24 +142,22 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
-    let (mut answered, mut started) = (false, false);
+    let (mut refused, mut started) = (None, false);
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
-    for attempt in 0..60 {
+    for _ in 0..60 {
         match health(&host_port) {
-            Some(router) => {
-                answered = true;
-                match not_outdated(&host_port, &router, VERSION) {
-                    Ok(()) => return Ok(format!("http://{host_port}")),
-                    // A router upgraded a moment ago takes a few seconds to hand over to its successor.
-                    Err(why) if attempt >= 20 => return Err(why),
-                    Err(_) => {}
-                }
-            }
+            Some(router) => match not_outdated(&host_port, &router, VERSION) {
+                Ok(()) => return Ok(format!("http://{host_port}")),
+                // It may have been upgraded a moment ago: an on-demand router then hands over to a successor, which
+                // it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
+                Err(why) => refused = Some(why),
+            },
             None if !started => {
                 if TcpStream::connect(&host_port).is_err() {
                     spawn_router(&host_port)?;
-                    started = true;
-                } else if !answered {
+                    // Nothing listens any more, so an older router that answered is gone.
+                    (refused, started) = (None, true);
+                } else if refused.is_none() {
                     // Something else holds the port: the router started now could never bind it. A router that did
                     // answer can cut a reply while it hands over, so that one is waited for.
                     return Err(port_taken(cfg.listen.port));
@@ -169,9 +167,9 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Err(format!(
-        "the router did not answer on {host_port} within 15 seconds of being started"
-    ))
+    Err(refused.unwrap_or_else(|| {
+        format!("the router did not answer on {host_port} within 15 seconds of being started")
+    }))
 }
 
 /// Refuses a router older than this mmate, which would silently drop what this one counts on (0.14.0 forwarded only the
