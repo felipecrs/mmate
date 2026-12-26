@@ -87,7 +87,8 @@ details.
 ## Headers and the request
 
 - A provider gets `user-agent: mmate/<version>` (never the harness's), your `headers`, its own key, and
-  only the harness's headers listed in its `forwardHeaders` (default `["content-type"]`).
+  only the harness's headers listed in its `forwardHeaders` (default `["content-type"]`). A `messages`
+  provider also gets `anthropic-version: 2023-06-01`, unless your `headers` say otherwise.
 - `${VAR}` in a header comes from the router's environment. A `null` value drops that header.
 - A header can be an object that edits the harness's comma-separated list, such as
   `"anthropic-beta": { "remove": ["oauth-*"], "add": ["some-beta"] }`.

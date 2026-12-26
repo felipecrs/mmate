@@ -386,6 +386,25 @@ fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
     assert_eq!(status.code(), Some(0), "{status}");
     assert!(status.out().contains("checked"), "{status}");
 
+    // A record that names an older mmate, as an upgrade can leave it.
+    let older = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(if cfg!(windows) {
+            "older-mmate.cmd"
+        } else {
+            "older-mmate"
+        });
+    let record = env.dir.join("state").join("bin");
+    std::fs::write(&record, older.display().to_string()).unwrap();
+    let doctor = env.run(&["doctor"]);
+    assert_eq!(doctor.code(), Some(1), "{doctor}");
+    assert!(
+        doctor.out().contains("FAIL `mmate install` recorded"),
+        "{doctor}"
+    );
+    std::fs::remove_file(record).unwrap();
+
     std::fs::write(env.config(), empty()).unwrap();
     let doctor = env.run(&["doctor"]);
     assert_eq!(doctor.code(), Some(1));
