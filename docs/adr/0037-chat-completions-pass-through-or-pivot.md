@@ -23,7 +23,8 @@ proxy to `api.anthropic.com` is not mmate's to answer: it goes to Anthropic, as 
   that accepts a request and then fails still hands over.
 - **A sampling setting a model refuses** is taken off and the request sent again. Chat programs send
   `temperature` by habit, and recent Claude models refuse it. Unlike inline completions, nothing is
-  remembered: a program's own value can be what was refused (above 1, or beside `top_p`).
+  remembered: a program's own value can be what was refused (above 1, or beside `top_p`). So a program that always
+  sends a refused setting costs two upstream calls each time, and the audit log counts the first as a failed request.
 - **OpenAI's own paths** (embeddings, legacy completions, audio, images) are answered 404 here. Passed
   on like any unknown path, they took the program's key to Anthropic.
 - **The route takes `application/json` only.** A browser must then ask before posting from another
