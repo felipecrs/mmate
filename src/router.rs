@@ -1964,16 +1964,7 @@ async fn chat_call(
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
-    // What a call the model writes into its text may be made into.
-    let offered: Vec<Value> = if asked.0["tool_choice"]["type"] == "none" {
-        vec![]
-    } else {
-        crate::translate::definitions(asked.0)
-            .into_iter()
-            .filter(|t| !crate::translate::is_server_tool(t))
-            .cloned()
-            .collect()
-    };
+    let offered = crate::translate::callable_tools(asked.0);
     dump_request(
         app,
         &mut record,
@@ -2054,9 +2045,7 @@ async fn chat_call(
                 if message["content"].as_array().is_some_and(|c| {
                     let text: String = c.iter().filter_map(|b| b["text"].as_str()).collect();
                     c.iter().all(|b| b["type"] != "tool_use")
-                        && (crate::translate::chat::leaked_call(&text)
-                            || !offered.is_empty()
-                                && crate::translate::textcall::ends_a_call(&text))
+                        && crate::translate::chat::left_a_call(&text, &offered)
                 }) =>
             {
                 // 529 is Anthropic's "overloaded": the harness retries it.
@@ -2257,6 +2246,18 @@ async fn spawn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_translators_are_told_the_tools() {
+        let tool = serde_json::json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let chat: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let responses: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        for (is_responses, reply) in [(false, chat), (true, responses)] {
+            let mut t = Translator::new(is_responses, "m", false, vec![tool.clone()]);
+            let out = String::from_utf8(t.feed(reply)).unwrap();
+            assert!(out.contains("\"stop_reason\":\"tool_use\""), "{out}");
+        }
+    }
 
     /// Claude Code takes one proxy for everything, `HTTPS_PROXY` before `HTTP_PROXY` before `ALL_PROXY`: with each alone
     /// and in pairs, the proxy it chose saw 12 requests and the other none (2.1.353).

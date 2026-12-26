@@ -76,6 +76,19 @@ pub fn definitions(body: &Value) -> Vec<&Value> {
     tools
 }
 
+/// The [`definitions`] the harness runs itself: a tool Anthropic runs has nothing to translate to.
+pub fn client_tools(body: &Value) -> impl Iterator<Item = &Value> {
+    definitions(body).into_iter().filter(|t| !is_server_tool(t))
+}
+
+/// What a call the model writes into its text may be made into: nothing when the request asks for no call.
+pub fn callable_tools(body: &Value) -> Vec<Value> {
+    if body["tool_choice"]["type"] == "none" {
+        return vec![];
+    }
+    client_tools(body).cloned().collect()
+}
+
 /// Whether Anthropic defines the tool and may run it itself (web search and the like): a harness's own tools have no
 /// `type`, or `custom`.
 pub fn is_server_tool(tool: &Value) -> bool {
@@ -284,6 +297,14 @@ mod tests {
             change("tool_addition", defined(json!({ "type": "web_search_20250305", "name": "web_search" })))] });
         assert_eq!(definitions(&body).len(), 2);
         assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+    }
+
+    #[test]
+    fn a_written_call_is_only_made_into_a_tool_the_harness_runs_and_the_request_lets_be_called() {
+        let mut body = json!({ "tools": [{ "name": "ls", "input_schema": {} }, { "type": "web_search_20250305", "name": "web_search" }] });
+        assert_eq!(callable_tools(&body), [body["tools"][0].clone()]);
+        body["tool_choice"] = json!({ "type": "none" });
+        assert!(callable_tools(&body).is_empty());
     }
 
     #[test]

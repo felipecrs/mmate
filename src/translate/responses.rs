@@ -123,9 +123,7 @@ pub fn request(body: &Value, model: &str) -> Value {
     if !body["max_tokens"].is_null() {
         out["max_output_tokens"] = body["max_tokens"].clone();
     }
-    let tools: Vec<Value> = super::definitions(body)
-        .into_iter()
-        .filter(|t| !super::is_server_tool(t))
+    let tools: Vec<Value> = super::client_tools(body)
         .map(|t| json!({ "type": "function", "name": t["name"], "description": t["description"], "parameters": t["input_schema"], "strict": false }))
         .collect();
     if !tools.is_empty() {

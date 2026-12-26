@@ -187,9 +187,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
-    let tools: Vec<Value> = super::definitions(body)
-        .into_iter()
-        .filter(|t| !super::is_server_tool(t))
+    let tools: Vec<Value> = super::client_tools(body)
         .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
         .collect();
     if !tools.is_empty() {
@@ -276,6 +274,11 @@ pub fn leaked_call(text: &str) -> bool {
         Some(i) => text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"),
         None => text.ends_with("</tool_call>"),
     }
+}
+
+/// Whether a reply of `text` leaves a call in it: [`leaked_call`], or, with `offered` tools, a written one not made.
+pub fn left_a_call(text: &str, offered: &[Value]) -> bool {
+    leaked_call(text) || !offered.is_empty() && super::textcall::ends_a_call(text)
 }
 
 /// Anthropic message for a non-streaming chat response.
@@ -420,12 +423,6 @@ impl Stream {
         self
     }
 
-    /// Whether the reply so far leaves a call in its text.
-    fn leaked(&self) -> bool {
-        leaked_call(&self.text)
-            || !self.offered.is_empty() && super::textcall::ends_a_call(&self.text)
-    }
-
     /// Sends the text up to `end` that has not gone yet.
     fn send_text(&mut self, out: &mut Vec<u8>, end: usize) {
         // A reply that is only a written call would otherwise start with a block of blank lines.
@@ -478,7 +475,7 @@ impl Stream {
                 }
                 return;
             }
-            if self.leaked() {
+            if left_a_call(&self.text, &self.offered) {
                 return;
             }
         }
@@ -711,7 +708,7 @@ impl Stream {
     fn emit_tail(&mut self, out: &mut Vec<u8>, safeguards: Option<&Value>) {
         self.start(out);
         self.close(out);
-        if self.calls.is_empty() && self.leaked() {
+        if self.calls.is_empty() && left_a_call(&self.text, &self.offered) {
             // An error the harness retries by itself, in place of a turn that ends with no tool call to run.
             sse(
                 out,
@@ -919,6 +916,58 @@ mod tests {
             "{end}"
         );
         assert!(s.pending().is_empty());
+    }
+
+    /// The Anthropic events of a reply that streams `deltas` to a request with an `ls` tool, then stops.
+    fn replied(deltas: &[Value]) -> String {
+        let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let mut s = Stream::new("m", false).offering(vec![tool]);
+        let mut out = vec![];
+        for delta in deltas {
+            // Some providers send `""` until the last chunk.
+            let chunk =
+                json!({ "id": "chatcmpl-1", "choices": [{ "delta": delta, "finish_reason": "" }] });
+            out.extend(s.feed(format!("data: {chunk}\n").as_bytes()));
+        }
+        out.extend(s.feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n",
+        ));
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_call_split_over_chunks_is_made_and_leaves_no_blank_text() {
+        let out = replied(&[
+            json!({ "content": "\n\n" }),
+            json!({ "content": "<invoke name=\"ls\">\n" }),
+            json!({ "content": "</invoke>" }),
+        ]);
+        let reply = crate::threads::message_of(&out).unwrap();
+        assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"), "{out}");
+        assert_eq!(reply.content.len(), 1, "{out}");
+    }
+
+    #[test]
+    fn held_text_goes_out_before_what_the_model_says_next() {
+        let held = json!({ "content": "See:\n<tool_calls>" });
+        let call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "ls", "arguments": "{}" } }] });
+        for (next, mark) in [
+            (call.clone(), "\"tool_use\""),
+            (json!({ "reasoning_content": "hm" }), "thinking_delta"),
+        ] {
+            let out = replied(&[held.clone(), next]);
+            assert!(
+                out.find("<tool_calls>").unwrap() < out.find(mark).unwrap(),
+                "{out}"
+            );
+        }
+        // After a call of the model's own, a written one is only text.
+        let out = replied(&[
+            call,
+            json!({ "content": "<invoke name=\"ls\">\n</invoke>" }),
+        ]);
+        assert_eq!(out.matches("\"type\":\"tool_use\"").count(), 1, "{out}");
+        assert!(out.contains("<invoke"), "{out}");
     }
 
     #[test]

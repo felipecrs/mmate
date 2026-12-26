@@ -4,8 +4,8 @@
 //! leaves the `｜DSML｜` marker out, the server's parser sees plain text, and the turn ends with nothing to run.
 //!
 //! Text becomes a command that runs, so it has to be a call and nothing else: at the start of a line, outside a code
-//! block, the last thing in a reply that was not cut off or filtered, naming an offered tool and giving every argument
-//! that tool requires.
+//! block, the last thing in a reply that was not cut off or filtered, naming an offered tool, giving every argument
+//! that tool requires and none it does not declare.
 
 use serde_json::{Map, Value};
 
@@ -31,19 +31,32 @@ pub fn opening(text: &str, from: usize) -> Option<usize> {
         .match_indices('<')
         .map(|(i, _)| from + i)
         .find(|&i| {
-            let fences = || {
-                text[..i]
-                    .lines()
-                    .map(str::trim_start)
-                    .filter(|l| l.starts_with("```") || l.starts_with("~~~"))
-                    .count()
-            };
             let line = text[..i].trim_end_matches(' ');
             may_open(&text[i..])
                 && (line.is_empty() || line.ends_with('\n'))
                 && i - line.len() < 4
-                && fences() % 2 == 0
+                && !in_fence(&text[..i])
         })
+}
+
+/// Whether `before` ends inside a [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks): only
+/// its own character, at least as many of them and nothing else, closes one.
+fn in_fence(before: &str) -> bool {
+    let mut open = None;
+    for line in before.lines().map(str::trim_start) {
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let rest = line.trim_start_matches(mark);
+        let n = line.len() - rest.len();
+        match open {
+            // ```` ```ls``` ```` on a line is code within it.
+            None if n >= 3 && !(mark == '`' && rest.contains('`')) => open = Some((mark, n)),
+            Some((m, len)) if m == mark && n >= len && rest.trim().is_empty() => open = None,
+            _ => {}
+        }
+    }
+    open.is_some()
 }
 
 /// What closes a call, plain or with DeepSeek's marker.
@@ -56,11 +69,12 @@ const ENDS: [&str; 6] = [
     "</｜DSML｜tool_calls>",
 ];
 
-/// Whether `text` ends as a call does. In a reply to a request with tools, one that [`parse`] did not make is a call
-/// left unrun.
+/// Whether `text` holds a call's opening and ends as a call does. In a reply to a request with tools, one that
+/// [`parse`] did not make is a call left unrun. A closing tag alone is a model talking about the format.
 pub fn ends_a_call(text: &str) -> bool {
     let text = text.trim_end();
-    ENDS.iter().any(|end| text.ends_with(end))
+    (text.contains("<invoke name=") || text.contains("｜DSML｜invoke name="))
+        && ENDS.iter().any(|end| text.ends_with(end))
 }
 
 /// The argument `text` as the type `schema` asks for. DeepSeek says which it is (`string="true|false"`); a model that
@@ -110,6 +124,11 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
         while let Some(p) = r.strip_prefix(&parameter) {
             let (head, p) = p.split_once('>')?;
             let (key, attributes) = head.split_once('"')?;
+            // The format has no escaping: a name the tool does not take is likely part of a value cut short.
+            let declared = schema["properties"].as_object();
+            if declared.is_some_and(|d| !d.contains_key(key)) {
+                return None;
+            }
             // A value may hold the closing tag (a file about this format), so it ends at the one that the next
             // argument, or the end of the call, follows.
             let (value, after) = p.match_indices(&end_parameter).find_map(|(i, _)| {
@@ -278,6 +297,11 @@ mod tests {
                 "Run",
                 "<parameter name=\"command\">a</parameter>\n<parameter name=\"command\">b</parameter>",
             ),
+            // A file about this format, cut at its first closer, leaves a name the tool does not take.
+            call(
+                "Run",
+                "<parameter name=\"command\">cat <<E\n<parameter name=\"a\">1</parameter>\n<parameter name=\"b\">2</parameter>\nE</parameter>",
+            ),
         ] {
             assert_eq!(parse(&block, &tools()), None, "{block}");
         }
@@ -296,8 +320,34 @@ mod tests {
             "Never run this:\n\n    <invoke name=\"Run\">",
             "<details>\n<summary>x</summary>",
             "a < b",
+            "````md\n```\n<invoke name=\"Run\">",
+            "~~~\n```\n<invoke name=\"Run\">",
+            "```\n``` not a closer\n<invoke name=\"Run\">",
         ] {
             assert_eq!(opening(text, 0), None, "{text}");
         }
+        // A closed block, and code within a line, leave what follows outside.
+        for text in [
+            "````\n```\n````\n<invoke ",
+            "```ls``` lists files.\n<invoke ",
+        ] {
+            assert!(opening(text, 0).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_closing_tag_with_no_call_before_it_is_an_answer() {
+        assert!(!ends_a_call("DeepSeek ends a call with </invoke>"));
+        assert!(ends_a_call("Now.<invoke name=\"Run\">\n</invoke>"));
+    }
+
+    #[test]
+    fn a_reply_with_a_call_of_its_own_gets_no_second_one_from_its_text() {
+        let mut message = json!({ "id": "msg_1", "stop_reason": "tool_use", "content": [
+            { "type": "tool_use", "id": "c", "name": "Read", "input": {} },
+            { "type": "text", "text": call("Read", "") } ] });
+        let before = message.clone();
+        recover(&mut message, &tools());
+        assert_eq!(message, before);
     }
 }
