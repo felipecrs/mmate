@@ -68,13 +68,12 @@ pub fn record_bin() -> Result<(), String> {
 /// The program `install` recorded, for the router and `MMATE_BIN`; this one instead when the recorded one is older (a
 /// record from before an upgrade, or from before `stable`).
 pub fn recorded_bin() -> Option<PathBuf> {
-    unless_older(record()?, VERSION)
+    unless_older(record()?, VERSION, process::exe_path().ok())
 }
 
 /// `bin`, or this program when `bin` is an older mmate. Never the Desktop shim, which is named `claude`: run by its
 /// path, it is Claude Code.
-fn unless_older(bin: PathBuf, mine: &str) -> Option<PathBuf> {
-    let me = process::exe_path().ok();
+fn unless_older(bin: PathBuf, mine: &str, me: Option<PathBuf>) -> Option<PathBuf> {
     // The record usually names this very program, which needs no asking.
     if me.as_ref() == Some(&bin) || older_program(&bin, mine).is_none() {
         return Some(bin);
@@ -95,7 +94,7 @@ pub fn stale_record() -> Option<crate::harness::Check> {
     let bin = record()?;
     let version = older_program(&bin, VERSION)?;
     Some(crate::harness::Check::fail(format!(
-        "`mmate install` recorded {}, which is mmate {version}, older than this one ({VERSION}). Fix: run 'mmate install'",
+        "`mmate install` recorded {}, which is mmate {version}, older than this one ({VERSION}). Fix: run 'mmate install' naming what you use: desktop, plugin, vscode or shims",
         bin.display()
     )))
 }
@@ -144,7 +143,8 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let (mut refused, mut started) = (None, false);
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
-    for _ in 0..60 {
+    let mut waits = 0;
+    while waits < 60 {
         match health(&host_port) {
             Some(router) => match not_outdated(&host_port, &router, VERSION) {
                 Ok(()) => return Ok(format!("http://{host_port}")),
@@ -155,8 +155,9 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
             None if !started => {
                 if TcpStream::connect(&host_port).is_err() {
                     spawn_router(&host_port)?;
-                    // Nothing listens any more, so an older router that answered is gone.
-                    (refused, started) = (None, true);
+                    // Nothing listens any more, so an older router that answered is gone. The one started now gets the
+                    // whole wait.
+                    (refused, started, waits) = (None, true, 0);
                 } else if refused.is_none() {
                     // Something else holds the port: the router started now could never bind it. A router that did
                     // answer can cut a reply while it hands over, so that one is waited for.
@@ -166,6 +167,7 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
             None => {}
         }
         std::thread::sleep(Duration::from_millis(250));
+        waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
         format!("the router did not answer on {host_port} within 15 seconds of being started")
@@ -181,7 +183,7 @@ fn not_outdated(host_port: &str, router: &serde_json::Value, mine: &str) -> Resu
         return Ok(());
     }
     Err(format!(
-        "the router on {host_port} is an older mmate{} than this one ({mine}); run `mmate install`, then `mmate restart`",
+        "the router on {host_port} is an older mmate{} than this one ({mine}); run `mmate install` naming what you use (desktop, plugin, vscode or shims), then `mmate restart`",
         theirs.map(|v| format!(" ({v})")).unwrap_or_default()
     ))
 }
@@ -1102,11 +1104,14 @@ mod tests {
     #[test]
     fn an_older_recorded_program_gives_way_to_this_one() {
         let old = PathBuf::from(OLDER);
+        let me = process::exe_path().ok();
+        assert_eq!(unless_older(old.clone(), "0.17.0", me.clone()), me);
+        // Never the Desktop shim: run by its path, it is Claude Code.
         assert_eq!(
-            unless_older(old.clone(), "0.17.0"),
-            process::exe_path().ok()
+            unless_older(old.clone(), "0.17.0", Some("claude".into())),
+            None
         );
-        assert_eq!(unless_older(old.clone(), "0.0"), Some(old));
+        assert_eq!(unless_older(old.clone(), "0.0", me), Some(old));
         assert_eq!(older_program(Path::new("no-such-mmate"), "0.17.0"), None);
     }
 
