@@ -1295,16 +1295,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     // Through the proxy to api.anthropic.com, these are Anthropic's to answer.
     if req.uri().host() != Some("api.anthropic.com") {
+        let bare = path.trim_end_matches('/');
         // Every method: a browser's preflight must not be passed on to Anthropic, which might allow it.
-        if matches!(
-            path.trim_end_matches('/'),
-            "/v1/chat/completions" | "/chat/completions"
-        ) {
+        if matches!(bare, "/v1/chat/completions" | "/chat/completions") {
             return completions_call(app, req).await;
         }
         // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there.
         if matches!(
-            path.as_str(),
+            bare,
             "/v1/embeddings"
                 | "/v1/completions"
                 | "/v1/moderations"
@@ -2135,7 +2133,11 @@ fn chat_token(chunk: &[u8]) -> bool {
             v["choices"].as_array().into_iter().flatten().any(|c| {
                 c["delta"]
                     .as_object()
-                    .is_some_and(|d| d.iter().any(|(k, v)| k != "role" && said(v)))
+                    // MiniMax names the speaker in the chunk that carries the role.
+                    .is_some_and(|d| {
+                        d.iter()
+                            .any(|(k, v)| !matches!(k.as_str(), "role" | "name") && said(v))
+                    })
             })
         })
 }

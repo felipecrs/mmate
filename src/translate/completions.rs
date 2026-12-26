@@ -306,13 +306,13 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         });
     }
     let format = &body["response_format"];
+    let asked = &format["json_schema"];
+    if asked["strict"] == true {
+        leave_out(&mut dropped, "strict");
+    }
     match format["type"].as_str() {
         None | Some("text") => {}
-        Some("json_schema") if !format["json_schema"]["schema"].is_null() => {
-            let asked = &format["json_schema"];
-            if asked["strict"] == true {
-                leave_out(&mut dropped, "strict");
-            }
+        Some("json_schema") if !asked["schema"].is_null() => {
             let mut schema = asked["schema"].clone();
             // The Messages API has no field for the description: it goes in the schema, which the model reads.
             if let Some(d) = asked["description"].as_str()
@@ -325,9 +325,11 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
         }
         // Emulated: the Messages API has no JSON mode without a schema.
         Some("json_object" | "json_schema") => {
-            system.push(
-                json!({ "type": "text", "text": "Reply with one JSON object and nothing else." }),
-            );
+            let mut text = "Reply with one JSON object and nothing else.".to_string();
+            if let Some(d) = asked["description"].as_str() {
+                text = format!("{text} {d}");
+            }
+            system.push(json!({ "type": "text", "text": text }));
         }
         Some(other) => return Err(format!("response_format \"{other}\" is not supported")),
     }
@@ -661,6 +663,17 @@ mod tests {
         assert!(r["system"][0]["text"].as_str().unwrap().contains("JSON"));
         assert_eq!(r["tool_choice"]["type"], "any");
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
+        // Without a schema, the description is all that says what shape is wanted.
+        let (r, dropped) = ask(json!({ "response_format": { "type": "json_schema",
+            "json_schema": { "name": "n", "description": "a list of cities", "strict": true } } }))
+        .unwrap();
+        assert!(
+            r["system"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("a list of cities")
+        );
+        assert_eq!(dropped, ["strict"]);
     }
 
     #[test]
