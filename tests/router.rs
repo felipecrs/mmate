@@ -38,6 +38,11 @@ fn init() {
                 "MMATE_STATE",
                 std::env::temp_dir().join(format!("mmate-test-{}", std::process::id())),
             );
+            // `/__refresh` reads the config again: never the one of the machine running the tests.
+            std::env::set_var(
+                "MMATE_CONFIG",
+                std::env::temp_dir().join("mmate-no-config.jsonc"),
+            );
         }
     });
 }
@@ -556,8 +561,14 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
         "it never reached the host"
     );
 
-    // The `Host` check is for what the router serves itself: a proxy's client names other hosts by design.
-    let res = via.get("http://example.invalid/").send().await.unwrap();
+    // The `Host` and web page checks are for what the router serves itself: a proxy's client names other hosts by
+    // design, and a browser a session tests a site with names that site as its `Origin`.
+    let res = via
+        .get("http://example.invalid/")
+        .header("origin", "http://example.invalid")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(res.status(), 502);
 
     // A host that is not there is a 502 that names it, not a hang.
@@ -573,6 +584,24 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert!(res.text().await.unwrap().contains("unreachable"));
 }
 
+/// A path of each kind the router serves or passes on.
+const ROUTES: [&str; 14] = [
+    "/__healthz",
+    "/__limit",
+    "/__register",
+    "/__refresh",
+    "/__models",
+    "/__vscode/plan",
+    "/__complete",
+    "/__edit",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/responses",
+    "/v1/chat/completions",
+    "/v1/models",
+    "/api/hello",
+];
+
 /// A web page can point its own domain name at 127.0.0.1 (DNS rebinding) and call the router as its own site. Its
 /// requests still name that domain, so no route answers them. The names a program of this computer uses still work, on
 /// any port (a forwarded one differs); Claude Code's `api.anthropic.com` is taken through the proxy only (the test above).
@@ -587,22 +616,7 @@ async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
             .body(json!({ "model": "glm", "max_tokens": 9, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
             .send()
     };
-    for path in [
-        "/__healthz",
-        "/__limit",
-        "/__register",
-        "/__refresh",
-        "/__models",
-        "/__vscode/plan",
-        "/__complete",
-        "/__edit",
-        "/v1/messages",
-        "/v1/messages/count_tokens",
-        "/v1/responses",
-        "/v1/chat/completions",
-        "/v1/models",
-        "/api/hello",
-    ] {
+    for path in ROUTES {
         for method in [reqwest::Method::GET, reqwest::Method::POST] {
             let res = ask(method.clone(), path, "rebound.example:8789")
                 .await
@@ -645,6 +659,87 @@ async fn a_request_that_names_a_foreign_host_is_refused_on_every_route() {
     assert!(head.starts_with("HTTP/1.0 200"), "{head}");
 }
 
+/// A web page can post to 127.0.0.1 without asking first (a form, `text/plain`) and spend the user's keys, though it
+/// cannot read the reply. The browser marks such a request with `Origin` or `Sec-Fetch-Site`, so no route answers it.
+/// A program of this computer sends neither, or an origin of its own scheme (an extension, a desktop app), or
+/// `Sec-Fetch-Site: none` (VS Code's `http.electronFetch`).
+#[tokio::test]
+async fn a_web_pages_request_is_refused_on_every_route() {
+    let r = rig("", false).await;
+    let ask = |method: reqwest::Method, path: &str, headers: &[(&str, &str)]| {
+        let mut req = client()
+            .request(method, format!("http://{}{path}", r.router))
+            .header("content-type", "text/plain")
+            .body(json!({ "model": "glm", "max_tokens": 9, "stream": true, "input": "hi", "messages": [{ "role": "user", "content": "hi" }] }).to_string());
+        for (name, value) in headers {
+            req = req.header(*name, *value);
+        }
+        req.send()
+    };
+    let page: [&[(&str, &str)]; 8] = [
+        &[
+            ("origin", "https://other.example"),
+            ("sec-fetch-site", "cross-site"),
+        ],
+        &[("origin", "http://other.example")],
+        &[("origin", "http://localhost:3000")],
+        &[("origin", "http://tauri.localhost.other.example")],
+        &[("origin", "http://tauri.localhost:3000")],
+        // A sandboxed frame or a local file.
+        &[("origin", "null")],
+        // An image or a link: no `Origin`.
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site")],
+    ];
+    for path in ROUTES {
+        // `OPTIONS` is the preflight: passed on, Anthropic's API would say yes to it.
+        for method in [
+            reqwest::Method::GET,
+            reqwest::Method::POST,
+            reqwest::Method::OPTIONS,
+        ] {
+            for headers in page {
+                let res = ask(method.clone(), path, headers).await.unwrap();
+                assert_eq!(res.status(), 403, "{method} {path} {headers:?}");
+            }
+        }
+    }
+    assert!(r.gateway.lock().unwrap().is_empty() && r.anthropic.lock().unwrap().is_empty());
+
+    let program: [&[(&str, &str)]; 7] = [
+        &[],
+        // Node's `fetch`, VS Code's by default.
+        &[("sec-fetch-mode", "cors")],
+        &[("sec-fetch-site", "none"), ("sec-fetch-mode", "no-cors")],
+        &[("origin", "chrome-extension://abcdef")],
+        // A Tauri app on Windows, whose HTTP plugin adds its webview's origin.
+        &[("origin", "http://tauri.localhost")],
+        &[("origin", "https://tauri.localhost")],
+        &[
+            ("origin", "app://obsidian.md"),
+            ("sec-fetch-site", "cross-site"),
+        ],
+    ];
+    // `/v1/responses` asks the router again, with the client's headers.
+    for path in ["/v1/messages", "/v1/responses"] {
+        for headers in program {
+            let res = ask(reqwest::Method::POST, path, headers).await.unwrap();
+            assert_eq!(res.status(), 200, "{path} {headers:?}");
+        }
+    }
+    assert_eq!(r.gateway.lock().unwrap().len(), 14);
+
+    // Under a name in `listen.allowedHosts` a browser marks no image's `GET`, so the reload takes `POST` only.
+    let res = ask(reqwest::Method::GET, "/__refresh", &[]).await.unwrap();
+    assert!(
+        res.text().await.unwrap().contains("anthropic-1"),
+        "a reload"
+    );
+    // `mmate refresh` posts it.
+    let res = ask(reqwest::Method::POST, "/__refresh", &[]).await.unwrap();
+    assert!(res.text().await.unwrap().contains(r#""ok":true"#));
+}
+
 /// `listen.allowedHosts` adds names (a container's `host.docker.internal`) to the ones the router answers to, and a
 /// config reload is enough for it.
 #[tokio::test]
@@ -679,6 +774,14 @@ async fn an_allowed_host_is_answered_and_a_reload_adds_one() {
         assert_eq!(ask(host).await.unwrap().status(), 200, "{host}");
     }
     assert_eq!(ask("host.docker.internal").await.unwrap().status(), 403);
+
+    // A listed name is where a program may call the router, not a site that may: a page there is refused.
+    let res = client()
+        .get(format!("http://{addr}/__healthz"))
+        .header("host", "mybox:1")
+        .header("origin", "http://mybox:3000")
+        .send();
+    assert_eq!(res.await.unwrap().status(), 403);
 }
 
 /// An HTTP reply read from a connection that stays open: the head up to the empty line, and the body its

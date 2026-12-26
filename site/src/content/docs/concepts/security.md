@@ -30,6 +30,12 @@ and, through the proxy only, to `api.anthropic.com` (Claude Code), on any port.
 such as a container. It is empty by default. List only a name whose DNS you trust: whoever controls it
 can point a web page at the router under that name.
 
+Nor can a web page use it by calling `127.0.0.1` directly. A browser marks a page's request with an
+`Origin` or a `Sec-Fetch-Site` header, and the router answers it with a 403 on every route, a page
+served by `localhost` included. A browser extension or a desktop app, whose origin is its own
+(`chrome-extension://…`, a Tauri app's `http://tauri.localhost`), is served, whatever
+permissions an extension has.
+
 ## What it keeps
 
 | What | Where | Notes |
