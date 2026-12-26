@@ -1198,7 +1198,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         "/__healthz" => {
             return json_response(
                 StatusCode::OK,
-                &json!({ "ok": true, "pid": std::process::id() }),
+                &json!({ "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION") }),
             );
         }
         // For `mmate status`. Apart from the health check, whose reply must stay small: the shim

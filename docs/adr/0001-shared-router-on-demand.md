@@ -20,6 +20,12 @@ A new `mmate` on disk takes over without a restart: the running router notices i
 listening socket handed over, and exits once the successor answers. Two routers racing to start
 resolve the same way: the loser finds the port taken and exits 0 quietly.
 
+A router older than the mmate that finds it is refused, not used: it can silently drop what the newer one counts on
+(0.14.0, started from the path `install` had recorded before an upgrade, forwarded only the new messages of a Claude
+Code thread: 86 input tokens where the request before had 57,799). It is not stopped for the user: an on-demand
+router exits ten seconds after its last session, so one still up is likely serving someone, whose requests would be cut.
+A recorded program that reports an older version is passed over the same way, and `mmate doctor` says so.
+
 ## Evidence
 
 - A fixed port makes "is one running" a connect, not a lookup in a state file that can go stale.

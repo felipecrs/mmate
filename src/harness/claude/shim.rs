@@ -65,12 +65,56 @@ pub fn record_bin() -> Result<(), String> {
     std::fs::write(bin_file(), me.display().to_string()).map_err(|e| e.to_string())
 }
 
+/// The recorded program, unless it is older than this one: a record from before an upgrade (or from before `stable`)
+/// would start an old router.
 pub fn recorded_bin() -> Option<PathBuf> {
+    record().filter(|bin| older_program(bin, VERSION).is_none())
+}
+
+fn record() -> Option<PathBuf> {
     std::fs::read_to_string(bin_file())
         .ok()
         .map(|t| PathBuf::from(t.trim()))
         // A version that was removed since it was recorded is no use to anyone.
         .filter(|p| p.is_file())
+}
+
+/// `doctor`'s line for a record that names an older mmate, which this one passes over and older shims still start.
+pub fn stale_record() -> Option<crate::harness::Check> {
+    let bin = record()?;
+    let version = older_program(&bin, VERSION)?;
+    Some(crate::harness::Check::fail(format!(
+        "`mmate install` recorded {}, which is mmate {version}, older than this one ({VERSION}). Fix: run 'mmate install'",
+        bin.display()
+    )))
+}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Whether version `theirs` is older than `mine`, number by number; a pre-release suffix is ignored.
+fn older(theirs: &str, mine: &str) -> bool {
+    let numbers = |v: &str| {
+        let release = v.split('-').next().unwrap_or(v);
+        release
+            .split('.')
+            .map(|n| n.parse().unwrap_or(0))
+            .collect::<Vec<u32>>()
+    };
+    numbers(theirs) < numbers(mine)
+}
+
+/// The version of the mmate at `program` when it is older than `mine`; `None` also when it does not say.
+fn older_program(program: &Path, mine: &str) -> Option<String> {
+    let out = process::hidden(Command::new(program))
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let theirs = String::from_utf8_lossy(&out.stdout)
+        .strip_prefix("mmate ")?
+        .trim()
+        .to_string();
+    older(&theirs, mine).then_some(theirs)
 }
 
 #[cfg(unix)]
@@ -95,8 +139,9 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
+    let url = format!("http://{host_port}");
     if router_pid(&host_port).is_some() {
-        return Ok(format!("http://{host_port}"));
+        return not_outdated(&host_port, VERSION).map(|()| url);
     }
     // Something else holds the port: the router started now could never bind it.
     if TcpStream::connect(&host_port).is_ok() {
@@ -106,12 +151,30 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
     // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
     for _ in 0..60 {
         std::thread::sleep(Duration::from_millis(250));
+        // An older session may have started its own router first.
         if router_pid(&host_port).is_some() {
-            return Ok(format!("http://{host_port}"));
+            return not_outdated(&host_port, VERSION).map(|()| url);
         }
     }
     Err(format!(
         "the router did not answer on {host_port} within 15 seconds of being started"
+    ))
+}
+
+/// Refuses a router older than this mmate, which would silently drop what this one counts on (0.14.0 forwarded only the
+/// new messages of a Claude Code thread). One that names no version is from before routers did. It is not stopped here:
+/// a session is likely using it, since an on-demand router exits ten seconds after its last one.
+fn not_outdated(host_port: &str, mine: &str) -> Result<(), String> {
+    let Some(health) = get(host_port, "/__healthz") else {
+        return Ok(());
+    };
+    let theirs = health["version"].as_str();
+    if theirs.is_some_and(|theirs| !older(theirs, mine)) {
+        return Ok(());
+    }
+    Err(format!(
+        "the router on {host_port} is an older mmate{} than this one ({mine}); run `mmate install`, then `mmate restart`",
+        theirs.map(|v| format!(" ({v})")).unwrap_or_default()
     ))
 }
 
@@ -972,6 +1035,61 @@ mod tests {
         let dead_port = dead.local_addr().unwrap().port();
         drop(dead);
         assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
+    }
+
+    /// A newer launcher once reused a 0.14.0 router, which forwarded only the last message of a thread.
+    #[test]
+    fn a_router_older_than_the_launcher_is_refused_not_used() {
+        let router = |health: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    let mut request = [0u8; 256];
+                    let _ = s.read(&mut request);
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\n\r\n{health}");
+                }
+            });
+            port
+        };
+        let start = |health| {
+            let port = router(health);
+            let cfg = format!(r#"{{ "listen": {{ "port": {port} }} }}"#);
+            shared_router(&Config::parse(&cfg).unwrap())
+        };
+        // Routers from before the health check named a version.
+        let e = start(r#"{"ok":true,"pid":1}"#).unwrap_err();
+        assert!(e.contains("`mmate restart`"), "{e}");
+        let same = format!(r#"{{"ok":true,"pid":1,"version":"{VERSION}"}}"#);
+        assert!(start(same.leak()).is_ok());
+        assert!(start(r#"{"ok":true,"pid":1,"version":"999.0.0"}"#).is_ok());
+
+        assert!(older("0.14.0", "0.17.0"));
+        // By number, not by text.
+        assert!(older("0.9.0", "0.17.0"));
+        assert!(!older("0.17.0", "0.17.0"));
+        assert!(!older("1.0.0", "0.17.0"));
+    }
+
+    /// What `recorded_bin` passes over: the program says it is older.
+    #[test]
+    fn a_recorded_program_is_asked_its_version() {
+        let dir = folder("version");
+        #[cfg(windows)]
+        let (file, script) = ("mmate.cmd", "@echo mmate 0.14.0\r\n");
+        #[cfg(unix)]
+        let (file, script) = ("mmate", "#!/bin/sh\necho mmate 0.14.0\n");
+        write(&dir, file, script);
+        let program = dir.join(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(older_program(&program, "0.17.0").as_deref(), Some("0.14.0"));
+        assert_eq!(older_program(&program, "0.14.0"), None);
+        assert_eq!(older_program(&dir.join("missing"), "0.17.0"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a command is told about its environment: the changes made so far, as `(name, value)`.
