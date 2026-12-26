@@ -183,6 +183,10 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
             out.insert(to.into(), body[from].clone());
         }
     }
+    let format = &body["output_config"]["format"];
+    if format["type"] == "json_schema" {
+        out.insert("response_format".into(), json!({ "type": "json_schema", "json_schema": { "name": "reply", "schema": format["schema"], "strict": false } }));
+    }
     if body["stream"] == true {
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
@@ -209,6 +213,10 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         };
         if let Some(c) = choice {
             out.insert("tool_choice".into(), c);
+        }
+        // Only with tools: OpenAI refuses it on a request with none.
+        if body["tool_choice"]["disable_parallel_tool_use"] == true {
+            out.insert("parallel_tool_calls".into(), json!(false));
         }
     }
     Value::Object(out)
@@ -732,6 +740,33 @@ mod tests {
             r["tools"][0]["function"]["parameters"],
             json!({ "type": "object" })
         );
+    }
+
+    #[test]
+    fn a_json_schema_and_one_tool_call_at_a_time_reach_the_chat_api() {
+        let schema = json!({ "type": "object" });
+        let body = json!({ "messages": [],
+            "output_config": { "format": { "type": "json_schema", "schema": schema } },
+            "tools": [{ "name": "a", "input_schema": {} }],
+            "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } });
+        let out = request(&body, "m", false);
+        assert_eq!(out["response_format"]["json_schema"]["schema"], schema);
+        assert_eq!(out["parallel_tool_calls"], false);
+        // Neither is sent unasked, and the limit is not sent with no tools to limit.
+        let plain = request(
+            &json!({ "messages": [], "tools": body["tools"] }),
+            "m",
+            false,
+        );
+        assert!(
+            plain.get("response_format").is_none() && plain.get("parallel_tool_calls").is_none()
+        );
+        let bare = request(
+            &json!({ "messages": [], "tool_choice": body["tool_choice"] }),
+            "m",
+            false,
+        );
+        assert!(bare.get("parallel_tool_calls").is_none());
     }
 
     #[test]

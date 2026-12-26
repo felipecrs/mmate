@@ -3,6 +3,7 @@
 //! Anthropic request into whatever a provider speaks, so a Responses client reaches every model.
 //! A provider that speaks Responses is forwarded as is instead (see the router).
 
+use super::completions::marked;
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -32,15 +33,15 @@ fn blocks_of(content: &Value, assistant: bool) -> Vec<Value> {
         Value::Array(parts) => parts
             .iter()
             .filter_map(|p| match p["type"].as_str()? {
-                "input_text" | "output_text" | "text" => Some(json!({ "type": "text", "text": p["text"] })),
+                "input_text" | "output_text" | "text" => Some(marked(json!({ "type": "text", "text": p["text"] }), p)),
                 "input_image" if !assistant => {
                     let url = p["image_url"].as_str().or(p["image_url"]["url"].as_str())?;
                     if let Some(rest) = url.strip_prefix("data:") {
                         let (meta, data) = rest.split_once(',')?;
                         let media = meta.split(';').next()?;
-                        Some(json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } }))
+                        Some(marked(json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } }), p))
                     } else {
-                        Some(json!({ "type": "image", "source": { "type": "url", "url": url } }))
+                        Some(marked(json!({ "type": "image", "source": { "type": "url", "url": url } }), p))
                     }
                 }
                 _ => None,
@@ -70,6 +71,8 @@ pub(super) fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
 /// Anthropic request for a Responses one.
 pub fn request(body: &Value) -> Value {
     let mut system = body["instructions"].as_str().unwrap_or("").to_string();
+    // Instructions and system messages become one string: a marker on any part of them marks all of it.
+    let mut system_mark = Value::Null;
     let mut messages: Vec<Value> = vec![];
     let input = match &body["input"] {
         Value::String(s) => vec![json!({ "type": "message", "role": "user", "content": s })],
@@ -81,10 +84,16 @@ pub fn request(body: &Value) -> Value {
             "message" => {
                 let role = item["role"].as_str().unwrap_or("user");
                 let assistant = role == "assistant";
-                let blocks = blocks_of(&item["content"], assistant);
+                let mut blocks = blocks_of(&item["content"], assistant);
+                if let Some(last) = blocks.last_mut() {
+                    *last = marked(last.take(), item);
+                }
                 if role == "system" || role == "developer" {
                     for b in &blocks {
                         system.push_str(&format!("\n\n{}", b["text"].as_str().unwrap_or("")));
+                        if !b["cache_control"].is_null() {
+                            system_mark = b["cache_control"].clone();
+                        }
                     }
                 } else {
                     push(
@@ -112,9 +121,10 @@ pub fn request(body: &Value) -> Value {
                 push(
                     &mut messages,
                     "assistant",
-                    vec![
+                    vec![marked(
                         json!({ "type": "tool_use", "id": item["call_id"], "name": item["name"], "input": input }),
-                    ],
+                        item,
+                    )],
                 );
             }
             "function_call_output" | "custom_tool_call_output" => {
@@ -127,17 +137,23 @@ pub fn request(body: &Value) -> Value {
                 push(
                     &mut messages,
                     "user",
-                    vec![
+                    vec![marked(
                         json!({ "type": "tool_result", "tool_use_id": item["call_id"], "content": output }),
-                    ],
+                        item,
+                    )],
                 );
             }
             _ => {}
         }
     }
     let mut out = json!({ "messages": messages, "stream": body["stream"] == true });
-    if !system.trim().is_empty() {
-        out["system"] = json!(system.trim());
+    let system = system.trim();
+    if !system.is_empty() {
+        out["system"] = if system_mark.is_null() {
+            json!(system)
+        } else {
+            json!([{ "type": "text", "text": system, "cache_control": system_mark }])
+        };
     }
     out["max_tokens"] = body["max_output_tokens"].clone();
     if out["max_tokens"].is_null() {
@@ -146,7 +162,7 @@ pub fn request(body: &Value) -> Value {
     if let Some(m) = body["model"].as_str() {
         out["model"] = json!(m);
     }
-    for k in ["temperature", "top_p"] {
+    for k in ["temperature", "top_p", "cache_control"] {
         if !body[k].is_null() {
             out[k] = body[k].clone();
         }
@@ -155,12 +171,17 @@ pub fn request(body: &Value) -> Value {
     if let Some(e) = body["reasoning"]["effort"].as_str() {
         out["output_config"] = json!({ "effort": match e { "minimal" => "low", other => other } });
     }
+    let format = &body["text"]["format"];
+    if format["type"] == "json_schema" {
+        out["output_config"]["format"] =
+            json!({ "type": "json_schema", "schema": format["schema"] });
+    }
     let tools: Vec<Value> = body["tools"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|t| t["type"] == "function")
-        .map(|t| json!({ "name": t["name"], "description": t["description"], "input_schema": if t["parameters"].is_null() { json!({ "type": "object", "properties": {} }) } else { t["parameters"].clone() } }))
+        .map(|t| marked(json!({ "name": t["name"], "description": t["description"], "input_schema": if t["parameters"].is_null() { json!({ "type": "object", "properties": {} }) } else { t["parameters"].clone() } }), t))
         .collect();
     if !tools.is_empty() {
         out["tools"] = json!(tools);
@@ -529,6 +550,7 @@ mod tests {
     #[test]
     fn a_codex_conversation_becomes_an_anthropic_request() {
         let body = json!({ "model": "m", "instructions": "be brief", "stream": true, "reasoning": { "effort": "high" }, "parallel_tool_calls": false,
+            "text": { "format": { "type": "json_schema", "name": "codex_output_schema", "strict": true, "schema": { "type": "object" } } },
             "tools": [{ "type": "function", "name": "ls", "description": "d", "parameters": { "type": "object" } }, { "type": "web_search" }],
             "tool_choice": "auto",
             "input": [
@@ -541,6 +563,10 @@ mod tests {
         let r = request(&body);
         assert_eq!(r["system"], "be brief\n\ndev note");
         assert_eq!(r["output_config"]["effort"], "high");
+        assert_eq!(
+            r["output_config"]["format"]["schema"],
+            json!({ "type": "object" })
+        );
         assert_eq!(r["tools"].as_array().unwrap().len(), 1);
         assert_eq!(r["tool_choice"]["disable_parallel_tool_use"], true);
         let roles: Vec<&str> = r["messages"]

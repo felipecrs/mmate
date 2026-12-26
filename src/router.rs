@@ -1602,6 +1602,13 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             record.dropped.extend(&left.0);
         }
     }
+    // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
+    // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
+    let set = |body: &Option<Value>| body.as_ref().is_some_and(|b| !b["cache_control"].is_null());
+    if parts.extensions.get::<Unmarked>().is_some() && !set(&r.provider.body) && !set(&r.model.body)
+    {
+        crate::translate::mark_cache(&mut parsed);
+    }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
         record.status = 200;
@@ -2012,8 +2019,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     {
         inner = inner.header("x-claude-code-session-id", id);
     }
+    // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
+    if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
+        inner = inner.extension(ClientDropped(vec!["strict"]));
+    }
     let inner = inner
         .header("content-type", "application/json")
+        .extension(Unmarked)
         .body(Body::from(anthropic.to_string()))
         .expect("request");
     let res = Box::pin(handle(State(app), inner)).await;
@@ -2052,6 +2064,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     });
     event_stream(Body::from_stream(chunks.chain(tail)))
 }
+
+/// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
+#[derive(Clone)]
+struct Unmarked;
 
 /// The fields of a chat request left out on the way to the Messages API, for the audit line.
 #[derive(Clone)]
@@ -2322,6 +2338,7 @@ async fn completions_pivot(
             .method(Method::POST)
             .uri("/v1/messages")
             .extension(ClientDropped(dropped.clone()))
+            .extension(Unmarked)
             .body(Body::from(anthropic.to_string()))
             .expect("request");
         *inner.headers_mut() = headers.clone();
@@ -2464,28 +2481,57 @@ async fn chat_call(
         p.body.to_string().as_bytes(),
         Some(asked),
     );
-    let mut headers = p.headers;
-    let body = crate::upstream::encode(r.provider, &mut headers, p.body.to_string().into_bytes());
+    let mut request = p.body;
+    // What not every chat provider takes, the likelier refusal first. On a 400 or 422 one is left out and the request
+    // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
+    // there, since not every refusal says (Gemini speaks of a "response mime type").
+    // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
+    const OPTIONAL: [(&str, &str); 2] = [
+        ("response_format", "output_config.format"),
+        ("parallel_tool_calls", "disable_parallel_tool_use"),
+    ];
+    let mut left_out = vec![];
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
-    let sent = app.client.post(&p.url).headers(headers).body(body).send();
-    let res = match tokio::time::timeout(limit, sent).await {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => {
-            let why = crate::upstream::why(&e);
-            record.status = 502;
-            record.error = Some(why.clone());
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("{} unreachable: {why}", r.provider_name),
-            );
+    let res = loop {
+        let mut headers = p.headers.clone();
+        let body =
+            crate::upstream::encode(r.provider, &mut headers, request.to_string().into_bytes());
+        let sent = app.client.post(&p.url).headers(headers).body(body).send();
+        let res = match tokio::time::timeout_at(deadline, sent).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                let why = crate::upstream::why(&e);
+                record.status = 502;
+                record.error = Some(why.clone());
+                return error_response(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("{} unreachable: {why}", r.provider_name),
+                );
+            }
+            Err(_) => return timed_out(record, limit),
+        };
+        let status = res.status();
+        if status.is_success() {
+            // Only now is it known that what was left out is what the provider refused.
+            record.dropped.extend(left_out);
+            break res;
         }
-        Err(_) => return timed_out(record, limit),
-    };
-    let status = res.status();
-    if !status.is_success() {
-        record.status = status.as_u16();
         let bytes = res.bytes().await.unwrap_or_default();
+        let said = String::from_utf8_lossy(&bytes);
+        if p.api == Api::Chat
+            && matches!(status.as_u16(), 400 | 422)
+            && let Some((field, name)) = OPTIONAL
+                .iter()
+                .filter(|(f, _)| request.get(*f).is_some())
+                .min_by_key(|(f, _)| !said.contains(f))
+            && let Some(map) = request.as_object_mut()
+        {
+            map.remove(*field);
+            left_out.push(*name);
+            continue;
+        }
+        record.status = status.as_u16();
         // The refusal is what a dump is most often read for.
         if record.dump.is_some() {
             record.reply = bytes.to_vec();
@@ -2494,7 +2540,7 @@ async fn chat_call(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),
         );
-    }
+    };
     if !streaming {
         record.status = 200;
         // A reply that is not streamed has no first token to wait for: the whole of it has `timeoutSeconds`.
