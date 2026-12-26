@@ -461,7 +461,7 @@ impl Stream {
         let Some(at) = self.held else { return };
         if self.calls.is_empty() {
             // Cut off or filtered: what is there may not be what the model meant to run.
-            let whole = !matches!(self.finish.as_deref(), Some("length" | "content_filter"));
+            let whole = super::textcall::ran_to_its_end(self.finish.as_deref());
             let calls = whole.then(|| super::textcall::parse(&self.text[at..], &self.offered));
             if let Some(calls) = calls.flatten() {
                 self.held = None;
@@ -907,7 +907,12 @@ mod tests {
 
     #[test]
     fn a_call_in_a_cut_off_or_filtered_reply_is_not_made() {
-        for finish in ["length", "content_filter"] {
+        for finish in [
+            "length",
+            "content_filter",
+            "aborted",
+            "insufficient_system_resource",
+        ] {
             let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
             let mut s = Stream::new("m", false).offering(vec![tool.clone()]);
             content(&mut s, "<invoke name=\"ls\">\n</invoke>");
@@ -918,7 +923,7 @@ mod tests {
                 &json!({ "choices": [{ "message": { "content": "<invoke name=\"ls\">\n</invoke>" }, "finish_reason": finish }] }),
                 "m",
             );
-            super::super::textcall::recover(&mut message, &[tool]);
+            super::super::textcall::recover(&mut message, &[tool], Some(finish));
             assert_eq!(message["content"][0]["type"], "text", "{finish}");
         }
     }

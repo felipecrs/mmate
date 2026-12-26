@@ -74,8 +74,10 @@ session store of the router. A feature that needs memory gets an ADR first.
   5 replies out of about 600 did this, each ending the turn. Unlike GLM's eaten head, the name and the arguments are
   all there.
 - Text that becomes a call runs a command, so it has to be a call and nothing else: at the start of a line, outside a
-  code block, the last thing in a reply that was not cut off or filtered, naming an offered tool, giving each
-  argument it requires and none it does not declare. Several calls need their wrapper. In a request with tools, anything
+  code block, the last thing in a reply the model finished, naming an offered tool, giving each argument it requires
+  and none it does not declare. A reply that stopped for any reason but `stop`, a call or an end-of-sequence token
+  ([DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion) also has `aborted` and
+  `insufficient_system_resource`) runs nothing. Several calls need their wrapper. In a request with tools, anything
   else that holds an `<invoke>` and ends in a closing tag is still the error to retry. The format has no escaping, so
   an argument written to look like the end of one call and the start of another reads as two. The harness's permissions
   and Auto mode apply to a rebuilt call as to any other. A reply that quotes such a block, outside a code block, as its

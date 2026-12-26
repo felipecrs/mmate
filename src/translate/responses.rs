@@ -171,7 +171,8 @@ fn usage(u: &Value) -> Value {
         "prompt_tokens_details": { "cached_tokens": u["input_tokens_details"]["cached_tokens"] } })
 }
 
-fn finish(response: &Value) -> &'static str {
+/// The chat `finish_reason` of a Responses object.
+pub fn finish(response: &Value) -> &'static str {
     let calls = response["output"]
         .as_array()
         .is_some_and(|o| o.iter().any(|i| i["type"] == "function_call"));
@@ -181,6 +182,8 @@ fn finish(response: &Value) -> &'static str {
         "length"
     } else if response["incomplete_details"]["reason"] == "content_filter" {
         "content_filter"
+    } else if response["status"] == "incomplete" {
+        "incomplete"
     } else {
         "stop"
     }
@@ -493,6 +496,14 @@ mod tests {
         };
         assert_eq!(id_of("resp_a"), "toolu_a_0");
         assert_eq!(id_of("resp_b"), "toolu_b_0");
+    }
+
+    #[test]
+    fn a_response_cut_short_for_any_reason_is_not_a_finished_one() {
+        let r =
+            json!({ "status": "incomplete", "incomplete_details": { "reason": "something_new" } });
+        assert!(!super::super::textcall::ran_to_its_end(Some(finish(&r))));
+        assert_eq!(finish(&json!({ "status": "completed" })), "stop");
     }
 
     #[test]

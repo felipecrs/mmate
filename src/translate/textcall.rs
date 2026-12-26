@@ -4,8 +4,8 @@
 //! leaves the `｜DSML｜` marker out, the server's parser sees plain text, and the turn ends with nothing to run.
 //!
 //! Text becomes a command that runs, so it has to be a call and nothing else: at the start of a line, outside a code
-//! block, the last thing in a reply that was not cut off or filtered, naming an offered tool, giving every argument
-//! that tool requires and none it does not declare.
+//! block, the last thing in a reply the model finished, naming an offered tool, giving every argument that tool
+//! requires and none it does not declare.
 
 use serde_json::{Map, Value};
 
@@ -59,8 +59,11 @@ fn in_fence(before: &str) -> bool {
     open.is_some()
 }
 
-/// What closes a call, plain or with DeepSeek's marker.
-const ENDS: [&str; 6] = [
+/// What closes a call or its last argument, plain or with DeepSeek's marker (and MiniMax's wrapper).
+const ENDS: [&str; 9] = [
+    "</parameter>",
+    "</｜DSML｜parameter>",
+    "</minimax:tool_call>",
     "</invoke>",
     "</function_calls>",
     "</tool_calls>",
@@ -77,20 +80,43 @@ pub fn ends_a_call(text: &str) -> bool {
         && ENDS.iter().any(|end| text.ends_with(end))
 }
 
+/// Whether a reply ended because the model was done with it: `stop` or a call, or the end-of-sequence name of
+/// [Together](https://docs.together.ai/reference/chat-completions-1) (`eos`) and
+/// [TGI](https://github.com/huggingface/text-generation-inference/blob/main/clients/python/text_generation/types.py).
+/// Any other reason, `length`, `content_filter`, DeepSeek's `aborted` and `insufficient_system_resource` or an unknown
+/// one, may have left less than the model meant to run.
+pub fn ran_to_its_end(finish: Option<&str>) -> bool {
+    matches!(
+        finish,
+        None | Some(
+            "stop" | "tool_calls" | "function_call" | "eos" | "eos_token" | "stop_sequence"
+        )
+    )
+}
+
+/// Whether `schema` takes a string, alone or as one of its types: an optional parameter is often a string or null.
+fn takes_string(schema: &Value) -> bool {
+    let kind = &schema["type"];
+    kind == "string"
+        || kind
+            .as_array()
+            .is_some_and(|k| k.iter().any(|k| k == "string"))
+        || ["anyOf", "oneOf"].iter().any(|of| {
+            schema[of]
+                .as_array()
+                .is_some_and(|s| s.iter().any(takes_string))
+        })
+}
+
 /// The argument `text` as the type `schema` asks for. DeepSeek says which it is (`string="true|false"`); a model that
 /// drops its marker drops that too.
 fn argument(text: &str, attributes: &str, schema: &Value) -> Option<Value> {
     let string = Value::String(text.into());
-    let kind = &schema["type"];
     if attributes.contains(r#"string="true""#) {
         Some(string)
     } else if attributes.contains(r#"string="false""#) {
         serde_json::from_str(text).ok()
-    } else if kind == "string"
-        || kind
-            .as_array()
-            .is_some_and(|k| k.iter().any(|k| k == "string"))
-    {
+    } else if takes_string(schema) {
         Some(string)
     } else {
         Some(serde_json::from_str(text).unwrap_or(string))
@@ -170,13 +196,10 @@ pub fn id(message: &str, n: usize) -> String {
     format!("toolu_{message}_{n}")
 }
 
-/// Makes the calls written in the text of a whole (not streamed) message, when it made none of its own.
-pub fn recover(message: &mut Value, tools: &[Value]) {
-    // Cut off or filtered: what is there may not be what the model meant to run.
-    if matches!(
-        message["stop_reason"].as_str(),
-        Some("max_tokens" | "refusal")
-    ) {
+/// Makes the calls written in the text of a whole (not streamed) message, when it made none of its own. `finish` is why
+/// the model stopped.
+pub fn recover(message: &mut Value, tools: &[Value], finish: Option<&str>) {
+    if !ran_to_its_end(finish) {
         return;
     }
     let message_id = message["id"].as_str().unwrap_or_default().to_string();
@@ -218,7 +241,8 @@ mod tests {
     fn tools() -> Vec<Value> {
         vec![
             json!({ "name": "Run", "input_schema": { "type": "object", "required": ["command"], "properties": {
-                "command": { "type": "string" }, "timeout": { "type": "number" } } } }),
+                "command": { "type": "string" }, "timeout": { "type": "number" },
+                "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] } } } }),
             json!({ "name": "Read", "input_schema": { "type": "object", "properties": { "file": { "type": "string" } } } }),
         ]
     }
@@ -231,13 +255,14 @@ mod tests {
     fn a_call_gets_its_arguments_as_the_schema_types_them() {
         let block = call(
             "Run",
-            "<parameter name=\"command\">42</parameter>\n<parameter name=\"timeout\">600</parameter>",
+            "<parameter name=\"command\">42</parameter>\n<parameter name=\"timeout\">600</parameter>\n\
+             <parameter name=\"note\">true</parameter>",
         );
         assert_eq!(
             parse(&block, &tools()),
             Some(vec![(
                 "Run".into(),
-                json!({ "command": "42", "timeout": 600 })
+                json!({ "command": "42", "timeout": 600, "note": "true" })
             )])
         );
     }
@@ -339,6 +364,10 @@ mod tests {
     fn a_closing_tag_with_no_call_before_it_is_an_answer() {
         assert!(!ends_a_call("DeepSeek ends a call with </invoke>"));
         assert!(ends_a_call("Now.<invoke name=\"Run\">\n</invoke>"));
+        // The model stopped before closing the call: nothing would run.
+        assert!(ends_a_call(
+            "<invoke name=\"Run\">\n<parameter name=\"command\">ls</parameter>"
+        ));
     }
 
     #[test]
@@ -347,7 +376,7 @@ mod tests {
             { "type": "tool_use", "id": "c", "name": "Read", "input": {} },
             { "type": "text", "text": call("Read", "") } ] });
         let before = message.clone();
-        recover(&mut message, &tools());
+        recover(&mut message, &tools(), Some("stop"));
         assert_eq!(message, before);
     }
 }

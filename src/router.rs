@@ -2499,10 +2499,15 @@ async fn chat_call(
             Err(_) => return timed_out(record, limit),
         };
         record.bytes = bytes.len() as u64;
+        // Why the model stopped: a call in its text is only made from a reply it finished.
+        let mut finish = None;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
         let parsed = if responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
-                Ok(v) => Ok(crate::translate::responses::response(&v, id)),
+                Ok(v) => {
+                    finish = Some(crate::translate::responses::finish(&v).to_string());
+                    Ok(crate::translate::responses::response(&v, id))
+                }
                 Err(e) => return json_response(StatusCode::BAD_GATEWAY, &e),
             }
         } else {
@@ -2516,6 +2521,10 @@ async fn chat_call(
                     }
                     None => {
                         record.host = crate::translate::chat::host_of(&v);
+                        finish = v["choices"][0]["finish_reason"]
+                            .as_str()
+                            .filter(|f| !f.is_empty())
+                            .map(str::to_string);
                         Ok(crate::translate::chat::response(&v, id))
                     }
                 },
@@ -2523,7 +2532,7 @@ async fn chat_call(
             }
         };
         let parsed = parsed.map(|mut message| {
-            crate::translate::textcall::recover(&mut message, &offered);
+            crate::translate::textcall::recover(&mut message, &offered, finish.as_deref());
             message
         });
         return match parsed {

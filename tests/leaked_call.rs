@@ -36,6 +36,12 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
     } else {
         "all done"
     };
+    // DeepSeek's reason for a reply that was interrupted.
+    let finish = if body.to_string().contains("interrupted") {
+        "aborted"
+    } else {
+        "stop"
+    };
     if body["stream"] == true {
         let chunk = |delta: Value, finish: Value| {
             format!(
@@ -54,7 +60,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .chunks(3)
             .map(|c| chunk(json!({ "content": String::from_iter(c) }), Value::Null))
             .collect();
-        sse += &chunk(json!({}), json!("stop"));
+        sse += &chunk(json!({}), json!(finish));
         sse += "data: [DONE]\n\n";
         if body.to_string().contains("slow") {
             // The same events, spread over more than a second and a half.
@@ -74,7 +80,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .body(Body::from(sse))
             .unwrap();
     }
-    let reply = json!({ "id": "chatcmpl-1", "choices": [{ "index": 0, "message": { "role": "assistant", "content": text }, "finish_reason": "stop" }],
+    let reply = json!({ "id": "chatcmpl-1", "choices": [{ "index": 0, "message": { "role": "assistant", "content": text }, "finish_reason": finish }],
         "usage": { "prompt_tokens": 1, "completion_tokens": 1 } });
     Response::builder()
         .header("content-type", "application/json")
@@ -166,6 +172,14 @@ async fn a_tool_call_left_in_the_text_is_an_error_to_retry_not_the_end_of_the_tu
     let reply: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(reply["stop_reason"], "tool_use", "{body}");
     assert_eq!(reply["content"][1]["input"]["description"], "Show x");
+
+    // A reply cut short may not hold all the model meant to run.
+    let cut = "written call, interrupted";
+    let (status, body) = ask_with(router, cut, true, json!([powershell()])).await;
+    assert!(status == 200 && body.contains("overloaded_error"), "{body}");
+    assert!(!body.contains("tool_use"), "{body}");
+    let (status, body) = ask_with(router, cut, false, json!([powershell()])).await;
+    assert_eq!(status, 529, "{body}");
 
     // A call to a tool that was not offered cannot be made, so it is an error to retry.
     let other = json!([{ "name": "Read", "input_schema": { "type": "object" } }]);
