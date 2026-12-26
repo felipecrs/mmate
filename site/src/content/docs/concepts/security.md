@@ -21,6 +21,15 @@ The router is also the HTTP proxy of a Claude Code session, so a program that ta
 connect to any host and port too, as it could by connecting itself. With a proxy of your own in the router's
 environment (`HTTPS_PROXY`), it connects through that proxy, with the user and password in its URL.
 
+A web page that points its own domain name at `127.0.0.1` (DNS rebinding) is refused. To your browser
+the router would then be that page's own site, but its requests still name the page's domain, and a
+request that names another host gets a 403. The router answers to `localhost`, to loopback addresses
+and, through the proxy only, to `api.anthropic.com` (Claude Code), on any port.
+
+`listen.allowedHosts` adds names to those, for a program that reaches this machine under another one,
+such as a container. It is empty by default. List only a name whose DNS you trust: whoever controls it
+can point a web page at the router under that name.
+
 ## What it keeps
 
 | What | Where | Notes |

@@ -18,7 +18,7 @@ mmate checks the whole file when it loads it. An unknown key is refused, and so 
 names a model that does not exist; the error gives the file and the key path, such as
 `harnesses.vscode.roles.nextEdit: no model "gone"; see 'mmate models'`. There is no migration from older
 versions. Edits are picked up within a couple of seconds, and a file that does not load is ignored
-while the previous config keeps serving. `listen` and `auditLog` are read when the router starts.
+while the previous config keeps serving. `listen.host`, `listen.port` and `auditLog` are read when the router starts.
 
 ## Example
 
@@ -50,7 +50,7 @@ while the previous config keeps serving. `listen` and `auditLog` are read when t
 | `models` | Changes to models and models of your own, by name. A key that is the name of a model (`provider/openrouter/z-ai/glm-5`) changes the fields it sets; any other key is a model of yours under that name and needs a `provider` and an `id`. A key that gives both replaces the model it names. |
 | `sources` | Where other models come from: `opencode` and `codex`. |
 | `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
-| `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. |
+| `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. `allowedHosts` lists [more names the router answers to](/concepts/security/#what-it-listens-on), such as `["host.docker.internal"]`: bare names or addresses, on any port. Empty by default. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
 
 ## `providers.<name>`

@@ -35,6 +35,30 @@ Anthropic, so it keeps doing so for a request through the proxy to `api.anthropi
 `anthropic-version` header (Claude Code and Anthropic's SDKs send it), and for Codex's catalog fetch,
 which adds `?client_version=`.
 
+## Every route checks the `Host` header
+
+This route's `application/json` rule does not stop a page that rebinds its own domain name to
+`127.0.0.1`: to the browser that page is the router's own site, so it can post and read the reply on
+any route. Its requests still name its domain. So the router answers 403 to a request that names
+another host than `localhost` or a loopback address. Claude Code's requests name `api.anthropic.com`
+and arrive in absolute form, as a proxy's client sends them
+([ADR 0031](0031-the-router-is-a-proxy-not-a-base-url.md)), so they pass.
+
+Measured with a headless Chrome 159 that resolved `rebound.example` to `127.0.0.1`: without the check,
+a page of that origin listed the models and got a reply from `/v1/messages`; with it, both are 403.
+
+- The port is not checked. A forwarded one differs, and neither `localhost` nor a loopback address can
+  be rebound on any port.
+- `api.anthropic.com` is taken in absolute form only. Whoever controls DNS could rebind a plain `Host`
+  naming it, and no caller sends one.
+- `CONNECT` and requests for another host are not checked: naming other hosts is what a proxy's client
+  does, and a browser sends neither unless the router is set up as its proxy.
+- A request with no `Host` is served. A browser always sends one.
+- A program that uses another name or address for this computer (`host.docker.internal`, a hosts-file
+  alias, a forwarded LAN address) is refused unless `listen.allowedHosts` lists it. The list takes bare
+  names or addresses, is empty by default and applies on a config reload. Nothing is on it for the user: whoever
+  controls a name's DNS can rebind it.
+
 ## Reasoning is not carried back
 
 A chat client cannot return a thinking block's signature, and there is nothing standard to hide it in.
@@ -84,6 +108,5 @@ starts the cache over.
 
 - A route that starts the router for a program that cannot: `mmate serve` is the way for now.
 - CORS headers. A web page must not be able to read what the router's keys can buy.
-- A `Host` check against DNS rebinding, which would have to cover every route of the router.
 - Markers on a chat program's request to a `chat` provider, which goes as it is: a Claude model behind one
   (OpenRouter with `cacheControl: true`) is cached only when the program marks.
