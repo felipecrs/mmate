@@ -59,9 +59,9 @@ chat completion or as its stream, tool calls included.
 ## Limits
 
 - The router listens on this machine only, and asks for no key.
-- A web page on another site cannot post here: the route takes `application/json` only and sends no
-  CORS headers. A page that rebinds its own domain name to this machine is refused too, since the
-  router [checks the `Host` header](/concepts/security/#what-it-listens-on).
+- A web page cannot post here, whatever site it is from: the router
+  [refuses it](/concepts/security/#what-it-listens-on). A browser extension or a desktop program
+  can. The route takes `application/json` only.
 - A program that reaches the router under another name or address gets that refusal too. For one in a
   container that uses `host.docker.internal`, list the name in your config:
   `"listen": { "allowedHosts": ["host.docker.internal"] }`. The router still listens on loopback only,

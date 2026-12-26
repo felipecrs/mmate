@@ -885,6 +885,24 @@ fn foreign_host(allowed: &[String], req: &Request<Body>) -> Option<String> {
     (!ours).then_some(named)
 }
 
+/// Whether a browser sends this for a web page. Such a page can post to 127.0.0.1 without asking first (a form,
+/// `text/plain`) and spend the user's keys, unable as it is to read the reply, and the router has no pages, so none of
+/// these is its own. A program sends no `Origin`, or one of its own scheme (an extension, a desktop app). A page's
+/// plain `GET` (an image, a link) has none either, but its `Sec-Fetch-Site` says that a site asked; VS Code's Electron
+/// `fetch` sends `none` (ADR 0039).
+fn from_a_web_page(headers: &HeaderMap) -> bool {
+    match headers.get("origin") {
+        // `null` is a sandboxed frame or a local file.
+        Some(origin) => {
+            let origin = origin.as_bytes();
+            origin == b"null" || origin.starts_with(b"http:") || origin.starts_with(b"https:")
+        }
+        None => headers
+            .get("sec-fetch-site")
+            .is_some_and(|site| site != "none"),
+    }
+}
+
 /// What the router adds to a request it passes on for another host, and refuses when it comes back: a router that
 /// started inside a session has that session's `HTTP_PROXY`, which is itself, so what it sends on would come back to it
 /// for ever (6,620 connections in a few seconds, in a test).
@@ -1121,13 +1139,20 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
     if is_for_another_host(&app.cfg(), req.uri()) {
         return forward_to_host(app, req).await;
     }
-    // After the two above, which are for other hosts by design and which no web page can make a browser send.
+    // After the two above, which are for other hosts by design and which no web page can make a browser send (a
+    // browser that a session drives through this proxy names the site it tests as its `Origin`).
     if let Some(host) = foreign_host(&app.cfg().listen.allowed_hosts, &req) {
         return error_response(
             StatusCode::FORBIDDEN,
             &format!(
                 "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without its port to `listen.allowedHosts` in mmate's config"
             ),
+        );
+    }
+    if from_a_web_page(req.headers()) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "this router takes no requests from a web page",
         );
     }
     if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
@@ -1305,23 +1330,18 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         if matches!(bare, "/v1/chat/completions" | "/chat/completions") {
             return completions_call(app, req).await;
         }
-        // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there.
+        // OpenAI's paths that Anthropic has none of: passed on, they would take the client's key there. By segment,
+        // so that a doubled or trailing slash does not let one through.
+        let mut segments = path.split('/').filter(|s| !s.is_empty()).peekable();
+        segments.next_if_eq(&"v1");
         if matches!(
-            bare,
-            "/v1/embeddings"
-                | "/v1/completions"
-                | "/v1/moderations"
-                | "/embeddings"
-                | "/completions"
-                | "/moderations"
-        ) || ["/v1/audio/", "/v1/images/", "/audio/", "/images/"]
-            .iter()
-            .any(|p| path.starts_with(p))
-            || path.contains("/chat/completions")
+            segments.next(),
+            Some("embeddings" | "completions" | "moderations" | "audio" | "images" | "responses")
+        ) || path.contains("/chat/completions")
         {
             return openai_error(
                 StatusCode::NOT_FOUND,
-                "mmate: not served here; POST /v1/chat/completions",
+                "mmate: not served here; POST /v1/chat/completions or /v1/responses",
             );
         }
     }

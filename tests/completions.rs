@@ -282,6 +282,16 @@ async fn a_chat_client_reaches_every_model() {
         .await
         .unwrap();
     assert_eq!(doubled.status().as_u16(), 404);
+    // A doubled or trailing slash changes nothing, and `/v1/responses` with one is not Anthropic's either.
+    for path in [
+        "/v1//embeddings",
+        "//v1/embeddings",
+        "/v1/responses/",
+        "/v1//responses",
+    ] {
+        let res = client.post(url(path)).body("{}").send().await.unwrap();
+        assert_eq!(res.status().as_u16(), 404, "{path}");
+    }
     assert!(log.lock().unwrap().is_empty());
     // Anthropic's clients and Codex still get what they got before.
     list("/v1/models", true).await;
