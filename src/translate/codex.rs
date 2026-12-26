@@ -50,7 +50,7 @@ fn blocks_of(content: &Value, assistant: bool) -> Vec<Value> {
     }
 }
 
-fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
+pub(super) fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     if blocks.is_empty() {
         return;
     }
