@@ -1280,8 +1280,10 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 | "/v1/moderations"
                 | "/embeddings"
                 | "/completions"
-        ) || path.starts_with("/v1/audio/")
-            || path.starts_with("/v1/images/")
+                | "/moderations"
+        ) || ["/v1/audio/", "/v1/images/", "/audio/", "/images/"]
+            .iter()
+            .any(|p| path.starts_with(p))
             || path.contains("/chat/completions")
         {
             return openai_error(
