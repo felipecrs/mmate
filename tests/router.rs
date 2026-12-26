@@ -1008,6 +1008,55 @@ async fn every_model_request_lands_in_the_audit_log_without_secrets() {
 }
 
 #[tokio::test]
+async fn a_reply_that_is_not_streamed_has_its_usage_counted() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // A whole body, so it arrives with a `content-length`.
+    let app = Router::new().fallback(|| async {
+        r#"{"type":"message","usage":{"input_tokens":12,"output_tokens":77}}"#
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-whole-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "messages", "baseUrl": format!("http://{up}") } },
+            "models": { "mine": { "provider": "g", "id": "mine" } },
+            "harnesses": { "claude": { "anthropic": format!("http://{up}") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    // A provider's model and Claude's own: both are passed through as they come.
+    for model in ["mine", "claude-opus-5-5"] {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == model).await;
+        assert_eq!(
+            (
+                line["inputTokens"].as_u64(),
+                line["outputTokens"].as_u64(),
+                line["ttfbMs"].is_u64()
+            ),
+            (Some(12), Some(77), true),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn a_full_audit_log_starts_over_and_keeps_the_last_one() {
     let dir = std::env::temp_dir().join(format!("mmate-rotate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

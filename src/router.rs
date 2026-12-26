@@ -649,6 +649,8 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
+    // With a length hyper stops at the last byte, so the body is never read to its end, where usage is counted.
+    headers.remove("content-length");
     record.status = res.status().as_u16();
     let status = res.status();
     if record.moves && limit::reached_until(status, res.headers(), now_ms() / 1000).is_some() {
