@@ -19,8 +19,9 @@ The router listens on `127.0.0.1:8789` by default (`listen`). The `/__` routes a
 
 A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
 model (`claude-…`) goes to Anthropic with the harness's own login; any other unknown model gets a 404
-that names the closest model. `/v1/responses` and `/v1/chat/completions` have no pass-through, and OpenAI's paths that Anthropic
-has no use for (`/v1/embeddings` and the like) get a 404.
+that names the closest model. `/v1/responses` and `/v1/chat/completions` have no pass-through. OpenAI's embeddings,
+completions, moderations, audio and images paths get a 404; any other path mmate does not serve is passed on to
+Anthropic. A request through the HTTP proxy to `api.anthropic.com` is passed on even on those paths.
 
 ## mmate's routes
 
