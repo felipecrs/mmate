@@ -298,6 +298,7 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
             .collect()
     });
     checks.extend(tools);
+    checks.extend(claude::shim::stale_record());
     // `status` checks Desktop's binaries itself, so they stay out of what it reads back.
     let problems: Vec<&str> = checks
         .iter()
