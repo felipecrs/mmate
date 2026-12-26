@@ -1,0 +1,27 @@
+# Temporary, removed before review: reproduces the tests/serve.rs flake on a macOS runner.
+name: flake
+on:
+  push:
+    branches: ["development/exciting-bassi-6549f1"]
+permissions:
+  contents: read
+jobs:
+  flake:
+    timeout-minutes: 40
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - run: mise exec -- rustc -O .github/flake/repro.rs -o repro && ./repro
+      - name: serve tests, 40 times
+        run: |
+          perl -pi -e 's/^(\s*)assert!\(asked\.elapsed\(\) < Duration::from_secs\(5\)\);/$1eprintln!("ASKED {:?}", asked.elapsed());\n$&/' tests/serve.rs
+          mise exec -- cargo test --locked --test serve --no-run
+          failed=0
+          for i in $(seq 40); do
+            mise exec -- cargo test --locked --test serve -- --nocapture > run.log 2>&1 || failed=$((failed + 1))
+            grep -E "ASKED|panicked|finished in" run.log || true
+          done
+          echo "$failed of 40 runs failed"
