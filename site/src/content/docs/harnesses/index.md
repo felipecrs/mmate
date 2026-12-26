@@ -25,5 +25,7 @@ harness itself can do with them.
 A session in `native` mode on a harness with no native route does not start: it stops with the
 reason (exit 78) and what to run instead, and never answers from one of your models.
 
+Any other program that speaks [Chat Completions](/harnesses/chat-completions/) can use your models too.
+
 This table is the checklist for "all four are first-class". A "Not yet" is a gap to close, not a
 decision.
