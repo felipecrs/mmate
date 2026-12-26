@@ -31,6 +31,7 @@ script it prints this list.
 | Command | What it does |
 |---------|--------------|
 | `claude [ARGS...]` | Claude Code through the router: the one on the `PATH`, or Desktop's if none. Starts on Claude Code's own model, or `harnesses.claude.model`, when ARGS name no model. |
+| `run [PROFILE [ARGS...]]` | Claude Code on one of your [profiles](/harnesses/claude-code/#profiles), in mode `on` whatever the saved mode. With no name, lists them. ARGS go to Claude Code. |
 | `codex [ARGS...]` | Codex through the router, on `harnesses.codex.model`, else `defaultModel`. |
 | `copilot [ARGS...]` | GitHub Copilot CLI through the router, on `harnesses.copilot.model`, else `defaultModel`. |
 
@@ -68,7 +69,7 @@ script it prints this list.
 | 0 | Done. |
 | 1 | The command failed, or `status`, `doctor` or `check` found a problem. The message says why. |
 | 2 | The command line is wrong: an unknown command or option. |
-| 78 | A shim could not start the harness under mmate: the config does not load or the router cannot start. |
+| 78 | A shim, or `mmate run`, could not start the harness under mmate: the config does not load, the router cannot start, or the environment or Claude Code's settings would take a profile past mmate. |
 | 127 | A shim could not start the harness at all (the original is missing). |
 
 Any other code is the harness's own, passed through by a shim.

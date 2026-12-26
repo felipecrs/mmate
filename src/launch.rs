@@ -323,6 +323,30 @@ const CLAUDE_SUBCOMMANDS: [&str; 9] = [
     "auth",
 ];
 
+fn names_model<'a>(args: impl IntoIterator<Item = &'a OsString>) -> bool {
+    args.into_iter()
+        .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="))
+}
+
+fn is_subcommand(args: &[OsString]) -> bool {
+    args.first()
+        .and_then(|a| a.to_str())
+        .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a))
+}
+
+/// The arguments for `mmate run`: `--model` with the profile's model (unless its `args` or yours name one), then its
+/// `args`, then yours.
+pub fn profile_args(profile: &crate::config::Profile, args: Vec<OsString>) -> Vec<OsString> {
+    let theirs: Vec<OsString> = profile.args.iter().map(OsString::from).collect();
+    let mut out = vec![];
+    if !names_model(theirs.iter().chain(&args)) && !is_subcommand(&args) {
+        out.extend(["--model".into(), OsString::from(&profile.model)]);
+    }
+    out.extend(theirs);
+    out.extend(args);
+    out
+}
+
 /// The arguments for `mmate claude`. A session given no `--model` keeps Claude Code's own choice,
 /// which `harnesses.claude.models` may map to your models, unless `harnesses.claude.model` names the model
 /// to start on. The route `claude` asks for Claude.
@@ -331,15 +355,8 @@ pub fn claude_args(
     mode: crate::mode::Mode,
     mut args: Vec<OsString>,
 ) -> Vec<OsString> {
-    let named = args
-        .iter()
-        .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="));
-    let subcommand = args
-        .first()
-        .and_then(|a| a.to_str())
-        .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
-    if !named
-        && !subcommand
+    if !names_model(&args)
+        && !is_subcommand(&args)
         && mode == crate::mode::Mode::On
         && let Some(m) = &cfg.harnesses.claude.model
     {
@@ -365,6 +382,21 @@ pub fn command(real: &Path) -> std::process::Command {
 mod tests {
     use super::*;
     use crate::mode::Mode;
+
+    #[test]
+    fn a_profile_puts_its_model_and_args_before_yours() {
+        let profile: crate::config::Profile =
+            serde_json::from_str(r#"{ "model": "u", "args": ["--yolo"] }"#).unwrap();
+        let out = |a: &[&str]| profile_args(&profile, args(a));
+        assert_eq!(out(&[]), args(&["--model", "u", "--yolo"]));
+        assert_eq!(
+            out(&["-p", "x"]),
+            args(&["--model", "u", "--yolo", "-p", "x"])
+        );
+        assert_eq!(out(&["--model", "y"]), args(&["--yolo", "--model", "y"]));
+        assert_eq!(out(&["--model=y"]), args(&["--yolo", "--model=y"]));
+        assert_eq!(out(&["mcp", "list"]), args(&["--yolo", "mcp", "list"]));
+    }
 
     fn args(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()

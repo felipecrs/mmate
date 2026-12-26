@@ -37,6 +37,8 @@ use manage::*;
 
 /// The exit code of a usage error.
 const USAGE: u8 = 2;
+/// The exit code of a launch mmate cannot start.
+const CANNOT_START: u8 = 78;
 
 #[derive(Parser)]
 #[command(
@@ -99,6 +101,19 @@ enum Command {
             trailing_var_arg = true,
             allow_hyphen_values = true,
             value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
+    /// Run Claude Code on one of your `profiles`, or list them; arguments after the name go to Claude Code
+    #[command(
+        disable_help_flag = true,
+        override_usage = "mmate run [PROFILE [ARGS]...]"
+    )]
+    Run {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "PROFILE [ARGS]"
         )]
         args: Vec<OsString>,
     },
@@ -263,7 +278,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
             "vscode",
         ],
     ),
-    ("Run", &["claude", "codex", "copilot"]),
+    ("Run", &["claude", "run", "codex", "copilot"]),
     (
         "Router",
         &["start", "stop", "restart", "serve", "mode", "refresh"],
@@ -634,6 +649,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             command: VscodeCommand::Settings { json, apply, file },
         } => vscode_settings(json, apply, file),
         Command::Claude { args } => run_claude(args),
+        Command::Run { args } => run_profile(args),
         Command::Codex { args } => harness::codex::run(args),
         Command::Copilot { args } => harness::copilot::run(args),
         Command::Start => start(),
@@ -857,13 +873,78 @@ async fn answered_by_another(addr: std::net::SocketAddr) -> bool {
     matches!(tokio::time::timeout(std::time::Duration::from_millis(1500), ask).await, Ok(Ok(Some(pid))) if pid != std::process::id())
 }
 
-fn run_claude(args: Vec<OsString>) -> ! {
-    let real = launch::find_real("claude")
+/// The Claude Code to run: the one on the PATH, else the newest Claude Desktop downloaded. Exits 127 with none.
+fn real_claude() -> PathBuf {
+    launch::find_real("claude")
         .or_else(|| claude::shim::find_binaries().pop())
         .unwrap_or_else(|| {
             eprintln!("mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)");
             std::process::exit(127)
-        });
+        })
+}
+
+/// `mmate run [PROFILE [ARGS...]]`: lists the profiles, or opens Claude Code on one.
+fn run_profile(mut args: Vec<OsString>) -> Result<ExitCode, String> {
+    if args.first().is_some_and(|a| a == "-h" || a == "--help") {
+        let mut command = cli_command();
+        let run = command
+            .find_subcommand_mut("run")
+            .expect("run is a command");
+        let _ = run.print_help();
+        return Ok(ExitCode::SUCCESS);
+    }
+    // A config that does not load stops the launch, as for `mmate claude`.
+    let cfg = match load() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("mmate: {e}");
+            return Ok(ExitCode::from(CANNOT_START));
+        }
+    };
+    let list = profile_lines(&cfg);
+    if args.is_empty() {
+        println!("{list}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let name = args.remove(0).to_string_lossy().into_owned();
+    let Some(profile) = cfg.profiles.get(&name) else {
+        return Err(format!("no profile \"{name}\"\n{list}"));
+    };
+    // A profile asks for your models: it never falls back to your Claude subscription.
+    if launch::bypass_env() {
+        eprintln!(
+            "mmate: MMATE_BYPASS and MMATE_MODE=off leave mmate out, so Claude Code would run on your subscription: unset them to run a profile"
+        );
+        return Ok(ExitCode::from(CANNOT_START));
+    }
+    let args = launch::profile_args(profile, args);
+    claude::shim::launch_profile(real_claude(), args, &name)
+}
+
+/// The profiles of the config, one per line: name, model, its exceptions and arguments.
+fn profile_lines(cfg: &Config) -> String {
+    if cfg.profiles.is_empty() {
+        return format!(
+            "no profiles: add \"profiles\" to {}",
+            default_config_path().display()
+        );
+    }
+    let width = cfg.profiles.keys().map(String::len).max().unwrap_or(0);
+    let lines = cfg.profiles.iter().map(|(name, profile)| {
+        let mut line = format!("{name:width$}  {}", profile.model);
+        for (claude, model) in &profile.models {
+            line += &format!(", {claude}: {model}");
+        }
+        if !profile.args.is_empty() {
+            line += &format!("  ({})", profile.args.join(" "));
+        }
+        line
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+fn run_claude(args: Vec<OsString>) -> ! {
+    let real = real_claude();
     if launch::bypassed("claude") {
         let mut plain = std::process::Command::new(&real);
         plain.args(&args);

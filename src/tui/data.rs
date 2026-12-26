@@ -293,7 +293,12 @@ pub fn build(i: Inputs) -> Snapshot {
         .map(|cfg| {
             claude::settings::DELEGATE_IDS
                 .iter()
-                .map(|(alias, _)| (alias.to_string(), claude::route::explain(cfg, alias, None)))
+                .map(|(alias, _)| {
+                    (
+                        alias.to_string(),
+                        claude::route::explain(cfg, alias, None, None),
+                    )
+                })
                 .collect::<serde_json::Map<_, _>>()
                 .into()
         })

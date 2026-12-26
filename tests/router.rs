@@ -171,6 +171,7 @@ async fn rig_fallback(audit: &str, slow_anthropic: bool, count: &str, fallback: 
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
             "fallbackToNative": {fallback}
           }} }},
+          "profiles": {{ "u": {{ "model": "glm", "models": {{ "haiku": "flash" }} }} }},
         }}"#
     ))
     .unwrap();
@@ -1396,6 +1397,152 @@ async fn a_session_can_send_delegation_ids_to_claude() {
         "Claude keeps its own fields"
     );
     assert_eq!(r.gateway.lock().unwrap().len(), 1);
+}
+
+/// `call` as a session of `mmate run <profile>` sends it.
+async fn call_profile(r: &Rig, profile: &str, path: &str, body: Value) -> reqwest::Response {
+    client()
+        .post(format!("http://{}{path}", r.router))
+        .header("content-type", "application/json")
+        .header("anthropic-version", "2023-06-01")
+        .header("authorization", "Bearer sk-ant-oat-SECRET-LOGIN")
+        .header("x-mmate-profile", profile)
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_profile_answers_claudes_models_with_yours_and_its_header_stays_home() {
+    use mmate::mode::{Mode, set};
+    // `fallbackToNative` is on: a profile session still never goes to Claude when your provider fails.
+    let r = rig_fallback("", false, "auto", true).await;
+    for (model, extra) in [
+        ("claude-opus-5-5", json!({})),
+        ("claude-haiku-5-5", json!({})),
+        ("flash", json!({})),
+        ("claude-sonnet-5-5", json!({ "fail": true })),
+    ] {
+        let mut body = session_body(model, "s-profile", extra);
+        body["thread"] = Value::Null;
+        let _ = call_profile(&r, "u", "/v1/messages", body)
+            .await
+            .text()
+            .await;
+    }
+    // A request for a count goes to the same model.
+    let _ = call_profile(
+        &r,
+        "u",
+        "/v1/messages/count_tokens",
+        session_body("claude-opus-5-5", "s-profile", json!({})),
+    )
+    .await
+    .text()
+    .await;
+    {
+        let gateway = r.gateway.lock().unwrap();
+        let models: Vec<&str> = gateway
+            .iter()
+            .filter_map(|s| s.body.as_ref()?["model"].as_str())
+            .collect();
+        assert_eq!(
+            models,
+            [
+                "vendor/glm",
+                "vendor/flash",
+                "vendor/flash",
+                "vendor/glm",
+                "vendor/glm"
+            ]
+        );
+        assert!(
+            gateway
+                .iter()
+                .all(|s| !s.headers.contains_key("x-mmate-profile"))
+        );
+        assert!(r.anthropic.lock().unwrap().is_empty());
+    }
+
+    // A request that is not for a model goes on to Claude, without the header.
+    let _ = call_profile(&r, "u", "/api/hello", json!({}))
+        .await
+        .text()
+        .await;
+    {
+        let anthropic = r.anthropic.lock().unwrap();
+        assert_eq!(anthropic.len(), 1);
+        assert!(!anthropic[0].headers.contains_key("x-mmate-profile"));
+    }
+
+    // A session you switch to `native` gets Claude back, header or not.
+    set(Some(Mode::Native), None, Some("s-native-profile")).unwrap();
+    let _ = call_profile(
+        &r,
+        "u",
+        "/v1/messages",
+        session_body("claude-sonnet-5-5", "s-native-profile", json!({})),
+    )
+    .await
+    .text()
+    .await;
+    set(None, None, Some("s-native-profile")).unwrap();
+    {
+        let anthropic = r.anthropic.lock().unwrap();
+        assert_eq!(anthropic.len(), 2);
+        assert_eq!(
+            anthropic[1].body.as_ref().unwrap()["model"],
+            "claude-sonnet-5-5"
+        );
+        assert!(!anthropic[1].headers.contains_key("x-mmate-profile"));
+    }
+
+    // A `native` chosen before the session was started on the profile is forgotten; one chosen since is not.
+    for (session, since_offset, to_claude) in
+        [("s-old-native", 60_000, 0), ("s-new-native", -60_000, 1)]
+    {
+        set(Some(Mode::Native), None, Some(session)).unwrap();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+        let _ = client()
+            .post(format!("http://{}/v1/messages", r.router))
+            .header("content-type", "application/json")
+            .header("anthropic-version", "2023-06-01")
+            .header("x-mmate-profile", "u")
+            .header("x-mmate-profile-since", (now + since_offset).to_string())
+            .body(session_body("claude-sonnet-5-5", session, json!({})).to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await;
+        set(None, None, Some(session)).unwrap();
+        let anthropic = r.anthropic.lock().unwrap();
+        assert_eq!(anthropic.len(), 2 + to_claude, "{session}");
+        assert!(
+            anthropic
+                .iter()
+                .all(|s| !s.headers.contains_key("x-mmate-profile-since"))
+        );
+    }
+
+    // A profile that is gone is an error, not a quiet run on Claude.
+    let res = call_profile(
+        &r,
+        "gone",
+        "/v1/messages",
+        session_body("claude-sonnet-5-5", "s-profile", json!({})),
+    )
+    .await;
+    assert_eq!(res.status(), 400);
+    assert!(
+        json(res).await["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no profile \"gone\"")
+    );
+    assert_eq!(r.anthropic.lock().unwrap().len(), 3);
+    assert_eq!(r.gateway.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

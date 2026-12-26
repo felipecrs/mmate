@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
+pub use crate::options::claude::Profile;
+
 /// Claude Code's effort levels, lowest to highest. A model's `reasoning.levels` is spread over them.
 pub const CLAUDE_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -572,6 +574,10 @@ pub struct Config {
     /// What each harness adds on top of the shared models.
     #[serde(default)]
     pub harnesses: Harnesses,
+    /// Named ways to open Claude Code on one of your models (`mmate run <name>`). A name is lowercase
+    /// letters, digits, `-` and `_`.
+    #[serde(default)]
+    pub profiles: BTreeMap<String, Profile>,
     /// Where the router listens. The shim starts it on demand on the first session and reuses a
     /// running one, so a fixed port, not 0.
     #[serde(default)]
@@ -883,6 +889,22 @@ impl Config {
                 }
             }
         }
+        for (name, profile) in &config.profiles {
+            let plain = |b: u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_');
+            if name.is_empty() || !name.bytes().all(plain) {
+                return Err(format!(
+                    "profiles.{name}: a profile name is lowercase letters, digits, - and _"
+                ));
+            }
+            // A key that no request could match would be an exception that never applies.
+            if let Some(key) = profile.models.keys().find(|k| {
+                !["haiku", "sonnet", "opus"].contains(&k.as_str()) && !k.starts_with("claude-")
+            }) {
+                return Err(format!(
+                    "profiles.{name}.models.{key}: a key is haiku, sonnet, opus or a Claude model id"
+                ));
+            }
+        }
         config.add_provider_models()?;
         #[cfg(feature = "native")]
         crate::opencode::merge(&mut config);
@@ -1036,6 +1058,12 @@ impl Config {
                 out.push((format!("harnesses.vscode.roles.{role}"), h));
             }
         }
+        for (name, profile) in self.profiles.iter_mut() {
+            out.push((format!("profiles.{name}.model"), &mut profile.model));
+            for (k, v) in profile.models.iter_mut() {
+                out.push((format!("profiles.{name}.models.{k}"), v));
+            }
+        }
         out
     }
 
@@ -1058,7 +1086,7 @@ impl Config {
             if let Some(s) = &self.harnesses.claude.stuck
                 && s.model.starts_with("claude-")
                 && self.resolve(&s.model).is_none()
-                && let Some(to) = crate::harness::claude::route::users_model(self, &s.model)
+                && let Some(to) = crate::harness::claude::route::users_model(self, &s.model, None)
             {
                 return Err(format!(
                     "harnesses.claude.stuck.model: harnesses.claude.models sends \"{}\" to {to}: name {to}, or a Claude model it does not map",

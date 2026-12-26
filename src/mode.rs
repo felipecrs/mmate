@@ -55,12 +55,15 @@ fn read(path: &PathBuf) -> Option<Mode> {
         .and_then(|t| Mode::parse(&t))
 }
 
+/// The mode `mmate mode --session` set for this session, if it did.
+pub fn of_session(session: Option<&str>) -> Option<Mode> {
+    session.and_then(session_file).and_then(|f| read(&f))
+}
+
 /// The session's own mode, else its harness's, else the global one, else `on`. Unreadable or unknown
 /// content means the next one.
 pub fn effective(harness: &str, session: Option<&str>) -> Mode {
-    session
-        .and_then(session_file)
-        .and_then(|f| read(&f))
+    of_session(session)
         .or_else(|| read(&global_file(Some(harness))))
         .or_else(|| read(&global_file(None)))
         .unwrap_or(Mode::On)
@@ -99,19 +102,35 @@ pub fn set(mode: Option<Mode>, harness: Option<&str>, session: Option<&str>) -> 
     }
 }
 
-/// Deletes the files of sessions that have not been touched for a month, so they do not pile up.
-pub fn prune_sessions() {
-    let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
-    let Ok(dir) = std::fs::read_dir(state_dir().join("modes")) else {
-        return;
-    };
-    for f in dir.flatten() {
-        let old = f
+/// Drops a session's own mode when it was chosen before `since`, when the session was started anew.
+pub fn forget_before(session: &str, since: std::time::SystemTime) {
+    if let Some(file) = session_file(session)
+        && file
             .metadata()
             .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > month));
-        if old {
-            let _ = std::fs::remove_file(f.path());
+            .is_ok_and(|chosen| chosen < since)
+    {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Deletes the files of sessions that have not been touched for a month, so they do not pile up: their own modes,
+/// and the headers `mmate run` started them with.
+/// shortcut: a session still running after a month loses its headers file.
+pub fn prune_sessions() {
+    let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+    for folder in ["modes", "profiles"] {
+        let Ok(dir) = std::fs::read_dir(state_dir().join(folder)) else {
+            continue;
+        };
+        for f in dir.flatten() {
+            let old = f
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > month));
+            if old {
+                let _ = std::fs::remove_file(f.path());
+            }
         }
     }
 }

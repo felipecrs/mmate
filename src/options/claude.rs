@@ -61,6 +61,25 @@ impl ClaudeIds {
     }
 }
 
+/// A way to open Claude Code on one of your models: `mmate run <name>`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    /// The model that answers the session: the one it starts on, and every Claude model Claude Code asks
+    /// for on its own (subagents, background requests, web search). Your own model names stay as asked.
+    pub model: String,
+    /// Arguments for Claude Code, put before yours.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the
+    /// model that answers for it in this profile instead of `model`.
+    #[serde(default)]
+    pub models: BTreeMap<String, String>,
+    /// Per request, never from the config: a model your `stuck` rule put in it, which stays as asked.
+    #[serde(skip)]
+    pub keep: Option<String>,
+}
+
 fn default_classifier_timeout() -> u64 {
     30
 }
