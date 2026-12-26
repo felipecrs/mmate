@@ -1053,6 +1053,13 @@ async fn a_reply_that_is_not_streamed_has_its_usage_counted() {
             "{line}"
         );
     }
+    // A `HEAD` reply has no body to count, and its length is all it says of one.
+    let head = client()
+        .head(format!("http://{router}/api/hello"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.headers()["content-length"], "65");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
