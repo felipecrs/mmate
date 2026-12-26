@@ -20,6 +20,11 @@ events, thinking included. In `on` mode Codex only reaches the router for mmate'
 router does not have gets a 404, never a pass-through to OpenAI. [Native](#native-codex-on-its-own-login)
 is the way to use Codex's own models.
 
+`codex exec --output-schema` reaches your model too. Claude takes a
+[subset of JSON Schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules#unsupported-features),
+so there a schema with `minimum`, `oneOf` and the like is a 400 that says so. A `chat` provider that refuses a
+schema is asked again without it ([Translation](/reference/translation/)).
+
 ## Choose a model
 
 ```jsonc partial

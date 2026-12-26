@@ -1266,7 +1266,14 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let (status, reply) = if !body["response_format"].is_null() {
+        // An o-series model, which takes a schema and names the field it refuses.
+        let o_series = body["max_tokens"] == 2;
+        let (status, reply) = if o_series && !body["parallel_tool_calls"].is_null() {
+            (
+                400,
+                json!({ "error": { "message": "Unsupported parameter: 'parallel_tool_calls'" } }),
+            )
+        } else if !o_series && !body["response_format"].is_null() {
             // Gemini's words, which name no field.
             (
                 400,
@@ -1329,6 +1336,14 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
         "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }))
     .await;
     assert_eq!(res.status(), 200);
+    // Refusing the limit alone does not cost the schema.
+    let res = ask(json!({ "max_tokens": 2, "output_config": format, "tools": [{ "name": "a", "input_schema": {} }],
+        "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }))
+    .await;
+    assert_eq!(res.status(), 200);
+    assert!(
+        !seen.lock().unwrap().last().unwrap().body.as_ref().unwrap()["response_format"].is_null()
+    );
     // A refusal of something else is still the answer.
     let res = ask(json!({ "max_tokens": 1, "output_config": format })).await;
     assert_eq!(res.status(), 400);
@@ -1337,7 +1352,7 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
         "text": { "format": { "type": "json_schema", "name": "n", "strict": true, "schema": { "type": "object" } } } }))
     .await;
     assert_eq!(res.status(), 200);
-    assert_eq!(seen.lock().unwrap().len(), 8);
+    assert_eq!(seen.lock().unwrap().len(), 10);
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     let dropped: Vec<Value> = std::fs::read_to_string(&audit)
@@ -1349,6 +1364,7 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
         dropped,
         [
             json!(["output_config.format"]),
+            json!(["disable_parallel_tool_use"]),
             json!(["disable_parallel_tool_use"]),
             Value::Null,
             json!(["strict", "output_config.format"]),

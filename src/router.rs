@@ -2429,8 +2429,9 @@ async fn chat_call(
         Some(asked),
     );
     let mut request = p.body;
-    // What not every chat provider takes, the likelier refusal first. A refusal may not say which it was (Gemini
-    // speaks of a "response mime type"), so on a 400 or 422 the next one is left out and the request sent again.
+    // What not every chat provider takes, the likelier refusal first. On a 400 or 422 one is left out and the request
+    // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
+    // there, since not every refusal says (Gemini speaks of a "response mime type").
     // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
     const OPTIONAL: [(&str, &str); 2] = [
         ("response_format", "output_config.format"),
@@ -2464,9 +2465,13 @@ async fn chat_call(
             break res;
         }
         let bytes = res.bytes().await.unwrap_or_default();
+        let said = String::from_utf8_lossy(&bytes);
         if p.api == Api::Chat
             && matches!(status.as_u16(), 400 | 422)
-            && let Some((field, name)) = OPTIONAL.iter().find(|(f, _)| request.get(*f).is_some())
+            && let Some((field, name)) = OPTIONAL
+                .iter()
+                .filter(|(f, _)| request.get(*f).is_some())
+                .min_by_key(|(f, _)| !said.contains(f))
             && let Some(map) = request.as_object_mut()
         {
             map.remove(*field);
