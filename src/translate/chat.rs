@@ -187,13 +187,9 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
-    let gone = super::withdrawn(body);
-    let tools: Vec<Value> = body["tools"]
-        .as_array()
+    let tools: Vec<Value> = super::definitions(body)
         .into_iter()
-        .flatten()
-        .filter(|t| t["type"].is_null() || t["type"] == "custom")
-        .filter(|t| !t["name"].as_str().is_some_and(|n| gone.contains(&n)))
+        .filter(|t| !super::is_server_tool(t))
         .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
         .collect();
     if !tools.is_empty() {
@@ -368,6 +364,12 @@ pub struct Stream {
     failed: bool,
     /// The text so far, to tell a leaked tool call at the end.
     text: String,
+    /// The tools of the request, so that a call written into the text can be made. With none, text goes as it comes.
+    offered: Vec<Value>,
+    /// How much of `text` has gone to the client.
+    sent: usize,
+    /// Where in `text` what may be a written call starts: nothing from there on is sent before the reply ends.
+    held: Option<usize>,
     /// The host that served the stream, when the router in front of the model says (OpenRouter's `provider`).
     host: Option<String>,
 }
@@ -405,8 +407,82 @@ impl Stream {
             usage: Value::Null,
             failed: false,
             text: String::new(),
+            offered: vec![],
+            sent: 0,
+            held: None,
             host: None,
         }
+    }
+
+    /// Makes the calls to `tools` that the model writes into its text ([`textcall`](super::textcall)).
+    pub fn offering(mut self, tools: Vec<Value>) -> Stream {
+        self.offered = tools;
+        self
+    }
+
+    /// Whether the reply so far leaves a call in its text.
+    fn leaked(&self) -> bool {
+        leaked_call(&self.text)
+            || !self.offered.is_empty() && super::textcall::ends_a_call(&self.text)
+    }
+
+    /// Sends the text up to `end` that has not gone yet.
+    fn send_text(&mut self, out: &mut Vec<u8>, end: usize) {
+        // A reply that is only a written call would otherwise start with a block of blank lines.
+        let blank =
+            self.sent == 0 && !self.offered.is_empty() && self.text[..end].trim().is_empty();
+        if end <= self.sent || blank {
+            return;
+        }
+        let i = self.block(out, Open::Text, json!({ "type": "text", "text": "" }));
+        sse(
+            out,
+            "content_block_delta",
+            json!({ "type": "content_block_delta", "index": i, "delta": { "type": "text_delta", "text": &self.text[self.sent..end] } }),
+        );
+        self.sent = end;
+    }
+
+    /// Sends what was held back as the text it is.
+    fn release(&mut self, out: &mut Vec<u8>) {
+        if self.held.take().is_some() {
+            self.send_text(out, self.text.len());
+        }
+    }
+
+    /// No more text comes: what was held back is the calls it spells, or text after all. A call that leaked and
+    /// cannot be made is not shown, since the turn ends in an error.
+    fn settle(&mut self, out: &mut Vec<u8>) {
+        let Some(at) = self.held else { return };
+        if self.calls.is_empty() {
+            // Cut off or filtered: what is there may not be what the model meant to run.
+            let whole = !matches!(self.finish.as_deref(), Some("length" | "content_filter"));
+            let calls = whole.then(|| super::textcall::parse(&self.text[at..], &self.offered));
+            if let Some(calls) = calls.flatten() {
+                self.held = None;
+                for (n, (name, input)) in calls.into_iter().enumerate() {
+                    let id = super::textcall::id(&message_id(&self.id), n);
+                    let n = n as u64;
+                    let i = self.block(
+                        out,
+                        Open::Tool(n),
+                        json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+                    );
+                    let args = input.to_string();
+                    sse(
+                        out,
+                        "content_block_delta",
+                        json!({ "type": "content_block_delta", "index": i, "delta": { "type": "input_json_delta", "partial_json": args } }),
+                    );
+                    self.calls.push(Call { n, id, name, args });
+                }
+                return;
+            }
+            if self.leaked() {
+                return;
+            }
+        }
+        self.release(out);
     }
 
     pub fn host(&self) -> Option<String> {
@@ -503,6 +579,7 @@ impl Stream {
             .or(delta["reasoning"].as_str())
             .filter(|r| !r.is_empty())
         {
+            self.release(out);
             self.start(out);
             let i = self.block(
                 out,
@@ -532,14 +609,20 @@ impl Stream {
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
             self.text.push_str(t);
             self.start(out);
-            let i = self.block(out, Open::Text, json!({ "type": "text", "text": "" }));
-            sse(
-                out,
-                "content_block_delta",
-                json!({ "type": "content_block_delta", "index": i, "delta": { "type": "text_delta", "text": t } }),
-            );
+            if !self.offered.is_empty() {
+                use super::textcall::{may_open, opening};
+                self.held = self.held.filter(|&at| may_open(&self.text[at..]));
+                self.held = self.held.or_else(|| opening(&self.text, self.sent));
+            }
+            let sent = self.sent;
+            self.send_text(out, self.held.unwrap_or(self.text.len()));
+            if self.held.is_some() && self.sent == sent {
+                // The model is still at it: keeps the client, and the router's wait for a first token, from giving up.
+                sse(out, "ping", json!({ "type": "ping" }));
+            }
         }
         for c in delta["tool_calls"].as_array().into_iter().flatten() {
+            self.release(out);
             self.start(out);
             let n = c["index"].as_u64().unwrap_or(0);
             // Some providers number every parallel call 0 and tell them apart by id.
@@ -602,8 +685,10 @@ impl Stream {
                 );
             }
         }
-        if let Some(f) = choice["finish_reason"].as_str() {
+        // Some providers send `""` until the last chunk.
+        if let Some(f) = choice["finish_reason"].as_str().filter(|f| !f.is_empty()) {
             self.finish = Some(f.into());
+            self.settle(out);
         }
     }
 
@@ -612,6 +697,8 @@ impl Stream {
         if self.failed || self.tail != Tail::Pending {
             return;
         }
+        // Before the verdicts are asked for, so that a call made from text is reviewed like any other.
+        self.settle(out);
         if self.hold {
             // The tail carries the safeguard verdicts, which are only known after the stream ends.
             self.tail = Tail::Held;
@@ -624,7 +711,7 @@ impl Stream {
     fn emit_tail(&mut self, out: &mut Vec<u8>, safeguards: Option<&Value>) {
         self.start(out);
         self.close(out);
-        if self.calls.is_empty() && leaked_call(&self.text) {
+        if self.calls.is_empty() && self.leaked() {
             // An error the harness retries by itself, in place of a turn that ends with no tool call to run.
             sse(
                 out,
@@ -767,6 +854,95 @@ mod tests {
         assert_eq!(m[1]["content"], "done");
         assert_eq!(m[2]["role"], "user");
         assert_eq!(m[2]["content"][1]["image_url"]["url"], "http://i/x.png");
+    }
+
+    fn content(s: &mut Stream, text: &str) -> String {
+        let chunk = json!({ "id": "chatcmpl-1", "choices": [{ "delta": { "content": text } }] });
+        String::from_utf8(s.feed(format!("data: {chunk}\n").as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn a_call_made_from_text_is_there_for_the_verdicts() {
+        let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let mut s = Stream::new("m", true).offering(vec![tool]);
+        content(&mut s, "<invoke name=\"ls\">\n</invoke>");
+        s.feed(b"data: [DONE]\n");
+        // The review reads these before the tail is sent.
+        assert_eq!(s.pending()[0].name, "ls");
+        let tail = String::from_utf8(s.finish_with(&json!([]))).unwrap();
+        assert!(tail.contains("\"stop_reason\":\"tool_use\""), "{tail}");
+    }
+
+    #[test]
+    fn a_call_in_a_cut_off_or_filtered_reply_is_not_made() {
+        for finish in ["length", "content_filter"] {
+            let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
+            let mut s = Stream::new("m", false).offering(vec![tool.clone()]);
+            content(&mut s, "<invoke name=\"ls\">\n</invoke>");
+            let end = json!({ "choices": [{ "delta": {}, "finish_reason": finish }] });
+            s.feed(format!("data: {end}\ndata: [DONE]\n").as_bytes());
+            assert!(s.pending().is_empty(), "{finish}");
+            let mut message = response(
+                &json!({ "choices": [{ "message": { "content": "<invoke name=\"ls\">\n</invoke>" }, "finish_reason": finish }] }),
+                "m",
+            );
+            super::super::textcall::recover(&mut message, &[tool]);
+            assert_eq!(message["content"][0]["type"], "text", "{finish}");
+        }
+    }
+
+    #[test]
+    fn only_what_may_be_a_call_is_held_back() {
+        let tool = json!({ "name": "ls", "input_schema": { "type": "object" } });
+        let mut s = Stream::new("m", false).offering(vec![tool.clone()]);
+        // HTML opening a line is sent as it streams.
+        assert!(content(&mut s, "See:\n<det").contains("<det"));
+        assert!(content(&mut s, "ails>").contains("ails>"));
+        // A tag that may open a call waits, and goes once it turns out to be prose.
+        assert!(!content(&mut s, "\n<tool_calls>").contains("<tool_calls>"));
+        let held = content(&mut s, " is a tag");
+        assert!(
+            held.contains("event: ping") && !held.contains("is a tag"),
+            "{held}"
+        );
+        let mut s = Stream::new("m", false).offering(vec![tool]);
+        content(
+            &mut s,
+            "Call it so:\n<invoke name=\"ls\">\n</invoke>\nThat lists them.",
+        );
+        let end = String::from_utf8(s.feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n",
+        ))
+        .unwrap();
+        assert!(
+            end.contains("That lists them.") && end.contains("end_turn"),
+            "{end}"
+        );
+        assert!(s.pending().is_empty());
+    }
+
+    #[test]
+    fn a_tool_defined_mid_conversation_is_offered_as_its_newest_definition() {
+        let tool = |n: &str, d: &str| json!({ "name": n, "description": d, "input_schema": { "type": "object" } });
+        let added = |t: Value| json!({ "role": "system", "content": [{ "type": "tool_addition", "tool": { "type": "tool_definition", "definition": t } }] });
+        let body = json!({ "tools": [tool("first", "a")], "messages": [
+            { "role": "user", "content": "hi" }, added(tool("later", "old")), added(tool("later", "new")),
+            added(tool("dropped", "d")),
+            { "role": "system", "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "dropped" } }] }] });
+        let r = request(&body, "m", false);
+        let offered: Vec<(&str, &str)> = r["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let f = &t["function"];
+                (
+                    f["name"].as_str().unwrap(),
+                    f["description"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(offered, [("first", "a"), ("later", "new")]);
     }
 
     #[test]

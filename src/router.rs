@@ -1910,11 +1910,13 @@ enum Translator {
 }
 
 impl Translator {
-    fn new(responses: bool, model: &str, hold: bool) -> Translator {
+    fn new(responses: bool, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
         if responses {
-            Translator::Responses(crate::translate::responses::Stream::new(model, hold))
+            Translator::Responses(
+                crate::translate::responses::Stream::new(model, hold).offering(offered),
+            )
         } else {
-            Translator::Chat(crate::translate::chat::Stream::new(model, hold))
+            Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
         }
     }
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -1962,6 +1964,16 @@ async fn chat_call(
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
     let responses = p.api == Api::Responses;
+    // What a call the model writes into its text may be made into.
+    let offered: Vec<Value> = if asked.0["tool_choice"]["type"] == "none" {
+        vec![]
+    } else {
+        crate::translate::definitions(asked.0)
+            .into_iter()
+            .filter(|t| !crate::translate::is_server_tool(t))
+            .cloned()
+            .collect()
+    };
     dump_request(
         app,
         &mut record,
@@ -2033,15 +2045,18 @@ async fn chat_call(
                 Err(e) => Err(e),
             }
         };
+        let parsed = parsed.map(|mut message| {
+            crate::translate::textcall::recover(&mut message, &offered);
+            message
+        });
         return match parsed {
             Ok(message)
                 if message["content"].as_array().is_some_and(|c| {
+                    let text: String = c.iter().filter_map(|b| b["text"].as_str()).collect();
                     c.iter().all(|b| b["type"] != "tool_use")
-                        && crate::translate::chat::leaked_call(
-                            &c.iter()
-                                .filter_map(|b| b["text"].as_str())
-                                .collect::<String>(),
-                        )
+                        && (crate::translate::chat::leaked_call(&text)
+                            || !offered.is_empty()
+                                && crate::translate::textcall::ends_a_call(&text))
                 }) =>
             {
                 // 529 is Anthropic's "overloaded": the harness retries it.
@@ -2074,7 +2089,8 @@ async fn chat_call(
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(Translator::new(responses, id, guard.is_some())));
+    let hold = guard.is_some();
+    let translator = Arc::new(Mutex::new(Translator::new(responses, id, hold, offered)));
     let (live, last) = (translator.clone(), translator.clone());
     let mut chunks = Box::pin(
         res.bytes_stream()
@@ -2099,7 +2115,8 @@ async fn chat_call(
                 );
             }
             Ok(Some(Ok(bytes))) => {
-                token = carries_token(&bytes);
+                // A ping says a call written as text is streaming, held back until it is whole.
+                token = carries_token(&bytes) || bytes.windows(11).any(|w| w == b"event: ping");
                 // An error event ends the wait too: nothing will come after it.
                 let failed = bytes.windows(12).any(|w| w == b"event: error");
                 if !bytes.is_empty() {

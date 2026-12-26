@@ -54,3 +54,23 @@ session store of the router. A feature that needs memory gets an ADR first.
   past the check above. Those markers with no opening tag before them are a leak too. The call itself cannot be rebuilt:
   the tool's name went with the head, so an error to retry is all there is. A model writing about the format has
   written the opening tag first, and is not flagged.
+
+## Addendum, 2026-12-26
+
+- A call written as `<invoke name="…">` is made, not retried. It is DeepSeek's own format
+  ([`<｜DSML｜invoke>`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/main/encoding/README.md)) without its
+  `｜DSML｜` marker, so the server's parser passes it on as text. In one Claude Code session on DeepSeek V4.1 Flash,
+  5 replies out of about 600 did this, each ending the turn. Unlike GLM's eaten head, the name and the arguments are
+  all there.
+- Text that becomes a call runs a command, so it has to be a call and nothing else: at the start of a line, outside a
+  code block, the last thing in a reply that was not cut off or filtered, naming an offered tool and giving each
+  argument it requires. Several calls need their wrapper. In a request with tools, anything else that ends in a closing
+  tag is still the error to retry. The harness's permissions and Auto mode apply to a rebuilt call as to any other. A
+  reply that quotes such a block, outside a code block, as its very last words would run it.
+- A stream is held back only from where such a block may start, with `ping` events meanwhile. Everything else streams
+  as before.
+- This is the router's. The VS Code extension, which translates in its own process, shows such a call as text, as
+  before.
+- A tool a message defines (`tool_definition`, which Claude Code sends for tools it learns of mid-conversation) is
+  added to the translated `tools`. It had been dropped with the `tool_addition` block, so the model never got its
+  schema.
