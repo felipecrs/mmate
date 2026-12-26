@@ -42,6 +42,10 @@ chat completion or as its stream, tool calls included.
 
 ## Claude models
 
+- On a `messages` provider the [prompt is cached](https://platform.claude.com/docs/en/build-with-claude/prompt-caching). When a request has no `cache_control`, the router marks the end of the
+  system prompt (or of the tools) and the end of the conversation, for five minutes. Writing the cache costs
+  a quarter more than plain input and reading it a tenth or less, so a conversation saves from its second
+  turn when that comes within five minutes. To decide yourself, send your own `cache_control`.
 - A `temperature` or `top_p` that a model refuses is left off: the request is sent again without it,
   and the audit log says so.
 - Claude Opus and Sonnet from 5.5, and Fable from 5.1,
