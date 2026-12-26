@@ -56,7 +56,7 @@ a page of that origin listed the models and got a reply from `/v1/messages`; wit
 - A request with no `Host` is served. A browser always sends one.
 - A program that uses another name or address for this computer (`host.docker.internal`, a hosts-file
   alias, a forwarded LAN address) is refused unless `listen.allowedHosts` lists it. The list takes bare
-  names, is empty by default and applies on a config reload. Nothing is on it for the user: whoever
+  names or addresses, is empty by default and applies on a config reload. Nothing is on it for the user: whoever
   controls a name's DNS can rebind it.
 
 ## Reasoning is not carried back

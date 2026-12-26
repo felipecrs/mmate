@@ -1126,7 +1126,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Bod
         return error_response(
             StatusCode::FORBIDDEN,
             &format!(
-                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without its port to `listen.allowedHosts` in mmate's config"
+                "this router answers as 127.0.0.1 or localhost, not as {host}. To allow that name, add it without port or brackets to `listen.allowedHosts` in mmate's config"
             ),
         );
     }
