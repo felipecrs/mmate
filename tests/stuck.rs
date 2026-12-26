@@ -65,6 +65,8 @@ fn failed(id: &str) -> Value {
 #[tokio::test]
 async fn a_failing_command_moves_the_next_request_to_the_stronger_model() {
     let state = std::env::temp_dir().join(format!("mmate-stuck-test-{}", std::process::id()));
+    // A process id comes back, and with it the `mode` of an earlier run that died before putting it back.
+    let _ = std::fs::remove_dir_all(&state);
     std::fs::create_dir_all(&state).unwrap();
     // SAFETY: the only test of this binary, so nothing reads the environment at the same time.
     unsafe {
