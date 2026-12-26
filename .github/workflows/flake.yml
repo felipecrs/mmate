@@ -15,13 +15,3 @@ jobs:
           fetch-depth: 0
       - uses: jdx/mise-action@v5
       - run: mise exec -- rustc -O .github/flake/repro.rs -o repro && ./repro
-      - name: serve tests, 40 times
-        run: |
-          perl -pi -e 's/^(\s*)assert!\(asked\.elapsed\(\) < Duration::from_secs\(5\)\);/$1eprintln!("ASKED {:?}", asked.elapsed());\n$&/' tests/serve.rs
-          mise exec -- cargo test --locked --test serve --no-run
-          failed=0
-          for i in $(seq 40); do
-            mise exec -- cargo test --locked --test serve -- --nocapture > run.log 2>&1 || failed=$((failed + 1))
-            grep -E "ASKED|panicked|finished in" run.log || true
-          done
-          echo "$failed of 40 runs failed"

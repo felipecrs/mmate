@@ -1,56 +1,41 @@
-// Temporary: shows std leaking one command's pipes into another started at the same moment on macOS.
+// Temporary: shows a child keeping a pipe that another thread was still marking close-on-exec (macOS).
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 static ONE: Mutex<()> = Mutex::new(());
 
 fn main() {
     for locked in [false, true] {
+        let guard = || locked.then(|| ONE.lock().unwrap());
+        let open = || {
+            let one = guard();
+            let child = Command::new("ls")
+                .arg("/dev/fd")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            drop(one);
+            child.wait_with_output().unwrap().stdout.split(|&b| b == b'\n').count()
+        };
+        let usual = open();
         let stop = AtomicBool::new(false);
-        let (mut asked, mut held, mut worst) = (0u32, 0u32, Duration::ZERO);
+        let mut kept = 0;
         std::thread::scope(|s| {
             s.spawn(|| {
-                let mut children = vec![];
                 while !stop.load(Ordering::Relaxed) {
-                    let guard = locked.then(|| ONE.lock().unwrap());
-                    children.push(
-                        Command::new("sleep")
-                            .arg("2")
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                            .unwrap(),
-                    );
-                    drop(guard);
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                for mut c in children {
-                    let _ = c.wait();
+                    let one = guard();
+                    drop(std::io::pipe().unwrap());
+                    drop(one);
+                    std::thread::yield_now();
                 }
             });
-            let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(60) {
-                let t = Instant::now();
-                let guard = locked.then(|| ONE.lock().unwrap());
-                let child = Command::new("true")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                drop(guard);
-                child.wait_with_output().unwrap();
-                asked += 1;
-                worst = worst.max(t.elapsed());
-                if t.elapsed() > Duration::from_secs(1) {
-                    held += 1;
-                }
+            for _ in 0..3000 {
+                kept += usize::from(open() > usual);
             }
             stop.store(true, Ordering::Relaxed);
         });
-        println!("locked={locked}: {held} of {asked} outputs waited for the other command, worst {worst:?}");
+        println!("locked={locked}: {kept} of 3000 children kept another thread's pipe");
     }
 }
