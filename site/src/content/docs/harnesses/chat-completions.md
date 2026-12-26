@@ -48,10 +48,17 @@ chat completion or as its stream, tool calls included.
   turn. To decide yourself, send your own `cache_control`.
 - A `temperature` or `top_p` that a model refuses is left off: the request is sent again without it,
   and the audit log says so.
-- Recent Claude models refuse a forced tool (`tool_choice: required` or a named function), and a
-  `json_schema` needs `"additionalProperties": false` on every object. Their error comes back as it is.
+- Claude Opus and Sonnet from 5.5, and Fable from 5.1,
+  [refuse a forced tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools#forcing-tool-use)
+  (`tool_choice: required` or a named function). Haiku 5.5 takes it.
+- A `json_schema` needs `"additionalProperties": false` on every object. Claude's error comes back as
+  it is.
 - Claude returns reasoning (`reasoning_content`) only when asked. Set
   `"body": { "thinking": { "type": "adaptive", "display": "summarized" } }` on a model that takes it.
+- On a Claude plan (the [`claude-code` credential](/models/subscriptions/#a-claude-plan)), Anthropic can
+  refuse a program's request: "Third-party apps now draw from your extra usage, not your plan limits".
+  [Plan logins are for Claude Code and Anthropic's own apps](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use),
+  so give other programs an API key.
 
 ## Limits
 
