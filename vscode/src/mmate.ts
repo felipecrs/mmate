@@ -105,7 +105,7 @@ export class Router implements Backend {
 
   async #get(path: string, signal?: AbortSignal): Promise<Response> {
     const res = await fetch(this.url() + path, { signal: signal ?? AbortSignal.timeout(5000) })
-    if (!res.ok) throw new Error(`${path}: ${res.status}`)
+    if (!res.ok) throw new Error(`${path}: ${res.status} ${(await res.text()).slice(0, 300)}`)
     return res
   }
 
