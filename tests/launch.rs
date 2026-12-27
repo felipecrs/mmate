@@ -410,7 +410,7 @@ fn a_running_windows_shim_holds_no_pipe_open_and_is_replaced_and_removed() {
     let waits = s.dir.join("waits.cmd");
     std::fs::write(
         &waits,
-        "@echo off\r\necho up> \"%~dp0%STOP%.up\"\r\n:wait\r\nif exist \"%~dp0%STOP%\" exit /b 0\r\n\
+        "@echo off\r\nif \"%1\"==\"debug\" exit /b 1\r\necho up> \"%~dp0%STOP%.up\"\r\n:wait\r\nif exist \"%~dp0%STOP%\" exit /b 0\r\n\
          if exist \"%~dp0stop-all\" exit /b 0\r\nset /a n+=1\r\nif %n% geq 300 exit /b 1\r\n\
          ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
     )
