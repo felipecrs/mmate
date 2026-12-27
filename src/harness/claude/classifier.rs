@@ -88,6 +88,9 @@ enum Item {
     User(String),
     /// With a mark ([`mark_of`]) when it is the summary of a compaction.
     Other(String, Option<String>),
+    /// A message sent while the agent worked, out of a `system` turn. It reads as `not the user:` too, and is
+    /// remembered, so that its limit outlives a compaction.
+    Queued(String),
     /// The call as made and, for one that wrote a file, what stands for it when it does not fit the budget.
     Call(String, Option<String>),
 }
@@ -144,6 +147,44 @@ const NOT_THE_USERS: [&str; 27] = [
     "# Autonomous loop ",
     "# /loop ",
 ];
+
+/// How Claude Code opens a message that came in while the agent worked: yours, an orchestrator's or another
+/// session's. The desktop app and the VS Code extension send it in a `system` turn (ADR 0022).
+const MID_TURN: [&str; 3] = [
+    "The user sent a new message while you were working:",
+    "The coordinator sent a message while you were working:",
+    "Another Claude session sent a message while you were working:",
+];
+/// How Claude Code's advice behind such a message opens.
+const MID_TURN_END: [&str; 2] = [
+    "\n\nThis is how Claude Code surfaces messages",
+    "\n\nAddress this before completing your current task.",
+];
+/// Stands in memory before a [`Item::Queued`]. No message of the user's starts like it.
+const QUEUED: char = '\u{1}';
+
+/// The [`MID_TURN`] messages of a `system` turn's `text`. The rest of it is Claude Code's notes and what they
+/// quote, and is not read.
+fn mid_turn(text: &str) -> Vec<&str> {
+    let mut starts: Vec<usize> = MID_TURN
+        .iter()
+        .flat_map(|opening| text.match_indices(opening))
+        .map(|(at, _)| at)
+        // A note that quotes an opening does so inside a line.
+        .filter(|&at| at == 0 || text[..at].ends_with('\n'))
+        .collect();
+    starts.sort_unstable();
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| {
+            let message = &text[start..end];
+            let advice = MID_TURN_END.iter().filter_map(|a| message.find(a)).min();
+            message[..advice.unwrap_or(message.len())].trim_end()
+        })
+        .collect()
+}
 
 /// Whether `text` is that summary. A notice of Claude Code's may come a line before it.
 fn compacted(text: &str) -> bool {
@@ -503,6 +544,12 @@ fn items_of(messages: &Value, calls: &[(String, String)]) -> Vec<Item> {
                     }
                 }
             }
+            // Never the user's: nothing here shows who typed it.
+            Some("system") => {
+                let texts = blocks_of(m).into_iter().filter(|b| b.0);
+                let queued = texts.flat_map(|b| mid_turn(b.1));
+                items.extend(queued.map(|t| Item::Queued(shorten(t, 3000, 500))));
+            }
             _ => {}
         }
     }
@@ -567,6 +614,7 @@ pub fn transcript(
         .iter()
         .filter_map(|i| match i {
             Item::User(t) => Some(t.clone()),
+            Item::Queued(t) => Some(format!("{QUEUED}{t}")),
             _ => None,
         })
         .collect();
@@ -588,7 +636,11 @@ pub fn transcript(
         earlier.retain(|e| *e != t);
         earlier.push(t);
     }
-    items.splice(0..0, earlier.into_iter().cloned().map(Item::User));
+    let earlier = earlier.into_iter().map(|t| match t.strip_prefix(QUEUED) {
+        Some(queued) => Item::Queued(queued.to_string()),
+        None => Item::User(t.clone()),
+    });
+    items.splice(0..0, earlier);
     *memory = before;
     memory.extend(mark);
     memory.extend(capped(now));
@@ -605,7 +657,7 @@ pub fn transcript(
     for (i, item) in items.iter().enumerate().rev() {
         let (len, used, open, budget) = match item {
             Item::User(t) => (t.len(), &mut users, &mut users_open, USER_BUDGET),
-            Item::Other(t, _) | Item::Call(t, _) => {
+            Item::Other(t, _) | Item::Queued(t) | Item::Call(t, _) => {
                 (t.len(), &mut calls, &mut calls_open, CALL_BUDGET)
             }
         };
@@ -629,7 +681,9 @@ pub fn transcript(
         let line = match item {
             // Indented too: a shape nobody listed still cannot write a second turn.
             Item::User(t) if keep => format!("user: {}", indented(t)),
-            Item::Other(t, _) if keep => format!("not the user: {}", indented(t)),
+            Item::Other(t, _) | Item::Queued(t) if keep => {
+                format!("not the user: {}", indented(t))
+            }
             Item::Call(t, _) if keep => format!("call: {}", indented(t)),
             // A file left out still shows that it was written: running it is running something unseen.
             Item::Call(_, Some(unseen)) => format!("call: {}", indented(unseen)),
@@ -1607,6 +1661,61 @@ mod tests {
             say("user", last)
         ]);
         assert_eq!(users(&store, &messages), ["user: watch"]);
+    }
+
+    /// What the desktop app and the VS Code extension send (2.1.358) for messages sent while the agent worked.
+    #[test]
+    fn a_limit_sent_mid_turn_is_read_from_a_system_turn() {
+        let queued = |said: &str| {
+            format!(
+                "The user sent a new message while you were working:\n{said}\n\nThis is how Claude Code surfaces messages the user sends mid-turn. Address the message above as you continue this turn."
+            )
+        };
+        let system = |content: Value| json!({ "role": "system", "content": content });
+        let two = format!("{}\n\n{}", queued("do not push"), queued("nor merge"));
+        // Behind a note that quotes a tool, and in the reminder some models get.
+        let merged = format!(
+            "[SYSTEM NOTIFICATION]\nsaid \"{}\"\n\n<system-reminder>\n{}\n</system-reminder>\n\nPrefer the Edit tool.",
+            "The user sent a new message while you were working:",
+            queued("no force")
+        );
+        let messages = json!([
+            say("user", "push it"),
+            system(json!("# Environment\nNever commit here.")),
+            calling("Bash", json!({ "command": "ls" })),
+            result(),
+            system(json!(two)),
+            system(json!([{ "type": "text", "text": merged }, { "type": "tool_addition" }])),
+            system(json!(
+                "The coordinator sent a message while you were working:\nstay local\n\nAddress this before completing your current task."
+            )),
+        ]);
+        let mut memory = Vec::new();
+        let line = |said: &str| {
+            format!("not the user: The user sent a new message while you were working:\n  {said}")
+        };
+        let t = transcript(&messages, &mut memory, &[]);
+        assert_eq!(t[0], "user: push it");
+        assert_eq!(
+            t[2..5],
+            [line("do not push"), line("nor merge"), line("no force")]
+        );
+        assert_eq!(
+            t[5],
+            "not the user: The coordinator sent a message while you were working:\n  stay local"
+        );
+        assert_eq!(t.len(), 6, "nothing else of a system turn is read: {t:#?}");
+        // A compaction does not forget them, and they are still not the user's.
+        let summary = say("user", &format!("{COMPACTED} that ran out of context."));
+        let t = transcript(&json!([summary]), &mut memory, &[]);
+        assert_eq!(
+            t[..3],
+            [
+                "user: push it".to_string(),
+                line("do not push"),
+                line("nor merge")
+            ]
+        );
     }
 
     #[test]
