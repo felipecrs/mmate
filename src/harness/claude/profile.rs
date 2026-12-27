@@ -111,6 +111,29 @@ pub fn with_header(
     state: &Path,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Named, String> {
+    let sub = crate::launch::first_only(&args);
+    let remote = matches!(sub, Some("remote-control" | "rc"));
+    // Anywhere before `--`: it is still read as the subcommand behind the profile's `args` or a flag of yours. With
+    // `-p` it is a prompt.
+    let before = || args.iter().take_while(|a| *a != "--");
+    if before().any(|a| a == "ultrareview") && !before().any(|a| a == "-p" || a == "--print") {
+        return Err("`claude ultrareview` runs in Anthropic's cloud, which no profile reaches: run `mmate claude ultrareview`".into());
+    }
+    match sub {
+        // No model answers these.
+        Some("stop" | "kill" | "logs" | "rm") => {
+            return Ok(Named {
+                args,
+                headers: None,
+            });
+        }
+        Some(sub) if !remote => {
+            return Err(format!(
+                "no profile reaches `claude {sub}`, so it would run on other models: run `mmate claude {sub}`"
+            ));
+        }
+        _ => {}
+    }
     let yours = last_settings(&args);
     let inline = yours
         .as_ref()
@@ -241,11 +264,17 @@ pub fn with_header(
             })
         }
         None => {
-            let file = own_file(state, &json!({ "env": { HEADERS: headers } }))?;
-            args.splice(0..0, [OsString::from("--settings"), file.into_os_string()]);
+            let file = own_file(state, &json!({ "env": { HEADERS: &headers } }))?;
+            // Remote Control takes `--settings` after its verb, for the sessions it starts. They inherit the
+            // environment too.
+            let at = usize::from(remote);
+            args.splice(
+                at..at,
+                [OsString::from("--settings"), file.into_os_string()],
+            );
             Ok(Named {
                 args,
-                headers: None,
+                headers: remote.then_some(headers),
             })
         }
     }
@@ -353,6 +382,34 @@ mod tests {
             json!({ HEADERS: "Local: 1" }),
         );
         assert_eq!(headers(&[]).2, "Local: 1\nx-mmate-profile: u");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_subcommand_takes_the_profile_where_it_can_or_is_refused() {
+        let dir = folder("subcommands");
+        let (args, env, value) = run(&dir, &["rc", "--name", "x"], &[]).unwrap();
+        assert_eq!(
+            (&args[0], &args[1], &args[3..]),
+            (
+                &"rc".to_string(),
+                &"--settings".to_string(),
+                &["--name", "x"].map(String::from)[..]
+            )
+        );
+        assert_eq!(env, Some(value));
+        let plain = |args: &[&str]| {
+            let args = args.iter().map(OsString::from).collect::<Vec<_>>();
+            let named = with_header(args.clone(), "u", &dir, &dir, &dir, &dir, |_| None);
+            named.map(|named| named.args == args && named.headers.is_none())
+        };
+        assert_eq!(plain(&["stop", "1f"]), Ok(true));
+        for sub in ["attach", "respawn", "daemon", "ultrareview"] {
+            assert!(plain(&[sub]).unwrap_err().contains(sub), "{sub}");
+        }
+        // As `mmate run` passes it for a profile with `args`.
+        assert!(plain(&["--yolo", "ultrareview"]).is_err());
+        assert!(run(&dir, &["-p", "ultrareview"], &[]).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
