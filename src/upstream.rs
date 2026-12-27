@@ -827,6 +827,34 @@ mod tests {
     }
 
     #[test]
+    fn gemini_drops_settings_under_its_own_names_and_asks_for_thoughts_only_when_set_up() {
+        let c = cfg(
+            r#"{ "m": { "provider": "g", "id": "gemini-x", "drop": ["temperature", "stop", "tool_choice"] },
+                 "r": { "provider": "g", "id": "gemini-y", "reasoning": { "levels": ["low", "high"] } } }"#,
+            r#"}, "g": { "api": "gemini", "baseUrl": "http://g/v1beta", "auth": { "env": "K" }"#,
+        );
+        let request = json!({ "model": "x", "max_tokens": 10, "temperature": 0.5, "top_p": 0.9, "stop_sequences": ["s"],
+            "thinking": { "type": "adaptive" }, "tools": [{ "name": "a", "input_schema": {} }],
+            "tool_choice": { "type": "any" }, "messages": [{ "role": "user", "content": "hi" }] });
+        let body = |model: &str| {
+            let r = c.resolve(model).unwrap();
+            prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body
+        };
+        let dropped = body("m");
+        assert_eq!(
+            dropped["generationConfig"],
+            json!({ "maxOutputTokens": 10, "topP": 0.9 })
+        );
+        assert!(dropped["toolConfig"].is_null());
+        let kept = body("r");
+        assert_eq!(
+            kept["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert!(!kept["toolConfig"].is_null());
+    }
+
+    #[test]
     fn a_chat_clients_request_gets_the_models_settings() {
         let models = r#"{ "m": { "provider": "o", "id": "v/m", "vision": false, "maxOutput": 100,
             "instructions": "use tools well", "reasoning": { "levels": ["low", "high"] } } }"#;
