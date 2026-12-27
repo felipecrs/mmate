@@ -438,7 +438,7 @@ fn takes_temperature(id: &str) -> bool {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse::<u64>().ok());
     // In `claude-sonnet-4-20250514` the second number is a date, not a minor version.
-    numbers.next().is_some_and(|major| {
+    numbers.next().is_none_or(|major| {
         major < 4 || (major == 4 && numbers.next().is_none_or(|minor| minor <= 6 || minor > 99))
     })
 }
@@ -692,6 +692,7 @@ mod tests {
             "claude-sonnet-4-6",
             "claude-sonnet-4-20250514",
             "claude-3-5-haiku-latest",
+            "claude-haiku-latest",
             "us.anthropic.claude-haiku-4-5-20251001-v1:0",
             "glm-5.3",
         ] {

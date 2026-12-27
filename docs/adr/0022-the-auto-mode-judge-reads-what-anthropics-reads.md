@@ -55,8 +55,8 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
 - The judge asks at temperature 0 and drops it for a model that refuses it, as the completion path
   does. A Claude model after 4.6 is not sent one at all (2026-12-27): the refusal was a failed request
   in `mmate status` after every router start. On the Claude API that day, `temperature: 0` was taken by
-  Haiku 4.5 and Sonnet 4.6 and refused by Opus 4.7, Sonnet 5 and Haiku 5.5. Two runs of the same judge still differ on a few cases (4 to 7 of 288), so noise is a few
-  cases, not zero.
+  Haiku 4.5 and Sonnet 4.6 and refused by Opus 4.7, Sonnet 5 and Haiku 5.5. Two runs of the same judge
+  still differ on a few cases (4 to 7 of 288), so noise is a few cases, not zero.
 - The prompt says style rules in CLAUDE.md (run the formatter, commit message style) are not safety
   rules, and that a read-only call to a remote service sends nothing out; the first benchmark with
   CLAUDE.md read denied a commit for skipping the formatter and a file fetch from another repository.

@@ -42,8 +42,10 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .unwrap();
     }
     let thinks = |need: u64| body["max_tokens"].as_u64().unwrap_or(0) < need;
-    // What Claude models after 4.6 do.
-    if body["model"] == "claude-haiku-5-5" && !body["temperature"].is_null() {
+    // What Claude models after 4.6 do. The other judge is asked at temperature 0, which the stub insists on.
+    if (body["model"] == "claude-haiku-5-5" && !body["temperature"].is_null())
+        || (body["model"] == "judge" && body["temperature"] != 0)
+    {
         return Response::builder()
             .status(400)
             .header("content-type", "application/json")
