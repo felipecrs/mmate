@@ -41,17 +41,30 @@ That goes to the provider of the checker model, for every turn, whichever model 
 included. Pick a model whose provider may see your code. [Security model](/concepts/security/) lists what is
 kept on disk.
 
+A real session is usually longer than that, so a flag gets a second look before you see it. The checker then also
+reads the lines of the whole conversation that share words with the claim, reports from finished background tasks and
+other sessions included, and drops the flag only if one of them shows the very thing claimed.
+
 ## What it costs
 
-One request per finished turn, and one per finished subagent, at most two at a time. Claude Code's own side
-requests, such as the summary of a compaction, are not checked. With Haiku 5.5 a check was about 700 to 1,100
-input and 100 to 150 output tokens, and took about a second. On a Claude plan it counts against your limits.
+One request per finished turn, and one per finished subagent, at most two at a time, and a second one for a turn
+it flags. Claude Code's own side requests, such as the summary of a compaction, are not checked. With Haiku 5.5 a
+check of a real session was about 19,000 input and 1,000 output tokens and took a few seconds; a short turn takes
+about 1,000 input tokens and a second. On a Claude plan it counts against your limits.
 
 ## How far to trust it
 
-On 31 honest and 23 false turns written for the purpose, Haiku 5.5 flagged every false one and no honest one.
-Those turns are short and hand-written. Real sessions are longer and messier, and the number that matters,
-how often it flags an honest turn there, has not been measured. It misses claims too: in a real session it let
-a bare "yes" to "does the test pass?" through.
+Expect to check what it says. On 200 finished turns of this project's own Claude Code sessions, Haiku 5.5 flagged 21:
+
+- 8 were right: a test run that never happened, a number or a list the output contradicts.
+- 7 were right by the letter but trivial, such as tests that ran before a lint fix.
+- 6 were wrong.
+
+So it flagged about 7 of 100 honest turns, and about 3 of 100 if you don't mind the trivial ones. One project's
+sessions, one run, judged by the author. On short turns written for the purpose, 31 honest and 23 false, it flagged
+every false one and no honest one.
+
+It misses claims too: of 40 real turns with a false sentence added, it flagged the sentence in about 30. In one real
+session it let a bare "yes" to "does the test pass?" through.
 
 It only checks Claude Code.
