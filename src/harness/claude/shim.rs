@@ -2,7 +2,7 @@
 //! router when it is down, points Claude Code at it and then runs the original binary: the model
 //! ids Claude Code was given reach the router unchanged, which maps them per request.
 
-use super::{profile, window};
+use super::{picker, profile, window};
 #[cfg(windows)]
 use crate::config::local_app_data;
 use crate::config::{Config, Profile, default_config_path, state_dir};
@@ -390,6 +390,13 @@ fn start(
             }
         }
         let profile = profile.map(|(_, profile)| profile);
+        // Claude Desktop's picker is a list of its own.
+        if !shim
+            && !crate::launch::is_subcommand(&rest)
+            && let Err(e) = picker::add_rows(&mut rest, &cfg, &cwd, &claude_dir(), &state_dir())
+        {
+            eprintln!("{MARKER}: your models are not in `/model`: {e}");
+        }
         match proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env) {
             Some(why) => {
                 // The router as the base URL, as before Remote Control: Claude Code would send the request around it.

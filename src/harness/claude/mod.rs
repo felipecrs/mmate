@@ -5,6 +5,7 @@ pub mod cases;
 pub mod claims;
 pub mod classifier;
 pub mod fit;
+mod picker;
 pub mod profile;
 pub mod route;
 pub use crate::options::claude as settings;

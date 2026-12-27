@@ -328,7 +328,7 @@ fn names_model<'a>(args: impl IntoIterator<Item = &'a OsString>) -> bool {
         .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="))
 }
 
-fn is_subcommand(args: &[OsString]) -> bool {
+pub(crate) fn is_subcommand(args: &[OsString]) -> bool {
     args.first()
         .and_then(|a| a.to_str())
         .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a))
