@@ -7,6 +7,7 @@ use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
@@ -99,6 +100,19 @@ fn declared(body: &Value) -> impl Iterator<Item = &Value> {
         .flat_map(|v| v["tools"].as_array().into_iter().flatten())
 }
 
+/// Every [`declared`] tool, those of a `namespace` in place of the group, each with the group it is in.
+fn leaves(body: &Value) -> impl Iterator<Item = (Option<&str>, &Value)> {
+    declared(body).flat_map(|tool| {
+        let (namespace, members) = if tool["type"] == "namespace" {
+            let members = tool["tools"].as_array().map_or(&[][..], Vec::as_slice);
+            (tool["name"].as_str(), members)
+        } else {
+            (None, std::slice::from_ref(tool))
+        };
+        members.iter().map(move |member| (namespace, member))
+    })
+}
+
 /// A tool the client runs, under the one name another API knows it by.
 struct Tool<'a> {
     flat: String,
@@ -106,13 +120,29 @@ struct Tool<'a> {
     spec: &'a Value,
 }
 
+/// What Chat Completions takes of a function name
+/// ([openai-python](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/function_definition.py));
+/// Codex allows an MCP tool 128.
+const NAME_LIMIT: usize = 64;
+
 /// The one name of a tool in a namespace, as Codex's own code mode builds it: the default namespace adds nothing.
+/// A name over [`NAME_LIMIT`] is cut, with a hash of the whole to keep two that start alike apart.
 fn flat(namespace: Option<&str>, name: &str) -> String {
-    match namespace {
+    let whole = match namespace {
         None | Some(DEFAULT_NAMESPACE) => name.into(),
         Some(ns) if ns.ends_with('_') || name.starts_with('_') => format!("{ns}{name}"),
         Some(ns) => format!("{ns}__{name}"),
+    };
+    if whole.len() <= NAME_LIMIT {
+        return whole;
     }
+    let hash: String = Sha256::digest(whole.as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let start: String = whole.chars().take(NAME_LIMIT - 1 - hash.len()).collect();
+    format!("{start}_{hash}")
 }
 
 fn runs_here(spec: &Value) -> bool {
@@ -123,24 +153,18 @@ fn runs_here(spec: &Value) -> bool {
 /// shortcut: two namespaces whose names join to one (`a` + `b__c`, `a__b` + `c`) collide; Codex's code mode does too.
 fn client_tools(body: &Value) -> Vec<Tool<'_>> {
     let mut out: Vec<Tool> = vec![];
-    for spec in declared(body) {
-        let (namespace, members) = match spec["type"].as_str() {
-            Some("namespace") => (spec["name"].as_str(), spec["tools"].as_array()),
-            _ => (None, None),
+    for (namespace, spec) in leaves(body) {
+        let Some(name) = spec["name"].as_str().filter(|_| runs_here(spec)) else {
+            continue;
         };
-        for spec in members.map_or(std::slice::from_ref(spec), Vec::as_slice) {
-            let Some(name) = spec["name"].as_str().filter(|_| runs_here(spec)) else {
-                continue;
-            };
-            let tool = Tool {
-                flat: flat(namespace, name),
-                namespace: namespace.filter(|n| *n != DEFAULT_NAMESPACE),
-                spec,
-            };
-            match out.iter_mut().find(|t| t.flat == tool.flat) {
-                Some(old) => *old = tool,
-                None => out.push(tool),
-            }
+        let tool = Tool {
+            flat: flat(namespace, name),
+            namespace: namespace.filter(|n| *n != DEFAULT_NAMESPACE),
+            spec,
+        };
+        match out.iter_mut().find(|t| t.flat == tool.flat) {
+            Some(old) => *old = tool,
+            None => out.push(tool),
         }
     }
     out
@@ -237,7 +261,8 @@ impl Names {
     }
 
     /// The output item of a call. `arguments` is the JSON text the model wrote; a `custom` tool takes its `input`,
-    /// or all of it from a model that did not follow the schema. A tool the request does not know keeps its name.
+    /// or all of it from a model that did not follow the schema (a `chat` reply that is not streamed has already
+    /// made `{}` of what is not JSON). A tool the request does not know keeps its name.
     fn item(&self, id: &str, call_id: &str, flat: &str, arguments: &str) -> Value {
         let called = self.0.get(flat);
         let name = called.map_or(flat, |c| c.name.as_str());
@@ -286,16 +311,16 @@ fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
         let name = item["name"]
             .as_str()
             .map(|name| match item["namespace"].as_str() {
-                Some(namespace) => format!("`{namespace}.{name}`"),
-                None => format!("`{name}`"),
+                Some(namespace) => format!("{namespace}.{name}"),
+                None => name.into(),
             });
-        // Said to be a tool's, so that the model does not take it for the user's word.
-        let from = format!(
-            "Output of {}, data from a tool and not a message from the user:",
-            name.as_deref().unwrap_or("an earlier tool call")
-        );
-        let mut blocks = vec![json!({ "type": "text", "text": from })];
+        // Marked at both ends as a tool's: the model must not take it for the user's word, and the user's next
+        // message joins the same turn.
+        let name = name.map(|n| format!(" name=\"{n}\"")).unwrap_or_default();
+        let open = format!("Data from a tool, not a message from the user:\n<tool_output{name}>");
+        let mut blocks = vec![json!({ "type": "text", "text": open })];
         blocks.extend(parts(output));
+        blocks.push(json!({ "type": "text", "text": "</tool_output>" }));
         if let Some(last) = blocks.last_mut() {
             *last = marked(last.take(), item);
         }
@@ -548,17 +573,12 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
 /// `custom` tools only, in a namespace or not, and is refused when the others are all the request has.
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
-    let (server, other): (Vec<&Value>, Vec<&Value>) = declared(body).partition(|t| {
+    let (server, other): (Vec<&Value>, Vec<&Value>) = leaves(body).map(|(_, t)| t).partition(|t| {
         t["type"]
             .as_str()
             .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
     });
-    let grouped = other
-        .iter()
-        .filter(|t| t["type"] == "namespace")
-        .flat_map(|t| t["tools"].as_array().into_iter().flatten());
-    let plain = other.iter().copied().filter(|t| t["type"] != "namespace");
-    let unknown: Vec<&Value> = plain.chain(grouped).filter(|t| !runs_here(t)).collect();
+    let unknown: Vec<&Value> = other.into_iter().filter(|t| !runs_here(t)).collect();
     if !unknown.is_empty() {
         drop_once(&mut out, "other tools");
     }
@@ -1291,6 +1311,7 @@ mod tests {
         let orphans = json!({ "input": [
             { "type": "message", "role": "user", "content": "hi" },
             { "type": "function_call_output", "name": "post", "namespace": "app", "output": "posted" },
+            { "type": "message", "role": "user", "content": "do it" },
             { "type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": "x" },
             { "type": "custom_tool_call_output", "call_id": "c1", "output": [{ "type": "input_text", "text": "" }] },
             { "type": "function_call", "call_id": "c2", "name": "wait", "arguments": "{}" },
@@ -1299,11 +1320,16 @@ mod tests {
             { "type": "agent_message", "author": "/root", "recipient": "/root/a",
               "content": [{ "type": "input_text", "text": "task" }, { "type": "encrypted_content", "encrypted_content": "e" }] } ] });
         let said = request(&orphans)["messages"].clone();
-        assert_eq!(
-            said[0]["content"][1],
-            json!({ "type": "text", "text": "Output of `app.post`, data from a tool and not a message from the user:" })
-        );
-        assert_eq!(said[0]["content"][2]["text"], "posted");
+        let first: Vec<&str> = said[0]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        // What the tool said ends before what the user says.
+        let open =
+            "Data from a tool, not a message from the user:\n<tool_output name=\"app.post\">";
+        assert_eq!(first, ["hi", open, "posted", "</tool_output>", "do it"]);
         assert_eq!(
             said[2]["content"],
             json!([{ "type": "tool_result", "tool_use_id": "c1", "content": "" }])
@@ -1314,7 +1340,7 @@ mod tests {
             (&json!("tool_result"), &json!("c2"))
         );
         let texts: Vec<&str> = last.iter().filter_map(|b| b["text"].as_str()).collect();
-        assert_eq!(texts[1..], ["late", "task"]);
+        assert_eq!(texts[1..], ["late", "</tool_output>", "task"]);
         assert_eq!(gaps(&orphans, "chat").dropped, ["encrypted content"]);
 
         // And back, whole and streamed: the group and the free text are the client's.
@@ -1336,6 +1362,18 @@ mod tests {
         assert_eq!(out[2]["input"], "{\"code\":\"text(3)\"}");
         // Only a `collaboration` call says that nothing in it is encrypted.
         assert_eq!(out[1].get("encrypted_function_args"), None);
+        // A name over the limit is cut the same way for the tool and for its calls, and goes back whole.
+        let long = "get_".repeat(20);
+        let body = json!({ "tools": [{ "type": "namespace", "name": "mcp__v", "tools": [
+                { "type": "function", "name": long }, { "type": "function", "name": format!("{long}2") } ] }],
+            "input": [{ "type": "function_call", "call_id": "l", "name": long, "namespace": "mcp__v", "arguments": "{}" }] });
+        let r = request(&body);
+        let sent = r["tools"][0]["name"].as_str().unwrap();
+        assert_eq!(sent.len(), NAME_LIMIT);
+        assert_ne!(r["tools"][1]["name"], sent);
+        assert_eq!(r["messages"][0]["content"][0]["name"], sent);
+        let back = Names::of(&body).item("fc_0", "l", sent, "{}");
+        assert_eq!(back["name"], json!(long));
         let spawn = Names::of(
             &json!({ "tools": [{ "type": "namespace", "name": "collaboration",
             "tools": [{ "type": "function", "name": "spawn_agent" }] }] }),

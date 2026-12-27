@@ -136,7 +136,8 @@ session store of the router. A feature that needs memory gets an ADR first.
   its group), against stand-in `chat` and `messages` providers, and once on NanoGPT.
   - A `namespace` member is offered as `group__tool`, the name Codex's own code mode gives it
     ([code_mode.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tools/src/code_mode.rs)); the
-    `functions` group adds nothing. The router keeps the request's names to put `namespace` back on the call, so
+    `functions` group adds nothing. A name over 64 characters, what
+    Chat Completions takes, is cut and ends in a hash. The router keeps the request's names to put `namespace` back on the call, so
     nothing is stored between requests.
   - A `custom` tool is a function with one string argument, `input`. The call goes back as a `custom_tool_call`,
     whole: its input is inside the arguments' JSON, so it is not streamed in pieces. The grammar is written into the
@@ -148,8 +149,8 @@ session store of the router. A feature that needs memory gets an ADR first.
     and carrying it means adding to the tools list from a past output, as `tool_addition` does.
   - A tool that cannot be carried, when it leaves the model no tool, now refuses the request, as server tools do.
     Logging it only let the model make the result up.
-  - A `tool_result` is taken only right after its call, so any other output goes as user text that names it as a
-    tool's. Codex files context under a tool's name with no call
+  - A `tool_result` is taken only right after its call, so any other output goes as user text inside
+    `<tool_output>` tags, which end before whatever the user says next. Codex files context under a tool's name with no call
     ([additional_context.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/context/world_state/additional_context.rs),
     which sends it as a user message elsewhere), `notify` can report after the model called another tool, and a
     `local_shell_call`, which is skipped, has a `function_call_output`.
