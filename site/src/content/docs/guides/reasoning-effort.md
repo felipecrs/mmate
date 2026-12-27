@@ -19,7 +19,7 @@ API only, and with levels of their own. A model's `reasoning` says how to transl
 | `levels` | What the model accepts, lowest reasoning first. A level that names one of them is sent as it is; Claude Code's other levels are spread over them by position. |
 | `map` | Overrides for single levels: `{"high": "medium"}`. |
 | `off` | What switches thinking off: a value for the same parameter, or `{param, value}`. |
-| `param` | A dotted path in the request body. Default `output_config.effort` for the `messages` API, `reasoning_effort` for `chat` and `reasoning.effort` for `responses`. |
+| `param` | A dotted path in the request body. Default `output_config.effort` for the `messages` API, `reasoning_effort` for `chat`, `reasoning.effort` for `responses` and `generationConfig.thinkingConfig.thinkingLevel` for `gemini`. |
 | `effort` | Pins the effort of every request, whatever it asks for (see below). |
 
 With no `levels` and no `map`, Claude Code's names are sent as they are. With no `off`, a request

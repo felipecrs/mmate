@@ -433,10 +433,10 @@ pub fn headers(
             .auth
             .header
             .as_deref()
-            .unwrap_or(if p.api == Api::Messages {
-                "x-api-key"
-            } else {
-                "authorization"
+            .unwrap_or(match p.api {
+                Api::Messages => "x-api-key",
+                Api::Gemini => "x-goog-api-key",
+                Api::Chat | Api::Responses => "authorization",
             })
             .to_ascii_lowercase();
         let value = if name == "authorization" {
@@ -504,6 +504,7 @@ fn apply_reasoning(body: &mut Value, r: &Reasoning, api: Api, claude_level: Opti
         Api::Messages => "output_config.effort",
         Api::Chat => "reasoning_effort",
         Api::Responses => "reasoning.effort",
+        Api::Gemini => "generationConfig.thinkingConfig.thinkingLevel",
     });
     match claude_level {
         Some("off") => match &r.off {
@@ -574,6 +575,18 @@ pub fn prepare(
             }
             body
         }
+        Api::Gemini => {
+            let mut body = crate::translate::gemini::request(&src);
+            // A model with no reasoning setup may refuse the parameter.
+            if m.reasoning.is_none()
+                && let Some(config) = body
+                    .pointer_mut("/generationConfig")
+                    .and_then(Value::as_object_mut)
+            {
+                config.remove("thinkingConfig");
+            }
+            body
+        }
     };
     // A pinned effort is sent whatever the request asked, and also when it asked nothing.
     let pinned = m.reasoning.as_ref().and_then(|r| r.effort.as_deref());
@@ -596,6 +609,18 @@ pub fn prepare(
         (Api::Messages, true) => p.url("/v1/messages/count_tokens"),
         (Api::Chat, _) => p.url("/chat/completions"),
         (Api::Responses, _) => p.url("/responses"),
+        // The model is part of the address, and streaming a different one.
+        (Api::Gemini, _) => {
+            let method = if anthropic["stream"] == true {
+                "streamGenerateContent?alt=sse"
+            } else {
+                "generateContent"
+            };
+            p.url(&format!(
+                "/models/{}:{method}",
+                m.id.trim_start_matches("models/")
+            ))
+        }
     };
     let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
     // The Messages API requires it, and the client's own is not passed on (a chat or Responses client sends none).
@@ -726,8 +751,35 @@ fn configure(p: &Provider, m: &Model, body: &mut Value, session: Option<&str>) {
             map.remove(field);
         }
     }
+    if p.api == Api::Gemini {
+        drop_gemini(body, drop);
+    }
     for rule in &p.replace {
         replace_text(body, rule.path.as_deref(), &rule.find, &rule.with);
+    }
+}
+
+/// `drop` names a setting as the other APIs do; Gemini has most of them one level down, under its own names.
+fn drop_gemini(body: &mut Value, drop: &[String]) {
+    for field in drop {
+        let name = match field.as_str() {
+            "temperature" => "temperature",
+            "top_p" => "topP",
+            "top_k" => "topK",
+            "stop" | "stop_sequences" => "stopSequences",
+            "max_tokens" => "maxOutputTokens",
+            "tool_choice" => {
+                body.as_object_mut().map(|b| b.remove("toolConfig"));
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(config) = body
+            .pointer_mut("/generationConfig")
+            .and_then(Value::as_object_mut)
+        {
+            config.remove(name);
+        }
     }
 }
 
@@ -772,6 +824,34 @@ mod tests {
     }
     fn req(effort: &str) -> Value {
         json!({ "model": "x", "max_tokens": 9000, "metadata": { "user_id": "u" }, "safeguards": [1], "output_config": { "effort": effort }, "messages": [{ "role": "user", "content": "hi" }] })
+    }
+
+    #[test]
+    fn gemini_drops_settings_under_its_own_names_and_asks_for_thoughts_only_when_set_up() {
+        let c = cfg(
+            r#"{ "m": { "provider": "g", "id": "gemini-x", "drop": ["temperature", "stop", "tool_choice"] },
+                 "r": { "provider": "g", "id": "gemini-y", "reasoning": { "levels": ["low", "high"] } } }"#,
+            r#"}, "g": { "api": "gemini", "baseUrl": "http://g/v1beta", "auth": { "env": "K" }"#,
+        );
+        let request = json!({ "model": "x", "max_tokens": 10, "temperature": 0.5, "top_p": 0.9, "stop_sequences": ["s"],
+            "thinking": { "type": "adaptive" }, "tools": [{ "name": "a", "input_schema": {} }],
+            "tool_choice": { "type": "any" }, "messages": [{ "role": "user", "content": "hi" }] });
+        let body = |model: &str| {
+            let r = c.resolve(model).unwrap();
+            prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body
+        };
+        let dropped = body("m");
+        assert_eq!(
+            dropped["generationConfig"],
+            json!({ "maxOutputTokens": 10, "topP": 0.9 })
+        );
+        assert!(dropped["toolConfig"].is_null());
+        let kept = body("r");
+        assert_eq!(
+            kept["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert!(!kept["toolConfig"].is_null());
     }
 
     #[test]

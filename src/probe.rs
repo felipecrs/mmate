@@ -116,13 +116,20 @@ async fn call_once(client: &reqwest::Client, r: &Resolved<'_>, ask: &Ask<'_>) ->
     }
     // What the config's `body` sets wins, and `drop` is obeyed.
     let dropped = model.drop.as_ref().unwrap_or(&r.provider.drop);
+    let (param, pointer) = match r.provider.api {
+        Api::Gemini => (
+            "generationConfig.temperature",
+            "/generationConfig/temperature",
+        ),
+        _ => ("temperature", "/temperature"),
+    };
     if let Some(t) = ask.temperature
-        && p.body.get("temperature").is_none()
+        && p.body.pointer(pointer).is_none()
         && !dropped.iter().any(|d| d == "temperature")
     {
-        p.body["temperature"] = json!(t);
+        crate::upstream::set_path(&mut p.body, param, json!(t));
     }
-    let temperature = p.body["temperature"].as_f64();
+    let temperature = p.body.pointer(pointer).and_then(Value::as_f64);
     // `headers` replaces, `header` adds: a second `anthropic-version` would be refused.
     let req = client
         .post(&p.url)
@@ -165,7 +172,11 @@ async fn call_once(client: &reqwest::Client, r: &Resolved<'_>, ask: &Ask<'_>) ->
         return Err(refused(&text));
     }
     let seconds = started.elapsed().as_secs_f64();
-    let usage = &v["usage"];
+    let usage = if p.api == Api::Gemini {
+        &v["usageMetadata"]
+    } else {
+        &v["usage"]
+    };
     let count = |field: &'static str| {
         field
             .split('.')
@@ -202,6 +213,17 @@ async fn call_once(client: &reqwest::Client, r: &Resolved<'_>, ask: &Ask<'_>) ->
                 reported.map(|x| x.1),
                 text,
             )
+        }
+        Api::Gemini => {
+            let reported = count("thoughtsTokenCount");
+            let text = v["candidates"][0]["content"]["parts"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|p| p["thought"] == true && filled(&p["text"])));
+            // Gemini counts the answer and the thinking apart.
+            let written = usage["candidatesTokenCount"]
+                .as_u64()
+                .map(|n| n + reported.map_or(0, |x| x.0));
+            (written, reported.map(|x| x.0), reported.map(|x| x.1), text)
         }
         Api::Messages => {
             // Anthropic reports no thinking tokens: the length of the thinking stands in, unless a gateway does.
@@ -244,6 +266,7 @@ fn reasoning_param(r: &Resolved<'_>) -> String {
                 Api::Chat => "reasoning_effort",
                 Api::Responses => "reasoning.effort",
                 Api::Messages => "output_config.effort",
+                Api::Gemini => "generationConfig.thinkingConfig.thinkingLevel",
             }
             .into()
         })
@@ -321,6 +344,7 @@ impl Row {
                 Api::Messages => "messages",
                 Api::Chat => "chat",
                 Api::Responses => "responses",
+                Api::Gemini => "gemini",
             },
             self.effort,
             self.sent,

@@ -209,9 +209,10 @@ pub fn recover(message: &mut Value, tools: &[Value], finish: Option<&str>) {
     if content.iter().any(|b| b["type"] == "tool_use") {
         return;
     }
+    // A Gemini reply ends on its thought signature, in a thinking block of its own.
     let Some(last) = content
-        .len()
-        .checked_sub(1)
+        .iter()
+        .rposition(|b| b["type"] != "thinking")
         .filter(|i| content[*i]["type"] == "text")
     else {
         return;
@@ -222,12 +223,14 @@ pub fn recover(message: &mut Value, tools: &[Value], finish: Option<&str>) {
         return;
     };
     let before = text[..at].to_string();
-    if before.trim().is_empty() {
+    let at = if before.trim().is_empty() {
         content.remove(last);
+        last
     } else {
         content[last]["text"] = before.into();
-    }
-    content.extend(calls.into_iter().enumerate().map(|(n, (name, input))| {
+        last + 1
+    };
+    content.splice(at..at, calls.into_iter().enumerate().map(|(n, (name, input))| {
         serde_json::json!({ "type": "tool_use", "id": id(&message_id, n), "name": name, "input": input })
     }));
     message["stop_reason"] = "tool_use".into();
