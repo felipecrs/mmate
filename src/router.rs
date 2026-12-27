@@ -596,6 +596,13 @@ struct Tracked {
     judge: Arc<Mutex<Vec<String>>>,
 }
 
+/// Usage is taken here, not at the end of the body: a client that leaves mid-stream has used tokens too.
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.record.usage = self.scan.finish();
+    }
+}
+
 impl Stream for Tracked {
     type Item = Result<Bytes, reqwest::Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -627,8 +634,6 @@ impl Stream for Tracked {
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(crate::upstream::why(e)),
             Poll::Ready(None) => {
-                let tokens = self.scan.finish();
-                self.record.usage = tokens;
                 let failed = std::mem::take(&mut *self.judge.lock().unwrap());
                 self.record.judge = failed;
                 // A reply that is not a stream (or ends before a token) has its first token at its end.
@@ -687,7 +692,7 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
-    // With a length hyper stops at the last byte, so the body is never read to its end, where usage is counted.
+    // With a length hyper stops at the last byte, so the body never reaches the end that `Tracked` waits for.
     // A `HEAD` reply has no body to read, and its length is all it says of one.
     if record.method != "HEAD" {
         headers.remove("content-length");
@@ -2112,11 +2117,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     } else {
         "messages"
     };
-    let mut left = crate::translate::codex::gaps(&parsed, target);
-    // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
-    if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
-        left.dropped.push("strict");
-    }
+    let left = crate::translate::codex::gaps(&parsed, target);
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
@@ -2345,7 +2346,7 @@ async fn completions_forward(
     }
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
-    // Without a length the reply is read to its end, where its usage is counted.
+    // Without a length the reply is read to its end, as in `relay`.
     headers.remove("content-length");
     record.status = status.as_u16();
     // A provider can accept a request and then say it failed. Read until it says something, or for a reply that is

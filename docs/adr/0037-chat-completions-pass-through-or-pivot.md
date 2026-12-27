@@ -81,8 +81,8 @@ input price. The router now marks their translated requests:
   reads. The lifetime is the default five minutes.
 - **On blocks, not the [top-level field](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#automatic-caching).** Claude Code marks blocks, so a
   `messages` provider that serves it takes them; Amazon Bedrock (`bedrock-runtime`) answers 400 to the
-  top-level field; and a `chat` provider with `cacheControl: true` passes block markers on. That path keeps
-  them on text only: a tool result loses its own, so a tool loop there is cached up to the system prompt.
+  top-level field; and a `chat` provider with `cacheControl: true` passes block markers on
+  ([ADR 0018](0018-translation-never-drops-silently.md), 2026-12-27, for where).
 - **A request that marks anything is left as it is**, the top-level field included, and so is one whose
   provider or model sets `cache_control` in `body`: the client or the config decided, and Anthropic refuses
   a block marker that lives a shorter time than the top-level one. A client's markers are carried where it
