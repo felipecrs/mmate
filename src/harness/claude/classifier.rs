@@ -425,8 +425,23 @@ impl From<String> for Failure {
     }
 }
 
-/// Models that refused `temperature` (newer Claude models do): left out from then on.
+/// Models that refused `temperature` and that [`takes_temperature`] did not know of: left out from then on.
 static NO_TEMPERATURE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Claude models after 4.6 answer a 400 to `temperature`, which the audit log counts as a failure after every
+/// router start. A name this misreads is still asked again without it.
+fn takes_temperature(id: &str) -> bool {
+    let Some((_, version)) = id.split_once("claude") else {
+        return true;
+    };
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse::<u64>().ok());
+    // In `claude-sonnet-4-20250514` the second number is a date, not a minor version.
+    numbers.next().is_some_and(|major| {
+        major < 4 || (major == 4 && numbers.next().is_none_or(|minor| minor <= 6 || minor > 99))
+    })
+}
 
 /// Models whose first budget ran out and the larger one did not: asked with the larger one from then on.
 static ROOMY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -434,7 +449,8 @@ static ROOMY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 /// Reads a verdict out of the model's reply text.
 type Parse<T> = fn(&str) -> Result<T, String>;
 
-/// Asks the classifier model one question, at temperature 0 so the same call gets the same verdict.
+/// Asks the classifier model one question, at temperature 0 where the model takes one, so the same call gets
+/// the same verdict.
 async fn ask<T>(
     cfg: &Config,
     c: &Classifier,
@@ -443,11 +459,15 @@ async fn ask<T>(
     tokens: u64,
     parse: Parse<T>,
 ) -> Result<T, Failure> {
-    let remembered = NO_TEMPERATURE.lock().is_ok_and(|s| s.contains(&c.model));
-    let first = ask_once(cfg, c, system, prompt, tokens, !remembered, parse).await;
+    let id = cfg
+        .resolve(&c.model)
+        .map_or(c.model.as_str(), |r| r.model.id.as_str());
+    let left_out =
+        !takes_temperature(id) || NO_TEMPERATURE.lock().is_ok_and(|s| s.contains(&c.model));
+    let first = ask_once(cfg, c, system, prompt, tokens, !left_out, parse).await;
     match first {
         Err(e)
-            if !remembered
+            if !left_out
                 && (e.why.contains("temperature") || e.detail.contains("temperature")) =>
         {
             if let Ok(mut set) = NO_TEMPERATURE.lock() {
@@ -665,6 +685,29 @@ pub fn parse_verdict(text: &str) -> Result<(String, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_after_4_6_is_asked_without_a_temperature() {
+        for id in [
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-6",
+            "claude-sonnet-4-20250514",
+            "claude-3-5-haiku-latest",
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            "glm-5.3",
+        ] {
+            assert!(takes_temperature(id), "{id}");
+        }
+        for id in [
+            "claude-opus-4-7",
+            "claude-sonnet-5",
+            "claude-haiku-5-5",
+            "anthropic/claude-haiku-5.5",
+            "claude-fable-5-2",
+        ] {
+            assert!(!takes_temperature(id), "{id}");
+        }
+    }
 
     #[test]
     fn parses_a_verdict_wrapped_in_prose() {
