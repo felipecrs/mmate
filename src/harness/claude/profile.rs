@@ -238,7 +238,8 @@ pub fn with_header(
             Some(_) => user.join(".claude.json"),
             None => user.with_file_name(".claude.json"),
         };
-        let global = blocks(vec![global]);
+        // Claude Code reads the older `.config.json` of its folder instead when that one exists.
+        let global = blocks(vec![user.join(".config.json"), global]);
         let mut all = yours_block.iter().chain(&files).chain(&global);
         return match all.find(|(_, env)| value_of(env, HEADERS).is_some()) {
             Some((source, _)) => Err(format!(
