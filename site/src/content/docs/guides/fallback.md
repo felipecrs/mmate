@@ -46,8 +46,10 @@ trying it first, so an outage costs its `timeoutSeconds` once rather than on eve
 { "cooldownSeconds": 60 }
 ```
 
-- It is skipped for the `retry-after` the provider sends, up to an hour, else for `cooldownSeconds` (default 60).
-  `0` turns this off.
+- It is skipped for the `retry-after` the provider sends, else for `cooldownSeconds` (default 60), and never for
+  more than an hour. `cooldownSeconds: 0` turns this off.
+- A model's own slip (a tool call written as text, a malformed one from Gemini) starts no cooldown: the provider is
+  up.
 - The last model of a chain is always tried, as there is nothing after it. So is a model you ask for by
   itself, with no `fallback`.
 - With [`fallbackToNative`](/harnesses/claude-code/#safeguards), an alias whose models are all being skipped goes

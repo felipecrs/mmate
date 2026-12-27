@@ -806,7 +806,7 @@ impl App {
         if status.is_success() {
             cooling.remove(handle);
         }
-        if default == 0 || !worth_a_fallback(status) || res.extensions().get::<Leaked>().is_some() {
+        if default == 0 || !worth_a_fallback(status) || res.extensions().get::<Slip>().is_some() {
             return;
         }
         let asked = res.headers().get("retry-after");
@@ -1427,9 +1427,17 @@ async fn ask_claude(
     retryable(serve(State(app), request).await).await
 }
 
-/// Marks the 529 the router makes of a tool call written as text: the provider is up, so no cooldown.
+/// Marks an error that is the model's own slip (a tool call written as text, a malformed one): the router says
+/// "overloaded" so the harness retries, and the provider is up, so it starts no cooldown.
 #[derive(Clone)]
-struct Leaked;
+struct Slip;
+
+/// Marks `res` when `error` is a slip: only a translator says "overloaded" of a reply that did arrive.
+fn mark_slip(res: &mut Response<Body>, error: &Value) {
+    if error["error"]["type"] == "overloaded_error" {
+        res.extensions_mut().insert(Slip);
+    }
+}
 
 /// The `imageModel` that answers instead of `r`, for a new image that `r` cannot see.
 fn image_stand_in<'a>(cfg: &'a Config, r: &Resolved<'a>, body: &Value) -> Option<Resolved<'a>> {
@@ -2677,6 +2685,9 @@ async fn completions_pivot(
         if let Some(wait) = head.headers.get("retry-after") {
             res.headers_mut().insert("retry-after", wait.clone());
         }
+        if head.extensions.get::<Slip>().is_some() {
+            res.extensions_mut().insert(Slip);
+        }
         return res;
     };
     let created = now_ms() / 1000;
@@ -2893,7 +2904,9 @@ async fn chat_call(
                         record.status = status;
                         record.error = e["error"]["message"].as_str().map(str::to_string);
                         let status = StatusCode::from_u16(status).expect("a status");
-                        return json_response(status, &e);
+                        let mut res = json_response(status, &e);
+                        mark_slip(&mut res, &e);
+                        return res;
                     }
                 },
                 Err(e) => Err(e),
@@ -2952,7 +2965,7 @@ async fn chat_call(
                     StatusCode::from_u16(529).expect("a status"),
                     &json!({ "type": "error", "error": { "type": "overloaded_error", "message": LEAKED } }),
                 );
-                res.extensions_mut().insert(Leaked);
+                res.extensions_mut().insert(Slip);
                 res
             }
             Ok(mut message) => {
@@ -3006,7 +3019,9 @@ async fn chat_call(
             record.error = e["error"]["message"]
                 .as_str()
                 .map(|m| m.chars().take(400).collect());
-            return json_response(StatusCode::BAD_GATEWAY, &e);
+            let mut res = json_response(StatusCode::BAD_GATEWAY, &e);
+            mark_slip(&mut res, &e);
+            return res;
         }
     }
     let chunks = futures_util::stream::iter(held.into_iter().map(Ok)).chain(chunks);

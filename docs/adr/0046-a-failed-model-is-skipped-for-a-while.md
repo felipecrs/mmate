@@ -19,8 +19,10 @@ something else to try: for the `retry-after` it sent, at most an hour, else for 
 - Claude is reached by skipping only where it is reached by failing: after a server error. A rate
   limit never spends the subscription.
 - The cooldown is the model that answered: a failing `imageModel` leaves the model that asked for it alone.
-- The router's own 529, for a tool call written as text, starts none: the provider is up.
-- A reload of the config clears them.
+- A model's own slip (a tool call written as text, Gemini's malformed or unexpected call) starts none, though
+  mmate answers 529 or 502 for it: the provider is up.
+- A reload of the config clears them. A request sent before the reload can still start one.
+- No cooldown is longer than an hour, whether the provider or `cooldownSeconds` asked for it.
 - A 404 is not remembered. It is also how a continued message thread is answered.
 - Only the seconds form of `retry-after` is read; a date falls back to `cooldownSeconds`.
 - The state is in memory, per model.

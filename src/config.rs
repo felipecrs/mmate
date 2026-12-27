@@ -591,7 +591,7 @@ pub struct Config {
     /// over, and the full one is kept as `<file>.1` (replacing the one before).
     pub audit_log: Option<String>,
     /// How long, in seconds, later requests skip a model that answered 429, 402 or 5xx, or did not answer in time,
-    /// and go to its fallback. The provider's `retry-after` wins, up to an hour. 0 turns it off. Default: 60.
+    /// and go to its fallback. The provider's `retry-after` wins. Never more than an hour. 0 turns it off. Default: 60.
     pub cooldown_seconds: Option<u64>,
 }
 

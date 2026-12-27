@@ -286,7 +286,8 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
   request from Claude instead, which spends your Claude subscription unasked. It steps in when the
   model, or the last of its `fallback` list, answers a 5xx, cannot be reached or does not start to
   answer in time, and on a 404 from a model with no list. A 429 stays an error, and so does a reply that
-  fails after it started.
+  fails after it started. After a failure, requests go straight to Claude for
+  [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
 - If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
   the fix. It never runs Claude Code on your subscription behind your back.
 - `mmate doctor --quiet` is the check to script: silent when the setup works, exit 1 when not.
