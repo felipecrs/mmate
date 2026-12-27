@@ -90,7 +90,7 @@ mmate compare big --with messages=https://openrouter.ai/api --quick
 
 The first column is the API the config gives the model. Each `--with API=BASEURL` adds a column: the model is
 asked through that API at that address, with the provider's key, headers, `body` and `drop` as they are
-(`chat`, `messages` or `responses`; each once). A cell is the status of a check (`-`: it did not run, usually
+(`chat`, `messages`, `responses` or `gemini`; each once). A cell is the status of a check (`-`: it did not run, usually
 because `reach` failed), and the last rows say which field reports the thinking tokens, whether the thinking
 text is shown, and how fast the stream was. A check that fails in one column and passes in another is the
 finding: it points at the API to use for that model. [Reasoning levels](/guides/reasoning-effort/) are compared

@@ -11,7 +11,8 @@ const sleep = (ms: number, token: vscode.CancellationToken) =>
     token.onCancellationRequested(() => (clearTimeout(t), resolve()))
   })
 
-/** Whether the editor lets this extension show next edit suggestions: they are a proposed API (`isInlineEdit`). */
+/** Whether the editor knows next edit suggestions, a proposed API (`isInlineEdit`). The extension may still not be
+ *  allowed to use it, which registering tells. */
 export const supported = () => "InlineCompletionDisplayLocationKind" in vscode
 
 /** Lines above and below the cursor the router is shown. */
@@ -51,6 +52,8 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
   readonly history = new History()
   readonly #snapshots = new Map<string, string>()
   modelHandle: string | undefined
+  /** Why the editor refused to register this, when it did. */
+  refused?: string
 
   constructor(
     readonly router: Backend,
@@ -144,7 +147,12 @@ export function register(provider: NextEditProvider): vscode.Disposable {
       ...(mode === "instead-of-copilot" ? { excludes: ["github.copilot", "github.copilot-chat", "nes"] } : {}),
     }
     const register = vscode.languages.registerInlineCompletionItemProvider as (s: vscode.DocumentSelector, p: vscode.InlineCompletionItemProvider, m?: object) => vscode.Disposable
-    registration = register({ pattern: "**" }, provider, metadata)
+    try {
+      registration = register({ pattern: "**" }, provider, metadata)
+    } catch (e) {
+      // The proposed API is not enabled for this extension: no next edit suggestions.
+      provider.refused = (e as Error).message
+    }
   }
   apply()
   return vscode.Disposable.from(

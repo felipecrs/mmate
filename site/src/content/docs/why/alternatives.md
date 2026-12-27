@@ -12,7 +12,7 @@ you rely on a row: they change.
 |-|-|-|-|-|
 | Harnesses it serves | One harness per setting | Claude Code, Codex, OpenCode and other listed clients | Any client that speaks its Anthropic or OpenAI endpoints | Claude Code, Codex, Copilot CLI and VS Code |
 | Runs as | Nothing | A local gateway on `127.0.0.1:3456`, as an app or an npm CLI (Node.js 22+) | A self-hosted gateway. Its setup steps use Docker, Helm or Terraform, and a Postgres database for keys, spend and logs | One Rust binary, started when a session needs it |
-| Translates between APIs | No: the endpoint must speak the harness's API | Yes, across OpenAI, Anthropic and Gemini formats | Yes, behind `/v1/messages` and `/v1/responses` | Yes: Anthropic Messages, OpenAI chat completions and Responses |
+| Translates between APIs | No: the endpoint must speak the harness's API | Yes, across OpenAI, Anthropic and Gemini formats | Yes, behind `/v1/messages` and `/v1/responses` | Yes: Anthropic Messages, OpenAI chat completions and Responses, and Gemini |
 | Fallback models | No | Yes, ordered | Yes | Yes |
 | VS Code inline completions and next edits on your model | No | Not listed | Not a feature of the gateway | Yes, through the extension |
 

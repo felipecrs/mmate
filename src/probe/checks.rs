@@ -565,6 +565,11 @@ impl Ctx<'_> {
                     urls.push(stem.to_string());
                 }
             }
+            Api::Gemini => {
+                if !base.ends_with("/v1beta") {
+                    urls.push(format!("{base}/v1beta"));
+                }
+            }
             _ => {
                 if !base.ends_with("/v1") {
                     urls.push(format!("{base}/v1"));
@@ -596,7 +601,8 @@ impl Ctx<'_> {
                 .filter_map(|m| {
                     let id = m["id"]
                         .as_str()
-                        .or(m["name"].as_str())
+                        // Gemini lists `models/<id>`.
+                        .or(m["name"].as_str().map(|n| n.trim_start_matches("models/")))
                         .or(m["model"].as_str())?;
                     let context = [
                         "context_length",

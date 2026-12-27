@@ -96,11 +96,13 @@
       "properties": {
         "mmate.binary": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "markdownDescription": "The `mmate` program that starts the router when none runs. Empty: `mmate` from the PATH, else the file `mmate install` recorded. A version manager's shim on the PATH (a `shims` folder) gives way to the recorded file, as it would open a console window."
         },
         "mmate.url": {
           "type": "string",
+          "scope": "machine",
           "default": "",
           "markdownDescription": "The router's address. Empty: `MMATE_URL`, else `http://127.0.0.1:8789`."
         },
@@ -161,6 +163,7 @@
         },
         "mmate.config": {
           "type": "string",
+          "scope": "application",
           "default": "",
           "editPresentation": "multilineText",
           "markdownDescription": "Providers and models, in the format of mmate's `config.jsonc` (comments allowed), for when the extension reaches them itself: without the router, and in VS Code for the Web. Empty: the file `~/.config/mmate/config.jsonc` where there is one. Keys are stored with **mmate: Store a Provider's Key**."
