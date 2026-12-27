@@ -66,18 +66,12 @@ fn providers(url: &str, cfg: &Config) -> Value {
     })
 }
 
-/// Writes the file (only when it changed, by rename, since sessions start at the same time) and returns its path.
+/// Writes the file and returns its path.
 fn write_providers(url: &str, cfg: &Config) -> Result<PathBuf, String> {
     let path = state_dir().join("copilot-providers.json");
     let text =
         serde_json::to_string_pretty(&providers(url, cfg)).map_err(|e| e.to_string())? + "\n";
-    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return Ok(path);
-    }
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
-    std::fs::rename(&temporary, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    super::write_if_changed(&path, &text)?;
     Ok(path)
 }
 

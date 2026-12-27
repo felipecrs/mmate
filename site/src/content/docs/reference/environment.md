@@ -21,6 +21,7 @@ The state folder holds:
 | `opencode-models.json` | The models read from opencode. |
 | `bin` | The path `install` recorded for `mmate`, for harnesses that cannot find it on the `PATH`. |
 | `shims/` | The shims made by `mmate install shims`. |
+| `codex-models.json` | The model catalog `mmate codex` hands to Codex. Rewritten on each start outside `native` mode. |
 | `copilot-providers.json` | The providers file `mmate copilot` hands to Copilot CLI. Rewritten on each start. |
 | `mode`, `mode.<harness>`, `modes/<session>` | The global, per-harness and per-session mode (`mmate mode`). Session files untouched for 30 days are deleted when the router starts. |
 | `provider-models.json` | What each provider's model list said at the last `mmate refresh`. |

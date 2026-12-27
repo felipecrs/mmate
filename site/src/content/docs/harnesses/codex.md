@@ -47,6 +47,28 @@ as it does for Claude Code:
 
 A name that is not listed is looked up as it is.
 
+## The model picker
+
+`/model` lists your models first, then those of Codex's own that something answers. Each of yours has:
+
+- its context window (`context`, else 128,000 tokens), so Codex compacts before the model is full;
+- the effort levels of its `reasoning.levels`, or the pinned `effort` alone. With neither, a name Codex knows (like
+  `codex/<model>`) keeps Codex's levels, a `messages` model is asked for no effort, and any other offers `medium`.
+
+A name of Codex's own that one of yours answers (through `models`, or by its upstream id) gets that model's window
+and levels, but never more than Codex gives it: in `native` mode Codex's own model answers it. A `codex/<model>` of
+your ChatGPT plan that the plain name already picks is listed once, under that name.
+
+`mmate codex` writes the list to `codex-models.json` in its state folder and names it with
+[`-c model_catalog_json`](https://learn.chatgpt.com/codex/model-catalogs), with Codex's own models taken from
+`codex debug models --bundled`. It is read when Codex starts, so a model you add shows in the next session. It
+replaces a `model_catalog_json` of your `config.toml`; one you pass on the command line wins. In `native` mode
+it is not set, and Codex lists what it would alone.
+
+Codex saves a pick in `~/.codex/config.toml`. `mmate codex` still starts on `codex.model` or `defaultModel`,
+but Codex without mmate (and `native` or `off` mode) starts on the saved name and cannot reach one of yours:
+pick one of Codex's there.
+
 ## Native: Codex on its own login
 
 ```sh
