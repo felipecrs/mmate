@@ -91,8 +91,9 @@ Claude Code system line), so a Claude plan can answer for a model you route to i
 yourself in `auth.header`, `headers` or `systemPrefix` wins. When the token has expired, mmate runs
 `claude -p` once so that Claude Code renews it. opencode's Claude Agent models use this credential.
 
-mmate picks and runs `claude` and `codex` for a renewal as from your home folder, so a project
-cannot swap them. A version that only a project pins is not used.
+mmate looks up and runs `claude` and `codex` for a renewal from your home folder, so a version that
+only a project pins is not used. The exception is a shell that already put it on your `PATH`, as
+`mise activate` does.
 
 ```jsonc
 {

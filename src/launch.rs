@@ -602,6 +602,16 @@ mod tests {
         assert_eq!(out(&["stop", "1f"]), args(&["stop", "1f"]));
     }
 
+    #[test]
+    fn a_program_of_mmates_own_is_never_left_for_this_folder_to_supply() {
+        let home = crate::config::home();
+        for command in ["tools/opencode", "mmate-no-such-program"] {
+            assert_eq!(own_program(command), home.join(command));
+        }
+        // A config may name `opencode.cmd` outright, which must not become `opencode.cmd.exe`.
+        assert_eq!(candidates("opencode.cmd"), ["opencode.cmd"]);
+    }
+
     fn args(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
     }

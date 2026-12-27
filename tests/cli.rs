@@ -924,3 +924,31 @@ fn opencode_is_yours_and_runs_from_the_home_folder() {
         assert_eq!(folder.trim(), home, "{status}{refresh}");
     }
 }
+
+/// `secret-tool` is handed your keys. (`security` on macOS is run by its full path.)
+#[cfg(target_os = "linux")]
+#[test]
+fn the_keychain_tool_is_yours_not_one_of_the_folder_mmate_runs_in() {
+    let env = Env::new(r#"{ "auditLog": "" }"#);
+    // Keeps the last key stored, with shell builtins only.
+    env.script(
+        "bin",
+        "secret-tool",
+        "",
+        "echo ran >> \"$0.seen\"\n\
+         case $1 in store) read -r key; printf %s \"$key\" > \"$0.key\" ;; lookup) read -r key < \"$0.key\"; printf %s \"$key\" ;; esac",
+    );
+    env.script("project/bin", "secret-tool", "", "echo ran >> \"$0.seen\"");
+
+    let add = Run(env
+        .in_project(&["auth", "add", "p", "--key", "sk-fake-mmate-0123456789"])
+        .output()
+        .unwrap());
+    assert_eq!(add.code(), Some(0), "{add}");
+    let on = Run(env
+        .in_project(&["auth", "keychain", "on"])
+        .output()
+        .unwrap());
+    assert_eq!(env.seen_in("project/bin", "secret-tool"), "", "{on}");
+    assert_ne!(env.seen("secret-tool"), "", "{on}");
+}

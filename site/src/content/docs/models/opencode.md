@@ -38,7 +38,7 @@ stops the copying but leaves what was copied: `mmate auth list` shows it and `mm
 deletes it. With opencode v2, an OAuth token about to end is renewed by asking opencode for a short
 answer.
 
-When `opencode` is not on the `PATH`, name it:
+When `opencode` is not on the `PATH`, name it (a relative path starts at your home folder):
 
 ```jsonc
 { "sources": { "opencode": { "command": "/path/to/opencode" } } }

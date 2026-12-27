@@ -946,10 +946,19 @@ fn open(url: &str) {
     let _ = std::process::Command::new("rundll32.exe")
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(unix)]
+    {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        // It is handed the sign-in address. `xdg-open` starts other programs, so it runs in the home folder too.
+        let _ = std::process::Command::new(crate::launch::own_program(opener))
+            .arg(url)
+            .current_dir(crate::config::home())
+            .spawn();
+    }
 }
 
 fn now_ms() -> u64 {
