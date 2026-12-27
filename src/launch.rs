@@ -367,16 +367,37 @@ pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>
 }
 
 /// Claude Code's subcommands, which take no `--model`.
-const CLAUDE_SUBCOMMANDS: [&str; 9] = [
-    "mcp",
-    "plugin",
-    "config",
-    "doctor",
-    "update",
-    "install",
-    "migrate-installer",
-    "setup-token",
+const CLAUDE_SUBCOMMANDS: [&str; 30] = [
+    "accept-program",
+    "agents",
+    "attach",
     "auth",
+    "auto-mode",
+    "config",
+    "daemon",
+    "doctor",
+    "gateway",
+    "import",
+    "install",
+    "kill",
+    "logs",
+    "mcp",
+    "migrate-installer",
+    "plugin",
+    "plugins",
+    "project",
+    "purge",
+    "rc",
+    "remote-control",
+    "respawn",
+    "rm",
+    "self-hosted-agent-proxy",
+    "self-hosted-runner",
+    "setup-token",
+    "stop",
+    "ultrareview",
+    "update",
+    "upgrade",
 ];
 
 fn names_model<'a>(args: impl IntoIterator<Item = &'a OsString>) -> bool {
@@ -384,10 +405,22 @@ fn names_model<'a>(args: impl IntoIterator<Item = &'a OsString>) -> bool {
         .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="))
 }
 
-pub(crate) fn is_subcommand(args: &[OsString]) -> bool {
+fn is_subcommand(args: &[OsString]) -> bool {
     args.first()
         .and_then(|a| a.to_str())
         .is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a))
+}
+
+/// Whether Claude Code would take `args` for a session, which alone has a `/model`. In front of a subcommand
+/// `--settings` breaks it: `remote-control` refuses to start and `stop` is read as a prompt (2.1.358). A bare word
+/// first may be a subcommand this list does not know yet.
+pub(crate) fn opens_session(args: &[OsString]) -> bool {
+    let known = |a: &OsString| a.to_str().is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
+    !args.iter().take_while(|a| *a != "--").any(known)
+        && args
+            .first()
+            .and_then(|a| a.to_str())
+            .is_none_or(|a| a.starts_with(['-', '/']) || a.contains(char::is_whitespace))
 }
 
 /// The arguments for `mmate run`: `--model` with the profile's model (unless its `args` or yours name one), then its
@@ -570,6 +603,27 @@ mod tests {
                 path_command_for(None, true, windows)
                     .starts_with("powershell -NoProfile -Command \"[Environment]")
             );
+        }
+    }
+
+    #[test]
+    fn a_session_is_told_from_a_subcommand() {
+        for a in [
+            &[][..],
+            &["-p", "hi"],
+            &["fix the bug"],
+            &["/init"],
+            &["--", "stop"],
+        ] {
+            assert!(opens_session(&args(a)), "{a:?}");
+        }
+        for a in [
+            &["remote-control"][..],
+            &["stop", "1f"],
+            &["a-new-one"],
+            &["--debug", "logs", "1f"],
+        ] {
+            assert!(!opens_session(&args(a)), "{a:?}");
         }
     }
 

@@ -16,7 +16,10 @@ fn rows(cfg: &Config) -> Vec<Value> {
         .keys()
         // Yours by name: not the thousands a provider or a source may list.
         .filter(|h| Config::is_own(h) && !h.starts_with("provider/"))
-        .filter(|h| !ALIASES.contains(&h.split('[').next().unwrap_or_default()))
+        .filter(|h| {
+            let name = h.split('[').next().unwrap_or_default();
+            !ALIASES.iter().any(|alias| name.eq_ignore_ascii_case(alias))
+        })
         .filter_map(|h| cfg.handle(h))
         .map(|r| {
             let name = r.model.name.as_deref().unwrap_or(&r.model.id);
@@ -42,14 +45,17 @@ pub fn add_rows(
             .ok()
             .filter(Value::is_object)
     };
-    // Unreadable counts as set.
+    // A settings file that is there but cannot be read counts as set.
     let sets_it = |settings: &Option<Value>| {
         settings
             .as_ref()
             .is_none_or(|s| !s["modelPicker"].is_null())
     };
-    let users = std::fs::read_to_string(user.join("settings.json")).ok();
-    if rows.is_empty() || users.is_some_and(|text| sets_it(&parse(&text))) {
+    let users = match std::fs::read_to_string(user.join("settings.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        read => Some(read.ok().and_then(|text| parse(&text))),
+    };
+    if rows.is_empty() || users.is_some_and(|settings| sets_it(&settings)) {
         return Ok(());
     }
     let picker = json!({ "options": rows });
@@ -152,12 +158,14 @@ mod tests {
             std::fs::write(dir.join("mine.json"), "{}").unwrap();
             assert_eq!(run(kept), kept);
         }
-        std::fs::write(
-            user.join("settings.json"),
-            r#"{ "modelPicker": { "options": [] } }"#,
-        )
-        .unwrap();
-        assert_eq!(run(&["-p", "hi"]), ["-p", "hi"]);
+        // Set, or not readable as text (UTF-16).
+        for theirs in [
+            r#"{ "modelPicker": { "options": [] } }"#.as_bytes(),
+            b"\xff\xfe{\0}\0",
+        ] {
+            std::fs::write(user.join("settings.json"), theirs).unwrap();
+            assert_eq!(run(&["-p", "hi"]), ["-p", "hi"]);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
