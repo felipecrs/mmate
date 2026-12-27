@@ -103,6 +103,19 @@ Measured on `claude-haiku-5-5` (about 2,680 input tokens; two turns each of chat
 without markers no cache tokens were written or read; with them the first turn wrote 2,670 to 2,674, and the
 second read those and wrote 7 more.
 
+The VS Code extension sends the Anthropic API itself and marks nothing, so its chats are marked the same way
+(2026-12-27): by the router for a streamed request from `mmate-vscode`, and by the WebAssembly core standalone.
+Its completions and next edit suggestions are not streamed and stay unmarked: each keystroke would write a cache
+that nothing reads. Copilot Chat hands cache breakpoints only to the vendors `anthropic`, `gemini` and `openrouter`
+(read in the Copilot Chat bundled with VS Code 1.151.1), not to `mmate`. It does send its instructions with role
+`System`, which the extension sent on as something the model had said; they are the `system` prompt now, so the first
+marker falls after them.
+
+Measured on `claude-haiku-5-5` through the router, about 3,750 input tokens: two turns of a chat, then a new chat
+with the same instructions. Without markers nothing was written or read. With them the first turn wrote 3,749, the
+second read 3,749 and wrote 12, and the new chat read 3,672 and wrote 77. A one-off request from VS Code (a title, a
+commit message) above the model's minimum length pays the write and nothing reads its end.
+
 A system or developer message sent mid-conversation is moved up into the system prompt, as before, so it
 starts the cache over.
 

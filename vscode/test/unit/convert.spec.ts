@@ -18,6 +18,15 @@ test("a chat becomes an Anthropic request, tool results and images included", ()
   expect(body.tool_choice).toEqual({ type: "any" })
 })
 
+test("Copilot's instructions are the system prompt, not something the model said", () => {
+  const body = request("m", [
+    { role: 3, content: [{ value: "You are an agent." }] },
+    { role: 1, content: [{ value: "hi" }] },
+  ])
+  expect((body as any).system).toEqual([{ type: "text", text: "You are an agent." }])
+  expect(body.messages.map((m) => m.role)).toEqual(["user"])
+})
+
 test("the picked reasoning effort reaches the router, and no pick sends none", () => {
   const withPick = request("m", [{ role: 1, content: [{ value: "hi" }] }], { modelConfiguration: { reasoningEffort: "high" } })
   expect(withPick.output_config).toEqual({ effort: "high" })

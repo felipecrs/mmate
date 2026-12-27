@@ -7,12 +7,15 @@ export type Mode = "auto" | "router" | "standalone"
  *  the core when not, so installing the extension is enough to have it work. */
 export class Auto implements Backend {
   #chosen?: Backend
+  /** Why `auto` last went without the router, so the same reason is not told every minute. */
+  #why?: string
 
   constructor(
     /** Absent where no process can run (a browser). */
     readonly router: Backend | undefined,
     readonly core: Backend,
     readonly mode: () => Mode,
+    readonly fellBack: (why: string) => void = () => {},
   ) {}
 
   /** `router` or `standalone`, once chosen. */
@@ -31,9 +34,14 @@ export class Auto implements Backend {
     if (mode === "standalone" || !this.router) return (this.#chosen = this.core)
     try {
       await this.router.models()
+      this.#why = undefined
       return (this.#chosen = this.router)
     } catch (e) {
       if (mode === "router") throw e
+      // `fetch` says only "fetch failed"; its cause says what and where, or only its code (`localhost` refused).
+      const { message, cause } = e as Error & { cause?: Error & { code?: string } }
+      const why = cause ? `${message}: ${cause.message || cause.code}` : message
+      if (why !== this.#why) this.fellBack((this.#why = why))
       return (this.#chosen = this.core)
     }
   }
