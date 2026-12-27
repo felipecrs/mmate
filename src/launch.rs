@@ -15,10 +15,15 @@ pub fn shim_dir() -> PathBuf {
 fn candidates(name: &str) -> Vec<String> {
     #[cfg(windows)]
     {
-        ["exe", "cmd", "bat"]
-            .iter()
-            .map(|e| format!("{name}.{e}"))
-            .collect()
+        let extensions = ["exe", "cmd", "bat"];
+        // A config may name `opencode.cmd` outright.
+        if Path::new(name)
+            .extension()
+            .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        {
+            return vec![name.to_string()];
+        }
+        extensions.iter().map(|e| format!("{name}.{e}")).collect()
     }
     #[cfg(not(windows))]
     {
@@ -29,19 +34,95 @@ fn candidates(name: &str) -> Vec<String> {
 /// The real `name` on the PATH: the first one outside the shim folder that is not this program.
 /// `MMATE_REAL_<NAME>` names it outright.
 pub fn find_real(name: &str) -> Option<PathBuf> {
-    on_path(name).map(|path| unshim(name, path))
+    on_path(name).map(|path| unshim(name, path, None))
+}
+
+/// `find_real` for what mmate hands your logins or keys: answered as in the home folder, so that a project mmate
+/// was started in (the router keeps that folder) cannot put its own program there, through a `mise` pin or a
+/// relative PATH entry.
+pub fn find_own(name: &str) -> Option<PathBuf> {
+    let home = crate::config::home();
+    on_path_in(name, Some(&home), own_path(&home)).map(|path| unshim(name, path, Some(&home)))
+}
+
+/// Has `command`, a program of `find_own`'s, run from the home folder with the PATH it was found on: such a program
+/// starts others by name (npm's `codex` starts `node`).
+pub fn at_home(command: &mut std::process::Command) {
+    let home = crate::config::home();
+    if let Some(path) = own_path(&home) {
+        command.env("PATH", path);
+    }
+    command.current_dir(home);
+}
+
+/// The PATH `find_own` searches. `mise activate` puts a project's pinned tools on the PATH as plain folders, so in
+/// such a shell `mise` is asked for the home folder's PATH.
+fn own_path(home: &Path) -> Option<OsString> {
+    if std::env::var_os("__MISE_DIFF").is_none() {
+        return std::env::var_os("PATH");
+    }
+    let ask = || {
+        let mut env = std::process::Command::new(own_mise(home)?);
+        env.args(["env", "--json"]).current_dir(home);
+        let out = crate::process::hidden(env).output().ok()?;
+        let vars: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        vars["PATH"].as_str().map(OsString::from)
+    };
+    // The PATH from before the activation holds no project's tools either.
+    ask().or_else(|| std::env::var_os("__MISE_ORIG_PATH"))
+}
+
+/// The `mise` that mmate asks for itself. A project can pin a tool called `mise` too, so an activated shell's PATH
+/// is read as it was before the activation. The activation adds `mise`'s own folder after saving that PATH and
+/// records it apart; `mise x` records neither, so `mise`'s default folder comes last.
+// shortcut: under `mise x` run inside a project, a pinned tool named `mise` would still be asked; telling them apart
+// means decoding `__MISE_DIFF`.
+fn own_mise(home: &Path) -> Option<PathBuf> {
+    let var = std::env::var_os;
+    let added = var("__MISE_ACTIVATE_DIR").map(PathBuf::from);
+    let path = var("__MISE_ORIG_PATH")
+        .or_else(|| var("PATH"))
+        .unwrap_or_default();
+    let dirs = added
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .chain([home.join(".local").join("bin")]);
+    on_path_in("mise", Some(home), std::env::join_paths(dirs).ok())
+}
+
+/// `find_own` for a `command` that may also be a path, taken from the home folder. One that is not found gives a
+/// path there, never a name the system would look up in this folder.
+pub fn own_program(command: &str) -> PathBuf {
+    let is_name = Path::new(command).components().nth(1).is_none();
+    is_name
+        .then(|| find_own(command))
+        .flatten()
+        .unwrap_or_else(|| crate::config::home().join(command))
 }
 
 /// Like `find_real`, but never asks a version manager what is behind its shim, so it starts no process.
 pub fn on_path(name: &str) -> Option<PathBuf> {
+    on_path_from(name, None)
+}
+
+/// `on_path` as it would answer in the folder `from`, else in this one.
+fn on_path_from(name: &str, from: Option<&Path>) -> Option<PathBuf> {
+    on_path_in(name, from, std::env::var_os("PATH"))
+}
+
+fn on_path_in(name: &str, from: Option<&Path>, search: Option<OsString>) -> Option<PathBuf> {
+    let at = |path: PathBuf| match from {
+        Some(from) => from.join(path),
+        None => path,
+    };
     if let Some(p) = std::env::var_os(format!("MMATE_REAL_{}", name.to_uppercase())) {
-        return Some(PathBuf::from(p));
+        return Some(at(PathBuf::from(p)));
     }
     let me = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok());
     let shims = shim_dir().canonicalize().ok();
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?) {
+    for dir in std::env::split_paths(&search?).map(at) {
         if shims.is_some() && dir.canonicalize().ok() == shims {
             continue;
         }
@@ -60,7 +141,7 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// The program behind a version manager's shim (mise, asdf and the like keep their shims in a folder called `shims`).
 /// A shim is a console program that starts another one: from a process with no console, that second program opens a
 /// window of its own (`mise.exe` flashing up each time the router reads opencode). `mise which` names the real file.
-fn unshim(name: &str, path: PathBuf) -> PathBuf {
+fn unshim(name: &str, path: PathBuf, from: Option<&Path>) -> PathBuf {
     let in_shims = path
         .parent()
         .and_then(Path::file_name)
@@ -68,8 +149,15 @@ fn unshim(name: &str, path: PathBuf) -> PathBuf {
     if !in_shims {
         return path;
     }
-    let mut which = std::process::Command::new("mise");
+    // Looked up by hand: Windows would search a relative PATH entry from this folder, whatever the child's is.
+    let Some(mise) = from.map_or_else(|| on_path("mise"), own_mise) else {
+        return path;
+    };
+    let mut which = std::process::Command::new(mise);
     which.args(["which", name]);
+    if let Some(from) = from {
+        which.current_dir(from);
+    }
     match crate::process::hidden(which).output() {
         Ok(out) if out.status.success() => {
             let real = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
@@ -77,11 +165,6 @@ fn unshim(name: &str, path: PathBuf) -> PathBuf {
         }
         _ => path,
     }
-}
-
-/// Where to run `name` from, as a string for a `Command`: the real file behind any shim, else the name itself.
-pub fn resolve(name: &str) -> String {
-    find_real(name).map_or_else(|| name.to_string(), |p| p.display().to_string())
 }
 
 /// Whether the harness should run without mmate: `MMATE_BYPASS=1`, or its mode is `off`.
@@ -566,6 +649,16 @@ mod tests {
         assert_eq!(out(&["--model=y"]), args(&["--yolo", "--model=y"]));
         assert_eq!(out(&["mcp", "list"]), args(&["--yolo", "mcp", "list"]));
         assert_eq!(out(&["stop", "1f"]), args(&["stop", "1f"]));
+    }
+
+    #[test]
+    fn a_program_of_mmates_own_is_never_left_for_this_folder_to_supply() {
+        let home = crate::config::home();
+        for command in ["tools/opencode", "mmate-no-such-program"] {
+            assert_eq!(own_program(command), home.join(command));
+        }
+        // A config may name `opencode.cmd` outright, which must not become `opencode.cmd.exe`.
+        assert_eq!(candidates("opencode.cmd"), ["opencode.cmd"]);
     }
 
     fn args(a: &[&str]) -> Vec<OsString> {

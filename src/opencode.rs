@@ -40,6 +40,13 @@ fn credential_name(integration: &str) -> String {
 
 // ---- the opencode server -------------------------------------------------------------------------
 
+/// opencode loads the plugins and MCP servers of the folder it runs in, and has your keys: it runs in the home folder.
+fn own_command(command: &str) -> Command {
+    let mut c = Command::new(crate::launch::own_program(command));
+    crate::launch::at_home(&mut c);
+    c
+}
+
 /// A running `opencode serve`, stopped when this is dropped.
 struct Server {
     child: Child,
@@ -55,7 +62,7 @@ impl Drop for Server {
 
 fn spawn(command: &str) -> Result<Server, String> {
     let password = auth::random_token()?;
-    let mut c = Command::new(command);
+    let mut c = own_command(command);
     c.args(["serve", "--port", "0", "--hostname", "127.0.0.1"])
         .env("OPENCODE_SERVER_PASSWORD", &password)
         .stdin(Stdio::null())
@@ -444,7 +451,7 @@ fn build(
 
 /// The version `opencode --version` prints (`opencode v2.4.6` or `1.19.6`).
 pub fn version_of(command: &str) -> Option<String> {
-    let mut c = Command::new(command);
+    let mut c = own_command(command);
     c.arg("--version").stdin(Stdio::null());
     let out = process::hidden(c).output().ok()?;
     String::from_utf8_lossy(&out.stdout)
@@ -740,7 +747,7 @@ pub fn list_wanted(config_text: &str) -> Option<String> {
     Some(
         setting["command"]
             .as_str()
-            .map_or_else(|| crate::launch::resolve("opencode"), str::to_string),
+            .map_or_else(|| "opencode".to_string(), str::to_string),
     )
 }
 
@@ -830,10 +837,11 @@ fn merge_list(config: &mut Config, built: &Value) {
 
 /// The opencode executable the config names, for the router's loop.
 pub fn command(config: &Config) -> Option<String> {
-    config.sources.opencode.options().map(|o| {
-        o.command
-            .unwrap_or_else(|| crate::launch::resolve("opencode"))
-    })
+    config
+        .sources
+        .opencode
+        .options()
+        .map(|o| o.command.unwrap_or_else(|| "opencode".to_string()))
 }
 
 #[cfg(test)]

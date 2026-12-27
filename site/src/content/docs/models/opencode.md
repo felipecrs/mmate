@@ -23,7 +23,8 @@ with, through the Codex backend.
 
 Every ten minutes, and when you run `mmate refresh` or press Reload models in the band,
 the router starts `opencode serve` for a few seconds, reads its models and
-credentials, and stops it. Requests then go straight from mmate to each model's own endpoint:
+credentials, and stops it. opencode runs in your home folder, so no project's plugins or config
+load. Requests then go straight from mmate to each model's own endpoint:
 
 - the Anthropic Messages API as it is, with no translation;
 - OpenAI chat completions and OpenAI Responses, translated;
@@ -38,7 +39,7 @@ stops the copying but leaves what was copied: `mmate auth list` shows it and `mm
 deletes it. With opencode v2, an OAuth token about to end is renewed by asking opencode for a short
 answer.
 
-When `opencode` is not on the `PATH`, name it:
+When `opencode` is not on the `PATH`, name it (a relative path starts at your home folder):
 
 ```jsonc
 { "sources": { "opencode": { "command": "/path/to/opencode" } } }
