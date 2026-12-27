@@ -26,7 +26,7 @@ keeps it alive. In a pipe or a script, `mmate` prints the help instead.
 |-----|----------------|
 | **1 Live** | Requests, how many went to your models, tokens, what that saved against Claude's list price, a graph of the window, the models in use and the newest requests. `m` switches every harness between `on`, `native` and `off`. |
 | **2 Sessions** | One row per session: its harness, the model it goes to now, how many requests and tokens, when it was last seen and its route. The side panel shows the model the client asked for against the one that answered, and every model the session used. `o`, `n` and `x` send the session to your models, to its own vendor or off; `c` makes it follow its harness again. |
-| **3 Models** | Every model with where it comes from, its key, its use in the window and the last check. `d` makes it the default model, `H`, `S` and `O` send Claude Code's `haiku`, `sonnet` and `opus` to it, `c` sends it a one-token request, `C` checks the models in use, `r` reloads the providers' model lists and `/` filters by any word. |
+| **3 Models** | Every model with where it comes from, its key, its use in the window and the last check. `d` makes it the default model, `H`, `S`, `O` and `F` send Claude Code's `haiku`, `sonnet`, `opus` and `fable` to it, `c` sends it a one-token request, `C` checks the models in use, `r` reloads the providers' model lists and `/` filters by any word. |
 | **4 Providers** | Every provider with its API, its base URL, whether its key is stored (never the key itself) and how many models it lists, then the stored keys that no provider uses. `a` adds a provider, `e` edits it, `s` stores or replaces its key, `S` forgets the key, `x` removes the provider and `r` reloads the model lists. |
 | **5 Log** | Every request in the window. `e` shows only the failures and `Enter` opens the whole audit line. |
 | **6 Setup** | Where mmate is connected: Claude Desktop, the Claude Code plugin, the VS Code extension and the shims on the `PATH`, each with what its check found. `i` installs the selected one, `u` removes it, `a` on the VS Code row writes the recommended VS Code settings, and `r` checks again. |
@@ -35,7 +35,7 @@ keeps it alive. In a pipe or a script, `mmate` prints the help instead.
 `w` changes the window of requests that is counted (5 minutes, 15 minutes, 1 hour, 6 hours, 24 hours).
 `?` lists the keys and `q` leaves.
 
-Changes are written at once: `d`, `H`, `S` and `O` on the Models tab, and everything on the Providers
+Changes are written at once: `d`, `H`, `S`, `O` and `F` on the Models tab, and everything on the Providers
 tab, edit `config.jsonc` with its comments kept, and refuse a change that would leave a config that
 does not load. A running router reads the config again within seconds. Route changes are the files
 `mmate mode` writes.
