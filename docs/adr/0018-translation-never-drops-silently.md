@@ -148,6 +148,11 @@ session store of the router. A feature that needs memory gets an ADR first.
     and carrying it means adding to the tools list from a past output, as `tool_addition` does.
   - A tool that cannot be carried, when it leaves the model no tool, now refuses the request, as server tools do.
     Logging it only let the model make the result up.
-  - The output of a call that is not in the request is left out and logged, because a provider refuses a result
-    without its call. Codex pairs a `local_shell_call`, which is skipped, with a `function_call_output`
-    ([normalize.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/context_manager/normalize.rs)).
+  - A `tool_result` is taken only right after its call, so any other output goes as user text that names it as a
+    tool's. Codex files context under a tool's name with no call
+    ([additional_context.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/context/world_state/additional_context.rs),
+    which sends it as a user message elsewhere), `notify` can report after the model called another tool, and a
+    `local_shell_call`, which is skipped, has a `function_call_output`.
+  - A message between agents (`agent_message`) goes as user text: it is how a spawned agent gets its task. A
+    `collaboration` call goes back with `encrypted_function_args: []`, or Codex takes its message for encrypted
+    ([router.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/router.rs)).

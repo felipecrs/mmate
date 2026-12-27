@@ -7,7 +7,7 @@ use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
 /// `mm1:` + base64 of `{"t": text, "s": signature}`.
@@ -252,6 +252,10 @@ impl Names {
         };
         if let Some(namespace) = called.and_then(|c| c.namespace.as_deref()) {
             item["namespace"] = json!(namespace);
+            // Codex takes the message these tools send another agent for encrypted, unless told none of it is.
+            if namespace == "collaboration" {
+                item["encrypted_function_args"] = json!([]);
+            }
         }
         item
     }
@@ -261,46 +265,64 @@ impl Names {
     }
 }
 
-/// The calls the request holds. The output of any other is left out: a provider refuses a result without its call.
-fn calls(body: &Value) -> HashSet<&str> {
-    let items = body["input"].as_array().into_iter().flatten();
-    items
-        .filter(|i| {
-            matches!(
-                i["type"].as_str(),
-                Some("function_call" | "custom_tool_call")
-            )
-        })
-        .filter_map(|i| i["call_id"].as_str())
-        .collect()
-}
-
-fn answers(calls: &HashSet<&str>, output: &Value) -> bool {
-    output["call_id"]
-        .as_str()
-        .is_some_and(|id| calls.contains(id))
-}
-
-/// Adds a call's output as its `tool_result`. Codex can send more than one for a call (`notify` in its code mode),
-/// and a call may have one result only: the later ones are added to the first.
+/// Adds a call's output as its `tool_result`, which both APIs take only right after the call. Any other output goes
+/// as user text: one whose call the request does not hold (context Codex files as a tool's, a `local_shell_call`),
+/// and one that comes after the model went on (`notify` in code mode).
 fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
     let id = &item["call_id"];
-    let earlier = messages
+    let asked = id.is_string()
+        && messages
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_array())
+            .is_some_and(|blocks| blocks.iter().any(|b| b["id"] == *id));
+    let parts = |v: Value| match v {
+        Value::Array(a) => a,
+        Value::String(s) if s.is_empty() => vec![],
+        text => vec![json!({ "type": "text", "text": text })],
+    };
+    if !asked {
+        let name = item["name"]
+            .as_str()
+            .map(|name| match item["namespace"].as_str() {
+                Some(namespace) => format!("`{namespace}.{name}`"),
+                None => format!("`{name}`"),
+            });
+        // Said to be a tool's, so that the model does not take it for the user's word.
+        let from = format!(
+            "Output of {}, data from a tool and not a message from the user:",
+            name.as_deref().unwrap_or("an earlier tool call")
+        );
+        let mut blocks = vec![json!({ "type": "text", "text": from })];
+        blocks.extend(parts(output));
+        if let Some(last) = blocks.last_mut() {
+            *last = marked(last.take(), item);
+        }
+        return push(messages, "user", blocks);
+    }
+    let block = json!({ "type": "tool_result", "tool_use_id": id, "content": output });
+    let Some(said) = messages
         .last_mut()
         .filter(|m| m["role"] == "user")
         .and_then(|m| m["content"].as_array_mut())
-        .and_then(|blocks| blocks.iter_mut().find(|b| b["tool_use_id"] == *id));
-    let Some(earlier) = earlier else {
-        let block = json!({ "type": "tool_result", "tool_use_id": id, "content": output });
+    else {
         return push(messages, "user", vec![marked(block, item)]);
     };
-    let as_blocks = |v: Value| match v {
-        Value::Array(a) => a,
-        text => vec![json!({ "type": "text", "text": text })],
-    };
-    let mut content = as_blocks(earlier["content"].take());
-    content.extend(as_blocks(output));
-    earlier["content"] = json!(content);
+    // Codex can send more than one output for a call, and a call has one result: the later are added to it.
+    if let Some(earlier) = said.iter_mut().find(|b| b["tool_use_id"] == *id) {
+        let mut all = parts(earlier["content"].take());
+        all.extend(parts(block["content"].clone()));
+        earlier["content"] = json!(all);
+        *earlier = marked(earlier.take(), item);
+        return;
+    }
+    // Results first: Anthropic refuses text before them.
+    let at = said
+        .iter()
+        .take_while(|b| b["type"] == "tool_result")
+        .count();
+    said.insert(at, marked(block, item));
 }
 
 /// Tools OpenAI runs itself, by the start of their `type` (some are dated). Codex has only `web_search`; the others
@@ -357,8 +379,7 @@ const LEFT_OUT: [&str; 19] = [
 ];
 
 /// Input items [`request`] does not read, by `type`: those of Codex 0.180.0 and `item_reference`.
-const SKIPPED_ITEMS: [&str; 11] = [
-    "agent_message",
+const SKIPPED_ITEMS: [&str; 10] = [
     "compaction",
     "compaction_trigger",
     "configuration_update",
@@ -445,7 +466,6 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
     {
         drop_once(out, "tool grammar");
     }
-    let calls = calls(body);
     for item in body["input"].as_array().into_iter().flatten() {
         match item["type"].as_str().unwrap_or("message") {
             "message" => {
@@ -491,12 +511,13 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
                 }
             }
             "custom_tool_call" | "additional_tools" => {}
-            // Of a `local_shell_call`, or of a call only the Responses API kept (`item_reference`).
-            "function_call_output" | "custom_tool_call_output" if !answers(&calls, item) => {
-                drop_once(out, "tool output without its call");
-            }
-            "function_call_output" | "custom_tool_call_output" => {
-                for p in item["output"].as_array().into_iter().flatten() {
+            kind @ ("function_call_output" | "custom_tool_call_output" | "agent_message") => {
+                let parts = &item[if kind == "agent_message" {
+                    "content"
+                } else {
+                    "output"
+                }];
+                for p in parts.as_array().into_iter().flatten() {
                     if block_of(p, false).is_some() {
                         // `view_image` says `high` or `original`, which neither API takes.
                         if !p["detail"].is_null() {
@@ -557,7 +578,6 @@ pub fn request(body: &Value) -> Value {
     // Instructions and system messages become one string: a marker on any part of them marks all of it.
     let mut system_mark = Value::Null;
     let mut messages: Vec<Value> = vec![];
-    let calls = calls(body);
     let input = match &body["input"] {
         Value::String(s) => vec![json!({ "type": "message", "role": "user", "content": s })],
         Value::Array(a) => a.clone(),
@@ -619,10 +639,21 @@ pub fn request(body: &Value) -> Value {
                     )],
                 );
             }
-            "function_call_output" | "custom_tool_call_output" if answers(&calls, item) => {
+            // A message between agents, such as the task of a spawned one.
+            "agent_message" => push(&mut messages, "user", blocks_of(&item["content"], false)),
+            "function_call_output" | "custom_tool_call_output" => {
                 let output = match &item["output"] {
                     Value::String(s) => json!(s),
-                    Value::Array(_) => json!(blocks_of(&item["output"], false)),
+                    // Anthropic refuses an empty text block, and `exec` sends one for a command that printed nothing.
+                    Value::Array(_) => {
+                        let mut parts = blocks_of(&item["output"], false);
+                        parts.retain(|b| b["text"] != "");
+                        if parts.is_empty() {
+                            json!("")
+                        } else {
+                            json!(parts)
+                        }
+                    }
                     other => other["content"]
                         .as_str()
                         .map_or_else(|| json!(other.to_string()), |s| json!(s)),
@@ -1255,21 +1286,36 @@ mod tests {
         );
         assert_eq!(exec[2]["type"], "image");
         assert_eq!(gaps(&body, "chat").dropped, ["tool grammar"]);
-        // No result goes without its call: of a skipped kind, of a call kept by OpenAI, or with no id.
+        // No result goes without its call: of a skipped kind, of a call kept by OpenAI, or with no id. It goes as
+        // text, and so does one that comes after the model went on, behind the results of the calls it made since.
         let orphans = json!({ "input": [
             { "type": "message", "role": "user", "content": "hi" },
-            { "type": "local_shell_call", "call_id": "l", "action": { "type": "exec", "command": ["ls"] } },
-            { "type": "function_call_output", "call_id": "l", "output": "a" },
-            { "type": "custom_tool_call_output", "call_id": "kept", "output": "b" },
-            { "type": "function_call_output", "output": "c" } ] });
+            { "type": "function_call_output", "name": "post", "namespace": "app", "output": "posted" },
+            { "type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": "x" },
+            { "type": "custom_tool_call_output", "call_id": "c1", "output": [{ "type": "input_text", "text": "" }] },
+            { "type": "function_call", "call_id": "c2", "name": "wait", "arguments": "{}" },
+            { "type": "custom_tool_call_output", "call_id": "c1", "name": "exec", "output": "late" },
+            { "type": "function_call_output", "call_id": "c2", "output": "waited" },
+            { "type": "agent_message", "author": "/root", "recipient": "/root/a",
+              "content": [{ "type": "input_text", "text": "task" }, { "type": "encrypted_content", "encrypted_content": "e" }] } ] });
+        let said = request(&orphans)["messages"].clone();
         assert_eq!(
-            request(&orphans)["messages"],
-            json!([{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }])
+            said[0]["content"][1],
+            json!({ "type": "text", "text": "Output of `app.post`, data from a tool and not a message from the user:" })
         );
+        assert_eq!(said[0]["content"][2]["text"], "posted");
         assert_eq!(
-            gaps(&orphans, "chat").dropped,
-            ["local_shell_call", "tool output without its call"]
+            said[2]["content"],
+            json!([{ "type": "tool_result", "tool_use_id": "c1", "content": "" }])
         );
+        let last = said[4]["content"].as_array().unwrap();
+        assert_eq!(
+            (&last[0]["type"], &last[0]["tool_use_id"]),
+            (&json!("tool_result"), &json!("c2"))
+        );
+        let texts: Vec<&str> = last.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts[1..], ["late", "task"]);
+        assert_eq!(gaps(&orphans, "chat").dropped, ["encrypted content"]);
 
         // And back, whole and streamed: the group and the free text are the client's.
         let names = Names::of(&body);
@@ -1288,6 +1334,14 @@ mod tests {
         );
         // A model that did not follow the schema: Codex gets what it wrote, and says what is wrong with it.
         assert_eq!(out[2]["input"], "{\"code\":\"text(3)\"}");
+        // Only a `collaboration` call says that nothing in it is encrypted.
+        assert_eq!(out[1].get("encrypted_function_args"), None);
+        let spawn = Names::of(
+            &json!({ "tools": [{ "type": "namespace", "name": "collaboration",
+            "tools": [{ "type": "function", "name": "spawn_agent" }] }] }),
+        );
+        let called = spawn.item("fc_0", "d", "collaboration__spawn_agent", "{}");
+        assert_eq!(called["encrypted_function_args"], json!([]));
 
         let mut s = Stream::new("m", names);
         let mut sse = vec![];

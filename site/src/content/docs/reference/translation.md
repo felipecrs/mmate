@@ -48,13 +48,16 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 - **Codex's tools** are carried wherever it puts them: in `tools`, or, under its newest GPT model names
   (`gpt-5.6-*`, `gpt-6*` and a few others), in an `additional_tools` input item. A tool in a group (`namespace`)
   is offered as `group__tool`, such as `mcp__vault__secret_word`, and the call goes back to Codex under its group.
-  What a group says of itself is added to the system prompt.
+  What a group says of itself is added to the system prompt. The agents Codex spawns get
+  their task, and send their answers, as text.
 - **A `custom` tool** takes free text: `exec`, the shell under those GPT names, and `apply_patch`. The model
   gets a function with one string argument, `input`, and the tool's grammar in its description. Neither API
   can hold a model to a grammar, so the log says `tool grammar`.
 - **A tool that cannot be carried** is logged, and the request is refused when that would leave the model
-  no tool. An output whose call is not in the request (a `local_shell_call`, or a call only OpenAI kept) is
-  left out and logged: a provider refuses a result without its call.
+  no tool.
+- **An output that does not follow its call** goes as a user message that says it is a tool's: context Codex
+  files as a tool's output, what a script reports later (`notify`), or the output of a `local_shell_call`.
+  Neither API takes a result without its call.
 - **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
   only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
   such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what

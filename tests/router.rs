@@ -1337,7 +1337,15 @@ async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
             .unwrap();
-        let reply = if path.ends_with("/chat/completions") {
+        // A request that offers a grouped tool is answered with a call of it.
+        let grouped = String::from_utf8_lossy(&bytes).contains("goals__get_goal");
+        let reply = if path.ends_with("/chat/completions") && grouped {
+            json!({ "id": "c", "choices": [{ "finish_reason": "tool_calls", "message": { "tool_calls": [
+                { "id": "t1", "type": "function", "function": { "name": "goals__get_goal", "arguments": "{}" } } ] } }] })
+        } else if grouped {
+            json!({ "id": "msg_1", "type": "message", "content": [
+                { "type": "tool_use", "id": "t1", "name": "goals__get_goal", "input": {} } ] })
+        } else if path.ends_with("/chat/completions") {
             json!({ "id": "c", "choices": [{ "finish_reason": "stop", "message": { "content": "{}" } }] })
         } else {
             json!({ "id": "msg_1", "type": "message", "content": [{ "type": "text", "text": "{}" }] })
@@ -1390,7 +1398,16 @@ async fn codex_json_mode_and_grouped_tools_are_emulated() {
             { "type": "function", "name": "ls" },
             { "type": "namespace", "name": "goals", "tools": [{ "type": "function", "name": "get_goal" }] },
             { "type": "custom", "name": "apply_patch" } ] });
-        assert_eq!(call(&r, "/v1/responses", body).await.status(), 200);
+        let answer = call(&r, "/v1/responses", body).await;
+        assert_eq!(answer.status(), 200);
+        let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+        // The call goes back under its group.
+        let item = &answer["output"][0];
+        assert_eq!(
+            (&item["namespace"], &item["name"]),
+            (&json!("goals"), &json!("get_goal")),
+            "{answer}"
+        );
         let sent = r.gateway.lock().unwrap()[n].body.clone().unwrap();
         assert!(sent.to_string().contains("one JSON object"), "{sent}");
         assert_eq!(sent["tools"].as_array().unwrap().len(), 3, "{sent}");
