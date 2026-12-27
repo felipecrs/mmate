@@ -467,8 +467,7 @@ async fn ask<T>(
     let first = ask_once(cfg, c, system, prompt, tokens, !left_out, parse).await;
     match first {
         Err(e)
-            if !left_out
-                && (e.why.contains("temperature") || e.detail.contains("temperature")) =>
+            if !left_out && (e.why.contains("temperature") || e.detail.contains("temperature")) =>
         {
             if let Ok(mut set) = NO_TEMPERATURE.lock() {
                 set.push(c.model.clone());
