@@ -367,9 +367,9 @@ pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>
 }
 
 /// Claude Code's subcommands, which take no `--model`.
-const CLAUDE_SUBCOMMANDS: [&str; 30] = [
+// Not `agents`: it takes a `--model` of its own, and one in front of it was accepted before.
+const CLAUDE_SUBCOMMANDS: [&str; 29] = [
     "accept-program",
-    "agents",
     "attach",
     "auth",
     "auto-mode",
@@ -413,10 +413,17 @@ fn is_subcommand(args: &[OsString]) -> bool {
 
 /// Whether Claude Code would take `args` for a session, which alone has a `/model`. In front of a subcommand
 /// `--settings` breaks it: `remote-control` refuses to start and `stop` is read as a prompt (2.1.358). A bare word
-/// first may be a subcommand this list does not know yet.
+/// first may be a subcommand this list does not know yet. `--desktop` refuses every other flag, and
+/// `--initialize-fields=settings` refuses `--settings`.
 pub(crate) fn opens_session(args: &[OsString]) -> bool {
-    let known = |a: &OsString| a.to_str().is_some_and(|a| CLAUDE_SUBCOMMANDS.contains(&a));
-    !args.iter().take_while(|a| *a != "--").any(known)
+    let elsewhere = |a: &OsString| {
+        a.to_str().is_some_and(|a| {
+            matches!(a, "--desktop" | "agents")
+                || a.starts_with("--initialize-fields")
+                || CLAUDE_SUBCOMMANDS.contains(&a)
+        })
+    };
+    !args.iter().take_while(|a| *a != "--").any(elsewhere)
         && args
             .first()
             .and_then(|a| a.to_str())
@@ -622,6 +629,9 @@ mod tests {
             &["stop", "1f"],
             &["a-new-one"],
             &["--debug", "logs", "1f"],
+            &["--debug", "agents"],
+            &["--desktop"],
+            &["--initialize-fields=settings"],
         ] {
             assert!(!opens_session(&args(a)), "{a:?}");
         }

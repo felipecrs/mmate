@@ -99,7 +99,7 @@ mod tests {
         let cfg = Config::parse(
             r#"{ "sources": { "codex": false },
                  "providers": { "p": { "api": "chat", "baseUrl": "http://x", "models": { "listed": {} } } },
-                 "models": { "big": { "provider": "p", "id": "glm-5" }, "haiku": { "provider": "p", "id": "glm-flash" } } }"#,
+                 "models": { "big": { "provider": "p", "id": "glm-5" }, "haiku": { "provider": "p", "id": "glm-flash" }, "Sonnet": { "provider": "p", "id": "glm-air" } } }"#,
         )
         .unwrap();
         let dir = std::env::temp_dir().join(format!("mmate-picker-{}", std::process::id()));

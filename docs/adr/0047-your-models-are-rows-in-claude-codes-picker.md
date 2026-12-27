@@ -14,7 +14,7 @@ Claude Code's `/model` picker lists Claude's models, so a model of your own has 
 - A `modelPicker` of yours wins. Claude Code takes the highest source that sets the key and never combines two, so mmate adds nothing when your user settings or your `--settings` set it. It adds nothing either when you pass a `--settings` file: a file of yours is never rewritten ([ADR 0038](0038-a-profile-is-a-header-not-alias-variables.md)). Managed settings outrank `--settings` by themselves.
 - The rows carry no [`behavesAs`](https://code.claude.com/docs/en/settings-reference#fields-for-modelpicker).
 - Claude Desktop is left alone: its picker is its own.
-- Only a session gets the rows. With `--settings` in front, `claude remote-control` refuses to start and `claude stop <id>` is read as a prompt (tried with 2.1.358). So a launch with a subcommand mmate knows, or with a bare word first that could be one, is passed as typed.
+- Only a session gets the rows. With `--settings` in front, `claude remote-control` refuses to start and `claude stop <id>` is read as a prompt (tried with 2.1.358). So a launch with a subcommand mmate knows, or with a bare word first that could be one, is passed as typed. So are `--desktop`, which refuses other flags, and `--initialize-fields`, which refuses `--settings` when it names the settings.
 
 ## Evidence: why no `behavesAs`
 
