@@ -400,6 +400,28 @@ const CLAUDE_SUBCOMMANDS: [&str; 29] = [
     "upgrade",
 ];
 
+/// Read as subcommands only as the first argument: with an option in front, `stop abc` is a prompt and
+/// `remote-control` refuses to start (2.1.358; `daemon` minds only `--settings`, and `respawn --all` neither).
+const FIRST_ONLY: [&str; 11] = [
+    "attach",
+    "daemon",
+    "kill",
+    "logs",
+    "rc",
+    "remote-control",
+    "respawn",
+    "rm",
+    "self-hosted-agent-proxy",
+    "self-hosted-runner",
+    "stop",
+];
+
+/// The subcommand `args` start with that nothing may be put in front of.
+pub fn first_only(args: &[OsString]) -> Option<&'static str> {
+    let first = args.first()?.to_str()?;
+    FIRST_ONLY.into_iter().find(|sub| *sub == first)
+}
+
 fn names_model<'a>(args: impl IntoIterator<Item = &'a OsString>) -> bool {
     args.into_iter()
         .any(|a| a == "--model" || a.to_string_lossy().starts_with("--model="))
@@ -431,8 +453,11 @@ pub(crate) fn opens_session(args: &[OsString]) -> bool {
 }
 
 /// The arguments for `mmate run`: `--model` with the profile's model (unless its `args` or yours name one), then its
-/// `args`, then yours.
+/// `args`, then yours. A subcommand that must come first gets neither.
 pub fn profile_args(profile: &crate::config::Profile, args: Vec<OsString>) -> Vec<OsString> {
+    if first_only(&args).is_some() {
+        return args;
+    }
     let theirs: Vec<OsString> = profile.args.iter().map(OsString::from).collect();
     let mut out = vec![];
     if !names_model(theirs.iter().chain(&args)) && !is_subcommand(&args) {
@@ -540,6 +565,7 @@ mod tests {
         assert_eq!(out(&["--model", "y"]), args(&["--yolo", "--model", "y"]));
         assert_eq!(out(&["--model=y"]), args(&["--yolo", "--model=y"]));
         assert_eq!(out(&["mcp", "list"]), args(&["--yolo", "mcp", "list"]));
+        assert_eq!(out(&["stop", "1f"]), args(&["stop", "1f"]));
     }
 
     fn args(a: &[&str]) -> Vec<OsString> {

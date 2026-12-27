@@ -81,6 +81,14 @@ mmate run uncensored
 Everything after the name goes to Claude Code (`mmate run uncensored -p "fix the test"`), and `mmate run` lists your
 profiles. `mmate run` adds `--model` for the profile's `model` (unless you name one) and its `args` before yours.
 
+With a Claude Code subcommand after the name:
+
+- `agents` and `remote-control` give the sessions they start the profile. Remote Control takes none of the profile's
+  `args`: put its own options after it.
+- `stop`, `kill`, `logs` and `rm` run as typed.
+- `attach`, `respawn`, `daemon`, `self-hosted-runner` and `ultrareview` are refused: the profile cannot apply to them,
+  so run them with `mmate claude`.
+
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
   subagents, agent definitions that name a full Claude id, background requests and web search (which fails on a model
   that is not on the `messages` API, see [Web search](/reference/translation/#web-search)). `models` lists the

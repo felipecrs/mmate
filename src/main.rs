@@ -928,6 +928,13 @@ fn run_profile(mut args: Vec<OsString>) -> Result<ExitCode, String> {
         );
         return Ok(ExitCode::from(CANNOT_START));
     }
+    if !profile.args.is_empty()
+        && matches!(launch::first_only(&args), Some("remote-control" | "rc"))
+    {
+        eprintln!(
+            "mmate: the profile's `args` are not passed to `claude remote-control`: give it its own options after it"
+        );
+    }
     let args = launch::profile_args(profile, args);
     claude::shim::launch_profile(real_claude(), args, &name)
 }
