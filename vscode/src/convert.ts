@@ -1,8 +1,9 @@
 // Conversions between VS Code's language model messages and the Anthropic Messages API the router serves. No
 // `vscode` import, so `bun test` runs them.
 
-/** The role numbers VS Code uses (`LanguageModelChatMessageRole`). */
+/** The role numbers VS Code uses (`LanguageModelChatMessageRole`). Copilot Chat sends its instructions as `System`. */
 const USER = 1
+const SYSTEM = 3
 
 /** What a message part looks like, by its shape: these are classes in VS Code, plain objects in tests. */
 type Part = { value?: string; callId?: string; name?: string; input?: unknown; content?: Part[]; mimeType?: string; data?: Uint8Array }
@@ -45,10 +46,15 @@ function blocksOf(content: Part[]): Block[] {
   return blocks
 }
 
-/** The request body for `/v1/messages`. VS Code puts the system prompt in a leading user message, so none is sent. */
+/** The request body for `/v1/messages`. */
 export function request(model: string, messages: readonly ChatMessage[], options?: ChatOptions) {
   const out: { role: string; content: Block[] }[] = []
+  const system: Block[] = []
   for (const m of messages) {
+    if (m.role === SYSTEM) {
+      system.push(...blocksOf(m.content).filter((b) => b.type === "text"))
+      continue
+    }
     const role = m.role === USER ? "user" : "assistant"
     const content = blocksOf(m.content)
     if (!content.length) continue
@@ -63,6 +69,7 @@ export function request(model: string, messages: readonly ChatMessage[], options
     model,
     max_tokens: Number(options?.modelOptions?.max_tokens ?? 8192),
     stream: true,
+    ...(system.length ? { system } : {}),
     messages: out,
     ...(typeof effort === "string" && effort ? { output_config: { effort } } : {}),
     ...(tools.length ? { tools } : {}),

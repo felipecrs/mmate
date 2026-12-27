@@ -12,11 +12,11 @@ const CONFIG = `{ // comments are fine
 
 const sse = (...chunks: object[]) => [...chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`), "data: [DONE]\n\n"].join("")
 
-function backend(reply: (url: string, init: RequestInit) => Response, secrets: Record<string, string> = { OR_KEY: "sk-test" }) {
+function backend(reply: (url: string, init: RequestInit) => Response, secrets: Record<string, string> = { OR_KEY: "sk-test" }, config = CONFIG) {
   const seen: { url: string; headers: Record<string, string>; body: any }[] = []
   const b = new CoreBackend({
     wasm: async () => readFileSync(new URL("../../wasm/mmate_wasm_bg.wasm", import.meta.url)),
-    config: async () => CONFIG,
+    config: async () => config,
     secret: async (n) => secrets[n],
     fetch: (async (url: string, init: RequestInit) => {
       seen.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(init.body as string) })
@@ -53,6 +53,17 @@ test("a chat request goes to the provider in its API with its key, and its strea
   expect(text).toContain("event: message_stop")
 })
 
+test("standalone, a chat on a Messages provider is marked for the prompt cache and a completion is not", async () => {
+  const claude = `{ "sources": { "codex": false, "opencode": false },
+    "providers": { "a": { "api": "messages", "baseUrl": "https://provider.test", "auth": { "env": "OR_KEY" } } },
+    "models": { "smart": { "provider": "a", "id": "claude-x" } } }`
+  const { b, seen } = backend(() => Response.json({ content: [{ type: "text", text: "ok" }] }), undefined, claude)
+  await (await b.messages({ model: "smart", max_tokens: 20, stream: true, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] }, new AbortController().signal)).text()
+  expect(seen[0]!.body.messages[0].content[0].cache_control).toEqual({ type: "ephemeral" })
+  await b.complete({ prefix: "a", suffix: "", language: "javascript", path: "a.js", neighbors: [], multiline: false }, new AbortController().signal)
+  expect(JSON.stringify(seen[1]!.body)).not.toContain("cache_control")
+})
+
 test("a missing key and a refusing provider are said as they are", async () => {
   const none = backend(() => new Response(""), {})
   await expect(none.b.messages({ model: "big", stream: true, messages: [] }, new AbortController().signal)).rejects.toThrow("OR_KEY is not set")
@@ -78,7 +89,8 @@ test("a config that is empty says what to do, and a config that is wrong says wh
 })
 
 test("auto takes the router when it answers and the core when it does not, and looks again after a reset", async () => {
-  const named = (name: string, fails: () => boolean): Backend => ({ models: async () => (fails() ? Promise.reject(new Error("down")) : [{ handle: name } as never]), dispose() {} }) as unknown as Backend
+  const refused = new Error("fetch failed", { cause: new Error("connect ECONNREFUSED") })
+  const named = (name: string, fails: () => boolean): Backend => ({ models: async () => (fails() ? Promise.reject(refused) : [{ handle: name } as never]), dispose() {} }) as unknown as Backend
   let down = true
   const router = named("router", () => down)
   const core = named("core", () => false)
@@ -89,7 +101,7 @@ test("auto takes the router when it answers and the core when it does not, and l
   // Why the router was passed over is told once, not on every new look.
   auto.reset()
   await auto.models()
-  expect(told).toEqual(["down"])
+  expect(told).toEqual(["fetch failed: connect ECONNREFUSED"])
   expect(auto.using).toBe("standalone")
   down = false
   expect((await auto.models())[0]!.handle).toBe("core")
@@ -99,7 +111,7 @@ test("auto takes the router when it answers and the core when it does not, and l
   mode = "router"
   down = true
   auto.reset()
-  await expect(auto.models()).rejects.toThrow("down")
+  await expect(auto.models()).rejects.toThrow("fetch failed")
   // No router at all (a browser): the core.
   expect((await new Auto(undefined, core, () => "auto").models())[0]!.handle).toBe("core")
 })

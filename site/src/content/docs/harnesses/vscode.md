@@ -34,6 +34,12 @@ A model with [reasoning](/guides/reasoning-effort/) levels gets an effort menu i
 entry: its own levels, and `off` when its `reasoning.off` says how to stop thinking. What you pick
 reaches the provider through the router, mapped like Claude Code's effort levels.
 
+VS Code marks nothing for [Anthropic's prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+so chats are marked for it, with the router or without: on a `messages` provider, or a `chat` provider with
+[`cacheControl`](/models/custom/#prompt-caching-and-sessions). Writing the cache costs a quarter more than plain input
+and pays off from the next turn within five minutes. Completions and next edit suggestions are not marked. A
+`body.cache_control` on the provider or model decides instead.
+
 ## Inline completions
 
 Ghost text from an mmate model, next to Copilot's or instead of it. The setting
