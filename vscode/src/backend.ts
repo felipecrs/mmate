@@ -38,9 +38,9 @@ export class Auto implements Backend {
       return (this.#chosen = this.router)
     } catch (e) {
       if (mode === "router") throw e
-      // `fetch` says only "fetch failed"; its cause says what and where.
-      const { message, cause } = e as Error & { cause?: Error }
-      const why = cause?.message ? `${message}: ${cause.message}` : message
+      // `fetch` says only "fetch failed"; its cause says what and where, or only its code (`localhost` refused).
+      const { message, cause } = e as Error & { cause?: Error & { code?: string } }
+      const why = cause ? `${message}: ${cause.message || cause.code}` : message
       if (why !== this.#why) this.fellBack((this.#why = why))
       return (this.#chosen = this.core)
     }
