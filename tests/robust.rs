@@ -41,8 +41,8 @@ fn no_request_or_response_shape_makes_a_translator_panic() {
             chat::response(&other, "m");
             responses::response(&body, "m");
             responses::response(&other, "m");
-            codex::message(&body);
-            codex::message(&other);
+            codex::message(&body, &Default::default());
+            codex::message(&other, &Default::default());
             chat::tool_uses_of(&body);
             chat::tool_uses_of(&other);
         });
@@ -183,7 +183,7 @@ fn responses_out(input: &[u8], cuts: &[usize]) -> Vec<u8> {
     )
 }
 fn codex_out(input: &[u8], cuts: &[usize]) -> Vec<u8> {
-    let s = std::cell::RefCell::new(codex::Stream::new("m"));
+    let s = std::cell::RefCell::new(codex::Stream::new("m", Default::default()));
     run(
         &mut |b| s.borrow_mut().feed(b),
         &mut || s.borrow_mut().finish(),

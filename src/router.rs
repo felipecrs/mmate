@@ -2111,6 +2111,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         "messages"
     };
     let left = crate::translate::codex::gaps(&parsed, target);
+    // The reply's calls go back under the client's own names.
+    let names = crate::translate::codex::Names::of(&parsed);
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
@@ -2135,7 +2137,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             .unwrap_or_default();
         return match serde_json::from_slice::<Value>(&bytes) {
             Ok(m) => {
-                let mut out = crate::translate::codex::message(&m);
+                let mut out = crate::translate::codex::message(&m, &names);
                 out["model"] = json!(model);
                 json_response(StatusCode::OK, &out)
             }
@@ -2143,7 +2145,9 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(&model)));
+    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(
+        &model, names,
+    )));
     let last = translator.clone();
     let chunks = body
         .into_data_stream()
