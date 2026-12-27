@@ -31,28 +31,6 @@ jobs:
       - run: mise exec -- cargo clippy --locked --all-targets -- -D warnings
       # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
       - run: mise exec -- cargo test --locked
-      # TEMPORARY, removed in the next commit: whether a rebuilt ad-hoc program may read the entry it
-      # made through the Security framework, the evidence for docs/adr/0040.
-      - if: runner.os == 'macOS'
-        run: |
-          cat > kc.c <<'EOF'
-          #include <Security/Security.h>
-          #include <stdio.h>
-          int main(int argc, char **argv) {
-            SecKeychainSetUserInteractionAllowed(false); /* a prompt becomes an error, not a hang */
-            UInt32 n = 0; void *data = NULL;
-            if (argc > 1) printf("add by build %d: %d\n", BUILD, (int)SecKeychainAddGenericPassword(NULL, 8, "mmate-ci", 1, "a", 4, "fake", NULL));
-            printf("read by build %d: %d\n", BUILD, (int)SecKeychainFindGenericPassword(NULL, 8, "mmate-ci", 1, "a", &n, &data, NULL));
-            return 0;
-          }
-          EOF
-          for b in 1 2; do clang -w -DBUILD=$b -o kc$b kc.c -framework Security && codesign -f -s - kc$b; done
-          ./kc1 add
-          ./kc2
-          printf 'add-generic-password -U -s mmate-ci -a b -w "fake"\n' | /usr/bin/security -i
-          /usr/bin/security find-generic-password -s mmate-ci -a b -w
-          security delete-generic-password -s mmate-ci -a a >/dev/null
-          security delete-generic-password -s mmate-ci -a b >/dev/null
       # `mmate auth keychain` against each system's real store, with fake keys (docs/adr/0040).
       - if: runner.os != 'Linux'
         run: mise exec -- cargo test --locked --test keychain -- --ignored --nocapture

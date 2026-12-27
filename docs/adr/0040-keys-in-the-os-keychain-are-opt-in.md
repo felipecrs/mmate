@@ -53,9 +53,26 @@ No new crate. The candidates for Linux, the only system where one costs much, ea
 
 On macOS the other way is the Security framework (the `security-framework` crate, already in the tree).
 It ties an entry to the program that made it, and mmate's releases are signed ad hoc, so every upgrade
-is another program. The router has no window to answer the prompt from. `security` is Apple's own
-program and stays the same across upgrades. GitHub CLI reaches the Keychain the same way (through
+is another program. On a GitHub `macos-latest` runner (2026-12-27), a small ad-hoc signed program added
+an entry and read it (status 0); the same source rebuilt with one constant changed got
+`errSecAuthFailed` (-25293) with prompts turned off, which on a desktop is a password prompt after every
+upgrade, in front of a router that runs in the background. `security` is Apple's own program and stays
+the same across upgrades. GitHub CLI reaches the Keychain the same way (through
 [go-keyring](https://github.com/zalando/go-keyring)).
+
+## Evidence for each store
+
+`tests/keychain.rs` stores fake keys through the built program, reads them from another process, moves
+them back and deletes them. CI runs it on every change:
+
+- Windows (Credential Manager) and macOS (the runner's login Keychain).
+- Ubuntu with `gnome-keyring` unlocked in a `dbus-run-session`.
+- Ubuntu with no session bus: `on` answers
+  `no keychain here: secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY` and the file is unchanged.
+
+On Ubuntu under WSL without `libsecret-tools` it answers `secret-tool is not installed`. In a container
+with a keyring that was never unlocked and no display, `secret-tool store` fails with
+`Cannot create an item in a locked collection` instead of waiting.
 
 ## What it protects
 
@@ -93,5 +110,7 @@ installed shim on a real Desktop.
   `mmate auth remove` first deletes them.
 - An older mmate reads the file and finds no key for a moved credential. Turn the option off before
   going back to one.
-- A key over 2,560 bytes does not fit Credential Manager; storing it fails with Windows's message.
+- A key over 2,560 bytes does not fit Credential Manager, and one over about 4,000 does not fit a
+  `security -i` line; storing it fails and says so. A key from opencode that does not fit is logged and
+  the rest are kept.
 - A keychain entry changed by hand, outside mmate, is seen when the router restarts.
