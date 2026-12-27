@@ -355,15 +355,21 @@ fn claude_code_token(renew: bool) -> Option<String> {
     }
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
     // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
-    let real = crate::launch::find_real("claude")?;
+    let renew = claude_renewal(crate::launch::find_real("claude")?);
+    let _ = crate::process::hidden(renew).output();
+    read().map(|(t, _)| t)
+}
+
+fn claude_renewal(real: PathBuf) -> std::process::Command {
     let mut renew = std::process::Command::new(real);
     renew
         .args(["-p", ".", "--model", "haiku", "--tools", ""])
         .env("MMATE_BYPASS", "1")
         .env("MMATE_MODE", "off")
+        // A router restarted inside a session has its `http://api.anthropic.com`: the login would go in clear text.
+        .env_remove("ANTHROPIC_BASE_URL")
         .stdin(std::process::Stdio::null());
-    let _ = crate::process::hidden(renew).output();
-    read().map(|(t, _)| t)
+    renew
 }
 
 /// A credential from a key that already exists (created on the Console's API keys page), as
@@ -980,6 +986,16 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewing_the_claude_login_takes_no_base_url_from_the_environment() {
+        let renew = claude_renewal("claude".into());
+        assert!(
+            renew
+                .get_envs()
+                .any(|(name, value)| name == "ANTHROPIC_BASE_URL" && value.is_none())
+        );
+    }
 
     #[test]
     fn pkce_matches_the_rfc_vector() {

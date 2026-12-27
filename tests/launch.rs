@@ -367,7 +367,7 @@ fn a_harness_from_npm_gets_every_argument_as_typed() {
     )
     .unwrap();
     let typed = ["line1\nline2", r#"{"a":"b c"}"#, "a&b", "%PATH%", ""];
-    for (harness, bypass) in [("claude", false), ("codex", true)] {
+    for (harness, bypass) in [("claude", false), ("claude", true), ("codex", true)] {
         s.run_with(harness, &typed, bypass, |c| {
             c.env(format!("MMATE_REAL_{}", harness.to_uppercase()), &cmd);
         });
