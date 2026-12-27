@@ -16,6 +16,7 @@ request a browser sends for a web page ([why](/concepts/security/#what-it-listen
 | `POST /v1/messages` | Anthropic Messages: Claude Code, Copilot CLI, and anything that speaks it. |
 | `POST /v1/messages/count_tokens` | Token counting, following each provider's `countTokens`. |
 | `POST /v1/messages/threads/{id}/messages` | Where newer Claude Code may continue a [message thread](https://platform.claude.com/docs/en/build-with-claude/message-threads). A Claude model is passed on to Anthropic. Your models keep no thread, so it is answered `thread_not_found` and Claude Code sends the whole conversation. |
+| `POST /v1/messages/evaluate_safeguards` | Claude Code's [review of a subagent's work](/guides/auto-mode/#what-goes-to-anthropic), with the subagent's whole conversation. Passed on to Anthropic for a Claude model. For yours it gets a 404. So does any other request under `/v1/messages/` that names a model of yours. |
 | `POST /v1/responses` | OpenAI Responses: Codex. |
 | `POST /v1/chat/completions` | OpenAI Chat Completions: [anything else](/harnesses/chat-completions/). |
 | `GET /v1/models`, `/v1/models/{id}` | Your models, for those programs. A request that names an `anthropic-version` or Codex's `client_version` goes to Anthropic, as before. |

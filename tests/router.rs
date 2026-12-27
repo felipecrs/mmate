@@ -523,6 +523,92 @@ async fn a_thread_is_continued_on_claude_only() {
     assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
 }
 
+/// Claude Code's review of a subagent's work holds the subagent's whole conversation.
+#[tokio::test]
+async fn anthropic_does_not_review_a_model_of_the_users() {
+    let audit = std::env::temp_dir().join(format!("mmate-held-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let r = rig(audit.to_str().unwrap(), false).await;
+    let path = "/v1/messages/evaluate_safeguards";
+    let of = |model: &str| json!({ "model": model, "messages": [] });
+    // An upstream id (what a reply of theirs names), a model, a mapped alias, a mapped Claude id, a mapped family,
+    // an unknown name.
+    for model in [
+        "vendor/glm",
+        "glm",
+        "haiku",
+        "claude-haiku-5-5",
+        "claude-haiku-9",
+        "other",
+    ] {
+        assert_eq!(call(&r, path, of(model)).await.status(), 404, "{model}");
+    }
+    assert!(r.anthropic.lock().unwrap().is_empty());
+    assert!(r.gateway.lock().unwrap().is_empty());
+    // Nor one whose owner cannot be told: no model, or a body that cannot be read.
+    let unnamed = json!({ "messages": [] });
+    assert_eq!(call(&r, path, unnamed).await.status(), 404);
+    let unread = client()
+        .post(format!("http://{}{path}", r.router))
+        .body("not JSON")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unread.status(), 404);
+    assert!(r.anthropic.lock().unwrap().is_empty());
+    // Nor does `mmate status` count them as failed requests.
+    let logged = std::fs::read_to_string(&audit).unwrap_or_default();
+    assert_eq!(logged, "");
+    // A Claude model's goes on unchanged, as does what holds no conversation.
+    for (path, body) in [
+        (path, of("claude-opus-5-5")),
+        ("/v1/messages/batches", json!({ "requests": [] })),
+    ] {
+        call(&r, path, body.clone()).await.text().await.unwrap();
+        let anthropic = r.anthropic.lock().unwrap();
+        let seen = anthropic.last().unwrap();
+        assert_eq!(
+            (seen.path.as_str(), seen.body.as_ref()),
+            (path, Some(&body))
+        );
+    }
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// A reply of a provider's Claude model names a Claude id too: its session tells the two apart.
+#[tokio::test]
+async fn a_providers_claude_model_holds_back_its_own_sessions_reviews() {
+    init();
+    let (gw, _, _) = fake("gateway", false).await;
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "sources": {{ "codex": false }},
+          "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://{gw}" }} }},
+          "models": {{ "big": {{ "provider": "g", "id": "claude-opus-x" }} }},
+          "harnesses": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let send = async |session: &str, path: &str, model: &str| {
+        client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", session)
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let review = "/v1/messages/evaluate_safeguards";
+    send("mine", "/v1/messages", "big").await;
+    assert_eq!(send("mine", review, "claude-opus-x").await, 404);
+    assert!(anthropic.lock().unwrap().is_empty());
+    // The same id in a session that never had it from the provider is Claude's.
+    assert_eq!(send("other", review, "claude-opus-x").await, 200);
+    assert_eq!(anthropic.lock().unwrap().len(), 1);
+}
+
 /// A provider that answers every request with `status`, asking to be left alone for 42 s.
 async fn refusing(status: u16) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2645,11 +2731,11 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
-    let send = async |session: &str, mut body: Value| {
+    let send_to = async |session: &str, path: &str, mut body: Value| {
         body["model"] = json!("claude-sonnet-x");
         body["stream"] = json!(true);
         client()
-            .post(format!("http://{router}/v1/messages"))
+            .post(format!("http://{router}{path}"))
             .header("content-type", "application/json")
             .header("authorization", "Bearer SECRET-LOGIN")
             .header("x-gateway-token", "SECRET-GATEWAY")
@@ -2663,6 +2749,7 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    let send = async |session: &str, body: Value| send_to(session, "/v1/messages", body).await;
     let create = json!({ "system": "s", "tools": [{ "name": "Bash" }, { "type": "advisor_20260301", "name": "advisor" }],
         "thread": { "type": "create" },
         "messages": [{ "role": "user", "content": "go" },
@@ -2670,7 +2757,8 @@ async fn claudes_requests_are_saved_and_load_for_replay() {
             { "role": "user", "content": "more" }] });
     send("abd-2", create.clone()).await;
     send("abc-1", create).await;
-    send("abc-1", json!({ "thread": { "type": "continue", "previous_message_id": "msg_2" },
+    // Claude Code 2.1.352 and later may continue a thread on the thread's own path.
+    send_to("abc-1", "/v1/messages/threads/thread_1/messages", json!({ "thread": { "type": "continue", "previous_message_id": "msg_2" },
         "messages": [{ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "a.py" }] }] }))
     .await;
     send("abc-1", json!({ "tools": [{ "name": "Bash" }],
