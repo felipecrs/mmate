@@ -431,8 +431,10 @@ static NO_TEMPERATURE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec
 /// Claude models after 4.6 answer a 400 to `temperature`, which the audit log counts as a failure after every
 /// router start. A name this misreads is still asked again without it.
 fn takes_temperature(id: &str) -> bool {
-    let Some((_, version)) = id.split_once("claude") else {
-        return true;
+    // `anthropic/claude-…` and `us.anthropic.claude-…` are Claude; `qwen3-claude-4.7-distill` is not.
+    let version = match id.split_once("claude") {
+        Some((before, version)) if before.is_empty() || before.ends_with(['/', '.']) => version,
+        _ => return true,
     };
     let mut numbers = version
         .split(|c: char| !c.is_ascii_digit())
@@ -693,6 +695,8 @@ mod tests {
             "claude-sonnet-4-20250514",
             "claude-3-5-haiku-latest",
             "claude-haiku-latest",
+            "claude-sonnet-4",
+            "qwen3-27b-claude-4.7-opus-distilled",
             "us.anthropic.claude-haiku-4-5-20251001-v1:0",
             "glm-5.3",
         ] {
