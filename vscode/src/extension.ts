@@ -54,7 +54,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     },
     secret: async (name) => (await context.secrets.get(secretKey(name))) || (!web ? process.env[name] : undefined),
   })
-  const backend = new Auto(router, core, () => (config().get<string>("mode") as Mode) || "auto")
+  const backend = new Auto(
+    router,
+    core,
+    () => (config().get<string>("mode") as Mode) || "auto",
+    (why) => log.warn(`No mmate router, so models are reached directly: ${why}`),
+  )
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
   status.command = "mmate.menu"
   status.name = "mmate"

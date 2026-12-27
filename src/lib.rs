@@ -21,6 +21,8 @@ pub mod discover;
 #[cfg(feature = "native")]
 pub mod harness;
 #[cfg(feature = "native")]
+pub mod keychain;
+#[cfg(feature = "native")]
 pub mod launch;
 #[cfg(feature = "native")]
 pub mod opencode;

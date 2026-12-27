@@ -1,7 +1,7 @@
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mmate::config::{Config, default_audit_path, default_config_path, state_dir};
 use mmate::harness::{self, Check, State, claude};
-use mmate::{auth, launch, process, router};
+use mmate::{auth, keychain, launch, process, router};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::net::TcpListener;
@@ -351,6 +351,11 @@ enum AuthCommand {
         /// The name it was stored under
         name: String,
     },
+    /// Keep stored keys in the OS keychain: on moves them there, off back to the file
+    Keychain {
+        #[arg(value_enum)]
+        action: Option<OnOff>,
+    },
     /// Sign in to Anthropic Console and store the API key it creates (for plain API use, billed to that account)
     Login {
         #[arg(value_enum)]
@@ -370,6 +375,12 @@ enum AuthCommand {
 #[derive(Clone, Copy, ValueEnum)]
 enum Service {
     Console,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

@@ -34,6 +34,12 @@ A model with [reasoning](/guides/reasoning-effort/) levels gets an effort menu i
 entry: its own levels, and `off` when its `reasoning.off` says how to stop thinking. What you pick
 reaches the provider through the router, mapped like Claude Code's effort levels.
 
+VS Code marks nothing for [Anthropic's prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+so chats are marked for it, with the router or without: on a `messages` provider, or a `chat` provider with
+[`cacheControl`](/models/custom/#prompt-caching-and-sessions). Writing the cache costs a quarter more than plain input
+and pays off from the next turn within five minutes. Completions and next edit suggestions are not marked. A
+`body.cache_control` on the provider or model decides instead.
+
 ## Inline completions
 
 Ghost text from an mmate model, next to Copilot's or instead of it. The setting
@@ -136,7 +142,8 @@ runs in VS Code for the Web (vscode.dev, github.dev), where no process can run.
 **Store a Provider's Key** keeps each key in VS Code's secret storage (on the desktop the environment
 works too), and **Edit Models and Providers** opens the setting. `mmate.mode` picks the source:
 `auto` (the default) uses the mmate router when one answers or can be started and the core when not,
-`router` only the router, `standalone` only the core.
+`router` only the router, `standalone` only the core. When `auto` goes to the core, the `mmate` output
+channel (**Show Log**) says why the router was passed over.
 
 A repository's `.vscode/settings.json` cannot set `mmate.binary`, `mmate.url` or `mmate.config`, so it
 cannot make the extension run its program, call its server or send it a key. `mmate.binary` and

@@ -1674,9 +1674,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
     // Asked without renewing a login: the key is read (and renewed if need be) once, below.
-    if let Some(message) =
-        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
-    {
+    if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
         record.status = 401;
         record.error = Some(message.clone());
         return error_response(StatusCode::UNAUTHORIZED, &message);
@@ -1695,11 +1693,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         record.dropped.extend(client.dropped);
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
-    // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
-    let set = |body: &Option<Value>| body.as_ref().is_some_and(|b| !b["cache_control"].is_null());
-    if parts.extensions.get::<Unmarked>().is_some() && !set(&r.provider.body) && !set(&r.model.body)
-    {
-        crate::translate::mark_cache(&mut parsed);
+    // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
+    // would pay to write a cache that the next keystroke does not read.
+    let vscode_chat = record.harness == Some("vscode") && parsed["stream"] == true;
+    if vscode_chat || parts.extensions.get::<Unmarked>().is_some() {
+        crate::upstream::mark_cache(&r, &mut parsed);
     }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);
@@ -2064,12 +2062,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
-        if let Some(message) = crate::upstream::missing_key(
-            r.provider_name,
-            r.provider,
-            &env,
-            &crate::auth::stored_key,
-        ) {
+        if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
             record.status = 401;
             record.error = Some(message.clone());
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
@@ -2118,6 +2111,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         "messages"
     };
     let left = crate::translate::codex::gaps(&parsed, target);
+    // The reply's calls go back under the client's own names.
+    let names = crate::translate::codex::Names::of(&parsed);
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
@@ -2142,7 +2137,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             .unwrap_or_default();
         return match serde_json::from_slice::<Value>(&bytes) {
             Ok(m) => {
-                let mut out = crate::translate::codex::message(&m);
+                let mut out = crate::translate::codex::message(&m, &names);
                 out["model"] = json!(model);
                 json_response(StatusCode::OK, &out)
             }
@@ -2150,7 +2145,9 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(&model)));
+    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(
+        &model, names,
+    )));
     let last = translator.clone();
     let chunks = body
         .into_data_stream()
@@ -2304,9 +2301,7 @@ async fn completions_forward(
     record.session = crate::upstream::session_of(&parts.headers, Some(body));
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
-    if let Some(message) =
-        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
-    {
+    if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
         record.status = 401;
         record.error = Some(message.clone());
         return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));

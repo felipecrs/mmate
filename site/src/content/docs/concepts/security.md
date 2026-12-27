@@ -40,13 +40,18 @@ permissions an extension has.
 
 | What | Where | Notes |
 |------|-------|-------|
-| Keys you store with the dashboard, `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files) | Plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
+| Keys you store with the dashboard, `mmate auth add` or `mmate auth login console` | `credentials.json` in [the state folder](/reference/environment/#files), or [the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain) | By default plain text, in a file only you can read (mode 600 on Linux and macOS, your profile's permissions on Windows), as opencode keeps its own. |
 | opencode's keys, while `sources.opencode` is on | The same `credentials.json`, as `opencode:<provider>` | Copied each time the router reads opencode. Turning opencode off stops the copying; `mmate auth remove` deletes what was copied. |
 | Claude and Codex login tokens (`claude-code`, `codex`) | The harness's own file | Read each time, never copied. |
 | A key from `auth.env` | The router's environment | Read when a request needs it. |
 | The audit log | `audit.jsonl` | The model, status, timings, token counts and session id. Never the conversation. `"auditLog": ""` turns it off. |
 | Debug dumps | `dumps/` | The whole request and its reply, conversation included, Claude's own too, without credentials. Only after `mmate debug on`; `mmate debug clear` deletes them. |
 | Claim check verdicts | `claims.jsonl`, beside the audit log | Time, session id and whether the reply was flagged. A flagged one adds the quoted claim and the reason; a failed check adds the kind of failure, such as a timeout or `http 429`. Only while [`claimCheck`](/guides/claim-check/) is set. |
+
+With `mmate auth keychain on`, stored keys are encrypted with your login and are not in a file that
+a backup, a sync folder or a program reading your files would pick up. It does **not** keep them from
+a program that runs as you and asks the keychain: Windows Credential Manager, an unlocked Secret
+Service and the macOS `security` tool that mmate uses all answer it without a prompt.
 
 ## What a provider receives
 

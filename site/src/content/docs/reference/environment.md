@@ -17,7 +17,7 @@ The state folder holds:
 | File | What it is |
 |------|------------|
 | `audit.jsonl` | One JSON line per model request. |
-| `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. |
+| `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. With [`mmate auth keychain on`](/models/subscriptions/#keep-keys-in-the-os-keychain), only their names. |
 | `opencode-models.json` | The models read from opencode. |
 | `bin` | The path `install` recorded for `mmate`, for harnesses that cannot find it on the `PATH`. |
 | `shims/` | The shims made by `mmate install shims`. |

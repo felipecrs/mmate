@@ -55,11 +55,65 @@ pub(super) fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            let mut rows = vec![["NAME", "ORGANIZATION", "KEY"].map(String::from).to_vec()];
-            rows.extend(list.into_iter().map(|(name, c)| {
-                vec![name, c.organization.unwrap_or_default(), masked(&c.api_key)]
-            }));
+            let file = auth::path().display().to_string();
+            let mut rows = vec![
+                ["NAME", "ORGANIZATION", "KEY", "KEPT IN"]
+                    .map(String::from)
+                    .to_vec(),
+            ];
+            let mut unreadable = Vec::new();
+            for (name, c) in list {
+                let key = match auth::secret(&c) {
+                    Ok(key) => masked(&key),
+                    Err(e) => {
+                        unreadable.push(format!("{name}: {e}"));
+                        "unreadable".into()
+                    }
+                };
+                let place = match c.keychain {
+                    Some(_) => keychain::STORE.to_string(),
+                    None => file.clone(),
+                };
+                rows.push(vec![name, c.organization.unwrap_or_default(), key, place]);
+            }
             print!("{}", columns(&rows));
+            for line in unreadable {
+                println!("{line}");
+            }
+        }
+        AuthCommand::Keychain { action: None } => match auth::keychain_on()? {
+            false => println!(
+                "off: keys are kept in {}; 'mmate auth keychain on' moves them to the {}",
+                auth::path().display(),
+                keychain::STORE
+            ),
+            true => match keychain::check() {
+                Ok(()) => println!("on: keys are kept in the {}", keychain::STORE),
+                Err(e) => {
+                    return Err(format!(
+                        "on, but the {} cannot be used here: {e}",
+                        keychain::STORE
+                    ));
+                }
+            },
+        },
+        AuthCommand::Keychain {
+            action: Some(action),
+        } => {
+            let on = matches!(action, OnOff::On);
+            let moved = auth::set_keychain(on)?;
+            let place = match on {
+                true => format!("the {}", keychain::STORE),
+                false => auth::path().display().to_string(),
+            };
+            println!(
+                "{}: new keys are kept in {place}{}",
+                if on { "on" } else { "off" },
+                match moved.is_empty() {
+                    true => String::new(),
+                    false => format!("; moved there: {}", moved.join(", ")),
+                }
+            );
         }
         AuthCommand::Add { name, key } => {
             let key = match key {
@@ -82,7 +136,7 @@ pub(super) fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
             println!(
                 "stored credential \"{name}\" {} in {}",
                 masked(key),
-                auth::path().display()
+                auth::place(&name)
             );
             println!("point a provider at it with \"auth\": {{ \"credential\": \"{name}\" }}");
         }
@@ -108,7 +162,7 @@ pub(super) fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
                 done.organization
                     .map(|o| format!(" ({o})"))
                     .unwrap_or_default(),
-                auth::path().display()
+                auth::place(&done.name)
             );
             println!(
                 "point a provider at it with \"auth\": {{ \"credential\": \"{}\" }}",
