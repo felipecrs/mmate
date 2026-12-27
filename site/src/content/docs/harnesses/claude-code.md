@@ -40,16 +40,16 @@ Claude Desktop's model picker lists Claude models only. `harnesses.claude.models
 one of yours, so choosing it in the picker runs your model:
 
 ```jsonc partial
-{ "harnesses": { "claude": { "models": { "claude-opus-5-5": "big", "haiku": "fast" } } } }
+{ "harnesses": { "claude": { "models": { "claude-opus-5-6": "big", "haiku": "fast" } } } }
 ```
 
 The keys are of two kinds:
 
-- **A Claude model id**, such as `claude-opus-5-5`: an entry Desktop's picker already lists.
-  Choosing Opus 5.5 in Desktop then runs `big`. The session still names the Claude id, and
+- **A Claude model id**, such as `claude-opus-5-6`: an entry Desktop's picker already lists.
+  Choosing Opus 5.6 in Desktop then runs `big`. The session still names the Claude id, and
   the router maps it on each request, so `mmate mode native` moves it back to Claude without a
   restart.
-- **An alias**, `haiku`, `sonnet` or `opus`: every Claude model of that family that has no entry of
+- **An alias**, `haiku`, `sonnet`, `opus` or `fable`: every Claude model of that family that has no entry of
   its own, so a newer Sonnet follows `sonnet`. It covers subagents, background tasks and
   `/model sonnet`. Aliases you leave out stay on Claude. Claude Code keeps its own model names
   throughout: it never sees yours, and the band shows where each request went.
@@ -76,7 +76,7 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
   subagents, agent definitions that name a full Claude id, background requests and web search (which fails on a model
   that is not on the `messages` API, see [Web search](/reference/translation/#web-search)). `models` lists the
-  exceptions, by alias (`haiku`, `sonnet`, `opus`) or Claude model id. Names of your models stay as asked, so `/model`
+  exceptions, by alias (`haiku`, `sonnet`, `opus`, `fable`) or Claude model id. Names of your models stay as asked, so `/model`
   can still switch to another of them. A name that starts with `claude-` counts as a Claude id even when it is a key of
   `models`, unless `profiles.<name>.models` lists it.
 - It does not fall back to your Claude subscription: the saved [mode](#mode-on-native-or-off) is not read,

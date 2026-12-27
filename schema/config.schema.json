@@ -598,7 +598,7 @@
           ]
         },
         "models": {
-          "description": "A Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id -> the model that answers\nfor it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids\nare entries Claude Desktop's model picker already lists, which shows Claude models only.",
+          "description": "A Claude Code alias (`haiku`, `sonnet`, `opus`, `fable`) or a Claude model id -> the model that answers\nfor it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids\nare entries Claude Desktop's model picker already lists, which shows Claude models only.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -740,11 +740,15 @@
         },
         "sonnet": {
           "type": "string",
-          "default": "claude-sonnet-5-5"
+          "default": "claude-sonnet-5-6"
         },
         "opus": {
           "type": "string",
-          "default": "claude-opus-5-5"
+          "default": "claude-opus-5-6"
+        },
+        "fable": {
+          "type": "string",
+          "default": "claude-fable-5-2"
         }
       },
       "additionalProperties": false
@@ -879,7 +883,7 @@
           "default": []
         },
         "models": {
-          "description": "Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the\nmodel that answers for it in this profile instead of `model`.",
+          "description": "Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`, `fable`) or a Claude model id, mapped to the\nmodel that answers for it in this profile instead of `model`.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

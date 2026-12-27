@@ -90,7 +90,7 @@ fn route_in(cfg: &Config, body: &Value, mode: Mode, profile: Option<&Profile>) -
         return Route::Native(None);
     }
     // A Claude model that is not listed by id (a newer Sonnet than the one you mapped) follows its
-    // family: the `haiku`, `sonnet` or `opus` entry of `harnesses.claude.models`, else Claude as asked.
+    // family: the `haiku`, `sonnet`, `opus` or `fable` entry of `harnesses.claude.models`, else Claude as asked.
     // A key of `models` is yours, whatever its name reads like.
     if !s.models.contains_key(model)
         && cfg.handle(model).is_none()

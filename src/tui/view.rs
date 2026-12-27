@@ -331,7 +331,7 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Tab::Models => {
             add("/", "filter");
             add("d", "default");
-            add("H S O", "Claude slot");
+            add("H S O F", "Claude slot");
             add("c", "check");
             add("C", "check used");
             add("r", "reload models");
@@ -962,7 +962,7 @@ fn model_detail(f: &mut Frame, area: Rect, m: &ModelRow, app: &App, t: &Theme) {
     lines.extend([
         Line::from(""),
         Line::from(Span::styled("d  make it the default model", t.faint())),
-        Line::from(Span::styled("H S O  Claude Code slot", t.faint())),
+        Line::from(Span::styled("H S O F  Claude Code slot", t.faint())),
         Line::from(Span::styled(
             "c  check it with a one-token request",
             t.faint(),
@@ -1193,8 +1193,8 @@ fn help(f: &mut Frame, area: Rect, t: &Theme) {
         ("/  (Models)", "filter by any word"),
         ("d  (Models)", "make the model the default"),
         (
-            "H S O  (Models)",
-            "send Claude Code's haiku, sonnet or opus to it",
+            "H S O F  (Models)",
+            "send Claude Code's haiku, sonnet, opus or fable to it",
         ),
         (
             "c C r  (Models)",

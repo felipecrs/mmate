@@ -44,7 +44,7 @@ A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never 
 
 ## How you can tell
 
-- [The band](/harnesses/claude-code/#the-band) shows `claude-opus-5-5 → big` and a line with the
+- [The band](/harnesses/claude-code/#the-band) shows `claude-opus-5-6 → big` and a line with the
   time Claude is tried again, and a toast says so when the session moves and when it comes back.
 - `mmate status` says which model answers and for how long, once a session has moved.
 - `mmate logs` shows the refused request and the ones the other model answered, whose replies carry

@@ -37,7 +37,7 @@ pub fn context_limits(
 ) -> ContextLimits {
     let s = &cfg.harnesses.claude;
     let window_of = |h: &str| cfg.resolve(h).map(|r| r.model.context_or_assumed());
-    let own = ["sonnet", "opus"]
+    let own = ["sonnet", "opus", "fable"]
         .into_iter()
         .filter_map(|alias| match profile {
             Some(p) => Some(p.models.get(alias).unwrap_or(&p.model).as_str()),

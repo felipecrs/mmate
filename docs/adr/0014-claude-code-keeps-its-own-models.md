@@ -24,3 +24,7 @@ its own models, which the owner did not want.
 - A newer Claude than the one you mapped still reaches the right model.
 - Claude Code no longer pins to a Claude id of mmate's: it uses whatever it considers current.
 - With no `tools.claude.models` entry and no `tools.claude.model`, `mmate claude` runs on Claude.
+
+Since 2026-12-27 `fable` is a fourth family, as it is a fourth Claude Code
+[model alias](https://code.claude.com/docs/en/model-config). `native` means the current model of each
+family: Haiku 5.5, Sonnet 5.6, Opus 5.6 and Fable 5.2.

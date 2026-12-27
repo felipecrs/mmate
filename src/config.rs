@@ -898,10 +898,11 @@ impl Config {
             }
             // A key that no request could match would be an exception that never applies.
             if let Some(key) = profile.models.keys().find(|k| {
-                !["haiku", "sonnet", "opus"].contains(&k.as_str()) && !k.starts_with("claude-")
+                !["haiku", "sonnet", "opus", "fable"].contains(&k.as_str())
+                    && !k.starts_with("claude-")
             }) {
                 return Err(format!(
-                    "profiles.{name}.models.{key}: a key is haiku, sonnet, opus or a Claude model id"
+                    "profiles.{name}.models.{key}: a key is haiku, sonnet, opus, fable or a Claude model id"
                 ));
             }
         }
@@ -1291,7 +1292,7 @@ mod tests {
         assert_eq!(c.providers["p"].base_url, "http://x/v1");
         assert_eq!(c.providers["p"].drop, ["safeguards", "metadata"]);
         assert_eq!(c.listen.port, 8789);
-        assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-5");
+        assert_eq!(c.harnesses.claude.native.sonnet, "claude-sonnet-5-6");
         assert!(c.models["m"].vision);
     }
 

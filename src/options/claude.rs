@@ -9,13 +9,14 @@ fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
 }
 
-/// Claude Code's `haiku`, `sonnet` and `opus` aliases, with the ids sessions of an earlier mmate were
+/// Claude Code's `haiku`, `sonnet`, `opus` and `fable` aliases, with the ids sessions of an earlier mmate were
 /// given for them (`mmate-sonnet`, still answered). Sessions now keep Claude Code's own ids and the
 /// router matches them by family.
-pub const DELEGATE_IDS: [(&str, &str); 3] = [
+pub const DELEGATE_IDS: [(&str, &str); 4] = [
     ("haiku", "mmate-haiku"),
     ("sonnet", "mmate-sonnet"),
     ("opus", "mmate-opus"),
+    ("fable", "mmate-fable"),
 ];
 
 /// The Claude models the aliases mean in `native` mode, and when `fallbackToNative` applies.
@@ -28,16 +29,21 @@ pub struct ClaudeIds {
     pub sonnet: String,
     #[serde(default = "opus")]
     pub opus: String,
+    #[serde(default = "fable")]
+    pub fable: String,
 }
 
 fn haiku() -> String {
     "claude-haiku-5-5".into()
 }
 fn sonnet() -> String {
-    "claude-sonnet-5-5".into()
+    "claude-sonnet-5-6".into()
 }
 fn opus() -> String {
-    "claude-opus-5-5".into()
+    "claude-opus-5-6".into()
+}
+fn fable() -> String {
+    "claude-fable-5-2".into()
 }
 
 impl Default for ClaudeIds {
@@ -46,6 +52,7 @@ impl Default for ClaudeIds {
             haiku: haiku(),
             sonnet: sonnet(),
             opus: opus(),
+            fable: fable(),
         }
     }
 }
@@ -56,6 +63,7 @@ impl ClaudeIds {
             "haiku" => Some(&self.haiku),
             "sonnet" => Some(&self.sonnet),
             "opus" => Some(&self.opus),
+            "fable" => Some(&self.fable),
             _ => None,
         }
     }
@@ -71,7 +79,7 @@ pub struct Profile {
     /// Arguments for Claude Code, put before yours.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id, mapped to the
+    /// Exceptions: a Claude Code alias (`haiku`, `sonnet`, `opus`, `fable`) or a Claude model id, mapped to the
     /// model that answers for it in this profile instead of `model`.
     #[serde(default)]
     pub models: BTreeMap<String, String>,
@@ -156,7 +164,7 @@ pub struct ClaudeSettings {
     /// The model `mmate claude` starts on when you pass no `--model`. Default: none, Claude Code
     /// starts on its own model, which `models` may map to one of yours.
     pub model: Option<String>,
-    /// A Claude Code alias (`haiku`, `sonnet`, `opus`) or a Claude model id -> the model that answers
+    /// A Claude Code alias (`haiku`, `sonnet`, `opus`, `fable`) or a Claude model id -> the model that answers
     /// for it. The aliases are what Claude Code uses on its own (subagents, `/model sonnet`); the ids
     /// are entries Claude Desktop's model picker already lists, which shows Claude models only.
     #[serde(default)]
