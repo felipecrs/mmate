@@ -571,7 +571,7 @@
       "type": "object",
       "properties": {
         "command": {
-          "description": "The opencode executable, when it is not `opencode` on the PATH.",
+          "description": "The opencode executable, when it is not `opencode` on the PATH. A relative path starts at your home folder.",
           "type": [
             "string",
             "null"
