@@ -63,5 +63,7 @@ test("an edit that changes nothing is no suggestion", () => {
 })
 
 test("next edits the editor refuses to register do not stop the extension", () => {
-  expect(() => register(new NextEditProvider({} as never, {} as never))).not.toThrow()
+  const provider = new NextEditProvider({} as never, {} as never)
+  register(provider)
+  expect(provider.refused).toContain("API proposal")
 })

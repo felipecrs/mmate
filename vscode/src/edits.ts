@@ -52,6 +52,8 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
   readonly history = new History()
   readonly #snapshots = new Map<string, string>()
   modelHandle: string | undefined
+  /** Why the editor refused to register this, when it did. */
+  refused?: string
 
   constructor(
     readonly router: Backend,
@@ -147,8 +149,9 @@ export function register(provider: NextEditProvider): vscode.Disposable {
     const register = vscode.languages.registerInlineCompletionItemProvider as (s: vscode.DocumentSelector, p: vscode.InlineCompletionItemProvider, m?: object) => vscode.Disposable
     try {
       registration = register({ pattern: "**" }, provider, metadata)
-    } catch {
+    } catch (e) {
       // The proposed API is not enabled for this extension: no next edit suggestions.
+      provider.refused = (e as Error).message
     }
   }
   apply()
