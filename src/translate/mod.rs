@@ -96,12 +96,22 @@ pub fn is_server_tool(tool: &Value) -> bool {
     !tool["type"].is_null() && tool["type"] != "custom"
 }
 
+/// Why a request is refused that the translation would leave with no tool: the model gets a bare "search for X" and
+/// answers from memory, and the harness takes that for the result.
+pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> String {
+    let kinds: Vec<&str> = tools.iter().filter_map(|t| t["type"].as_str()).collect();
+    format!(
+        "`{}` cannot be carried to a `{target}` provider and would leave the model no tool, so it could only make a result up; use a model on a `{instead}` provider that takes it",
+        kinds.join("`, `")
+    )
+}
+
 /// What a request asks for that its target API cannot take.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gaps {
     /// A feature with no translation yet: the request is refused with this reason.
     pub refused: Option<String>,
-    /// Features that are left out. They change speed or cost, never the meaning of the request.
+    /// Features that are left out. None of them is all that the request asks for.
     pub dropped: Vec<&'static str>,
 }
 
@@ -224,7 +234,22 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
     if marks_cache(body) && !(cache_markers && api == Api::Chat) {
         out.dropped.push("cache_control");
     }
-    if definitions(body).into_iter().any(is_server_tool) {
+    let (server, client): (Vec<_>, Vec<_>) = definitions(body)
+        .into_iter()
+        .partition(|t| is_server_tool(t));
+    if !server.is_empty() {
+        // The advisor is a second opinion, left out for every provider of the user's anyway (`upstream`): a reply
+        // without it makes nothing up. And `tool_choice: none` asks for no call, so nothing is lost with the tool.
+        let advisor = |t: &&Value| {
+            t["type"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("advisor_"))
+        };
+        if client.is_empty() && !server.iter().all(advisor) && body["tool_choice"]["type"] != "none"
+        {
+            out.refused = Some(only_server_tools(&server, target, "messages"));
+            return out;
+        }
         out.dropped.push("server tools");
     }
     if !body["top_k"].is_null() {
@@ -286,7 +311,7 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
         ),
         (
             "server tools (web search and the like)",
-            "dropped, and logged",
+            "dropped, and logged; refused when the request has no other tool",
         ),
         ("top_k", "dropped, and logged"),
         (
@@ -370,6 +395,23 @@ mod tests {
             change("tool_addition", defined(json!({ "type": "web_search_20250305", "name": "web_search" })))] });
         assert_eq!(definitions(&body).len(), 2);
         assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+    }
+
+    /// Claude Code's `WebSearch`: a request whose only tool is Anthropic's. Without it the model makes the results up.
+    #[test]
+    fn a_request_with_only_server_tools_is_refused() {
+        let mut body = json!({ "tools": [{ "type": "web_search_20250305", "name": "web_search" }], "messages": [] });
+        for api in [Api::Chat, Api::Responses] {
+            let why = gaps(&body, api, false).refused.unwrap();
+            assert!(why.contains("web_search_20250305"), "{why}");
+        }
+        assert_eq!(gaps(&body, Api::Messages, false), Gaps::default());
+        // It asks for no call, so the answer is from memory on any API.
+        body["tool_choice"] = json!({ "type": "none" });
+        assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+        let advised =
+            json!({ "tools": [{ "type": "advisor_20260301", "name": "advisor" }], "messages": [] });
+        assert_eq!(gaps(&advised, Api::Chat, false).dropped, ["server tools"]);
     }
 
     #[test]

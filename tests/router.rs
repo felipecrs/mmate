@@ -1800,6 +1800,45 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
     let _ = std::fs::remove_file(&audit);
 }
 
+/// A web search on its own, as Claude Code's `WebSearch` sends it, or a Responses client: the model could only make the
+/// results up, so nothing is sent.
+#[tokio::test]
+async fn a_request_that_is_only_a_server_tool_is_refused_before_the_provider() {
+    init();
+    let (gw, seen, _) = fake("gateway", false).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ "chat": {{ "provider": "g", "id": "vendor/chat" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    for (path, body) in [
+        (
+            "/v1/messages",
+            json!({ "model": "chat", "max_tokens": 9, "messages": [{ "role": "user", "content": "search" }],
+                "tools": [{ "type": "web_search_20250305", "name": "web_search" }] }),
+        ),
+        (
+            "/v1/responses",
+            json!({ "model": "chat", "input": "search", "tools": [{ "type": "web_search" }] }),
+        ),
+    ] {
+        let res = call(&r, path, body).await;
+        assert_eq!(res.status(), 400, "{path}");
+        let said = json(res).await["error"]["message"].to_string();
+        assert!(
+            said.contains("web_search") && !said.contains("mmate: mmate:"),
+            "{said}"
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn chat_models_are_translated_both_ways_with_the_mapped_effort() {
     init();

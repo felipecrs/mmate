@@ -89,3 +89,12 @@ session store of the router. A feature that needs memory gets an ADR first.
 - A tool a message defines (`tool_definition`, which Claude Code sends for tools it learns of mid-conversation) is
   added to the translated `tools`. It had been dropped with the `tool_addition` block, so the model never got its
   schema.
+- A server tool is not only a matter of speed or cost when it is all a request has: such a request is refused.
+  Claude Code's `WebSearch` sends one of its own, with `web_search_20250305` as the only tool. With the tool left out,
+  the model got "Perform a web search for the query: …" and nothing else, answered from memory, and Claude Code took
+  that for search results (DeepSeek V4.1 Flash named Rust 1.88, of June 2025, as the newest release). Refused, the
+  tool call fails and says why. Beside other tools a server tool is left out and logged as before. So is
+  `web_search` in Codex's requests (Codex 0.180.0 sends it beside its function tools), which had not been logged at
+  all. Only `function` tools count there, since no other is translated. A chat client's `web_search_options`
+  follows the same rule. The advisor alone is not refused: the router leaves it out for every provider of the
+  user's anyway, and a reply without it makes nothing up.

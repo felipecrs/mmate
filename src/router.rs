@@ -7,6 +7,7 @@ use crate::harness::claude::{Route, route};
 use crate::harness::claude::{classifier, stuck};
 use crate::mode::{self, Mode};
 use crate::threads::Threads;
+use crate::translate::Gaps;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
@@ -1678,15 +1679,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
 
     if !counting {
         let gaps = crate::translate::gaps(&parsed, r.provider.api, r.provider.cache_control);
-        if let Some(why) = gaps.refused {
+        // What the translation of another API's request already left out, or refuses.
+        let client = parts.extensions.get::<Gaps>().cloned().unwrap_or_default();
+        if let Some(why) = client.refused.or(gaps.refused) {
             record.status = 400;
             record.error = Some(why.clone());
-            return error_response(StatusCode::BAD_REQUEST, &format!("mmate: {why}"));
+            return error_response(StatusCode::BAD_REQUEST, &why);
         }
         record.dropped = gaps.dropped;
-        if let Some(left) = parts.extensions.get::<ClientDropped>() {
-            record.dropped.extend(&left.0);
-        }
+        record.dropped.extend(client.dropped);
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
@@ -2105,12 +2106,20 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     {
         inner = inner.header("x-claude-code-session-id", id);
     }
+    // The translation carries no tool OpenAI runs itself.
+    let target = if r.provider.api == Api::Chat {
+        "chat"
+    } else {
+        "messages"
+    };
+    let mut left = crate::translate::codex::gaps(&parsed, target);
     // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
     if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
-        inner = inner.extension(ClientDropped(vec!["strict"]));
+        left.dropped.push("strict");
     }
     let inner = inner
         .header("content-type", "application/json")
+        .extension(left)
         .extension(Unmarked)
         .body(Body::from(anthropic.to_string()))
         .expect("request");
@@ -2154,10 +2163,6 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
 /// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
 #[derive(Clone)]
 struct Unmarked;
-
-/// The fields of a chat request left out on the way to the Messages API, for the audit line.
-#[derive(Clone)]
-struct ClientDropped(Vec<&'static str>);
 
 /// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
 /// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).
@@ -2423,7 +2428,10 @@ async fn completions_pivot(
         let mut inner = Request::builder()
             .method(Method::POST)
             .uri("/v1/messages")
-            .extension(ClientDropped(dropped.clone()))
+            .extension(Gaps {
+                dropped: dropped.clone(),
+                ..Default::default()
+            })
             .extension(Unmarked)
             .body(Body::from(anthropic.to_string()))
             .expect("request");
