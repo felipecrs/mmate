@@ -231,7 +231,8 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             }
         }
     }
-    if marks_cache(body) && !(cache_markers && api == Api::Chat) {
+    let passed_on = cache_markers && api == Api::Chat;
+    if marks_cache(body) && (!passed_on || chat::loses_a_marker(body)) {
         out.dropped.push("cache_control");
     }
     let (server, client): (Vec<_>, Vec<_>) = definitions(body)
@@ -340,6 +341,26 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marker_chat_has_no_place_for_is_logged() {
+        let mark = json!({ "type": "ephemeral" });
+        let dropped = |block: Value| {
+            let body = json!({ "messages": [{ "role": "user", "content": [block] }] });
+            gaps(&body, Api::Chat, true).dropped
+        };
+        let result =
+            json!({ "type": "tool_result", "content": "a.txt", "cache_control": mark.clone() });
+        assert!(dropped(result).is_empty());
+        let empty = json!([{ "type": "tool_reference", "cache_control": mark.clone() }]);
+        for lost in [
+            json!({ "type": "tool_use", "cache_control": mark.clone() }),
+            json!({ "type": "tool_result", "content": "", "cache_control": mark.clone() }),
+            json!({ "type": "tool_result", "content": empty }),
+        ] {
+            assert!(dropped(lost.clone()).contains(&"cache_control"), "{lost}");
+        }
+    }
 
     #[test]
     fn a_thinking_block_takes_no_marker() {

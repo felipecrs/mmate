@@ -74,6 +74,9 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
     )
 }
 
+/// JSON mode as an instruction: the Messages API has none without a schema.
+pub(super) const JSON_MODE: &str = "Reply with one JSON object and nothing else.";
+
 /// `block` with the `cache_control` marker the client put on `from`. A provider that takes none has it logged.
 pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     if !from["cache_control"].is_null() {
@@ -342,9 +345,9 @@ pub fn request(body: &Value) -> Result<(Value, Vec<&'static str>), String> {
             }
             out["output_config"]["format"] = json!({ "type": "json_schema", "schema": schema });
         }
-        // Emulated: the Messages API has no JSON mode without a schema.
+        // Emulated.
         Some("json_object" | "json_schema") => {
-            let mut text = "Reply with one JSON object and nothing else.".to_string();
+            let mut text = JSON_MODE.to_string();
             if let Some(d) = asked["description"].as_str() {
                 text = format!("{text} {d}");
             }

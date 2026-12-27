@@ -596,6 +596,13 @@ struct Tracked {
     judge: Arc<Mutex<Vec<String>>>,
 }
 
+/// Usage is taken here, not at the end of the body: a client that leaves mid-stream has used tokens too.
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        self.record.usage = self.scan.finish();
+    }
+}
+
 impl Stream for Tracked {
     type Item = Result<Bytes, reqwest::Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -627,8 +634,6 @@ impl Stream for Tracked {
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(crate::upstream::why(e)),
             Poll::Ready(None) => {
-                let tokens = self.scan.finish();
-                self.record.usage = tokens;
                 let failed = std::mem::take(&mut *self.judge.lock().unwrap());
                 self.record.judge = failed;
                 // A reply that is not a stream (or ends before a token) has its first token at its end.

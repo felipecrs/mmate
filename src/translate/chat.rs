@@ -4,6 +4,8 @@
 //! they drop images and thinking history, cap tools at 128 and lose the usage chunk that arrives
 //! after `finish_reason`.
 
+use super::completions::marked;
+use super::{definitions, is_server_tool};
 use serde_json::{Map, Value, json};
 
 /// A tool call of a reply, offered for review: the id is what Claude Code correlates results by.
@@ -56,24 +58,60 @@ fn image_url(block: &Value) -> Option<Value> {
     Some(json!({ "type": "image_url", "image_url": { "url": url } }))
 }
 
-/// A text part, with Anthropic's cache marker when the provider takes it.
+/// `part` with the cache marker of `from`, when the provider takes it (`cacheControl`).
+fn with_marker(part: Value, from: &Value, cache: bool) -> Value {
+    if cache { marked(part, from) } else { part }
+}
+
 fn text_part(block: &Value, cache: bool) -> Value {
-    let mut part = json!({ "type": "text", "text": block["text"] });
-    if cache && !block["cache_control"].is_null() {
-        part["cache_control"] = block["cache_control"].clone();
-    }
-    part
+    with_marker(
+        json!({ "type": "text", "text": block["text"] }),
+        block,
+        cache,
+    )
 }
 
 /// The images inside a tool result, as chat image parts. The `tool` role takes text only.
-fn result_images(content: &Value) -> Vec<Value> {
+fn result_images(content: &Value, cache: bool) -> Vec<Value> {
     content
         .as_array()
         .into_iter()
         .flatten()
         .filter(|p| p["type"] == "image")
-        .filter_map(image_url)
+        .filter_map(|p| image_url(p).map(|url| with_marker(url, p, cache)))
         .collect()
+}
+
+/// What the `tool` message of a result says: its text, or where its image went.
+fn result_text(result: &Value) -> String {
+    let mut content = text_of(&result["content"]);
+    if content.is_empty() && !result_images(&result["content"], false).is_empty() {
+        content = "(the result is an image, in the next message)".into();
+    }
+    if result["is_error"] == true && !content.starts_with("Error") {
+        content = format!("Error: {content}");
+    }
+    content
+}
+
+/// The marker the one text part of a result takes: its own, or that of a part of it that is not an image.
+fn result_mark(result: &Value) -> Option<&Value> {
+    std::iter::once(result)
+        .chain(result["content"].as_array().into_iter().flatten())
+        .find(|p| p["type"] != "image" && !p["cache_control"].is_null())
+}
+
+/// Whether a `cache_control` marker of the request has no place in the chat one: on a tool call or another kind of
+/// block, on a result with nothing to say, or on a server tool, which is left out.
+pub(super) fn loses_a_marker(body: &Value) -> bool {
+    let marked = |v: &Value| !v["cache_control"].is_null();
+    super::blocks_of(body).any(|b| match b["type"].as_str() {
+        Some("text" | "image") => false,
+        Some("tool_result") => result_mark(b).is_some() && result_text(b).is_empty(),
+        _ => marked(b),
+    }) || definitions(body)
+        .into_iter()
+        .any(|t| is_server_tool(t) && marked(t))
 }
 
 /// The user message that carries the images of tool results, which a `tool` message cannot.
@@ -121,22 +159,19 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
                     cached |= cache && !b["cache_control"].is_null();
                     parts.push(text_part(b, cache));
                 }
-                "image" => parts.extend(image_url(b)),
+                "image" => parts.extend(image_url(b).map(|url| with_marker(url, b, cache))),
                 "thinking" => reasoning.push_str(b["thinking"].as_str().unwrap_or("")),
                 "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
                     "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
                 "tool_result" => {
-                    let mut content = text_of(&b["content"]);
-                    let images = result_images(&b["content"]);
-                    if !images.is_empty() {
-                        if content.is_empty() {
-                            content = "(the result is an image, in the next message)".into();
+                    let said = result_text(b);
+                    result_images_of_message.extend(result_images(&b["content"], cache));
+                    let content = match result_mark(b) {
+                        Some(from) if cache && !said.is_empty() => {
+                            json!([marked(json!({ "type": "text", "text": said }), from)])
                         }
-                        result_images_of_message.extend(images);
-                    }
-                    if b["is_error"] == true && !content.starts_with("Error") {
-                        content = format!("Error: {content}");
-                    }
+                        _ => json!(said),
+                    };
                     tools.push(json!({ "role": "tool", "tool_call_id": b["tool_use_id"], "content": content }));
                 }
                 _ => {}
@@ -192,7 +227,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
     let tools: Vec<Value> = super::client_tools(body)
-        .map(|t| json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }))
+        .map(|t| with_marker(json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }), t, cache))
         .collect();
     if !tools.is_empty() {
         out.insert("tools".into(), Value::Array(tools));
@@ -212,6 +247,10 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         if body["tool_choice"]["disable_parallel_tool_use"] == true {
             out.insert("parallel_tool_calls".into(), json!(false));
         }
+    }
+    // The request's own marker (automatic caching) is a field of the chat request too.
+    if cache && !body["cache_control"].is_null() {
+        out.insert("cache_control".into(), body["cache_control"].clone());
     }
     Value::Object(out)
 }

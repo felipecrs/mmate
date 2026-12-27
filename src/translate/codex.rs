@@ -3,8 +3,8 @@
 //! Anthropic request into whatever a provider speaks, so a Responses client reaches every model.
 //! A provider that speaks Responses is forwarded as is instead (see the router).
 
-use super::completions::marked;
-use super::{Gaps, only_server_tools};
+use super::completions::{JSON_MODE, marked};
+use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -79,8 +79,8 @@ const SERVER_TOOLS: [&str; 5] = [
     "mcp",
 ];
 
-/// The server tools of a Responses request, which [`request`] leaves out, for a model on a `target` provider: refused
-/// when that leaves it no tool. `request` carries `function` tools only.
+/// The tools of a Responses request that [`request`] leaves out (it carries `function` tools only), for a model on a
+/// `target` provider: refused when server tools are all there is.
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
     let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
@@ -92,6 +92,16 @@ pub fn gaps(body: &Value, target: &str) -> Gaps {
                 .as_str()
                 .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
         });
+    for t in &other {
+        let what = match t["type"].as_str() {
+            Some("function") => continue,
+            // Codex groups tools in these (`goals`, `multi_agent_v1`).
+            Some("namespace") => "namespace tools",
+            Some("custom") => "custom tools",
+            _ => "other tools",
+        };
+        drop_once(&mut out, what);
+    }
     if !server.is_empty() {
         if !other.iter().any(|t| t["type"] == "function") && body["tool_choice"] != "none" {
             out.refused = Some(only_server_tools(&server, target, "responses"));
@@ -179,6 +189,10 @@ pub fn request(body: &Value) -> Value {
             }
             _ => {}
         }
+    }
+    if body["text"]["format"]["type"] == "json_object" {
+        system.push_str("\n\n");
+        system.push_str(JSON_MODE);
     }
     let mut out = json!({ "messages": messages, "stream": body["stream"] == true });
     let system = system.trim();

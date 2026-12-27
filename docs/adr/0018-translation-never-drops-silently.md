@@ -98,3 +98,18 @@ session store of the router. A feature that needs memory gets an ADR first.
   all. Only `function` tools count there, since no other is translated. A chat client's `web_search_options`
   follows the same rule. The advisor alone is not refused: the router leaves it out for every provider of the
   user's anyway, and a reply without it makes nothing up.
+
+## Addendum, 2026-12-27
+
+- A `chat` provider with `cacheControl: true` got markers on text only. The one Claude Code puts on the last tool
+  result was lost, with nothing logged, so a tool loop was never read from the cache. Markers now go where OpenRouter
+  takes them: a text part inside the `tool` message (cache reads reported for that place in
+  [opencode#57199](https://github.com/anomalyco/opencode/issues/57199)), the
+  [tool definition](https://cdn.jsdelivr.net/npm/@openrouter/sdk@1.5.290/esm/models/chatfunctiontool.d.ts), the image
+  part (as OpenRouter's
+  [AI SDK provider](https://github.com/OpenRouterTeam/ai-sdk-provider/blob/7c043a08/src/chat/convert-to-openrouter-chat-messages.ts)
+  sends it, though its SDK types declare none) and the request's own field. A marker with no such place is logged.
+- Codex's `text.format` of type `json_object` was dropped. It is emulated with the instruction a chat client's
+  `response_format` already gets.
+- Codex's `namespace` groups (0.180.0 sends nine tools in three) and `custom` tools are still not carried, but are
+  logged. Carrying a group would mean mapping its calls back to the group Codex expects.
