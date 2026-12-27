@@ -138,6 +138,10 @@ works too), and **Edit Models and Providers** opens the setting. `mmate.mode` pi
 `auto` (the default) uses the mmate router when one answers or can be started and the core when not,
 `router` only the router, `standalone` only the core.
 
+VS Code takes `mmate.config`, `mmate.mode`, `mmate.url` and `mmate.binary` from your user settings (the
+last three from remote settings too), never from a workspace: a repository cannot make the extension run
+its program, call its server or send it a key.
+
 The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
 provider's model list, and the dashboard's view of every request. In a browser the page itself calls the
 provider, so only providers that allow cross-origin requests work there (OpenAI-style APIs and

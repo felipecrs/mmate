@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { mergeSetting, withProposedApi } from "../../src/settings.ts"
+import manifest from "../../package.json"
 
 test("an object setting keeps the entries of other models and the fields of ours it does not set", () => {
   const existing = { other: { family: "keep" }, big: { thinkingInHistory: true } }
@@ -25,4 +26,10 @@ test("argv.json gets the extension once, keeps its comments and gives it up agai
   expect(withProposedApi(on, true)).toBe(on)
   expect(JSON.parse(withProposedApi(on, false).replace(/\/\/.*$/gm, ""))["enable-proposed-api"]).toEqual([])
   expect(JSON.parse(withProposedApi("", true))["enable-proposed-api"]).toEqual(["felipecrs.mmate"])
+})
+
+test("a repository cannot set what runs a program or gets a key", () => {
+  // VS Code takes these scopes from the user (or remote) settings only, never from a workspace.
+  const scopes = Object.fromEntries(Object.entries(manifest.contributes.configuration.properties).map(([key, p]) => [key, (p as { scope?: string }).scope]))
+  expect(scopes).toMatchObject({ "mmate.binary": "machine", "mmate.url": "machine", "mmate.mode": "machine", "mmate.config": "application" })
 })
