@@ -1695,11 +1695,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         record.dropped.extend(client.dropped);
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
-    // A `body` that sets the field has decided, and a block marker beside a longer lifetime is refused.
-    let set = |body: &Option<Value>| body.as_ref().is_some_and(|b| !b["cache_control"].is_null());
-    if parts.extensions.get::<Unmarked>().is_some() && !set(&r.provider.body) && !set(&r.model.body)
-    {
-        crate::translate::mark_cache(&mut parsed);
+    // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
+    // would pay to write a cache that the next keystroke does not read.
+    let vscode_chat = record.harness == Some("vscode") && parsed["stream"] == true;
+    if vscode_chat || parts.extensions.get::<Unmarked>().is_some() {
+        crate::upstream::mark_cache(&r, &mut parsed);
     }
     if counting && (r.provider.api.translated() || r.provider.count_tokens == CountTokens::Local) {
         let p = crate::upstream::prepare(&r, &parsed, &parts.headers, &env, &credential, true);

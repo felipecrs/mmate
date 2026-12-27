@@ -429,6 +429,24 @@ async fn a_client_that_marks_no_cache_gets_one() {
     .await;
     assert_eq!(markers(&sent), 1);
 
+    // The VS Code extension's chats are streamed and marked; its completions and next edits are not streamed.
+    for (stream, expected) in [(true, 2), (false, 0)] {
+        client
+            .post(format!("http://{router}/v1/messages"))
+            .header("user-agent", "mmate-vscode")
+            .body(json!({ "model": "smart", "stream": stream, "max_tokens": 9,
+                "tools": [{ "name": "a", "input_schema": { "type": "object" } }],
+                "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }] })
+                .to_string())
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let sent = log.lock().unwrap().last().cloned().unwrap().2;
+        assert_eq!(markers(&sent), expected, "stream {stream}");
+    }
+
     // A `body` that sets the top-level field has decided: a block marker's shorter lifetime would be refused.
     let sent = ask(
         "/v1/chat/completions",
