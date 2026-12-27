@@ -134,7 +134,6 @@ impl Core {
         let v: Value = serde_json::from_str(body).map_err(err)?;
         Ok(match r.provider.api {
             Api::Messages => v,
-            // shortcut: a tool name over 64 characters comes back short here; VS Code caps its MCP names at 64.
             Api::Chat => chat::response(&v, &r.model.id),
             Api::Responses => responses::response(&v, &r.model.id),
             Api::Gemini => match gemini::response(&v, &r.model.id) {
@@ -146,6 +145,8 @@ impl Core {
     }
 
     /// Turns the provider's stream into Anthropic's, chunk by chunk.
+    // shortcut: a tool name over 64 characters comes back short from a `chat` provider, here and in `reply`, which
+    // are not given the request. VS Code caps its MCP names at 64; pass the tools in when another source has longer.
     pub fn stream(&self, handle: &str) -> Result<Stream, JsError> {
         let r = self
             .config

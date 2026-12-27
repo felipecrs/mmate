@@ -1090,6 +1090,10 @@ mod tests {
         crate::translate::restore_names(&mut whole, &tools);
         assert_eq!(whole["content"][0]["name"], long.as_str());
         assert_eq!(whole["content"][0]["id"], "toolu_0_0");
+        // A call written as text names the tool as the model was told it.
+        let written = format!("<invoke name=\"{told}\">\n</invoke>");
+        let calls = crate::translate::textcall::parse(&written, &tools).unwrap();
+        assert_eq!(calls[0].0, long);
     }
 
     #[test]

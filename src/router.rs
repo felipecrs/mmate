@@ -2809,10 +2809,12 @@ async fn chat_call(
                 }
                 json_response(StatusCode::OK, &message)
             }
-            Err(e) => error_response(
-                StatusCode::BAD_GATEWAY,
-                &format!("{} sent no JSON: {e}", r.provider_name),
-            ),
+            Err(e) => {
+                let message = format!("{} sent no JSON: {e}", r.provider_name);
+                record.status = 502;
+                record.error = Some(message.clone());
+                error_response(StatusCode::BAD_GATEWAY, &message)
+            }
         };
     }
     use futures_util::StreamExt;
