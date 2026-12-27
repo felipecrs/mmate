@@ -172,6 +172,8 @@ impl Target {
         let p = self.prepare(&probe).ok_or("no such model")?;
         let url = match r.provider.api {
             Api::Messages => r.provider.url(&format!("/v1/{path}")),
+            // Google lists 50 unless asked for more.
+            Api::Gemini if path == "models" => r.provider.url("/models?pageSize=1000"),
             _ => r.provider.url(&format!("/{path}")),
         };
         let mut req = self.client.get(url).timeout(limit);

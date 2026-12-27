@@ -326,7 +326,7 @@ impl App {
                 field(
                     Id::Api,
                     "API",
-                    "←/→ chooses: chat (OpenAI), messages (Claude's) or responses",
+                    "←/→ chooses: chat, responses (OpenAI), messages (Claude) or gemini",
                     row.api,
                     false,
                 ),
@@ -495,7 +495,7 @@ impl App {
                 field(
                     Id::Api,
                     "API",
-                    "←/→ chooses: chat (OpenAI), messages (Claude's) or responses",
+                    "←/→ chooses: chat, responses (OpenAI), messages (Claude) or gemini",
                     preset.api,
                     false,
                 ),

@@ -14,7 +14,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Text, images, tool calls and results | Carried | Carried | Carried |
 | A JSON schema for the reply | Carried; left out and logged if the provider refuses it | Carried | Carried |
 | One tool call at a time | Same | Carried | Left out and logged |
-| Images inside a tool result | Emulated: sent in a user message after the result | Same | Carried |
+| Images inside a tool result | Emulated: sent in a user message after the result | Same | Carried, which Gemini 3 and later take |
 | Images given by `file_id` | Left out and logged | Same | Same |
 | Images given by URL | Carried | Carried | Carried when the URL ends in `.png`, `.jpg`, `.jpeg` or `.webp`, else left out and logged |
 | Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature | Carried as [thought signatures](#gemini); another model's thinking is left out and logged |

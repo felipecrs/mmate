@@ -1,4 +1,4 @@
-//! Anthropic Messages <-> Gemini [`generateContent`](https://ai.google.dev/api/generate-content) (ADR 0040).
+//! Anthropic Messages <-> Gemini [`generateContent`](https://ai.google.dev/api/generate-content) (ADR 0041).
 //! The request is rebuilt; the reply stream is turned into chat-completions chunks and finished by the chat
 //! translator, as the Responses one is.
 //!
@@ -203,15 +203,10 @@ fn translate(body: &Value) -> (Value, Vec<&'static str>) {
                             images.extend(image(p, &mut turns.lost));
                         }
                     }
-                    // A result's own parts take data only: an image by URL follows it in the turn.
-                    let (inline, by_url): (Vec<Value>, Vec<Value>) = images
-                        .into_iter()
-                        .partition(|p| p["inlineData"].is_object());
-                    if !inline.is_empty() {
-                        response["parts"] = json!(inline);
+                    if !images.is_empty() {
+                        response["parts"] = json!(images);
                     }
                     turns.push(json!({ "functionResponse": response }));
-                    turns.parts.extend(by_url);
                 }
                 _ => {}
             }
@@ -437,6 +432,8 @@ pub struct Stream {
     calls: usize,
     id: Option<String>,
     failed: bool,
+    /// The signature of an empty part: it waits for the finish, by which a call written as text is made.
+    trailing: Option<String>,
 }
 
 impl Stream {
@@ -447,6 +444,7 @@ impl Stream {
             calls: 0,
             id: None,
             failed: false,
+            trailing: None,
         }
     }
 
@@ -481,6 +479,12 @@ impl Stream {
         out.extend(self.chat.feed(format!("data: {c}\n").as_bytes()));
     }
 
+    fn sign(&mut self, out: &mut Vec<u8>) {
+        if let Some(s) = self.trailing.take() {
+            self.chunk(out, json!({ "reasoning_signature": s }), None, &Value::Null);
+        }
+    }
+
     fn fail(&mut self, out: &mut Vec<u8>, error: Value) {
         self.failed = true;
         out.extend(format!("event: error\ndata: {error}\n\n").as_bytes());
@@ -502,11 +506,15 @@ impl Stream {
             .into_iter()
             .flatten()
         {
-            if let Some(s) = part["thoughtSignature"].as_str() {
-                let delta = json!({ "reasoning_signature": format!("{SIGNED}{s}") });
-                self.chunk(out, delta, None, &Value::Null);
-            }
             let call = &part["functionCall"];
+            // Another part follows it, so it did not end the reply.
+            self.sign(out);
+            if let Some(s) = part["thoughtSignature"].as_str() {
+                self.trailing = Some(format!("{SIGNED}{s}"));
+                if call.is_object() || part["text"].as_str().is_some_and(|t| !t.is_empty()) {
+                    self.sign(out);
+                }
+            }
             let delta = if call.is_object() {
                 let n = self.calls;
                 self.calls += 1;
@@ -536,6 +544,9 @@ impl Stream {
                 let f = f.or(blocked.then_some("content_filter"));
                 if f.is_some() || !u.is_null() {
                     self.chunk(out, json!({}), f, &u);
+                }
+                if f.is_some() {
+                    self.sign(out);
                 }
             }
         }
@@ -738,6 +749,47 @@ mod tests {
         assert_eq!(reply.content[1]["input"], json!({ "a": 1 }));
         assert_eq!(reply.content[2]["id"], "c2");
         assert!(text.contains("\"output_tokens\":5"), "{text}");
+    }
+
+    #[test]
+    fn a_trailing_signature_leaves_a_written_call_a_call() {
+        let tools = vec![json!({ "name": "ls", "input_schema": { "type": "object" } })];
+        let part = |p: Value| json!({ "candidates": [{ "content": { "parts": [p] } }] });
+        let written = "<invoke name=\"ls\"></invoke>";
+        let mut last = part(json!({ "text": "", "thoughtSignature": "S" }));
+        last["candidates"][0]["finishReason"] = json!("STOP");
+        let mut s = Stream::new("g", false).offering(tools.clone());
+        let mut out = s.feed(&sse(&[part(json!({ "text": written })), last]));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        let streamed = message_of(&text).unwrap();
+        let whole = json!({ "candidates": [{ "finishReason": "STOP", "content": { "parts": [
+            { "text": written }, { "text": "", "thoughtSignature": "S" } ] } }] });
+        let mut whole = response(&whole, "g").unwrap().0;
+        crate::translate::textcall::recover(&mut whole, &tools, Some("stop"));
+        for content in [&json!(streamed.content), &whole["content"]] {
+            assert_eq!(content[0]["type"], "tool_use", "{content}");
+            assert_eq!(content[1]["signature"], "gm:S", "{content}");
+        }
+    }
+
+    #[test]
+    fn two_signatures_stay_two_blocks() {
+        let part = |p: Value| json!({ "candidates": [{ "content": { "parts": [p] } }] });
+        let text = streamed(&[
+            part(json!({ "thought": true, "text": "t", "thoughtSignature": "A" })),
+            part(
+                json!({ "functionCall": { "id": "c1", "name": "ls", "args": {} }, "thoughtSignature": "B" }),
+            ),
+            json!({ "candidates": [{ "finishReason": "STOP" }] }),
+        ]);
+        let reply = message_of(&text).unwrap();
+        let signed: Vec<&str> = reply
+            .content
+            .iter()
+            .filter_map(|b| b["signature"].as_str().filter(|s| !s.is_empty()))
+            .collect();
+        assert_eq!(signed, ["gm:A", "gm:B"], "{text}");
     }
 
     #[test]

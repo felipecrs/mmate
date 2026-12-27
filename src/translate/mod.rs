@@ -297,7 +297,7 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
         (
             "images inside a tool result",
             if gemini {
-                "native"
+                "native, which Gemini 3 and later take"
             } else {
                 "emulated: sent in a user message after the result"
             },

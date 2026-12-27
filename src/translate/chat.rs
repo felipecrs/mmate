@@ -669,6 +669,8 @@ impl Stream {
                 "content_block_delta",
                 json!({ "type": "content_block_delta", "index": i, "delta": { "type": "signature_delta", "signature": sig } }),
             );
+            // Two signatures in one block would reach a client that joins the deltas as one.
+            self.close(out);
         }
         if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
             self.text.push_str(t);

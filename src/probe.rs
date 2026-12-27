@@ -116,13 +116,20 @@ async fn call_once(client: &reqwest::Client, r: &Resolved<'_>, ask: &Ask<'_>) ->
     }
     // What the config's `body` sets wins, and `drop` is obeyed.
     let dropped = model.drop.as_ref().unwrap_or(&r.provider.drop);
+    let (param, pointer) = match r.provider.api {
+        Api::Gemini => (
+            "generationConfig.temperature",
+            "/generationConfig/temperature",
+        ),
+        _ => ("temperature", "/temperature"),
+    };
     if let Some(t) = ask.temperature
-        && p.body.get("temperature").is_none()
+        && p.body.pointer(pointer).is_none()
         && !dropped.iter().any(|d| d == "temperature")
     {
-        p.body["temperature"] = json!(t);
+        crate::upstream::set_path(&mut p.body, param, json!(t));
     }
-    let temperature = p.body["temperature"].as_f64();
+    let temperature = p.body.pointer(pointer).and_then(Value::as_f64);
     // `headers` replaces, `header` adds: a second `anthropic-version` would be refused.
     let req = client
         .post(&p.url)
