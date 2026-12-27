@@ -52,32 +52,62 @@ impl Env {
 
     /// A stand-in harness on this PATH that appends its arguments to `<name>.seen` beside it.
     fn tool(&self, name: &str) {
+        // The PATH of these tests has no dirname or basename.
+        self.script(
+            "bin",
+            name,
+            "echo %* >> \"%~dp0%~n0.seen\"",
+            "echo \"$@\" >> \"$0.seen\"",
+        );
+    }
+
+    /// A stand-in in `folder`: a `.cmd` of the first body on Windows, a shell script of the second elsewhere.
+    fn script(&self, folder: &str, name: &str, cmd: &str, sh: &str) {
+        let dir = self.dir.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
         #[cfg(windows)]
-        std::fs::write(
-            self.dir.join("bin").join(format!("{name}.cmd")),
-            "@echo off\r\necho %* >> \"%~dp0%~n0.seen\"\r\n",
-        )
-        .unwrap();
+        {
+            let _ = sh;
+            std::fs::write(
+                dir.join(format!("{name}.cmd")),
+                format!("@echo off\r\n{cmd}\r\n"),
+            )
+            .unwrap();
+        }
         #[cfg(not(windows))]
         {
             use std::os::unix::fs::PermissionsExt;
-            let path = self.dir.join("bin").join(name);
-            std::fs::write(
-                &path,
-                "#!/bin/sh\necho \"$@\" >> \"$0.seen\"\n", // the PATH of these tests has no dirname or basename
-            )
-            .unwrap();
+            let _ = cmd;
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{sh}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
 
     /// What the stand-in `name` was run with, quotes left out (cmd.exe shows them as typed).
     fn seen(&self, name: &str) -> String {
+        self.seen_in("bin", name)
+    }
+
+    fn seen_in(&self, folder: &str, name: &str) -> String {
         // cmd.exe writes the log in the console's code page, so a path with an accent in it is not UTF-8:
         // both sides of a comparison go through `plain`.
         let seen =
-            std::fs::read(self.dir.join("bin").join(format!("{name}.seen"))).unwrap_or_default();
+            std::fs::read(self.dir.join(folder).join(format!("{name}.seen"))).unwrap_or_default();
         plain(&String::from_utf8_lossy(&seen)).replace('"', "")
+    }
+
+    /// A command run in the folder `project`, with the relative PATH entry `bin` ahead of the stand-ins: it
+    /// names `project/bin` there, and nothing from the home folder.
+    fn in_project(&self, args: &[&str]) -> Command {
+        let project = self.dir.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut dirs = vec![PathBuf::from("bin")];
+        dirs.extend(std::env::split_paths(&self.path()));
+        let mut c = self.command(args);
+        c.current_dir(project)
+            .env("PATH", std::env::join_paths(dirs).unwrap());
+        c
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -758,4 +788,139 @@ fn listing_models_never_renews_a_login_and_a_request_renews_it_once() {
 
     run(&["check", "a"]);
     assert_eq!(renewals(), 1, "one request renews the login once");
+}
+
+/// The programs mmate runs for itself have your logins within reach, so the folder it was started in has no say in
+/// which they are (the router keeps the folder of whatever started it).
+#[test]
+fn a_login_is_renewed_by_your_program_not_by_one_of_the_folder_mmate_runs_in() {
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "x": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }} }},
+                            "c": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "claude-code" }} }} }},
+             "models": {{ "x": {{ "provider": "x", "id": "x" }}, "c": {{ "provider": "c", "id": "c" }} }} }}"#,
+        free_port()
+    ));
+    let codex = stale_codex_login(&env);
+    let claude = env.dir.join("claude");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(
+        claude.join(".credentials.json"),
+        r#"{ "claudeAiOauth": { "accessToken": "stale", "expiresAt": 1000 } }"#,
+    )
+    .unwrap();
+    for name in ["claude", "codex"] {
+        env.tool(name);
+        env.script(
+            "project/bin",
+            name,
+            "echo ran >> \"%~dp0%~n0.seen\"",
+            "echo ran >> \"$0.seen\"",
+        );
+    }
+
+    let run = Run(env
+        .in_project(&["check", "x", "c"])
+        .env("CODEX_HOME", &codex)
+        .env("CLAUDE_CONFIG_DIR", &claude)
+        .output()
+        .unwrap());
+    for name in ["claude", "codex"] {
+        assert_eq!(
+            env.seen_in("project/bin", name),
+            "",
+            "the project's {name} ran: {run}"
+        );
+        assert_eq!(
+            env.seen(name).lines().count(),
+            1,
+            "your {name} renews: {run}"
+        );
+    }
+}
+
+#[test]
+fn a_mise_pin_where_mmate_runs_does_not_choose_the_program_that_renews() {
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "x": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }} }} }},
+             "models": {{ "x": {{ "provider": "x", "id": "x" }} }} }}"#,
+        free_port()
+    ));
+    let codex = stale_codex_login(&env);
+    // A mise shim for `codex`, and a `mise` that answers as the folder's `mise.toml` would.
+    env.tool("codex");
+    env.script("shims", "codex", "exit /b 1", "exit 1");
+    env.script(
+        "bin",
+        "mise",
+        "%SystemRoot%\\System32\\chcp.com 65001 >nul\r\n\
+         if exist mise.toml (for %%I in (pinned\\codex.cmd) do echo %%~fI) else (for %%I in (\"%~dp0codex.cmd\") do echo %%~fI)",
+        "if [ -f mise.toml ]; then echo \"$PWD/pinned/codex\"; else echo \"${0%/*}/codex\"; fi",
+    );
+    env.script(
+        "project/pinned",
+        "codex",
+        "echo ran >> \"%~dp0%~n0.seen\"",
+        "echo ran >> \"$0.seen\"",
+    );
+    std::fs::write(env.dir.join("project/mise.toml"), "").unwrap();
+
+    let mut dirs = vec![env.dir.join("shims")];
+    dirs.extend(std::env::split_paths(&env.path()));
+    let run = Run(env
+        .in_project(&["check", "x"])
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("CODEX_HOME", &codex)
+        .output()
+        .unwrap());
+    assert_eq!(
+        env.seen_in("project/pinned", "codex"),
+        "",
+        "the pinned codex ran: {run}"
+    );
+    assert_eq!(
+        env.seen("codex").lines().count(),
+        1,
+        "your codex renews: {run}"
+    );
+}
+
+#[test]
+fn opencode_is_yours_and_runs_from_the_home_folder() {
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false, "opencode": true }} }}"#,
+        free_port()
+    ));
+    // Each records the folder it runs in; `serve` then ends without an address, which fails the read at once.
+    for folder in ["bin", "project/bin"] {
+        env.script(
+            folder,
+            "opencode",
+            "echo \"%CD%\" >> \"%~dp0%~n0.seen\"",
+            "echo \"$PWD\" >> \"$0.seen\"",
+        );
+    }
+
+    // `--version`, then `serve`.
+    let status = Run(env.in_project(&["opencode", "status"]).output().unwrap());
+    let refresh = Run(env.in_project(&["refresh"]).output().unwrap());
+    assert_eq!(
+        env.seen_in("project/bin", "opencode"),
+        "",
+        "{status}{refresh}"
+    );
+    // macOS's temporary folder is behind a link, which the shell resolves.
+    let home = env.dir.join("home");
+    let home = if cfg!(windows) {
+        home
+    } else {
+        home.canonicalize().unwrap()
+    };
+    let home = plain(&home.to_string_lossy());
+    let seen = env.seen("opencode");
+    assert!(seen.lines().count() >= 2, "{seen}{status}{refresh}");
+    for folder in seen.lines() {
+        assert_eq!(folder.trim(), home, "{status}{refresh}");
+    }
 }

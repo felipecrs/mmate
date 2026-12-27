@@ -227,7 +227,8 @@ mod os {
     const WAIT: Duration = Duration::from_secs(30);
 
     fn run(program: &str, args: &[&str], input: &str) -> Result<Output, String> {
-        let mut child = Command::new(program)
+        // It is handed your key.
+        let mut child = Command::new(crate::launch::own_program(program))
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

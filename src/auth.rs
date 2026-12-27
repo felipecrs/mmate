@@ -311,7 +311,7 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
     if !renew || expires > now_ms() + 120_000 {
         return Some((token, account));
     }
-    let renew = codex_renewal(crate::launch::find_real("codex")?);
+    let renew = codex_renewal(crate::launch::find_own("codex")?);
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, a, _)| (t, a))
 }
@@ -370,7 +370,7 @@ fn claude_code_token(renew: bool) -> Option<String> {
     }
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
     // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
-    let renew = claude_renewal(crate::launch::find_real("claude")?);
+    let renew = claude_renewal(crate::launch::find_own("claude")?);
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, _)| t)
 }
