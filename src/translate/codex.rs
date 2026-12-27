@@ -612,7 +612,13 @@ pub fn request(body: &Value) -> Value {
                 if let Some(last) = blocks.last_mut() {
                     *last = marked(last.take(), item);
                 }
-                if role == "system" || role == "developer" {
+                let system_role = role == "system" || role == "developer";
+                // Once the model has answered, `system` must not change: Claude refuses a request whose
+                // prompt differs from the one it thought under. The message goes where it was said.
+                if system_role && messages.iter().any(|m| m["role"] == "assistant") {
+                    blocks.retain(|b| b["type"] == "text");
+                    push(&mut messages, "user", blocks);
+                } else if system_role {
                     for b in &blocks {
                         system.push_str(&format!("\n\n{}", b["text"].as_str().unwrap_or("")));
                         if !b["cache_control"].is_null() {
@@ -912,8 +918,14 @@ impl Stream {
             }
             "message_delta" => {
                 self.stop = v["delta"]["stop_reason"].as_str().map(String::from);
-                if let Some(n) = v["usage"]["output_tokens"].as_u64() {
-                    self.usage["output_tokens"] = json!(n);
+                // A translated model says 0 input in `message_start`: the real counts come here.
+                if !self.usage.is_object() {
+                    self.usage = json!({});
+                }
+                for (k, n) in v["usage"].as_object().into_iter().flatten() {
+                    if !n.is_null() {
+                        self.usage[k] = n.clone();
+                    }
                 }
             }
             "message_stop" => self.complete(out),
@@ -1503,6 +1515,38 @@ mod tests {
         );
         assert!(!text.contains("response.completed"), "{text}");
         assert!(s.finish().is_empty(), "nothing follows a failure");
+    }
+
+    #[test]
+    fn a_translated_models_input_counts_come_with_the_last_event() {
+        let mut s = Stream::new("m", Names::default());
+        let mut out = vec![];
+        for e in [
+            json!({ "type": "message_start", "message": { "id": "m", "usage": { "input_tokens": 0, "output_tokens": 0 } } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "input_tokens": 9, "cache_read_input_tokens": 4, "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ] {
+            out.extend(s.feed(format!("data: {e}\n").as_bytes()));
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"input_tokens\":13"), "{text}");
+    }
+
+    #[test]
+    fn a_later_developer_message_leaves_the_system_prompt_alone() {
+        let said = |role: &str, text: &str| json!({ "type": "message", "role": role, "content": [{ "type": "input_text", "text": text }] });
+        let input = [
+            said("developer", "a"),
+            said("user", "hi"),
+            said("assistant", "ok"),
+            said("developer", "b"),
+        ];
+        let r = request(&json!({ "input": input }));
+        assert_eq!(r["system"], "a");
+        assert_eq!(
+            r["messages"][2],
+            json!({ "role": "user", "content": [{ "type": "text", "text": "b" }] })
+        );
     }
 
     #[test]

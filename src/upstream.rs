@@ -532,6 +532,10 @@ pub fn prepare(
     strip_first_party_only(&mut src);
     let level = src["output_config"]["effort"].as_str().map(str::to_string);
     src["model"] = json!(m.id);
+    // The router did this already, to log it: the VS Code core comes here with no router before it.
+    if reads_as_claude(p, m) {
+        crate::translate::for_anthropic(&mut src);
+    }
     if !m.vision {
         strip_images(&mut src);
     }
@@ -792,6 +796,13 @@ pub fn mark_cache(r: &Resolved, body: &mut Value) {
     }
 }
 
+/// Whether a Claude reads the request, at Anthropic or behind a gateway: it takes only its own thinking
+/// signatures and plain call ids.
+pub fn reads_as_claude(p: &Provider, m: &Model) -> bool {
+    p.api == Api::Messages
+        && (p.base_url.contains("//api.anthropic.com") || m.id.contains("claude"))
+}
+
 /// The headers that say what a request carries, for the providers that ask for them.
 fn mark(p: &Provider, headers: &mut HeaderMap, request: &Value) {
     if let Some(name) = &p.initiator_header {
@@ -852,6 +863,29 @@ mod tests {
             true
         );
         assert!(!kept["toolConfig"].is_null());
+    }
+
+    #[test]
+    fn a_claude_behind_a_messages_provider_gets_only_history_it_takes() {
+        let c = cfg(
+            r#"{ "c": { "provider": "a", "id": "anthropic/claude-x" }, "g": { "provider": "a", "id": "glm" } }"#,
+            "",
+        );
+        let request = json!({ "model": "x", "messages": [{ "role": "assistant", "content": [
+            { "type": "thinking", "thinking": "t", "signature": "gm:S" },
+            { "type": "tool_use", "id": "a.b:0", "name": "n", "input": {} }] }] });
+        let sent = |model: &str| {
+            let r = c.resolve(model).unwrap();
+            prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body["messages"]
+                [0]["content"]
+                .clone()
+        };
+        assert_eq!(
+            sent("c"),
+            json!([{ "type": "tool_use", "id": "a_b_0", "name": "n", "input": {} }])
+        );
+        // Another model behind the same provider may want its thinking back.
+        assert_eq!(sent("g"), request["messages"][0]["content"]);
     }
 
     #[test]

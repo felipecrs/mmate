@@ -718,7 +718,8 @@ impl Stream {
                     let id = c["id"]
                         .as_str()
                         .map(str::to_string)
-                        .unwrap_or_else(|| format!("toolu_{n}"));
+                        // Made from the reply's own id: Anthropic refuses a conversation with an id in two turns.
+                        .unwrap_or_else(|| super::textcall::id(&message_id(&self.id), n as usize));
                     self.block(out, Open::Tool(n), json!({ "type": "tool_use", "id": id, "name": c["function"]["name"], "input": {} }));
                     self.tools.push((n, i));
                     self.calls.push(Call {
@@ -1050,6 +1051,15 @@ mod tests {
         let reply = crate::threads::message_of(&out).unwrap();
         assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"), "{out}");
         assert_eq!(reply.content.len(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_call_with_no_id_gets_one_of_its_replys_own() {
+        let out = replied(&[
+            json!({ "tool_calls": [{ "index": 0, "function": { "name": "ls", "arguments": "{}" } }] }),
+        ]);
+        // From the reply's id, so the next turn's call has another.
+        assert!(out.contains("\"id\":\"toolu_1_0\""), "{out}");
     }
 
     #[test]
