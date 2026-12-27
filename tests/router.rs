@@ -447,6 +447,167 @@ async fn a_thread_is_continued_on_claude_only() {
         .unwrap();
     let seen = r.anthropic.lock().unwrap()[0].body.clone().unwrap();
     assert_eq!(seen["thread"]["type"], "continue");
+
+    // A thread's own path is a model call too, whether or not the body says `thread`. One that names no model
+    // cannot be told apart, so it is not passed on either.
+    let path = "/v1/messages/threads/msg_1/messages";
+    for body in [
+        continued("haiku"),
+        json!({ "model": "haiku", "messages": [] }),
+        json!({ "messages": [] }),
+    ] {
+        let res = call(&r, path, body).await;
+        assert_eq!(res.status(), 404);
+        assert_eq!(
+            json(res).await["error"]["details"]["error_code"],
+            "thread_not_found"
+        );
+    }
+    assert!(r.gateway.lock().unwrap().is_empty());
+    call(
+        &r,
+        path,
+        json!({ "model": "claude-opus-5-5", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let anthropic = r.anthropic.lock().unwrap();
+    assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
+}
+
+/// A provider that answers every request with `status`, asking to be left alone for 42 s.
+async fn refusing(status: u16) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reply = move || async move {
+        Response::builder()
+            .status(status)
+            .header("retry-after", "42")
+            .body(Body::from(r#"{"error":{"message":"no"}}"#))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
+    init();
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let (down, limited) = (refusing(500).await, refusing(429).await);
+    let gone = refusing(404).await;
+    // Takes connections and never answers one.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hung = silent.local_addr().unwrap();
+    // The config with the aliases `aliases`, so that each way of failing gets one.
+    let config = |aliases: &str| {
+        Config::parse(&format!(
+            r#"{{
+          "listen": {{ "port": 0 }},
+          "auditLog": "",
+          "sources": {{ "codex": false }},
+          "providers": {{
+            "down": {{ "api": "chat", "baseUrl": "http://{down}" }},
+            "limited": {{ "api": "chat", "baseUrl": "http://{limited}" }},
+            "plain": {{ "api": "messages", "baseUrl": "http://{down}" }},
+            "gone": {{ "api": "messages", "baseUrl": "http://{gone}" }},
+            "strict": {{ "api": "messages", "baseUrl": "http://{hung}", "timeoutSeconds": 1,
+              "countTokens": "provider" }},
+            "hung": {{ "api": "messages", "baseUrl": "http://{hung}", "timeoutSeconds": 1 }}
+          }},
+          "models": {{
+            "down": {{ "provider": "down", "id": "d" }},
+            "limited": {{ "provider": "limited", "id": "l" }},
+            "chained": {{ "provider": "plain", "id": "c", "fallback": ["down"] }},
+            "hung": {{ "provider": "hung", "id": "h" }},
+            "strict": {{ "provider": "strict", "id": "s" }},
+            "lone": {{ "provider": "gone", "id": "a" }},
+            "missing": {{ "provider": "gone", "id": "m", "fallback": ["down"] }}
+          }},
+          "harnesses": {{ "claude": {{
+            "anthropic": "http://{an}",
+            "models": {aliases},
+            "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x", "opus": "claude-opus-x" }},
+            "fallbackToNative": true
+          }} }}
+        }}"#
+        ))
+        .unwrap()
+    };
+    let (router, _handle) = router::spawn(config(
+        r#"{ "haiku": "down", "sonnet": "chained", "opus": "hung" }"#,
+    ))
+    .await
+    .unwrap();
+    let (second, _handle2) = router::spawn(config(r#"{ "haiku": "missing", "sonnet": "lone" }"#))
+        .await
+        .unwrap();
+    let send_to = async |router: SocketAddr, path: &str, model: &str| {
+        let body = json!({ "model": model, "max_tokens": 8, "input": "hi",
+            "messages": [{ "role": "user", "content": "hi" }] });
+        let res = client()
+            .post(format!("http://{router}{path}"))
+            .header("anthropic-version", "2000-01-01")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .unwrap();
+        let wait = res.headers().get("retry-after").cloned();
+        (res.status().as_u16(), wait, res.text().await.unwrap())
+    };
+    let send = async |path: &str, model: &str| send_to(router, path, model).await;
+
+    // The count of a provider that says nothing is estimated once its time is up.
+    let (status, _, text) = send("/v1/messages/count_tokens", "mmate-opus").await;
+    assert_eq!(status, 200);
+    assert!(text.contains("input_tokens"), "{text}");
+    // One that must be asked is a 504.
+    assert_eq!(send("/v1/messages/count_tokens", "strict").await.0, 504);
+
+    // A 404 stops a chain there, and Claude is not asked in place of the rest of it.
+    assert_eq!(send_to(second, "/v1/messages", "mmate-haiku").await.0, 404);
+    assert!(anthropic.lock().unwrap().is_empty());
+    // A model with no chain has nothing else to try.
+    assert_eq!(send_to(second, "/v1/messages", "mmate-sonnet").await.0, 200);
+    anthropic.lock().unwrap().clear();
+
+    for (alias, claude) in [
+        ("mmate-haiku", "claude-haiku-x"),
+        ("mmate-sonnet", "claude-sonnet-x"),
+        ("mmate-opus", "claude-opus-x"),
+    ] {
+        let (status, _, text) = send("/v1/messages", alias).await;
+        assert_eq!(status, 200, "{alias}: {text}");
+        let seen = anthropic.lock().unwrap().last().unwrap().body.clone();
+        assert_eq!(seen.unwrap()["model"], claude);
+    }
+
+    // A translated model's 429 says how long to wait, and it is no reason to spend the subscription.
+    for path in ["/v1/messages", "/v1/responses", "/v1/chat/completions"] {
+        let (status, wait, _) = send(path, "limited").await;
+        assert_eq!(status, 429, "{path}");
+        assert_eq!(wait.expect(path), "42", "{path}");
+    }
+    // A continued thread is sent back whole, not to Claude: that 404 is the router's own.
+    let res = client()
+        .post(format!("http://{router}/v1/messages"))
+        .body(
+            json!({ "model": "mmate-haiku", "thread": { "type": "continue" }, "messages": [] })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+    assert_eq!(anthropic.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -1395,6 +1556,139 @@ async fn a_responses_reply_has_its_usage_counted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A tool turn on a `gemini` provider: the model is in the URL, the thought signature comes back with the result.
+#[tokio::test]
+async fn a_gemini_tool_turn_carries_its_thought_signature_back() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    let seen = Log::default();
+    let app = Router::new()
+        .fallback(
+            |State(seen): State<Log>, req: Request<Body>| async move {
+                let path = req.uri().to_string();
+                let headers: HashMap<String, String> = req
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+                    .collect();
+                let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                seen.lock().unwrap().push(Seen {
+                    path: path.clone(),
+                    headers,
+                    body: serde_json::from_slice(&bytes).ok(),
+                });
+                let usage = json!({ "promptTokenCount": 100, "cachedContentTokenCount": 64, "candidatesTokenCount": 5,
+                    "thoughtsTokenCount": 2 });
+                let reply = |part: Value| json!({ "responseId": "r", "usageMetadata": usage,
+                    "candidates": [{ "finishReason": "STOP", "content": { "role": "model", "parts": [part] } }] });
+                if path.contains(":streamGenerateContent") {
+                    let call = reply(json!({ "functionCall": { "id": "c1", "name": "ls", "args": { "p": "." } },
+                        "thoughtSignature": "SIG" }));
+                    format!("data: {call}\r\n\r\n")
+                } else {
+                    reply(json!({ "text": "done" })).to_string()
+                }
+            },
+        )
+        .with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-gemini-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "gemini", "baseUrl": format!("http://{up}/v1beta"), "auth": { "env": "TEST_USER" } } },
+            "models": { "flash": { "provider": "g", "id": "gemini-x", "reasoning": { "levels": ["low", "high"] } } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    std::fs::write(dir.join("debug"), "\n").unwrap();
+    let ask = |messages: Value, stream: bool| async move {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": "flash", "max_tokens": 100, "stream": stream, "output_config": { "effort": "high" },
+                    "tools": [{ "name": "ls", "input_schema": { "type": "object" } }], "messages": messages,
+                    "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let hi = json!({ "role": "user", "content": "hi" });
+    let streamed = ask(json!([hi]), true).await;
+    let reply = mmate::threads::message_of(&streamed).unwrap();
+    assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"), "{streamed}");
+    assert_eq!(reply.content[0]["signature"], "gm:SIG");
+    assert_eq!(reply.content[1]["input"], json!({ "p": "." }));
+    let whole = ask(
+        json!([hi, { "role": "assistant", "content": reply.content },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "a.txt" }] }]),
+        false,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&whole).unwrap()["content"][0]["text"],
+        "done",
+        "{whole}"
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0].path,
+            "/v1beta/models/gemini-x:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(seen[1].path, "/v1beta/models/gemini-x:generateContent");
+        assert_eq!(seen[0].headers["x-goog-api-key"], "tester");
+        assert!(!seen[0].headers.contains_key("authorization"));
+        let first = seen[0].body.as_ref().unwrap();
+        assert_eq!(
+            first["generationConfig"]["thinkingConfig"],
+            json!({ "includeThoughts": true, "thinkingLevel": "high" })
+        );
+        let second = seen[1].body.as_ref().unwrap();
+        assert_eq!(
+            second["contents"][1]["parts"][0]["thoughtSignature"], "SIG",
+            "{second}"
+        );
+        assert_eq!(
+            second["contents"][2]["parts"][0]["functionResponse"]["name"],
+            "ls"
+        );
+    }
+    // The last line is that of the whole reply: thinking counts as output.
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["id"] == 2).await;
+    assert_eq!(
+        line["dropped"],
+        json!(["disable_parallel_tool_use"]),
+        "{line}"
+    );
+    let dump = std::fs::read_to_string(line["dump"].as_str().unwrap()).unwrap();
+    let dump: Value = serde_json::from_str(&dump).unwrap();
+    assert_eq!(dump["headers"]["x-goog-api-key"], "<redacted>", "{dump}");
+    assert_eq!(
+        (
+            line["inputTokens"].as_u64(),
+            line["cacheReadTokens"].as_u64(),
+            line["outputTokens"].as_u64()
+        ),
+        (Some(100), Some(64), Some(7)),
+        "{line}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Stand-ins for a `chat` and a `messages` provider, which answer a request that is not streamed, and the audit
 /// line of the last one.
 async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
@@ -1404,7 +1698,15 @@ async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
             .unwrap();
-        let reply = if path.ends_with("/chat/completions") {
+        // A request that offers a grouped tool is answered with a call of it.
+        let grouped = String::from_utf8_lossy(&bytes).contains("goals__get_goal");
+        let reply = if path.ends_with("/chat/completions") && grouped {
+            json!({ "id": "c", "choices": [{ "finish_reason": "tool_calls", "message": { "tool_calls": [
+                { "id": "t1", "type": "function", "function": { "name": "goals__get_goal", "arguments": "{}" } } ] } }] })
+        } else if grouped {
+            json!({ "id": "msg_1", "type": "message", "content": [
+                { "type": "tool_use", "id": "t1", "name": "goals__get_goal", "input": {} } ] })
+        } else if path.ends_with("/chat/completions") {
             json!({ "id": "c", "choices": [{ "finish_reason": "stop", "message": { "content": "{}" } }] })
         } else {
             json!({ "id": "msg_1", "type": "message", "content": [{ "type": "text", "text": "{}" }] })
@@ -1448,28 +1750,34 @@ async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
     (r, audit)
 }
 
-/// JSON mode has no field on the Messages API, and a `namespace` of tools none anywhere.
+/// JSON mode has no field on the Messages API, nor has a `namespace` of tools or a `custom` one.
 #[tokio::test]
-async fn codex_json_mode_is_emulated_and_the_tools_left_out_are_logged() {
+async fn codex_json_mode_and_grouped_tools_are_emulated() {
     let (r, audit) = translating("codex-left").await;
     for (n, model) in ["chat", "claude"].into_iter().enumerate() {
         let body = json!({ "model": model, "input": "hi", "text": { "format": { "type": "json_object" } }, "tools": [
             { "type": "function", "name": "ls" },
             { "type": "namespace", "name": "goals", "tools": [{ "type": "function", "name": "get_goal" }] },
             { "type": "custom", "name": "apply_patch" } ] });
-        assert_eq!(call(&r, "/v1/responses", body).await.status(), 200);
+        let answer = call(&r, "/v1/responses", body).await;
+        assert_eq!(answer.status(), 200);
+        let answer: Value = serde_json::from_str(&answer.text().await.unwrap()).unwrap();
+        // The call goes back under its group.
+        let item = &answer["output"][0];
+        assert_eq!(
+            (&item["namespace"], &item["name"]),
+            (&json!("goals"), &json!("get_goal")),
+            "{answer}"
+        );
         let sent = r.gateway.lock().unwrap()[n].body.clone().unwrap();
         assert!(sent.to_string().contains("one JSON object"), "{sent}");
-        assert_eq!(sent["tools"].as_array().unwrap().len(), 1, "{sent}");
+        assert_eq!(sent["tools"].as_array().unwrap().len(), 3, "{sent}");
+        assert!(sent.to_string().contains("goals__get_goal"), "{sent}");
         let line = line_of(&audit, |l| {
             l["model"] == format!("v/{model}") || l["handle"] == model
         })
         .await;
-        assert_eq!(
-            line["dropped"],
-            json!(["namespace tools", "custom tools"]),
-            "{line}"
-        );
+        assert_eq!(line["dropped"], Value::Null, "{line}");
     }
     let _ = std::fs::remove_file(&audit);
 }

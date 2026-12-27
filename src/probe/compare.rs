@@ -19,6 +19,7 @@ pub fn api_name(api: Api) -> &'static str {
         Api::Chat => "chat",
         Api::Messages => "messages",
         Api::Responses => "responses",
+        Api::Gemini => "gemini",
     }
 }
 
@@ -31,9 +32,10 @@ pub fn parse_shape(text: &str) -> Result<Shape, String> {
         "chat" => Api::Chat,
         "messages" => Api::Messages,
         "responses" => Api::Responses,
+        "gemini" => Api::Gemini,
         other => {
             return Err(format!(
-                "\"{other}\" is not an API: chat, messages or responses"
+                "\"{other}\" is not an API: chat, messages, responses or gemini"
             ));
         }
     };

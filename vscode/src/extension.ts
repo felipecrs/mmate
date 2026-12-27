@@ -80,7 +80,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   const showStatus = () => {
     const problem = unreachable ?? (health.failing ? health.lastError : undefined)
     const off = config().get<string>("completions.mode") === "off"
-    const editsOff = config().get<string>("nextEdit.mode") === "off"
+    const editsOff = config().get<string>("nextEdit.mode") === "off" || !!nextEdits.refused
     const model = completions.modelInfo.currentModelId
     status.text = problem ? "$(warning) mmate" : off ? `$(sparkle) mmate ${editsOff ? "off" : "completions off"}` : `$(sparkle) ${model || "mmate"}`
     const what = off
@@ -209,6 +209,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
       void refresh()
     }),
   )
+  if (nextEdits.refused) log.warn(`No next edit suggestions: ${nextEdits.refused}`)
   void refresh()
   // The router may start after the editor, or change its models: look again now and then.
   const timer = setInterval(() => {

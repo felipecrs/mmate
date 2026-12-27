@@ -145,6 +145,11 @@ works too), and **Edit Models and Providers** opens the setting. `mmate.mode` pi
 `router` only the router, `standalone` only the core. When `auto` goes to the core, the `mmate` output
 channel (**Show Log**) says why the router was passed over.
 
+A repository's `.vscode/settings.json` cannot set `mmate.binary`, `mmate.url` or `mmate.config`, so it
+cannot make the extension run its program, call its server or send it a key. `mmate.binary` and
+`mmate.url` come from your user settings, but in a remote window (SSH, WSL, a container) only from the
+remote settings. `mmate.config` comes from the user settings of your default profile.
+
 The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
 provider's model list, and the dashboard's view of every request. In a browser the page itself calls the
 provider, so only providers that allow cross-origin requests work there (OpenAI-style APIs and

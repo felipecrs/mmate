@@ -219,6 +219,7 @@ fn api_what(api: &str) -> &'static str {
         "chat" => "OpenAI chat completions",
         "messages" => "Anthropic Messages",
         "responses" => "OpenAI Responses",
+        "gemini" => "Google Gemini",
         _ => "",
     }
 }

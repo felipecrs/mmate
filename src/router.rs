@@ -189,7 +189,11 @@ fn dump_request(
                 Some(p) => {
                     matches!(
                         k.as_str(),
-                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                        "authorization"
+                            | "x-api-key"
+                            | "x-goog-api-key"
+                            | "cookie"
+                            | "proxy-authorization"
                     ) || p
                         .auth
                         .header
@@ -1197,7 +1201,7 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
             "this router takes no requests from a web page",
         );
     }
-    if req.method() != Method::POST || req.uri().path() != "/v1/messages" {
+    if req.method() != Method::POST || !is_messages(req.uri().path()) {
         return serve(State(app), req).await;
     }
     let (mut parts, body) = req.into_parts();
@@ -1221,7 +1225,7 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
         && let Some(body) = &mut parsed
         && harness_of(&parts.headers, false) == Some("claude")
         && let Some(key) = stuck::key(&parts.headers)
-        && !threadless(&cfg, body, parts.extensions.get())
+        && !threadless(&cfg, parts.uri.path(), body, parts.extensions.get())
     {
         let profile = parts.extensions.get::<Profile>().cloned();
         let profile = profile.as_ref();
@@ -1289,7 +1293,17 @@ async fn with_fallbacks(
 ) -> Response<Body> {
     let cfg = app.cfg();
     let profile = parts.extensions.get();
-    let chain: Vec<String> = match parsed.as_ref().map(|p| route(&cfg, p, profile)) {
+    let route = parsed.as_ref().map(|p| route(&cfg, p, profile));
+    // `fallbackToNative`: the Claude model that answers for an alias whose own model cannot. A continued thread
+    // never gets there: `serve` answers it `thread_not_found` first, on the second pass too.
+    let claude = match &route {
+        Some(Route::Tap {
+            handle,
+            fallback: Some(claude),
+        }) if cfg.resolve(handle).is_some() => Some((handle.clone(), claude.clone())),
+        _ => None,
+    };
+    let chain: Vec<String> = match route {
         // The route names the model as the client sent it, which may be a bare name or the provider's id.
         Some(Route::Tap { handle, .. }) => cfg
             .resolve(&handle)
@@ -1302,6 +1316,46 @@ async fn with_fallbacks(
             .unwrap_or_default(),
         _ => vec![],
     };
+    // A 404 stops a chain before its end, so only a model with no `fallback` list goes to Claude on one.
+    let alone = chain.is_empty();
+    let res = along(app.clone(), parts, bytes.clone(), parsed, chain).await;
+    match claude {
+        // Opt-in: a delegate whose provider is gone is answered by Claude instead.
+        Some((handle, model))
+            if res.status().is_server_error() || alone && res.status() == StatusCode::NOT_FOUND =>
+        {
+            // The model of the chain that answered last, which its reply names.
+            let who = res.headers().get("x-mmate-model");
+            let who = who.and_then(|v| v.to_str().ok()).unwrap_or(&handle);
+            let why = format!(
+                "{who} answered {}, fell back to {model}",
+                res.status().as_u16()
+            );
+            // The failed attempt is over: its audit line must not wait for Claude's answer.
+            drop(res);
+            let mut request = switch::request(parts, bytes);
+            request.extensions_mut().insert(ToClaude { model, why });
+            retryable(serve(State(app), request).await).await
+        }
+        _ => res,
+    }
+}
+
+/// A Claude model to send this request to as it is, instead of where its route says, and why.
+#[derive(Clone)]
+struct ToClaude {
+    model: String,
+    why: String,
+}
+
+/// Tries the models of `chain` in order, or the request as it is when there is none.
+async fn along(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    parsed: Option<Value>,
+    chain: Vec<String>,
+) -> Response<Body> {
     if chain.is_empty() {
         return retryable(serve(State(app), switch::request(parts, bytes)).await).await;
     }
@@ -1339,14 +1393,32 @@ fn to_own_model(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
     matches!(route(cfg, body, profile), Route::Tap { handle, .. } if cfg.resolve(&handle).is_some())
 }
 
-/// Whether a request continues a thread that a model of the user's cannot have.
-fn threadless(cfg: &Config, body: &Value, profile: Option<&Profile>) -> bool {
+/// Whether `path` is a message thread's own, `/v1/messages/threads/{id}/messages`: Claude Code 2.1.352 and later may
+/// continue a thread there, and from January 5, 2027 does so behind any proxy (its changelog; the path is in its
+/// binary).
+fn is_thread_path(path: &str) -> bool {
+    path.strip_prefix("/v1/messages/threads/")
+        .and_then(|p| p.strip_suffix("/messages"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// Whether `path` asks a model for a reply in the Anthropic API.
+fn is_messages(path: &str) -> bool {
+    path == "/v1/messages" || is_thread_path(path)
+}
+
+/// Whether a request continues a thread that a model of the user's cannot have. One on a thread's path that names no
+/// model counts too: it cannot be told whose it is, and the whole conversation then comes to `/v1/messages`.
+fn threadless(cfg: &Config, path: &str, body: &Value, profile: Option<&Profile>) -> bool {
+    if is_thread_path(path) {
+        return !body["model"].is_string() || to_own_model(cfg, body, profile);
+    }
     body["thread"]["type"] == "continue" && to_own_model(cfg, body, profile)
 }
 
 /// Whether a request asks a model for a reply, or to count its tokens.
 fn is_model_call(method: &Method, path: &str) -> bool {
-    *method == Method::POST && matches!(path, "/v1/messages" | "/v1/messages/count_tokens")
+    *method == Method::POST && (is_messages(path) || path == "/v1/messages/count_tokens")
 }
 
 /// Whether a request is from a client of Anthropic's API, or is Codex asking for its own catalog.
@@ -1567,7 +1639,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     // for one it lost, and Claude Code sends the whole conversation. Not audited: the resend is.
     let profile = parts.extensions.get::<Profile>();
     let own = to_own_model(&cfg, &parsed, profile);
-    if !counting && own && parsed["thread"]["type"] == "continue" {
+    if !counting && threadless(&cfg, &path, &parsed, profile) {
         return thread_not_found("mmate: this model has no thread, send the whole conversation");
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
@@ -1627,8 +1699,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         )
     };
 
+    // Sent here by `fallbackToNative`, after the alias's own model failed.
+    if let Some(ToClaude { model, why }) = parts.extensions.get() {
+        parsed["model"] = json!(model);
+        record.model = Some(model.clone());
+        record.error = Some(why.clone());
+        return to_claude(record, &parsed).await;
+    }
     // Delegate ids stand for a configured model, or for Claude when the session chose that.
-    let (handle, claude_fallback) = match route(&cfg, &parsed, profile) {
+    let handle = match route(&cfg, &parsed, profile) {
         Route::Native(claude) => {
             if let Some(claude) = claude {
                 parsed["model"] = Value::String(claude.clone());
@@ -1636,7 +1715,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             }
             return to_claude(record, &parsed).await;
         }
-        Route::Tap { handle, fallback } => (handle, fallback),
+        Route::Tap { handle, .. } => handle,
     };
     let Some(mut r) = cfg.resolve(&handle) else {
         // Claude's own models go to Claude; anything else is a model name with a typo in it, which
@@ -1703,6 +1782,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.upstream_effort = p.body["reasoning_effort"]
         .as_str()
         .or(p.body["output_config"]["effort"].as_str())
+        .or(p.body["generationConfig"]["thinkingConfig"]["thinkingLevel"].as_str())
         .map(str::to_string);
     if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
@@ -1726,25 +1806,20 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if counting {
         let estimate = json!({ "input_tokens": out.len().div_ceil(4) });
         let auto = r.provider.count_tokens == CountTokens::Auto;
-        return match app
-            .client
-            .post(&p.url)
-            .headers(p.headers)
-            .body(out)
-            .send()
-            .await
-        {
-            Ok(res) if auto && !res.status().is_success() => {
+        let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
+        let sent = app.client.post(&p.url).headers(p.headers).body(out).send();
+        return match tokio::time::timeout(limit, sent).await {
+            Ok(Ok(res)) if auto && !res.status().is_success() => {
                 record.status = 200;
                 json_response(StatusCode::OK, &estimate)
             }
-            Ok(res) => relay(res, record),
-            Err(e) if auto => {
+            Ok(Ok(res)) => relay(res, record),
+            Ok(Err(e)) if auto => {
                 record.status = 200;
                 record.error = Some(crate::upstream::why(&e));
                 json_response(StatusCode::OK, &estimate)
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let why = crate::upstream::why(&e);
                 record.status = 502;
                 record.error = Some(why.clone());
@@ -1753,52 +1828,22 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                     &format!("{} unreachable: {why}", r.provider_name),
                 )
             }
+            Err(_) if auto => {
+                record.status = 200;
+                record.error = Some(format!("no count within {} s", limit.as_secs()));
+                json_response(StatusCode::OK, &estimate)
+            }
+            Err(_) => timed_out(record, limit),
         };
     }
-    let Some(claude) = claude_fallback else {
-        return app
-            .forward(
-                record,
-                p.url,
-                parts.method,
-                p.headers,
-                reqwest::Body::from(out),
-            )
-            .await;
-    };
-    // Opt-in: a delegate whose provider is gone is answered by Claude instead.
-    match app
-        .client
-        .post(&p.url)
-        .headers(p.headers)
-        .body(out)
-        .send()
-        .await
-    {
-        Ok(res) if res.status().as_u16() != 404 && !res.status().is_server_error() => {
-            relay(res, record)
-        }
-        failed => {
-            record.error = Some(match failed {
-                Ok(res) => format!(
-                    "{} answered {}, fell back to {claude}",
-                    r.provider_name,
-                    res.status()
-                ),
-                Err(e) => format!(
-                    "{} unreachable ({}), fell back to {claude}",
-                    r.provider_name,
-                    crate::upstream::why(&e)
-                ),
-            });
-            record.target = "anthropic".into();
-            record.upstream_model = None;
-            record.timeout = None;
-            record.handle = None;
-            parsed["model"] = Value::String(claude);
-            to_claude(record, &parsed).await
-        }
-    }
+    app.forward(
+        record,
+        p.url,
+        parts.method,
+        p.headers,
+        reqwest::Body::from(out),
+    )
+    .await
 }
 
 fn openai_error(status: StatusCode, message: &str) -> Response<Body> {
@@ -2097,12 +2142,14 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         inner = inner.header("x-claude-code-session-id", id);
     }
     // The translation carries no tool OpenAI runs itself.
-    let target = if r.provider.api == Api::Chat {
-        "chat"
-    } else {
-        "messages"
+    let target = match r.provider.api {
+        Api::Chat => "chat",
+        Api::Gemini => "gemini",
+        _ => "messages",
     };
     let left = crate::translate::codex::gaps(&parsed, target);
+    // The reply's calls go back under the client's own names.
+    let names = crate::translate::codex::Names::of(&parsed);
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
@@ -2116,10 +2163,14 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             .await
             .unwrap_or_default();
         let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        return openai_error(
+        let mut res = openai_error(
             head.status,
             v["error"]["message"].as_str().unwrap_or("the model failed"),
         );
+        if let Some(wait) = head.headers.get("retry-after") {
+            res.headers_mut().insert("retry-after", wait.clone());
+        }
+        return res;
     }
     if !streaming {
         let bytes = axum::body::to_bytes(body, MAX_BODY)
@@ -2127,7 +2178,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             .unwrap_or_default();
         return match serde_json::from_slice::<Value>(&bytes) {
             Ok(m) => {
-                let mut out = crate::translate::codex::message(&m);
+                let mut out = crate::translate::codex::message(&m, &names);
                 out["model"] = json!(model);
                 json_response(StatusCode::OK, &out)
             }
@@ -2135,7 +2186,9 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         };
     }
     use futures_util::StreamExt;
-    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(&model)));
+    let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(
+        &model, names,
+    )));
     let last = translator.clone();
     let chunks = body
         .into_data_stream()
@@ -2391,7 +2444,9 @@ async fn completions_pivot(
         // No way to turn reasoning off.
         Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
         // A Responses model with no reasoning setup is not sent the setting.
-        Some(_) => r.provider.api == Api::Responses && r.model.reasoning.is_none(),
+        Some(_) => {
+            matches!(r.provider.api, Api::Responses | Api::Gemini) && r.model.reasoning.is_none()
+        }
         None => false,
     };
     if lost {
@@ -2491,55 +2546,64 @@ fn event_stream(body: Body) -> Response<Body> {
     response
 }
 
-/// The reply stream of a translated model: chat completions or Responses.
+/// The reply stream of a translated model: chat completions, Responses or Gemini.
 enum Translator {
     Chat(crate::translate::chat::Stream),
     Responses(crate::translate::responses::Stream),
+    Gemini(crate::translate::gemini::Stream),
 }
 
 impl Translator {
-    fn new(responses: bool, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
-        if responses {
-            Translator::Responses(
+    fn new(api: Api, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
+        match api {
+            Api::Responses => Translator::Responses(
                 crate::translate::responses::Stream::new(model, hold).offering(offered),
-            )
-        } else {
-            Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
+            ),
+            Api::Gemini => Translator::Gemini(
+                crate::translate::gemini::Stream::new(model, hold).offering(offered),
+            ),
+            _ => {
+                Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
+            }
         }
     }
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.feed(bytes),
             Translator::Responses(s) => s.feed(bytes),
+            Translator::Gemini(s) => s.feed(bytes),
         }
     }
     fn host(&self) -> Option<String> {
         match self {
             Translator::Chat(s) => s.host(),
-            Translator::Responses(_) => None,
+            Translator::Responses(_) | Translator::Gemini(_) => None,
         }
     }
     fn pending(&self) -> Vec<crate::translate::chat::PendingCall> {
         match self {
             Translator::Chat(s) => s.pending(),
             Translator::Responses(s) => s.pending(),
+            Translator::Gemini(s) => s.pending(),
         }
     }
     fn finish(&mut self) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.finish(),
             Translator::Responses(s) => s.finish(),
+            Translator::Gemini(s) => s.finish(),
         }
     }
     fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.finish_with(safeguards),
             Translator::Responses(s) => s.finish_with(safeguards),
+            Translator::Gemini(s) => s.finish_with(safeguards),
         }
     }
 }
 
-/// A model served through a chat-completions API: the request is translated on the way out and the
+/// A model served through a translated API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
     app: &Arc<App>,
@@ -2551,7 +2615,6 @@ async fn chat_call(
 ) -> Response<Body> {
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
-    let responses = p.api == Api::Responses;
     let offered = crate::translate::callable_tools(asked.0);
     dump_request(
         app,
@@ -2598,6 +2661,7 @@ async fn chat_call(
             record.dropped.extend(left_out);
             break res;
         }
+        let wait = res.headers().get("retry-after").cloned();
         let bytes = res.bytes().await.unwrap_or_default();
         let said = String::from_utf8_lossy(&bytes);
         if p.api == Api::Chat
@@ -2617,10 +2681,14 @@ async fn chat_call(
         if record.dump.is_some() {
             record.reply = bytes.to_vec();
         }
-        return json_response(
+        let mut res = json_response(
             status,
             &crate::translate::chat::error(status.as_u16(), &bytes),
         );
+        if let Some(wait) = wait {
+            res.headers_mut().insert("retry-after", wait);
+        }
+        return res;
     };
     if !streaming {
         record.status = 200;
@@ -2633,7 +2701,29 @@ async fn chat_call(
         // Why the model stopped: a call in its text is only made from a reply it finished.
         let mut finish = None;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
-        let parsed = if responses {
+        let parsed = if p.api == Api::Gemini {
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) => match crate::translate::gemini::response(&v, id) {
+                    Ok((message, said)) => {
+                        record.usage = crate::usage::Tokens::of(&message);
+                        finish = Some(said.to_string());
+                        Ok(message)
+                    }
+                    Err(e) => {
+                        let status = if e["error"]["type"] == "overloaded_error" {
+                            529
+                        } else {
+                            502
+                        };
+                        record.status = status;
+                        record.error = e["error"]["message"].as_str().map(str::to_string);
+                        let status = StatusCode::from_u16(status).expect("a status");
+                        return json_response(status, &e);
+                    }
+                },
+                Err(e) => Err(e),
+            }
+        } else if p.api == Api::Responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
                 Ok(v) => {
                     record.usage = crate::usage::Tokens::of(&v);
@@ -2706,7 +2796,7 @@ async fn chat_call(
     }
     use futures_util::StreamExt;
     let hold = guard.is_some();
-    let translator = Arc::new(Mutex::new(Translator::new(responses, id, hold, offered)));
+    let translator = Arc::new(Mutex::new(Translator::new(p.api, id, hold, offered)));
     let (live, last) = (translator.clone(), translator.clone());
     let mut chunks = Box::pin(
         res.bytes_stream()
@@ -2853,13 +2943,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_translators_are_told_the_tools() {
+    fn every_translator_is_told_the_tools() {
         let tool = serde_json::json!({ "name": "ls", "input_schema": { "type": "object" } });
         let chat: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         let responses: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
-        for (is_responses, reply) in [(false, chat), (true, responses)] {
-            let mut t = Translator::new(is_responses, "m", false, vec![tool.clone()]);
-            let out = String::from_utf8(t.feed(reply)).unwrap();
+        let gemini: &[u8] = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        for (api, reply) in [
+            (Api::Chat, chat),
+            (Api::Responses, responses),
+            (Api::Gemini, gemini),
+        ] {
+            let mut t = Translator::new(api, "m", false, vec![tool.clone()]);
+            let mut out = t.feed(reply);
+            // Gemini sends no `[DONE]`: the end of the stream closes the reply.
+            out.extend(t.finish());
+            let out = String::from_utf8(out).unwrap();
             assert!(out.contains("\"stop_reason\":\"tool_use\""), "{out}");
         }
     }
