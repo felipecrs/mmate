@@ -53,6 +53,7 @@ impl Setup {
             let (path, text) = (
                 dir.join("harness.cmd"),
                 "@echo off
+if \"%1\"==\"debug\" (echo {\"models\":[{\"slug\":\"gpt-x\"}]} & exit /b 0)
 echo ARGS %* > \"%SEEN%\"
 echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
 echo PROXY %HTTP_PROXY% >> \"%SEEN%\"
@@ -63,6 +64,7 @@ echo SPROXY %HTTPS_PROXY% >> \"%SEEN%\"
             let (path, text) = (
                 dir.join("harness.sh"),
                 "#!/bin/sh
+if [ \"$1\" = debug ]; then echo '{\"models\":[{\"slug\":\"gpt-x\"}]}'; exit 0; fi
 echo ARGS \"$@\" > \"$SEEN\"
 echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
 echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
@@ -154,6 +156,21 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
         "the first model is the default: {seen}"
     );
     assert!(seen.contains("exec hi"), "{seen}");
+    // Its `/model` reads a catalog of your models and its own, written for the launch.
+    assert!(seen.contains("model_catalog_json="), "{seen}");
+    let catalog = std::fs::read_to_string(s.dir.join("state").join("codex-models.json")).unwrap();
+    assert!(
+        catalog.contains(r#""slug":"m1""#) && catalog.contains(r#""slug":"gpt-x""#),
+        "{catalog}"
+    );
+    // In native mode Codex keeps its own.
+    let (native, _) = s.run_with("codex", &["exec", "hi"], false, |c| {
+        c.env("MMATE_MODE", "native");
+    });
+    assert!(
+        native.contains("model_provider=mmate") && !native.contains("model_catalog_json"),
+        "{native}"
+    );
     // A model of your own choosing is left alone.
     assert!(
         !s.run("codex", &["-m", "other"], false)

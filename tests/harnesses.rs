@@ -183,6 +183,8 @@ async fn each_harness_on_the_path_is_told_apart_in_the_audit_log() {
             .await
             .unwrap()
     });
+    // Looked up before MMATE_STATE changes, so that a PATH shim of yours is not taken for Codex.
+    let real_codex = mmate::launch::find_real("codex");
     let dir = std::env::temp_dir().join(format!("mmate-harnesses-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -247,6 +249,36 @@ async fn each_harness_on_the_path_is_told_apart_in_the_audit_log() {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
+    }
+    // Codex reads the catalog `mmate codex` writes (ADR 0049): a Codex that wants a field it lacks fails here.
+    if let Some(codex) = real_codex {
+        let config = dir.join("config.jsonc");
+        let listen = json!({ "port": router_addr.port() });
+        std::fs::write(
+            &config,
+            json!({ "listen": listen, "sources": { "codex": false },
+                "providers": { "stand-in": { "api": "messages", "baseUrl": base } },
+                "models": { "standin": { "provider": "stand-in", "id": "stand-in", "context": 123000 } } })
+            .to_string(),
+        )
+        .unwrap();
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_mmate"))
+            .args(["codex", "debug", "models"])
+            .env("MMATE_CONFIG", &config)
+            .env("MMATE_REAL_CODEX", codex)
+            .env("CODEX_HOME", dir.join("codex"))
+            .env_remove("MMATE_MODE")
+            .env_remove("MMATE_BYPASS")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let read: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        let listed = read["models"].as_array().unwrap();
+        assert_eq!(listed[0]["slug"], "standin", "{read}");
+        assert_eq!(listed[0]["context_window"], 123000, "{read}");
+        assert!(listed.len() > 1, "Codex's own models are kept: {read}");
     }
     println!("{}", report.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n---\n"));
