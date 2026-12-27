@@ -1,4 +1,4 @@
-# ADR 0041: Gemini is spoken through generateContent
+# ADR 0043: Gemini is spoken through generateContent
 
 Date: 2026-12-27
 

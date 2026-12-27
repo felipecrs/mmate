@@ -1,4 +1,4 @@
-//! Anthropic Messages <-> Gemini [`generateContent`](https://ai.google.dev/api/generate-content) (ADR 0041).
+//! Anthropic Messages <-> Gemini [`generateContent`](https://ai.google.dev/api/generate-content) (ADR 0043).
 //! The request is rebuilt; the reply stream is turned into chat-completions chunks and finished by the chat
 //! translator, as the Responses one is.
 //!
@@ -246,7 +246,9 @@ fn translate(body: &Value) -> (Value, Vec<&'static str>) {
     // The thoughts are summarised for a client that asked the model to think.
     let thinking = body["thinking"]["type"].as_str();
     let asked = matches!(thinking, Some("enabled" | "adaptive"))
-        || body["output_config"]["effort"].is_string();
+        || body["output_config"]["effort"]
+            .as_str()
+            .is_some_and(|e| e != "off");
     if asked && thinking != Some("disabled") && body["thinking"]["display"] != "omitted" {
         config.insert("thinkingConfig".into(), json!({ "includeThoughts": true }));
     }
@@ -771,6 +773,18 @@ mod tests {
             assert_eq!(content[0]["type"], "tool_use", "{content}");
             assert_eq!(content[1]["signature"], "gm:S", "{content}");
         }
+        // One that cannot be made is not shown.
+        let written = "<invoke name=\"ls\"><parameter name=\"nope\">1</parameter></invoke>";
+        let mut last = part(json!({ "text": "", "thoughtSignature": "S" }));
+        last["candidates"][0]["finishReason"] = json!("STOP");
+        let mut s = Stream::new("g", false).offering(tools);
+        let mut out = s.feed(&sse(&[part(json!({ "text": written })), last]));
+        out.extend(s.finish());
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("event: error") && !text.contains("parameter"),
+            "{text}"
+        );
     }
 
     #[test]

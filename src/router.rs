@@ -189,7 +189,11 @@ fn dump_request(
                 Some(p) => {
                     matches!(
                         k.as_str(),
-                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                        "authorization"
+                            | "x-api-key"
+                            | "x-goog-api-key"
+                            | "cookie"
+                            | "proxy-authorization"
                     ) || p
                         .auth
                         .header

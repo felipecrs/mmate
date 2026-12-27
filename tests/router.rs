@@ -1447,13 +1447,15 @@ async fn a_gemini_tool_turn_carries_its_thought_signature_back() {
     )
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
+    std::fs::write(dir.join("debug"), "\n").unwrap();
     let ask = |messages: Value, stream: bool| async move {
         client()
             .post(format!("http://{router}/v1/messages"))
             .header("content-type", "application/json")
             .body(
                 json!({ "model": "flash", "max_tokens": 100, "stream": stream, "output_config": { "effort": "high" },
-                    "tools": [{ "name": "ls", "input_schema": { "type": "object" } }], "messages": messages })
+                    "tools": [{ "name": "ls", "input_schema": { "type": "object" } }], "messages": messages,
+                    "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } })
                 .to_string(),
             )
             .send()
@@ -1506,6 +1508,14 @@ async fn a_gemini_tool_turn_carries_its_thought_signature_back() {
     }
     // The last line is that of the whole reply: thinking counts as output.
     let line = line_of(&dir.join("audit.jsonl"), |l| l["id"] == 2).await;
+    assert_eq!(
+        line["dropped"],
+        json!(["disable_parallel_tool_use"]),
+        "{line}"
+    );
+    let dump = std::fs::read_to_string(line["dump"].as_str().unwrap()).unwrap();
+    let dump: Value = serde_json::from_str(&dump).unwrap();
+    assert_eq!(dump["headers"]["x-goog-api-key"], "<redacted>", "{dump}");
     assert_eq!(
         (
             line["inputTokens"].as_u64(),

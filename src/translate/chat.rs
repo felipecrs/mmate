@@ -657,7 +657,9 @@ impl Stream {
         }
         // Set by the Responses and Gemini translators: what the next turn must carry, kept in the block's signature.
         if let Some(sig) = delta["reasoning_signature"].as_str() {
-            self.release(out);
+            if self.finish.is_none() {
+                self.release(out);
+            }
             self.start(out);
             let i = self.block(
                 out,

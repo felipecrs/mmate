@@ -121,7 +121,7 @@ Store a key from [Google AI Studio](https://aistudio.google.com/apikey) with `mm
 - `baseUrl` ends with the version. mmate adds `/models/<model>:generateContent`, or `:streamGenerateContent` for a
   streamed reply, and sends the key in `x-goog-api-key` (`auth.header` names another header, such as `authorization`
   for a bearer token).
-- Set `reasoning` for Claude Code's effort level to reach the model, as
+- Set `reasoning` for thought summaries, and for Claude Code's effort level to reach the model, as
   [`thinkingLevel`](https://ai.google.dev/gemini-api/docs/thinking). Which levels a model takes differs.
 - A tool turn that another model wrote goes without its
   [thought signature](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures), which

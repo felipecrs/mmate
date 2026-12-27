@@ -157,7 +157,7 @@ pub struct Provider {
     #[serde(default)]
     pub headers: HashMap<String, Option<HeaderSetting>>,
     /// Headers of the client's request passed on to this provider. Nothing else of the client's
-    /// is, and never its credentials (`authorization`, `x-api-key`, `cookie`).
+    /// is, and never its credentials (`authorization`, `x-api-key`, `x-goog-api-key`, `cookie`).
     #[serde(default = "default_forward_headers")]
     pub forward_headers: Vec<String>,
     /// Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the
@@ -195,7 +195,7 @@ pub struct Provider {
     /// which goes through as it is, nor to a request that sets `tool_choice` to `none`.
     pub instructions: Option<String>,
     /// Seconds to wait for the provider's reply to start: its headers, and for a request translated to a
-    /// chat or Responses API its first token too, or the whole reply when it is not streamed (OpenRouter
+    /// another API its first token too, or the whole reply when it is not streamed (OpenRouter
     /// answers at once and sends only comments while it waits for a host). After that the request ends as
     /// a 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it
     /// streams anything needs more.
@@ -882,7 +882,8 @@ impl Config {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
             for h in p.forward_headers.iter_mut() {
                 *h = h.to_ascii_lowercase();
-                if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {
+                if ["authorization", "x-api-key", "x-goog-api-key", "cookie"].contains(&h.as_str())
+                {
                     return Err(format!(
                         "providers.{name}.forwardHeaders: cannot include \"{h}\", the client's credentials never go to a provider"
                     ));

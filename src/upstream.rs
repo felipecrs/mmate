@@ -575,7 +575,18 @@ pub fn prepare(
             }
             body
         }
-        Api::Gemini => crate::translate::gemini::request(&src),
+        Api::Gemini => {
+            let mut body = crate::translate::gemini::request(&src);
+            // A model with no reasoning setup may refuse the parameter.
+            if m.reasoning.is_none()
+                && let Some(config) = body
+                    .pointer_mut("/generationConfig")
+                    .and_then(Value::as_object_mut)
+            {
+                config.remove("thinkingConfig");
+            }
+            body
+        }
     };
     // A pinned effort is sent whatever the request asked, and also when it asked nothing.
     let pinned = m.reasoning.as_ref().and_then(|r| r.effort.as_deref());
@@ -740,8 +751,35 @@ fn configure(p: &Provider, m: &Model, body: &mut Value, session: Option<&str>) {
             map.remove(field);
         }
     }
+    if p.api == Api::Gemini {
+        drop_gemini(body, drop);
+    }
     for rule in &p.replace {
         replace_text(body, rule.path.as_deref(), &rule.find, &rule.with);
+    }
+}
+
+/// `drop` names a setting as the other APIs do; Gemini has most of them one level down, under its own names.
+fn drop_gemini(body: &mut Value, drop: &[String]) {
+    for field in drop {
+        let name = match field.as_str() {
+            "temperature" => "temperature",
+            "top_p" => "topP",
+            "top_k" => "topK",
+            "stop" | "stop_sequences" => "stopSequences",
+            "max_tokens" => "maxOutputTokens",
+            "tool_choice" => {
+                body.as_object_mut().map(|b| b.remove("toolConfig"));
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(config) = body
+            .pointer_mut("/generationConfig")
+            .and_then(Value::as_object_mut)
+        {
+            config.remove(name);
+        }
     }
 }
 
