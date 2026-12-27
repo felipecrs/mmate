@@ -240,7 +240,7 @@
           ]
         },
         "credential": {
-          "description": "Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.",
+          "description": "Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder or the OS keychain.",
           "type": [
             "string",
             "null"

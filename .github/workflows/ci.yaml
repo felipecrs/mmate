@@ -31,6 +31,18 @@ jobs:
       - run: mise exec -- cargo clippy --locked --all-targets -- -D warnings
       # The tests that need opencode, a ChatGPT sign-in or a network are ignored by default.
       - run: mise exec -- cargo test --locked
+      # `mmate auth keychain` against each system's real store, with fake keys (docs/adr/0041).
+      - if: runner.os != 'Linux'
+        run: mise exec -- cargo test --locked --test keychain -- --ignored --nocapture
+      # Linux has no Secret Service on a runner: check the refusal first, then start one.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y libsecret-tools gnome-keyring
+          env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR MMATE_TEST_NO_KEYCHAIN=1 \
+            mise exec -- cargo test --locked --test keychain -- --ignored --nocapture
+          dbus-run-session -- sh -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
+            mise exec -- cargo test --locked --test keychain -- --ignored --nocapture'
       # What `install desktop` makes of a Claude Code app, and whether macOS still sees the same app after a
       # reinstall: a privacy grant is kept against that (docs/adr/0029). Only a real macOS can check it.
       - if: runner.os == 'macOS'
