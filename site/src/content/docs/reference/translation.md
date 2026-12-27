@@ -48,13 +48,16 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 - **Tool groups** (`namespace`) and **`custom` tools** are left out and logged: the model cannot call
   them. Codex puts its `goals`, `multi_agent_v1` and `message_user` tools in such groups, and the tools of
   every MCP server.
-- **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*`) make it send every tool inside an
-  `additional_tools` input item, which is not translated: the model gets no tools, and the log says
-  `additional_tools`. Under a name of your own, such as `big`, Codex sends its tools as usual.
+- **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*` and a few others) make it send every tool
+  inside an `additional_tools` input item, which is not translated: the model gets no tools, and the log
+  says `additional_tools`. Set Codex's own `model` to a name of yours, such as `big`, and it sends its
+  tools as usual. Mapping a GPT name with `harnesses.codex.models` does not change what Codex sends.
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `custom_tool_call`;
-  content such as `input_file` or an image given by `file_id`; and `reasoning` that another provider
-  encrypted.
+  content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
+  another provider encrypted.
+- **A reasoning summary** is whatever thinking the provider returns. Claude 4.7 and later return none on a
+  `messages` provider unless asked for it, which mmate does not do.
 - **An image a tool returns** (Codex's `view_image`) goes as base64 text, which the model cannot see. The
   log says `tool output images`.
 
