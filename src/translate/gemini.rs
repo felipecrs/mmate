@@ -777,6 +777,9 @@ mod tests {
         let written = "<invoke name=\"ls\"><parameter name=\"nope\">1</parameter></invoke>";
         let mut last = part(json!({ "text": "", "thoughtSignature": "S" }));
         last["candidates"][0]["finishReason"] = json!("STOP");
+        let tools = vec![
+            json!({ "name": "ls", "input_schema": { "type": "object", "properties": { "path": {} } } }),
+        ];
         let mut s = Stream::new("g", false).offering(tools);
         let mut out = s.feed(&sse(&[part(json!({ "text": written })), last]));
         out.extend(s.finish());
