@@ -597,7 +597,7 @@ pub fn prepare(
     if let (Some(rs), Some(l)) = (&m.reasoning, pinned.or(level.as_deref())) {
         apply_reasoning(&mut body, rs, p.api, Some(l));
     } else if p.api == Api::Messages
-        && let Some(l) = level.as_deref().filter(|l| *l != "off")
+        && let Some(l) = level.as_deref().filter(|l| !matches!(*l, "off" | "none"))
     {
         set_path(&mut body, "output_config.effort", json!(l));
     }
@@ -1142,6 +1142,26 @@ mod tests {
             prepare(&r, &req("off"), &client, &env, &no_credential, false).body["reasoning_effort"],
             "none"
         );
+    }
+
+    #[test]
+    fn codexs_none_asks_a_messages_model_for_no_effort() {
+        let c = cfg(r#"{ "m": { "provider": "a", "id": "m" } }"#, "");
+        let sent = |effort| {
+            let r = c.handle("m").unwrap();
+            prepare(
+                &r,
+                &req(effort),
+                &HeaderMap::new(),
+                &env,
+                &no_credential,
+                false,
+            )
+            .body["output_config"]["effort"]
+                .clone()
+        };
+        assert_eq!(sent("none"), Value::Null);
+        assert_eq!(sent("high"), "high");
     }
 
     #[test]

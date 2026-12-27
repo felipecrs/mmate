@@ -77,3 +77,16 @@ pub fn all() -> Vec<Box<dyn Harness>> {
 pub fn named(name: &str) -> Option<Box<dyn Harness>> {
     all().into_iter().find(|h| h.name() == name)
 }
+
+/// Writes a file a harness reads when it starts: only when it changed, by rename, since sessions start at the same time.
+fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    std::fs::rename(&temporary, path).map_err(|e| format!("{}: {e}", path.display()))
+}

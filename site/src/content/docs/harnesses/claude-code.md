@@ -99,6 +99,16 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
   Claude. A session started from inside one inherits the headers, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
   ([ADR 0038](https://github.com/felipecrs/mmate/blob/master/docs/adr/0038-profiles-are-a-header-not-alias-variables.md)).
 
+With a Claude Code subcommand after the name:
+
+- `agents` gives the profile to the sessions you dispatch from it.
+- `remote-control` (or `rc`) takes the profile through its own `--settings`, for the sessions it starts (not tried end
+  to end). Claude Code then gives sessions started from a project no auto-compact, and no auto mode ahead of this
+  computer's settings. None of the profile's `args` are passed: put Remote Control's options after it.
+- `stop`, `kill`, `logs` and `rm` run as typed.
+- `attach`, `respawn`, `daemon`, `self-hosted-runner`, `self-hosted-agent-proxy` and `ultrareview` are refused: the
+  profile cannot apply to them, so run them with `mmate claude`.
+
 `mmate run` refuses to start, with the reason, when the profile would not hold:
 
 - A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a

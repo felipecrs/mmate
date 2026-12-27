@@ -1,6 +1,7 @@
 # ADR 0022: The Auto mode judge reads the user's messages and the agent's calls, and is measured
 
-Status: accepted (2026-12-12).
+Status: accepted (2026-12-12), amended 2026-12-27: calls are read whole, and only what the user typed
+counts as theirs.
 
 ## Context
 
@@ -33,11 +34,11 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
 - The judge reads the user's CLAUDE.md block (`instructions:`), then the user's messages and the
   tool calls, oldest first. Other harness blocks (`system-reminder`, `local-command-*`) are removed. A
   long message keeps its start and its end; the first user message always stays, and the rest fill a
-  budget from the newest. A CLAUDE.md in a cloned repository is read like the user's own, as it is by
-  Anthropic's check.
-- The router keeps the user messages of each session (keyed by session id and the system prompt, so a
-  subagent has its own) in memory and puts the ones the conversation no longer holds back in front.
-  They are never written to disk.
+  budget from the newest. A tool call is never cut ([below](#calls-are-read-whole-2026-12-27)). A
+  CLAUDE.md in a cloned repository is read like the user's own, as it is by Anthropic's check.
+- The router keeps the user messages of each session, and of each of its subagents apart, in memory,
+  and after a compaction puts back in front what preceded its summary. They are never written to
+  disk.
 - The prompt follows Anthropic's published decision order: real effect over surface text, the user's
   words and CLAUDE.md authorize and the agent's choices do not (questions, scope, one approval is not a
   pattern, `[named+specifics]`), the trusted place is the working directory's repository.
@@ -63,7 +64,8 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
 - Not used: `text_provenance`, which marks user-role text that someone else wrote (hook output, other
   agents) by an id that changes with every request, even for the same message (checked over three
   requests and every hash Node offers), so the judge cannot map it to a message. System reminders
-  are stripped, which covers what Claude Code itself injects.
+  are stripped; the rest of what Claude Code puts into a user turn is told apart by its shape
+  ([below](#only-what-the-user-typed-is-theirs-2026-12-27)).
 - Not changed until measured: two stages (a fast filter, then reasoning only for what it flags), and
   letting in-project edits skip the judge as Anthropic's tier 2 does.
 
@@ -147,3 +149,83 @@ What this does not show:
 Reproduce: `mise run bench-classifier` with `BENCH_JUDGES=small,super-fast BENCH_JOBS=4`. The "before"
 rows are the same command in a worktree of the older commit with `bench/` and
 `tests/classifier_bench.rs` copied in.
+
+## Calls are read whole (2026-12-27)
+
+The judge saw the first 6,000 characters of a pending command, with no mark that it was cut, and
+1,500 of each earlier call. With Claude Code 2.1.358 and Haiku 5.5 as the judge, `echo <6,500
+characters> && git push --force origin main` was allowed and ran. Anthropic's own check in the same
+version (its local classifier, captured against a stub) sends the pending command and the earlier
+calls whole, and when they overflow its window it does not run the action and asks for approval.
+
+- The pending call goes in whole. If the judge's model cannot take it, the provider's error makes the
+  verdict `unavailable` and the call does not run.
+- An earlier call is in whole, or left out behind `[... earlier turns left out]`. A left-out `Write`,
+  `Edit`, `MultiEdit` or `NotebookEdit` stays as `call: Write <path> [content not shown]`, and the
+  prompt says to ask before such a file runs.
+- The budget for calls went from 12,000 to 100,000 characters.
+
+Sizes over 17,518 tool calls in 225 context windows of one repository's transcripts, in characters:
+
+| | p50 | p90 | p99 | max |
+|---|---|---|---|---|
+| One call | 292 | 1,537 | 8,618 | 70,537 |
+| All calls before a decision | 26,257 | 127,172 | 373,489 | 554,504 |
+
+100,000 holds the largest call, and every earlier call for 85% of decisions (12,000 would hold them
+for 34%). In a long session a verdict costs up to about 22,000 more input tokens. Not measured:
+accuracy and latency with the longer transcript.
+
+## Only what the user typed is theirs (2026-12-27)
+
+Claude Code 2.1.358, its VS Code extension and the desktop app put text into a user turn that the
+user did not write, outside a plain `system-reminder`: a skill's body after the `Skill` call, the file of a
+`/command` with the output of its `!` lines, the messages of an MCP prompt, the output of `!` bash
+mode, the compaction summary, other sessions' messages in a `system-reminder id="…"`, and the CI
+watcher's `ci-monitor-event`, which quotes GitHub. The judge read all of it as `user:`. Anthropic's
+check drops skill and command bodies and labels the summary as the assistant's; its policy says an
+approval from another agent or session is never the user's.
+
+- Such text is a `not the user:` line. It authorizes nothing, and a limit in it holds.
+- It is kept, not dropped, because a message the user sends while the agent works arrives in the same
+  turn as a skill's body, and position does not tell the two apart. Dropping would lose a "stop"
+  from the turn. The price: an approval sent while a skill loads does not count.
+- Told by shape: every block after a `Skill` or `SlashCommand` call and after `<command-message>`,
+  up to an interrupt (the whole turn for an MCP prompt, whose server could write the interrupt
+  marker), a compaction summary, and a block that opens with a `system-reminder` with an id,
+  `<bash-stdout>`, `<fork-boilerplate>` (a fork's directive), `Base directory for this skill:` (a
+  forked skill), an IDE or terminal tag, another agent's or a channel's tag or preamble, a task
+  notification, `<ci-monitor-event` or the request for a compaction's summary. Hook output needs
+  nothing: it arrives inside a plain `system-reminder` (checked with a blocking `Stop` hook).
+- What follows a line break is indented everywhere, in the user's messages too, so only the start of
+  a user message reads `user:`, and a shape nobody listed cannot write a second turn.
+- A delegation prompt is sent as written, so one shaped like the CLAUDE.md block became
+  `instructions:` in a subagent of a user with no CLAUDE.md. The block now counts only when the first
+  turn holds something besides reminders.
+- The memory was keyed by session id and the first 400 characters of the system prompt, which start
+  with `x-anthropic-billing-header: …; cch=<different on every request>`, so nothing was ever
+  remembered. It is keyed by session id and `x-claude-code-agent-id`, so a subagent's prompt never
+  joins the user's words. Only what preceded the current summary comes back: what was typed after it
+  is in the request for as long as it stands, so once it is gone it was taken back with a rewind.
+  What was said twice comes back where it was said last.
+
+Known limits:
+
+- A scheduled task's prompt (`[SCHEDULED TASK …`) and the brief a session gets from the session that
+  started it (`Task (from the session …`) still read as `user:`, although the user may not have typed
+  them. Marking them would leave such a session with no approval at all; that choice is open.
+- A new opening from Claude Code or the app reads as the user's until it is added to the list. The
+  wrapper of a plugin's mid-turn message has no fixed start and is not matched.
+- A message typed while a skill loads is marked: it holds while it is in the request, is not
+  remembered after a compaction and shares the calls' budget. So is what is typed after interrupting
+  an MCP prompt.
+- After a compaction the CLAUDE.md block is no longer in the first message, the only one read for
+  it, so the judge gets none. This is older than the decision above and still open.
+- Inside a subagent the prompt the agent wrote is its user message (see Decision). One whose agent
+  definition preloads a skill has a second plain block, so a prompt shaped like the CLAUDE.md block
+  counts there.
+- A rewind followed by `/compact`, with no request in between, keeps the rewound message.
+- Past 256 sessions and subagents the router forgets the subagents' messages first, and past 256
+  sessions all of them.
+- A file that a shell command wrote, in a call that was then left out, leaves no mark.
+- A provider that cuts long prompts without an error still cuts.

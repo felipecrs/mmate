@@ -311,14 +311,29 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
     if !renew || expires > now_ms() + 120_000 {
         return Some((token, account));
     }
-    let real = crate::launch::find_real("codex")?;
-    let mut renew = std::process::Command::new(real);
-    renew
-        .args(["exec", "--skip-git-repo-check", "."])
-        .env("MMATE_BYPASS", "1")
-        .stdin(std::process::Stdio::null());
+    let renew = codex_renewal(crate::launch::find_real("codex")?);
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, a, _)| (t, a))
+}
+
+fn codex_renewal(real: PathBuf) -> std::process::Command {
+    let mut renew = std::process::Command::new(real);
+    renew
+        // `exec` may write to a folder Codex trusts, and the renewal asks for no work: here that is the home folder.
+        .args([
+            "exec",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            ".",
+        ])
+        .env("MMATE_BYPASS", "1")
+        // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
+        // its MCP servers when the folder is trusted.
+        .current_dir(crate::config::home())
+        .stdin(std::process::Stdio::null());
+    pin_folder(&mut renew, "CODEX_HOME", std::env::var_os("CODEX_HOME"));
+    renew
 }
 
 /// The API key in Codex's login file, when it was signed in with one.
@@ -372,7 +387,19 @@ fn claude_renewal(real: PathBuf) -> std::process::Command {
         // hooks and could send the login elsewhere.
         .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
+    pin_folder(
+        &mut renew,
+        "CLAUDE_CONFIG_DIR",
+        std::env::var_os("CLAUDE_CONFIG_DIR"),
+    );
     renew
+}
+
+/// mmate reads the login from where the router started, so a relative folder must not move with the renewal.
+fn pin_folder(renew: &mut std::process::Command, var: &str, dir: Option<std::ffi::OsString>) {
+    if let Some(Ok(dir)) = dir.map(std::path::absolute) {
+        renew.env(var, dir);
+    }
 }
 
 /// A credential from a key that already exists (created on the Console's API keys page), as
@@ -1001,6 +1028,28 @@ mod tests {
         assert_eq!(
             renew.get_current_dir(),
             Some(crate::config::home().as_path())
+        );
+    }
+
+    #[test]
+    fn the_codex_renewal_runs_read_only_from_the_home_folder() {
+        let renew = codex_renewal("codex".into());
+        assert_eq!(
+            renew.get_current_dir(),
+            Some(crate::config::home().as_path())
+        );
+        assert!(renew.get_args().any(|a| a == "read-only"));
+    }
+
+    #[test]
+    fn a_renewal_keeps_a_relative_login_folder_where_mmate_reads_it() {
+        let mut renew = std::process::Command::new("codex");
+        pin_folder(&mut renew, "CODEX_HOME", Some("rel".into()));
+        let pinned = std::env::current_dir().unwrap().join("rel");
+        assert!(
+            renew
+                .get_envs()
+                .any(|(name, dir)| name == "CODEX_HOME" && dir == Some(pinned.as_os_str()))
         );
     }
 
