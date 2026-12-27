@@ -55,7 +55,8 @@ A name that is not listed is looked up as it is.
 - the effort levels of its `reasoning.levels`. With none listed, a name Codex knows (like `codex/<model>`) keeps
   Codex's levels and any other offers `medium` alone, as does a model with a pinned `effort`.
 
-A name that `models` maps gets the window and levels of the model that answers it.
+A name of Codex's own that one of yours answers (through `models`, or by its upstream id) gets that model's window
+and levels, but never more than Codex's window: in `native` mode Codex's own model answers it.
 
 `mmate codex` writes the list to `codex-models.json` in its state folder and names it with
 [`-c model_catalog_json`](https://learn.chatgpt.com/codex/model-catalogs), with Codex's own models taken from
