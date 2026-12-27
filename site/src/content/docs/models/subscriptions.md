@@ -43,6 +43,9 @@ Keychain or the Secret Service (GNOME Keyring, KWallet), and keys you store afte
 too: from `mmate auth`, the dashboard or opencode. `mmate auth keychain off` moves them back,
 and `mmate auth keychain` says which it is. `credentials.json` keeps the names, never a moved key.
 
+Restart a running router after an upgrade, before `on`: an older mmate finds no key once one has
+moved. Run `off` before going back to an older version.
+
 On Linux it needs `secret-tool` (the `libsecret-tools` package on Debian and Ubuntu, `libsecret`
 elsewhere) and a running Secret Service. A headless server or a plain WSL has no Secret Service:
 `on` says so and leaves the keys in the file. For servers and CI, `auth.env` needs neither.

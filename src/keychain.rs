@@ -1,4 +1,4 @@
-//! The operating system's keychain (ADR 0040): Windows Credential Manager, the macOS Keychain, or
+//! The operating system's keychain (ADR 0041): Windows Credential Manager, the macOS Keychain, or
 //! the Secret Service through libsecret's `secret-tool`. An entry belongs to the service `mmate`;
 //! `credentials.json` keeps its account name, never the key.
 
@@ -34,9 +34,66 @@ pub fn check() -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub use fake::{delete, get, set};
+use fake as store;
 #[cfg(not(test))]
-pub use os::{delete, get, set};
+use os as store;
+
+/// Credential Manager takes 2,560 bytes an entry and a `security -i` line about 4,000. An OAuth token
+/// can be longer, so a long key takes several entries, `<account>.0` and on, and `<account>` says how
+/// many.
+const PART: usize = 2000;
+const PARTS: &str = "mmate-parts:";
+
+fn parts(entry: &str) -> Option<usize> {
+    entry.strip_prefix(PARTS)?.parse().ok()
+}
+
+pub fn set(account: &str, secret: &str) -> Result<(), String> {
+    if secret.len() <= PART {
+        return store::set(account, secret);
+    }
+    let mut pieces = Vec::new();
+    let mut rest = secret;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(PART);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        pieces.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    let written = pieces
+        .iter()
+        .enumerate()
+        .try_for_each(|(i, piece)| store::set(&format!("{account}.{i}"), piece))
+        .and_then(|()| store::set(account, &format!("{PARTS}{}", pieces.len())));
+    if written.is_err() {
+        for i in 0..pieces.len() {
+            let _ = store::delete(&format!("{account}.{i}"));
+        }
+    }
+    written
+}
+
+pub fn get(account: &str) -> Result<String, String> {
+    let entry = store::get(account)?;
+    match parts(&entry) {
+        Some(n) => (0..n)
+            .map(|i| store::get(&format!("{account}.{i}")))
+            .collect(),
+        None => Ok(entry),
+    }
+}
+
+pub fn delete(account: &str) -> Result<(), String> {
+    if let Some(n) = store::get(account).ok().as_deref().and_then(parts) {
+        (0..n).try_for_each(|i| store::delete(&format!("{account}.{i}")))?;
+    }
+    store::delete(account)
+}
+
+#[cfg(test)]
+pub use fake::count;
 
 /// A keychain in memory for the unit tests, which never touch the real one. An account that starts
 /// with `locked` cannot be written or read.
@@ -54,8 +111,18 @@ mod fake {
         }
     }
 
+    /// How many entries have an account that starts with `prefix`.
+    pub fn count(prefix: &str) -> usize {
+        let entries = ENTRIES.lock().unwrap();
+        entries.keys().filter(|a| a.starts_with(prefix)).count()
+    }
+
     pub fn set(account: &str, secret: &str) -> Result<(), String> {
         open(account)?;
+        // As Credential Manager does.
+        if secret.len() > 2560 {
+            return Err("too long for one entry".into());
+        }
         ENTRIES
             .lock()
             .unwrap()
@@ -188,10 +255,14 @@ mod os {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        written.map_err(|e| format!("{program}: {e}"))?;
-        child
+        let out = child
             .wait_with_output()
-            .map_err(|e| format!("{program}: {e}"))
+            .map_err(|e| format!("{program}: {e}"))?;
+        // A tool that failed says why itself, which beats the broken pipe of its unread input.
+        if out.status.success() {
+            written.map_err(|e| format!("{program}: {e}"))?;
+        }
+        Ok(out)
     }
 
     fn failure(program: &str, out: &Output) -> String {
@@ -208,9 +279,6 @@ mod os {
         const SECURITY: &str = "/usr/bin/security";
         /// `errSecItemNotFound`, as `security` exits with it.
         const NOT_FOUND: i32 = 44;
-        /// The longest line `security -i` reads whole, its newline included
-        /// (https://github.com/zalando/go-keyring/blob/master/keyring_darwin.go).
-        const LINE: usize = 4095;
 
         pub fn set(account: &str, secret: &str) -> Result<(), String> {
             if !secret
@@ -221,15 +289,10 @@ mod os {
                     "the key has a quote, a backslash, a space or a non-ASCII character".into(),
                 );
             }
-            // `-i` reads commands from stdin, which keeps the key off a command line.
+            // `-i` reads commands from stdin, which keeps the key off a command line. A line of up
+            // to 4,095 bytes is read whole, more than a part of a key needs.
             let command =
                 format!("add-generic-password -U -s mmate -a \"{account}\" -w \"{secret}\"\n");
-            if command.len() > LINE {
-                return Err(format!(
-                    "the key is too long for the macOS Keychain tool ({} bytes)",
-                    secret.len()
-                ));
-            }
             let out = run(SECURITY, &["-i"], &command)?;
             // `-i` can exit with 0 after a command that failed: read the key back.
             match get(account) {

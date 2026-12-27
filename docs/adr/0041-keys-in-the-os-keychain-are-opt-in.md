@@ -1,4 +1,4 @@
-# ADR 0040: Keys go to the OS keychain only when asked
+# ADR 0041: Keys go to the OS keychain only when asked
 
 Status: accepted (2026-12-27). Implements [#5](https://github.com/felipecrs/mmate/issues/5).
 
@@ -14,21 +14,28 @@ as it was.
 - `mmate auth keychain on` moves every stored key into the keychain, and keys stored after it (by
   `mmate auth`, the dashboard or the opencode sync) go there. `off` moves them back. Both are all or
   nothing: a key that cannot be moved leaves the file as it was.
+- A lock file (`credentials.lock`) is held while the file is read, changed and written back. Without
+  it, a key the router stored during `off` could point at an entry `off` had just deleted.
 - `credentials.json` stays the list of credentials. It holds the switch, and for a moved key the
   account name of its entry (service `mmate`) instead of the key. The name has a random part, so two
   state folders do not share an entry. `mmate auth list` says where each key is kept.
 - A keychain that cannot be written or read is an error with the reason, never a quiet write to the
   file. On a headless server or WSL, `on` refuses (it writes, reads and deletes a throwaway entry
   first) and the file stays. `auth.env` remains the answer for servers and CI.
-- The router keeps a key it has read for the life of the process, by entry and `created_at`, so it
-  asks the keychain once per key, not on every request.
+- An entry is never written twice: storing a key again makes a new one, and the old one is deleted
+  once the file names the new one. So the router keeps a key it has read for the life of the process
+  and asks the keychain once per key. A read that failed is tried again after 10 seconds.
+- A key over 2,000 bytes takes several entries. Credential Manager takes 2,560 bytes each, a
+  `security -i` line about 4,000, and an OAuth token from opencode can be longer than the first.
+- A moved credential has no `api_key` field. An mmate from before this requires it, so it cannot read
+  the file, and cannot write it back without the references to the entries.
 
 ## How each store is reached
 
 | System | Store | Through |
 |--------|-------|---------|
 | Windows | Credential Manager, generic credentials, not roaming | `CredWriteW`, `CredReadW`, `CredDeleteW` of `windows-sys`, already a dependency |
-| macOS | login Keychain | `/usr/bin/security`, commands and the key (as hex) on stdin |
+| macOS | login Keychain | `/usr/bin/security`, the command with the key on stdin |
 | Linux | Secret Service | libsecret's `secret-tool`, the key on stdin |
 
 No new crate. The candidates for Linux, the only system where one costs much, each added to mmate
@@ -108,9 +115,8 @@ installed shim on a real Desktop.
   with the reason.
 - Uninstalling mmate, or deleting the state folder, leaves the entries. `mmate auth keychain off` or
   `mmate auth remove` first deletes them.
-- An older mmate reads the file and finds no key for a moved credential. Turn the option off before
-  going back to one.
-- A key over 2,560 bytes does not fit Credential Manager, and one over about 4,000 does not fit a
-  `security -i` line; storing it fails and says so. A key from opencode that does not fit is logged and
-  the rest are kept.
+- An older mmate, a running router included, finds no key at all once one has moved. Restart the
+  router after an upgrade, and run `mmate auth keychain off` before going back to an older version.
+- The macOS Keychain refuses a key with a quote, a backslash, a space or a non-ASCII character,
+  which no API key has.
 - A keychain entry changed by hand, outside mmate, is seen when the router restarts.

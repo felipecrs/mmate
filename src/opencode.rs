@@ -641,11 +641,8 @@ fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 /// Keeps mmate's copy of each key current, writing only what changed.
 fn sync_keys(keys: Vec<(String, String)>) -> Result<(), String> {
     for (name, secret) in keys {
-        if auth::stored_key(&name).as_deref() != Some(secret.as_str())
-            && let Err(e) = auth::save(&name, auth::from_key(&secret))
-        {
-            // One key the keychain cannot take (too long, locked) must not hide every model.
-            eprintln!("mmate: {e}");
+        if auth::stored_key(&name).as_deref() != Some(secret.as_str()) {
+            auth::save(&name, auth::from_key(&secret))?;
         }
     }
     Ok(())
