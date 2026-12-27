@@ -54,7 +54,7 @@ trying it first, so an outage costs its `timeoutSeconds` once rather than on eve
   straight to Claude, unless the last one was rate limited or out of quota: those still do not spend your
   subscription.
 - A skipped model leaves no line in `mmate logs`: the answer shows under the model that gave it.
-- It is kept in memory: a restarted router tries every model again.
+- It is kept in memory: a restarted router, or a changed config, tries every model again.
 
 `fallback` works for every harness, since it happens in the router. The one exception is Codex on a
 model whose provider speaks the Responses API: that request is forwarded as it is, with no chain. For the Claude Code aliases mapped

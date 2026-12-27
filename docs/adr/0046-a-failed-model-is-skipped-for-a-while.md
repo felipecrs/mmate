@@ -18,6 +18,9 @@ something else to try: for the `retry-after` it sent, at most an hour, else for 
   without having asked anyone.
 - Claude is reached by skipping only where it is reached by failing: after a server error. A rate
   limit never spends the subscription.
+- The cooldown is the model that answered: a failing `imageModel` leaves the model that asked for it alone.
+- The router's own 529, for a tool call written as text, starts none: the provider is up.
+- A reload of the config clears them.
 - A 404 is not remembered. It is also how a continued message thread is answered.
 - Only the seconds form of `retry-after` is read; a date falls back to `cooldownSeconds`.
 - The state is in memory, per model.
@@ -28,5 +31,7 @@ something else to try: for the `retry-after` it sent, at most an hour, else for 
   cache on the first model may be gone.
 - A 5xx that only one request provokes, or one slow reply that times out, moves the other sessions
   to the fallback for the cooldown too.
+- With `fallbackToNative`, when every model of an alias is cooling and Claude fails too, your model is not tried
+  until the cooldown ends.
 - 60 s is a judgement, not a measurement: short enough that a recovered model is back within a
   minute, long enough that a hanging one is not tried on each step of a session.

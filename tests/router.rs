@@ -523,6 +523,86 @@ async fn a_thread_is_continued_on_claude_only() {
     assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
 }
 
+#[tokio::test]
+async fn a_cooldown_is_the_model_that_failed() {
+    init();
+    let (good, _, _) = fake("gateway", false).await;
+    let (dead, dead_hits) = counting(500, None).await;
+    // Answers 500 once, then 200.
+    let flaky = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let flaky_addr = flaky.local_addr().unwrap();
+    let flaky_hits = Arc::new(AtomicUsize::new(0));
+    let counted = flaky_hits.clone();
+    let reply = move || async move {
+        let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+        let status = if first { 500 } else { 200 };
+        let body = r#"{"type":"message","role":"assistant","content":[]}"#;
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(flaky, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+          "providers": {{
+            "good": {{ "api": "messages", "baseUrl": "http://{good}" }},
+            "dead": {{ "api": "messages", "baseUrl": "http://{dead}" }},
+            "flaky": {{ "api": "messages", "baseUrl": "http://{flaky_addr}" }}
+          }},
+          "models": {{
+            "ok": {{ "provider": "good", "id": "o" }},
+            "seer": {{ "provider": "dead", "id": "s", "vision": true }},
+            "blind": {{ "provider": "good", "id": "b", "vision": false, "imageModel": "seer", "fallback": ["ok"] }},
+            "chained": {{ "provider": "dead", "id": "c", "fallback": ["ok"] }},
+            "shaky": {{ "provider": "flaky", "id": "f", "fallback": ["ok"] }},
+            "after": {{ "provider": "dead", "id": "a", "fallback": ["shaky"] }},
+            "spoken": {{ "provider": "dead", "id": "p", "fallback": ["shaky"] }}
+          }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg.clone()).await.unwrap();
+    let send = async |path: &str, model: &str, content: serde_json::Value| {
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content }] });
+        let res = client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let who = res.headers().get("x-mmate-model").cloned();
+        assert_eq!(res.status(), 200, "{model}");
+        res.bytes().await.unwrap();
+        who.unwrap()
+    };
+    let text = async |model: &str| send("/v1/messages", model, json!("hi")).await;
+    let hits = |counter: &AtomicUsize| counter.swap(0, Ordering::SeqCst);
+
+    // A failing `imageModel` leaves the model that asked for it alone.
+    let image = json!([{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA==" } }]);
+    assert_eq!(send("/v1/messages", "blind", image.clone()).await, "ok");
+    assert_eq!(text("blind").await, "blind");
+    assert_eq!(send("/v1/messages", "blind", image).await, "ok");
+    assert_eq!(hits(&dead_hits), 1);
+    // A success ends the cooldown.
+    assert_eq!(text("shaky").await, "ok");
+    assert_eq!(text("after").await, "shaky");
+    assert_eq!(text("shaky").await, "shaky");
+    assert_eq!(flaky_hits.load(Ordering::SeqCst), 3);
+    // Chat completions skip too.
+    hits(&dead_hits);
+    for _ in 0..2 {
+        send("/v1/chat/completions", "spoken", json!("hi")).await;
+    }
+    assert_eq!(hits(&dead_hits), 1);
+}
+
 /// A provider that answers every request with `status` and the `retry-after` given, counting them.
 async fn counting(status: u16, wait: Option<&'static str>) -> (SocketAddr, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
