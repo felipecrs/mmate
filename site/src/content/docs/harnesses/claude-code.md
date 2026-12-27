@@ -102,9 +102,9 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 With a Claude Code subcommand after the name:
 
 - `agents` gives the profile to the sessions you dispatch from it.
-- `remote-control` (or `rc`) takes the profile through its own `--settings`, for the sessions it starts (not tried end
-  to end). Claude Code then gives sessions started from a project no auto-compact, and no auto mode ahead of this
-  computer's settings. None of the profile's `args` are passed: put Remote Control's options after it.
+- `remote-control` (or `rc`) takes the profile from its environment, which the sessions it starts inherit. mmate passes
+  it no `--settings`: given one, even yours, Claude Code leaves out its own, which turns on auto-compact and auto mode
+  for sessions started from a project. None of the profile's `args` are passed: put Remote Control's options after it.
 - `stop`, `kill`, `logs` and `rm` run as typed.
 - `attach`, `respawn`, `daemon`, `self-hosted-runner`, `self-hosted-agent-proxy` and `ultrareview` are refused: the
   profile cannot apply to them, so run them with `mmate claude`.
@@ -114,11 +114,16 @@ With a Claude Code subcommand after the name:
 - A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a
   cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like).
 - Managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
+- You run `remote-control`, and your user settings, `~/.claude.json`, the launch folder's settings or your `--settings`
+  set `ANTHROPIC_CUSTOM_HEADERS`: the sessions it starts would take that value instead of the profile's header. Set
+  those headers in your shell. The settings of a folder you pick on claude.ai, or of a `--spawn worktree` checkout, are
+  not checked.
 - The running router does not know profiles, as an older source build does not: run `mmate restart`.
 - You pass `--settings` yourself and the two cannot be combined. Claude Code takes only one, and mmate does not rewrite
   a file of yours, because the `/path` [permission rules](https://code.claude.com/docs/en/permissions) in it are relative
   to its folder. So this happens when your `--settings` file sets `ANTHROPIC_CUSTOM_HEADERS`, or a settings file sets it
-  and you pass any `--settings` that does not. Put those headers in a `--settings` given as JSON.
+  and you pass any `--settings` that does not. Put those headers in a `--settings` given as JSON (`remote-control`
+  takes only a file, so see above for it).
 
 ## Claude Desktop's Code tab
 
