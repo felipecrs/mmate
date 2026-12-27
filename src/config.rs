@@ -56,7 +56,7 @@ pub struct Auth {
     /// Environment variable holding the key, read from the router's environment: a router that
     /// Claude Desktop or an editor started does not see your shell's variables. Prefer `credential`.
     pub env: Option<String>,
-    /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.
+    /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder or the OS keychain.
     pub credential: Option<String>,
     /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
     /// token) for the others and for the `claude-code` login.

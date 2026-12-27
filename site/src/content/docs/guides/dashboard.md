@@ -67,8 +67,9 @@ hand edit of `config.jsonc`. Both still work and see the same files.
 The **credential** is the name the key is stored under: the provider points at it with
 `"auth": { "credential": "openrouter" }`, and two providers can share one. Leave it empty for a
 provider that needs no key, such as Ollama. The **key** is typed or pasted, drawn only as one dot for
-each character, and written to `credentials.json` in [the state folder](/reference/environment/#files),
-never to the config. It is drawn nowhere else, and no message, error or log of the dashboard carries it.
+each character, and written to `credentials.json` in [the state folder](/reference/environment/#files)
+(or [the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain), when that is on), never to
+the config. It is drawn nowhere else, and no message, error or log of the dashboard carries it.
 `s` on a provider stores a key, or replaces the one stored; an empty key in the edit form keeps the
 stored one. `S` forgets a key, and asks first. `x` removes a provider and asks first, and offers to
 forget its key when no other provider uses it.

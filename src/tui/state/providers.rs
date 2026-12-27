@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use std::collections::BTreeSet;
 
 /// Under the key field: where the key goes, and where it does not.
-const KEY_HINT: &str = "typed or pasted, shown as dots, kept in credentials.json in mmate's state folder and never in the config";
+const KEY_HINT: &str = "typed or pasted, shown as dots, kept in mmate's credentials.json (or the OS keychain, when on) and never in the config";
 
 /// The APIs a provider can speak, in the order the form cycles them.
 pub const APIS: [&str; 3] = ["chat", "messages", "responses"];

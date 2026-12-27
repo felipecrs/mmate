@@ -11,12 +11,14 @@
 //! credits need a key made on the Console's API keys page instead, which `mmate auth add`
 //! stores.
 
+use crate::keychain::{self, STORE};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -36,8 +38,11 @@ const WAIT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Credential {
-    /// The key the Console minted, sent as the provider's API key.
+    /// The key the Console minted, sent as the provider's API key. Empty when the keychain has it.
     pub api_key: String,
+    /// The account of the keychain entry that holds the key (ADR 0040).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keychain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization: Option<String>,
     /// Unix milliseconds, for `mmate auth list`.
@@ -50,6 +55,7 @@ impl std::fmt::Debug for Credential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Credential")
             .field("api_key", &"<hidden>")
+            .field("keychain", &self.keychain)
             .field("organization", &self.organization)
             .field("created_at", &self.created_at)
             .finish()
@@ -63,7 +69,8 @@ pub struct CredentialInfo {
     pub organization: Option<String>,
     /// Unix milliseconds.
     pub created_at: u64,
-    /// The entry holds a key (an entry with an empty one counts as none, as `api_key` does).
+    /// The entry holds a key, in the file or in the keychain (an entry with an empty one counts as
+    /// none, as `api_key` does). The keychain is not asked.
     pub has_key: bool,
 }
 
@@ -71,6 +78,9 @@ pub struct CredentialInfo {
 struct File {
     #[serde(default = "version")]
     version: u32,
+    /// New keys go to the keychain: `mmate auth keychain on`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keychain: bool,
     #[serde(default)]
     credentials: BTreeMap<String, Credential>,
 }
@@ -142,7 +152,7 @@ pub fn list_at(path: &Path) -> Result<Vec<CredentialInfo>, String> {
             name,
             organization: c.organization,
             created_at: c.created_at,
-            has_key: !c.api_key.is_empty(),
+            has_key: c.keychain.is_some() || !c.api_key.is_empty(),
         })
         .collect())
 }
@@ -178,11 +188,45 @@ fn key_of_at(path: &Path, name: &str, renew: bool) -> Option<String> {
     if name == CODEX_API_KEY {
         return codex_api_key();
     }
-    load_at(path)
-        .ok()?
-        .get(name)
-        .map(|c| c.api_key.clone())
+    let credentials = load_at(path).ok()?;
+    secret(credentials.get(name)?)
+        .ok()
         .filter(|k| !k.is_empty())
+}
+
+/// The key of a stored credential, from the file or from the keychain. A keychain read is kept for
+/// the life of the process (the router asks on every request); storing a key again changes
+/// `created_at`, so it is read anew.
+pub fn secret(credential: &Credential) -> Result<String, String> {
+    static READ: Mutex<BTreeMap<(String, u64), String>> = Mutex::new(BTreeMap::new());
+    let Some(account) = &credential.keychain else {
+        return Ok(credential.api_key.clone());
+    };
+    let entry = (account.clone(), credential.created_at);
+    if let Some(key) = READ.lock().unwrap_or_else(|e| e.into_inner()).get(&entry) {
+        return Ok(key.clone());
+    }
+    // Not under the lock: a locked keyring can take its time.
+    let key = keychain::get(account)?;
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    read.insert(entry, key.clone());
+    Ok(key)
+}
+
+/// `upstream::missing_key` for the stored credentials, saying so when the key is in a keychain that
+/// cannot be read: storing it again is not the fix then.
+pub fn missing_key(name: &str, provider: &crate::config::Provider) -> Option<String> {
+    let missing = crate::upstream::missing_key(name, provider, &env, &stored_key)?;
+    let unreadable = provider.auth.credential.as_deref().and_then(|c| {
+        let credential = load().ok()?.remove(c)?;
+        Some((c, secret(&credential).err()?))
+    });
+    Some(match unreadable {
+        Some((c, e)) => format!(
+            "provider \"{name}\" has no key: \"{c}\" is in the {STORE}, which could not be read: {e}"
+        ),
+        None => missing,
+    })
 }
 
 pub use crate::config::{CLAUDE_CODE, CODEX, CODEX_API_KEY};
@@ -291,8 +335,8 @@ fn claude_code_token(renew: bool) -> Option<String> {
 pub fn from_key(key: &str) -> Credential {
     Credential {
         api_key: key.trim().to_string(),
-        organization: None,
         created_at: now_ms(),
+        ..Credential::default()
     }
 }
 
@@ -300,13 +344,90 @@ pub fn save(name: &str, credential: Credential) -> Result<(), String> {
     save_at(&path(), name, credential)
 }
 
-pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
-    let mut file = read_file(path)?.unwrap_or_else(|| File {
-        version: version(),
-        credentials: BTreeMap::new(),
-    });
+pub fn save_at(path: &Path, name: &str, mut credential: Credential) -> Result<(), String> {
+    let mut file = read_file(path)?.unwrap_or_default();
+    if file.keychain && !credential.api_key.is_empty() {
+        let account = match file.credentials.get(name).and_then(|c| c.keychain.clone()) {
+            Some(account) => account,
+            None => keychain::account(name)?,
+        };
+        // Never to the file instead: the user asked for the key to stay out of it.
+        keychain::set(&account, &credential.api_key).map_err(|e| {
+            format!("cannot store \"{name}\" in the {STORE}: {e}; nothing was stored")
+        })?;
+        credential.api_key.clear();
+        credential.keychain = Some(account);
+    }
     file.credentials.insert(name.to_string(), credential);
     write_file(path, file)
+}
+
+/// Whether new keys go to the keychain.
+pub fn keychain_on() -> Result<bool, String> {
+    Ok(read_file(&path())?.is_some_and(|f| f.keychain))
+}
+
+/// Where the key stored under `name` is, in words.
+pub fn place(name: &str) -> String {
+    match load().ok().and_then(|mut c| c.remove(name)?.keychain) {
+        Some(_) => STORE.to_string(),
+        None => path().display().to_string(),
+    }
+}
+
+pub fn set_keychain(on: bool) -> Result<Vec<String>, String> {
+    set_keychain_at(&path(), on)
+}
+
+/// Moves every stored key into the keychain (`on`) or back into the file, and returns their names.
+/// New keys follow. All or nothing: when a key cannot be moved, the file stays as it was.
+pub fn set_keychain_at(path: &Path, on: bool) -> Result<Vec<String>, String> {
+    check_private(path)?;
+    let mut file = read_file(path)?.unwrap_or_default();
+    if on {
+        keychain::check()
+            .map_err(|e| format!("no keychain here: {e}. Keys stay in {}", path.display()))?;
+    }
+    let mut moved = Vec::new();
+    // The entries: written here when moving in, to be emptied once the file is saved when moving out.
+    let mut entries = Vec::new();
+    let mut result = Ok(());
+    for (name, c) in &mut file.credentials {
+        if on && c.keychain.is_none() && !c.api_key.is_empty() {
+            let account = keychain::account(name)?;
+            result = keychain::set(&account, &c.api_key)
+                .map_err(|e| format!("cannot store \"{name}\": {e}. Nothing was moved"));
+            entries.push(account.clone());
+            c.keychain = Some(account);
+            c.api_key.clear();
+        } else if !on && let Some(account) = c.keychain.take() {
+            match keychain::get(&account) {
+                Ok(key) => c.api_key = key,
+                Err(e) => {
+                    result = Err(format!(
+                        "cannot read \"{name}\": {e}. Nothing was moved ('mmate auth remove {name}' forgets it)"
+                    ));
+                }
+            }
+            entries.push(account);
+        } else {
+            continue;
+        }
+        if result.is_err() {
+            break;
+        }
+        moved.push(name.clone());
+    }
+    file.keychain = on;
+    let result = result.and_then(|()| write_file(path, file));
+    // Delete what is now a second copy: the new entries of a failed move in, the old ones of a move
+    // out that worked. After a failed move out the entries are still the only copy.
+    if on == result.is_err() {
+        for account in &entries {
+            let _ = keychain::delete(account);
+        }
+    }
+    result.map(|()| moved)
 }
 
 fn write_file(path: &Path, mut file: File) -> Result<(), String> {
@@ -355,11 +476,18 @@ pub fn remove_at(path: &Path, name: &str) -> Result<bool, String> {
     let Some(mut file) = read_file(path)? else {
         return Ok(false);
     };
-    let removed = file.credentials.remove(name).is_some();
-    if removed {
-        write_file(path, file)?;
+    let Some(removed) = file.credentials.remove(name) else {
+        return Ok(false);
+    };
+    write_file(path, file)?;
+    if let Some(account) = removed.keychain {
+        keychain::delete(&account).map_err(|e| {
+            format!(
+                "\"{name}\" is forgotten, but its {STORE} entry mmate:{account} could not be deleted: {e}"
+            )
+        })?;
     }
-    Ok(removed)
+    Ok(true)
 }
 
 /// The names the logins of other programs answer to: `key_of` reads those from their own files, so a
@@ -454,6 +582,7 @@ pub async fn login(name: &str, manual: bool, open_browser: bool) -> Result<Signe
             api_key: key,
             organization: organization.clone(),
             created_at: now_ms(),
+            ..Credential::default()
         },
     )?;
     Ok(SignedIn {
@@ -917,6 +1046,7 @@ mod tests {
                 api_key: "sk-ant-api03-secret".into(),
                 organization: Some("Acme".into()),
                 created_at: 42,
+                ..Credential::default()
             },
         )
         .unwrap();
@@ -925,6 +1055,72 @@ mod tests {
         assert_eq!(stored["console"].organization.as_deref(), Some("Acme"));
         assert_eq!(stored["console"].created_at, 42);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_move_to_the_keychain_and_back_and_new_ones_follow() {
+        let path = temp("keychain");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        let key = |name| stored_key_at(&path, name);
+        save_at(&path, "old", from_key("sk-old-000")).unwrap();
+        assert_eq!(set_keychain_at(&path, true).unwrap(), ["old"]);
+        save_at(&path, "new", from_key("sk-new-000")).unwrap();
+        assert!(!text().contains("sk-"), "{}", text());
+        assert_eq!(key("old").as_deref(), Some("sk-old-000"));
+        assert_eq!(key("new").as_deref(), Some("sk-new-000"));
+        assert!(list_at(&path).unwrap().iter().all(|c| c.has_key));
+        // A key stored again replaces the one in the same entry, and is read anew.
+        let account = load_at(&path).unwrap()["new"].keychain.clone().unwrap();
+        let mut again = from_key("sk-new-111");
+        again.created_at += 1;
+        save_at(&path, "new", again).unwrap();
+        assert_eq!(
+            load_at(&path).unwrap()["new"].keychain,
+            Some(account.clone())
+        );
+        assert_eq!(key("new").as_deref(), Some("sk-new-111"));
+        assert!(remove_at(&path, "new").unwrap());
+        assert!(keychain::get(&account).is_err(), "the entry is deleted");
+        let account = load_at(&path).unwrap()["old"].keychain.clone().unwrap();
+        assert_eq!(set_keychain_at(&path, false).unwrap(), ["old"]);
+        assert!(text().contains("sk-old-000") && !text().contains("keychain"));
+        assert!(keychain::get(&account).is_err(), "the entry is deleted");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_keychain_that_fails_loses_no_key_and_never_falls_back_to_the_file() {
+        let path = temp("locked");
+        // "a" moves, then "locked" cannot be written: nothing changes.
+        save_at(&path, "a", from_key("sk-a-000")).unwrap();
+        save_at(&path, "locked", from_key("sk-l-000")).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let e = set_keychain_at(&path, true).unwrap_err();
+        assert!(e.contains("Nothing was moved") && !e.contains("sk-"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        assert!(remove_at(&path, "locked").unwrap());
+        set_keychain_at(&path, true).unwrap();
+        let e = save_at(&path, "locked", from_key("sk-l-000")).unwrap_err();
+        assert!(
+            e.contains("nothing was stored") && !e.contains("sk-"),
+            "{e}"
+        );
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-"));
+
+        // "a" comes out, then "z" cannot be read: the file and the entry of "a" stay.
+        let mut file = read_file(&path).unwrap().unwrap();
+        let unreadable = Credential {
+            keychain: Some("locked-z".into()),
+            ..Credential::default()
+        };
+        file.credentials.insert("z".into(), unreadable);
+        write_file(&path, file).unwrap();
+        assert!(set_keychain_at(&path, false).is_err());
+        assert_eq!(stored_key_at(&path, "a").as_deref(), Some("sk-a-000"));
+        assert_eq!(stored_key_at(&path, "z"), None);
+        assert!(secret(&load_at(&path).unwrap()["z"]).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

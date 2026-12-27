@@ -70,7 +70,8 @@ options.
 - If mmate cannot start, a harness set up for it stops with the reason, instead of quietly running
   Claude Code on your subscription.
 - Keys you store with `mmate auth add` and the keys of your opencode, while its models are on, are
-  kept in mmate's `credentials.json`, a file only you can read. Claude and Codex login tokens are
+  kept in mmate's `credentials.json`, a file only you can read, or in your OS keychain after
+  `mmate auth keychain on`. Claude and Codex login tokens are
   read from those harnesses' own files each time.
 - The audit log has the model, status, timings and token counts, never the conversation.
 

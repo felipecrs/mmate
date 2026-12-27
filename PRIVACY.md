@@ -18,8 +18,8 @@ beyond the headers listed in the
 [security model](https://mmate.felipecrs.com/concepts/security/#what-a-provider-receives).
 
 When you use opencode's models, or the ChatGPT or Claude login, mmate reads those harnesses' credentials
-on your machine, and copies opencode's keys into its own credentials file while opencode's models
-are on. It sends each only to the provider it belongs to.
+on your machine, and copies opencode's keys into its own credentials file (or your OS keychain, if
+you turned that on) while opencode's models are on. It sends each only to the provider it belongs to.
 
 ## What stays on your machine
 
