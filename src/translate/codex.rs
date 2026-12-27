@@ -93,8 +93,8 @@ const SERVER_TOOLS: [&str; 5] = [
 ];
 
 /// Request fields that [`request`] or the reply carries; `prompt_cache_key` names the session, which the router
-/// reads. `reasoning`, `text`, `store` and `include` are looked into.
-const CARRIED: [&str; 16] = [
+/// reads. `reasoning`, `text` and `include` are looked into.
+const CARRIED: [&str; 15] = [
     "model",
     "instructions",
     "input",
@@ -109,12 +109,11 @@ const CARRIED: [&str; 16] = [
     "prompt_cache_key",
     "reasoning",
     "text",
-    "store",
     "include",
 ];
 
 /// Fields left out and logged by name; any other is "unknown fields".
-const LEFT_OUT: [&str; 18] = [
+const LEFT_OUT: [&str; 19] = [
     "access_programs",
     "background",
     "client_metadata",
@@ -129,6 +128,7 @@ const LEFT_OUT: [&str; 18] = [
     "request_country",
     "safety_identifier",
     "service_tier",
+    "store",
     "stream_options",
     "top_logprobs",
     "truncation",
@@ -156,14 +156,18 @@ const SKIPPED_ITEMS: [&str; 13] = [
 /// The fields, input items and content parts of a Responses request that [`request`] leaves out.
 fn left_out(body: &Value, target: &str, out: &mut Gaps) {
     for (key, value) in body.as_object().into_iter().flatten() {
-        if value.is_null() || *value == false || CARRIED.contains(&key.as_str()) {
+        // Values that ask for what happens anyway.
+        let default = matches!(
+            (key.as_str(), value.as_str()),
+            ("truncation", Some("disabled")) | ("service_tier", Some("auto"))
+        );
+        let empty = value.as_object().is_some_and(serde_json::Map::is_empty);
+        if value.is_null() || *value == false || default || empty || CARRIED.contains(&key.as_str())
+        {
             continue;
         }
         let name = LEFT_OUT.iter().find(|k| **k == key.as_str());
         drop_once(out, name.copied().unwrap_or("unknown fields"));
-    }
-    if body["store"] == true {
-        drop_once(out, "store");
     }
     // The reply's reasoning items carry `encrypted_content`, asked for or not.
     let include = body["include"].as_array().into_iter().flatten();
@@ -178,10 +182,14 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
     }
     for (key, value) in body["reasoning"].as_object().into_iter().flatten() {
         let what = match key.as_str() {
-            "effort" => continue,
-            // The reply carries the whole thinking as its summary, which is what these ask for.
+            "effort" if value.is_string() => continue,
+            "effort" => "reasoning effort",
+            // The thinking a provider returns is the summary these ask for.
+            // shortcut: Claude 4.7 and later return none unless asked for it (`display`), which is not done.
             "summary" | "generate_summary" if *value == "auto" || *value == "detailed" => continue,
             "summary" | "generate_summary" => "reasoning summary",
+            // Every reasoning item this router packed goes back.
+            "context" if *value == "all_turns" => continue,
             "context" => "reasoning context",
             _ => "unknown fields",
         };
@@ -222,6 +230,9 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
                     if block_of(p, role == "assistant")
                         .is_some_and(|b| !system || b["type"] == "text")
                     {
+                        if !p["detail"].is_null() || !p["image_url"]["detail"].is_null() {
+                            drop_once(out, "image detail");
+                        }
                         continue;
                     }
                     let what = match p["type"].as_str() {
@@ -244,7 +255,18 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
                     drop_once(out, "reasoning");
                 }
             }
-            "function_call" => {}
+            // The call goes without its group, and arguments that are not JSON go as none.
+            "function_call" => {
+                if !item["namespace"].is_null() {
+                    drop_once(out, "namespace");
+                }
+                let arguments = item["arguments"].as_str();
+                if arguments
+                    .is_some_and(|a| serde_json::from_str::<serde::de::IgnoredAny>(a).is_err())
+                {
+                    drop_once(out, "invalid arguments");
+                }
+            }
             // A list goes as its JSON text: an image in it is base64 that the model cannot see.
             "function_call_output" | "custom_tool_call_output" => {
                 for p in item["output"].as_array().into_iter().flatten() {
@@ -826,7 +848,7 @@ mod tests {
         // What Codex 0.180.0 sends that is carried or emulated, and the fields that ask for nothing.
         let fine = json!({ "model": "m", "instructions": "x", "stream": true, "store": false, "tool_choice": "auto",
             "parallel_tool_calls": true, "prompt_cache_key": "s", "include": ["reasoning.encrypted_content"],
-            "reasoning": { "effort": "low", "summary": "auto" }, "background": false,
+            "reasoning": { "effort": "low", "summary": "auto", "context": "all_turns" }, "background": false, "truncation": "disabled", "service_tier": "auto", "metadata": {},
             "text": { "format": { "type": "json_schema", "name": "a", "schema": {} } },
             "tools": [{ "type": "function", "name": "ls", "strict": false }],
             "input": [
@@ -838,9 +860,9 @@ mod tests {
                 { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_text", "text": "a" }] } ] });
         assert_eq!(gaps(&fine, "chat").dropped, Vec::<&str>::new());
 
-        let lost = json!({ "client_metadata": {}, "previous_response_id": "r", "store": true, "new_field": 1,
+        let lost = json!({ "client_metadata": { "session_id": "s" }, "previous_response_id": "r", "store": true, "new_field": 1,
             "include": ["web_search_call.results"], "tool_choice": { "type": "allowed_tools" },
-            "reasoning": { "summary": "concise", "context": "all_turns" },
+            "reasoning": { "summary": "concise", "context": "current_turn", "effort": 3 },
             "text": { "verbosity": "low", "format": { "type": "json_schema", "strict": true, "description": "d" } },
             "tools": [{ "type": "function", "name": "ls", "strict": true }],
             "input": [
@@ -851,7 +873,9 @@ mod tests {
                 { "type": "custom_tool_call", "call_id": "1", "name": "apply_patch", "input": "x" },
                 { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_image", "image_url": "data:image/png;base64,AA" }] },
                 { "type": "item_reference", "id": "i" },
-                { "type": "brand_new_item" } ] });
+                { "type": "brand_new_item" },
+                { "type": "message", "role": "user", "content": [{ "type": "input_image", "image_url": "http://x/a.png", "detail": "high" }] },
+                { "type": "function_call", "call_id": "2", "name": "get_goal", "namespace": "goals", "arguments": "{" } ] });
         let want = [
             "previous_response_id",
             "client_metadata",
@@ -862,6 +886,10 @@ mod tests {
             "reasoning summary",
             "reasoning context",
             "verbosity",
+            "reasoning effort",
+            "image detail",
+            "namespace",
+            "invalid arguments",
             "description",
             "strict",
             "system images",
@@ -879,6 +907,12 @@ mod tests {
             v
         };
         assert_eq!(sorted(gaps(&lost, "chat").dropped), sorted(want.to_vec()));
+        // `strict` of the reply's format is a chat provider's to honor or not; no provider gets a tool's.
+        let format = json!({ "text": { "format": { "type": "json_schema", "strict": true } } });
+        assert_eq!(gaps(&format, "chat").dropped, ["strict"]);
+        assert!(gaps(&format, "messages").dropped.is_empty());
+        let tool = json!({ "tools": [{ "type": "function", "name": "ls", "strict": true }] });
+        assert_eq!(gaps(&tool, "messages").dropped, ["strict"]);
     }
 
     #[test]

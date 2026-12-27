@@ -5,7 +5,6 @@
 //! after `finish_reason`.
 
 use super::completions::marked;
-use super::definitions;
 use serde_json::{Map, Value, json};
 
 /// A tool call of a reply, offered for review: the id is what Claude Code correlates results by.
@@ -106,23 +105,31 @@ fn result_mark(result: &Value) -> Option<&Value> {
 pub(super) fn loses_a_marker(body: &Value) -> bool {
     let marked = |v: &Value| !v["cache_control"].is_null();
     let sent: Vec<&Value> = super::client_tools(body).collect();
-    // A server tool, one withdrawn, or one a message defines again is not sent as it is.
-    let left_out = |t: &Value| !sent.iter().any(|s| std::ptr::eq(*s, t));
+    // A tool's marker goes with the definition of its name that is sent: a server tool, one withdrawn, and one a
+    // message defines again without it lose theirs.
+    let tool_lost =
+        |t: &Value| marked(t) && !sent.iter().any(|s| s["name"] == t["name"] && marked(s));
+    // A `file` source has no chat form.
+    let image_lost = |b: &Value| b["type"] == "image" && marked(b) && image_url(b).is_none();
     super::blocks_of(body).any(|b| match b["type"].as_str() {
         Some("text") => false,
-        // A `file` source has no chat form.
-        Some("image") => marked(b) && image_url(b).is_none(),
+        Some("image") => image_lost(b),
         Some("tool_result") => {
             let images = || !result_images(&b["content"], false).is_empty();
             result_mark(b).is_some() && result_text(b, images()).is_empty()
+                || b["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(image_lost)
         }
+        Some("tool_addition") => marked(b) || tool_lost(&b["tool"]["definition"]),
         _ => marked(b),
     }) || body["tools"]
         .as_array()
         .into_iter()
         .flatten()
-        .chain(definitions(body))
-        .any(|t| marked(t) && left_out(t))
+        .any(tool_lost)
 }
 
 /// The user message that carries the images of tool results, which a `tool` message cannot.

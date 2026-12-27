@@ -1333,11 +1333,11 @@ async fn a_responses_reply_has_its_usage_counted() {
     init();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up = listener.local_addr().unwrap();
-    // As the Responses API words it: the input holds the cached tokens, and a stream has the usage inside `response`.
+    // As the Responses API words it: the input holds the cached and written tokens, and a stream has the usage inside `response`.
     let app = Router::new().fallback(|asked: String| async move {
         let done = json!({ "id": "resp_1", "object": "response", "status": "completed",
             "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }],
-            "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 64 }, "output_tokens": 7 } });
+            "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 20 }, "output_tokens": 7 } });
         if !asked.contains("\"stream\":true") {
             return done.to_string();
         }
@@ -1385,9 +1385,10 @@ async fn a_responses_reply_has_its_usage_counted() {
             (
                 line["inputTokens"].as_u64(),
                 line["cacheReadTokens"].as_u64(),
+                line["cacheWriteTokens"].as_u64(),
                 line["outputTokens"].as_u64()
             ),
-            (Some(100), Some(64), Some(7)),
+            (Some(100), Some(64), Some(20), Some(7)),
             "{line}"
         );
     }
