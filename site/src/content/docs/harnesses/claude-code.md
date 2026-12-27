@@ -113,13 +113,17 @@ With a Claude Code subcommand after the name:
 
 - A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a
   cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like).
-- Managed settings set `ANTHROPIC_CUSTOM_HEADERS`, or any settings file does and you run `remote-control`: the file
-  would replace the profile's header in the sessions it starts. Set those headers in your shell instead.
+- Managed settings set `ANTHROPIC_CUSTOM_HEADERS`.
+- You run `remote-control`, and your user settings, `~/.claude.json`, the launch folder's settings or your `--settings`
+  set `ANTHROPIC_CUSTOM_HEADERS`: the sessions it starts would take that value instead of the profile's header. Set
+  those headers in your shell. The settings of a folder you pick on claude.ai, or of a `--spawn worktree` checkout, are
+  not checked.
 - The running router does not know profiles, as an older source build does not: run `mmate restart`.
 - You pass `--settings` yourself and the two cannot be combined. Claude Code takes only one, and mmate does not rewrite
   a file of yours, because the `/path` [permission rules](https://code.claude.com/docs/en/permissions) in it are relative
   to its folder. So this happens when your `--settings` file sets `ANTHROPIC_CUSTOM_HEADERS`, or a settings file sets it
-  and you pass any `--settings` that does not. Put those headers in a `--settings` given as JSON.
+  and you pass any `--settings` that does not. Put those headers in a `--settings` given as JSON (`remote-control`
+  takes only a file, so see above for it).
 
 ## Claude Desktop's Code tab
 

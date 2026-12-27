@@ -99,7 +99,7 @@ pub struct Named {
 ///
 /// A settings file's `env` replaces the shell's variable, and `--settings` outranks the files (2.1.358, ADR 0038), so
 /// mmate passes a `--settings` file of its own that holds this one variable: no value of yours goes on the command line.
-/// Remote Control gets none, only the environment.
+/// Remote Control gets none, only the environment, so it is refused when any `env` block sets the variable.
 /// Claude Code takes only one `--settings`. With one of yours, the header is written into it when it is JSON that sets
 /// the variable, and goes in the environment when nothing sets the variable. A file of yours is never rewritten: the
 /// `/path` rules in it are relative to its folder.
@@ -230,6 +230,27 @@ pub fn with_header(
         .collect::<Vec<_>>()
         .join("\n");
 
+    // Remote Control takes `--settings` only as a file, and given one it leaves out its own, which turns on auto-compact
+    // for the sessions it starts from a project (ADR 0038). So the header goes in the environment they inherit, which
+    // any `env` block would replace, the global config's included.
+    if remote {
+        let global = match env("CLAUDE_CONFIG_DIR") {
+            Some(_) => user.join(".claude.json"),
+            None => user.with_file_name(".claude.json"),
+        };
+        let global = blocks(vec![global]);
+        let mut all = yours_block.iter().chain(&files).chain(&global);
+        return match all.find(|(_, env)| value_of(env, HEADERS).is_some()) {
+            Some((source, _)) => Err(format!(
+                "{source} sets {HEADERS}, which would replace the profile's header in the sessions Remote Control starts: set those headers in your environment instead"
+            )),
+            None => Ok(Named {
+                args,
+                headers: Some(headers),
+            }),
+        };
+    }
+
     let in_yours = yours_block
         .as_ref()
         .is_some_and(|(_, env)| value_of(env, HEADERS).is_some());
@@ -264,20 +285,6 @@ pub fn with_header(
                 headers: Some(headers),
             })
         }
-        // Given any `--settings`, Remote Control leaves out its own, which turns on auto-compact for the sessions it
-        // starts from a project (ADR 0038). They inherit its environment, which a settings file's `env` would replace.
-        None if remote => match files
-            .iter()
-            .find(|(_, env)| value_of(env, HEADERS).is_some())
-        {
-            Some((source, _)) => Err(format!(
-                "{source} sets {HEADERS}, which would replace the profile's header in the sessions Remote Control starts: set those headers in your environment instead"
-            )),
-            None => Ok(Named {
-                args,
-                headers: Some(headers),
-            }),
-        },
         None => {
             let file = own_file(state, &json!({ "env": { HEADERS: &headers } }))?;
             args.splice(0..0, [OsString::from("--settings"), file.into_os_string()]);
@@ -415,13 +422,24 @@ mod tests {
         // As `mmate run` passes it for a profile with `args`.
         assert!(plain(&["--yolo", "ultrareview"]).is_err());
         assert!(run(&dir, &["-p", "ultrareview"], &[]).is_ok());
-        // A settings file's `env` would replace the header Remote Control's sessions inherit.
-        set(&dir, "user/settings.json", json!({ HEADERS: "User: 1" }));
-        assert!(
-            run(&dir, &["rc"], &[])
-                .unwrap_err()
-                .contains("settings.json")
-        );
+        // Any `env` block would replace the header Remote Control's sessions inherit: yours, a settings file's, or the
+        // global config's, which is beside `~/.claude` and inside `CLAUDE_CONFIG_DIR`.
+        let none: &[(&str, &str)] = &[];
+        for (file, shell, args) in [
+            ("mine.json", none, &["rc", "--settings", "mine.json"][..]),
+            ("user/settings.json", none, &["rc"][..]),
+            (".claude.json", none, &["rc"][..]),
+            (
+                "user/.claude.json",
+                &[("CLAUDE_CONFIG_DIR", "user")][..],
+                &["rc"][..],
+            ),
+        ] {
+            set(&dir, file, json!({ HEADERS: "Mine: 1" }));
+            let why = run(&dir, args, shell).unwrap_err();
+            assert!(why.ends_with("in your environment instead"), "{why}");
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
