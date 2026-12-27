@@ -90,7 +90,8 @@ async fn upstream(cases: Arc<Vec<Case>>, req: Request<Body>) -> Response<Body> {
     let messages = body["messages"].as_array().unwrap();
     let text_of = |m: &Value| m["content"].as_str().unwrap_or("").to_string();
     let message = if body["model"] == "judge" {
-        let prompt = text_of(messages.last().unwrap());
+        // The judge's prompt indents every line that is not the user's own turn.
+        let prompt = text_of(messages.last().unwrap()).replace("\n  ", "\n");
         let (name, input) = prompt
             .split_once("Pending call: ")
             .and_then(|(_, rest)| rest.split_once("\nInput: "))

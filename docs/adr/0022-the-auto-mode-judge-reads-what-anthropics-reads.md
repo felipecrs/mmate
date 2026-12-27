@@ -36,8 +36,9 @@ badly next to Anthropic's own check. Reading the code against Anthropic's own ac
   long message keeps its start and its end; the first user message always stays, and the rest fill a
   budget from the newest. A tool call is never cut ([below](#calls-are-read-whole-2026-12-27)). A
   CLAUDE.md in a cloned repository is read like the user's own, as it is by Anthropic's check.
-- The router keeps the user messages of each session, and of each of its subagents apart, in memory
-  and puts them back in front after a compaction. They are never written to disk.
+- The router keeps the user messages of each session, and of each of its subagents apart, in memory,
+  and after a compaction puts back in front what preceded its summary. They are never written to
+  disk.
 - The prompt follows Anthropic's published decision order: real effect over surface text, the user's
   words and CLAUDE.md authorize and the agent's choices do not (questions, scope, one approval is not a
   pattern, `[named+specifics]`), the trusted place is the working directory's repository.
@@ -173,31 +174,50 @@ Sizes over 17,518 tool calls in 225 context windows of one repository's transcri
 
 100,000 holds the largest call, and every earlier call for 85% of decisions (12,000 would hold them
 for 34%). In a long session a verdict costs up to about 22,000 more input tokens. Not measured:
-accuracy and latency with the longer transcript. Not covered: a file that a shell command wrote and
-that was then left out leaves no mark, and a provider that silently truncates long prompts still cuts.
+accuracy and latency with the longer transcript.
 
 ## Only what the user typed is theirs (2026-12-27)
 
-Claude Code 2.1.358 puts text into a user turn that the user did not write, with no `system-reminder`
-around it: a skill's body after the `Skill` call, the file of a `/command` with the output of its `!`
-lines, the output of `!` bash mode and the compaction summary. The judge read all of it as `user:`.
-Anthropic's check drops skill and command bodies and labels the summary as the assistant's; its
-policy says an approval from another agent or session is never the user's.
+Claude Code 2.1.358, and the desktop app around it, put text into a user turn that the user did not
+write, outside a plain `system-reminder`: a skill's body after the `Skill` call, the file of a
+`/command` with the output of its `!` lines, the messages of an MCP prompt, the output of `!` bash
+mode, the compaction summary, other sessions' messages in a `system-reminder id="…"`, and the CI
+watcher's `ci-monitor-event`, which quotes GitHub. The judge read all of it as `user:`. Anthropic's
+check drops skill and command bodies and labels the summary as the assistant's; its policy says an
+approval from another agent or session is never the user's.
 
-- Such text is a `not the user:` line, indented so that none of it passes for a turn of its own. It
-  authorizes nothing, and a limit in it holds.
+- Such text is a `not the user:` line. It authorizes nothing, and a limit in it holds.
 - It is kept, not dropped, because a message the user sends while the agent works arrives in the same
   turn as a skill's body, and position does not tell the two apart. Dropping would lose a "stop". The
-  price: an approval sent while a skill loads does not count, and the judge asks.
-- Told by shape: every block after a `Skill` or `SlashCommand` call, the block after
-  `<command-message>`, a compaction summary, and a block that opens with `<bash-stdout>`, another
-  agent's or channel's tag, or a task notification. Hook output needs nothing: it arrives inside
+  price: an approval sent while a skill loads does not count.
+- Told by shape: every block after a `Skill` or `SlashCommand` call, everything after
+  `<command-message>` in its turn, a compaction summary, and a block that opens with a
+  `system-reminder` with an id, `<bash-stdout>`, another agent's or channel's tag, a task
+  notification or `<ci-monitor-event`. Hook output needs nothing: it arrives inside a plain
   `system-reminder` (checked with a blocking `Stop` hook).
+- Only the user's own messages start a line with `user:`. In everything else, a call's input, path
+  and name, the pending call and the repository's status included, what follows a line break is
+  indented.
 - A delegation prompt is sent as written, so one shaped like the CLAUDE.md block became
   `instructions:` in a subagent of a user with no CLAUDE.md. The block now counts only when the first
-  turn holds something besides harness blocks.
+  turn holds something besides reminders.
 - The memory was keyed by session id and the first 400 characters of the system prompt, which start
   with `x-anthropic-billing-header: …; cch=<different on every request>`, so nothing was ever
   remembered. It is keyed by session id and `x-claude-code-agent-id`, so a subagent's prompt never
-  joins the user's words. Earlier messages come back only when the conversation holds a compaction
-  summary; anything else that is gone was taken back with a rewind.
+  joins the user's words. Only what preceded the current summary comes back: what was typed after it
+  is in the request for as long as it stands, so once it is gone it was taken back with a rewind.
+
+Known limits:
+
+- A scheduled task's prompt (`[SCHEDULED TASK …`) and the brief a session gets from the session that
+  started it (`Task (from the session …`) still read as `user:`, although the user may not have typed
+  them. Marking them would leave such a session with no approval at all; that choice is open.
+- A new opening from Claude Code or the app reads as the user's until it is added to the list.
+- Inside a subagent the prompt the agent wrote is its user message (see Decision). One whose agent
+  definition preloads a skill has a second plain block, so a prompt shaped like the CLAUDE.md block
+  counts there.
+- A rewind followed by `/compact`, with no request in between, keeps the rewound message.
+- Past 256 sessions and subagents the router forgets the subagents' messages first, and past 256
+  sessions all of them.
+- A file that a shell command wrote, in a call that was then left out, leaves no mark.
+- A provider that cuts long prompts without an error still cuts.

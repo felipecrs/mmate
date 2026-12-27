@@ -351,6 +351,10 @@ fn guard_for(app: &App, parsed: &Value, key: Option<String>) -> Option<Guard> {
     let mut none = Vec::new();
     let mut requests = app.requests.lock().unwrap();
     if requests.len() > 256 {
+        // Subagents' go first: what the user forbade is in their session's.
+        requests.retain(|k, _| !k.contains('/'));
+    }
+    if requests.len() > 256 {
         requests.clear();
     }
     let memory = match &key {
