@@ -258,7 +258,8 @@ async fn each_harness_on_the_path_is_told_apart_in_the_audit_log() {
             &config,
             json!({ "listen": listen, "sources": { "codex": false },
                 "providers": { "stand-in": { "api": "messages", "baseUrl": base } },
-                "models": { "standin": { "provider": "stand-in", "id": "stand-in", "context": 123000 } } })
+                "models": { "standin": { "provider": "stand-in", "id": "stand-in", "context": 123000 } },
+                "harnesses": { "codex": { "models": { "gpt-5.5": "standin" } } } })
             .to_string(),
         )
         .unwrap();
@@ -278,7 +279,15 @@ async fn each_harness_on_the_path_is_told_apart_in_the_audit_log() {
         let listed = read["models"].as_array().unwrap();
         assert_eq!(listed[0]["slug"], "standin", "{read}");
         assert_eq!(listed[0]["context_window"], 123000, "{read}");
-        assert!(listed.len() > 1, "Codex's own models are kept: {read}");
+        // One of Codex's own that a model of yours answers stays listed; its reviewer, which nothing answers, does not.
+        let listed_as = |slug| {
+            listed
+                .iter()
+                .find(|m| m["slug"] == slug)
+                .map(|m| &m["visibility"])
+        };
+        assert_eq!(listed_as("gpt-5.5"), Some(&json!("list")), "{read}");
+        assert_eq!(listed_as("codex-auto-review"), None, "{read}");
     }
     println!("{}", report.join("\n"));
     assert!(failures.is_empty(), "{}", failures.join("\n---\n"));

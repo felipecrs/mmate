@@ -5,7 +5,7 @@
 //! context window and effort levels, and Codex's own, so `/model` lists them and Codex compacts at the right size.
 
 use super::Check;
-use crate::config::{Config, state_dir};
+use crate::config::{Api, Config, Resolved, state_dir};
 use crate::harness::claude::shim;
 use crate::harness::vscode::label;
 use crate::launch;
@@ -91,41 +91,60 @@ fn lookup<'a>(own: &'a [Value], name: &str) -> Option<&'a Value> {
     })
 }
 
-/// Sets what Codex takes from the model that answers `name` in `on` mode, found as the router finds it
-/// (`harnesses.codex.models`, then the model of that name or upstream id): its window and effort levels. A name of
-/// Codex's own keeps at most Codex's window, since `native` mode, which a running session can switch to, answers it
-/// with Codex's model. Codex's default effort stays: the router maps it to a level the model has, as before.
-fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
+/// The model that answers `name` in `on` mode, found as the router finds it: `harnesses.codex.models`, then the model
+/// of that name or upstream id.
+fn answering<'a>(cfg: &'a Config, name: &str) -> Option<Resolved<'a>> {
     let target = cfg.harnesses.codex.models.get(name);
-    let Some(r) = cfg.resolve(target.map_or(name, String::as_str)) else {
+    cfg.resolve(target.map_or(name, String::as_str))
+}
+
+/// Sets what Codex takes from the model that answers `name`: its window and effort levels. A name of Codex's own gets
+/// no more than Codex gives it, since `native` mode, which a running session can switch to, answers it with Codex's
+/// model. Codex's default effort stays: the router maps it to a level the model has, as before.
+fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
+    let Some(r) = answering(cfg, name) else {
         return;
     };
     let m = r.model;
     let window = m.context_or_assumed();
     let codexs = own.iter().find(|e| e["slug"] == name);
-    let codexs = codexs.and_then(|e| e["context_window"].as_u64());
     // How far a `model_context_window` of yours may widen it: the ChatGPT plan's own models as far as without mmate.
-    let ceiling = r
-        .handle
-        .starts_with("codex/")
-        .then(|| entry["max_context_window"].as_u64())
-        .flatten();
+    let ceiling = entry["max_context_window"]
+        .as_u64()
+        .or(entry["context_window"].as_u64())
+        .unwrap_or(0);
+    let max = match r.handle.strip_prefix("codex/") {
+        Some(slug) if codexs.is_none() || slug == name => ceiling.max(window),
+        _ if codexs.is_some() => ceiling.min(window),
+        _ => window,
+    };
+    let context = codexs.and_then(|e| e["context_window"].as_u64());
     entry["description"] = json!(format!("{} · {}", m.provider, m.id));
-    entry["context_window"] = json!(codexs.map_or(window, |c| c.min(window)));
-    entry["max_context_window"] = json!(ceiling.unwrap_or(0).max(window));
+    entry["context_window"] = json!(context.map_or(window, |c| c.min(window)));
+    entry["max_context_window"] = json!(max);
     // Codex's own threshold is for its own window; without one it compacts at 90% of this one.
     entry["auto_compact_token_limit"] = Value::Null;
-    let pinned = m.reasoning.as_ref().is_some_and(|r| r.effort.is_some());
-    let levels = m.reasoning.as_ref().map_or(&[][..], |r| &r.levels);
-    // With no level listed, `/model` picks `none`, which not every provider takes; a pinned effort replaces any.
-    let none = entry["supported_reasoning_levels"]
-        .as_array()
-        .is_none_or(Vec::is_empty);
-    let levels: Vec<&str> = match levels {
-        _ if pinned => vec!["medium"],
-        [] if none => vec!["medium"],
-        levels => levels.iter().map(String::as_str).collect(),
+    let reasoning = m.reasoning.as_ref();
+    // A pinned effort is the only choice. A `responses` provider gets what Codex sends, so it has to be the pin.
+    let pinned = reasoning.and_then(|r| r.effort.as_deref().map(|e| (r, e)));
+    let pinned = pinned.map(|(r, e)| match e {
+        "off" => "none".to_string(),
+        e => r.level_for(e),
+    });
+    let mut levels: Vec<&str> = match &pinned {
+        Some(pin) => vec![pin],
+        None => reasoning.map_or_else(Vec::new, |r| r.levels.iter().map(String::as_str).collect()),
     };
+    // With no level listed, `/model` picks `none`, which the router sends no `messages` model: one that takes no
+    // effort refuses any other. Elsewhere `medium`, since `none` would turn a reasoning model's thinking off.
+    let listed = entry["supported_reasoning_levels"].as_array();
+    if levels.is_empty() && listed.is_none_or(Vec::is_empty) && r.provider.api != Api::Messages {
+        levels = vec!["medium"];
+    }
+    // `native` mode sends Codex's own model the effort picked here.
+    if let Some(theirs) = codexs.and_then(|e| e["supported_reasoning_levels"].as_array()) {
+        levels.retain(|l| theirs.iter().any(|t| t["effort"] == *l));
+    }
     if !levels.is_empty() {
         entry["supported_reasoning_levels"] = levels
             .iter()
@@ -134,8 +153,8 @@ fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
     }
 }
 
-/// The catalog: your models, then Codex's own (`own`), which `native` mode and the requests Codex makes for itself
-/// still need.
+/// The catalog: your models, then those of Codex's own (`own`) that something answers, in `on` or `native` mode.
+/// Codex picks models for itself among what a catalog lists, such as the one that reviews approvals.
 fn catalog(cfg: &Config, own: &[Value]) -> Value {
     // A name only `harnesses.codex.models` has is not in the picker, but Codex reads its window here too.
     let aliases = cfg.harnesses.codex.models.keys().filter(|name| {
@@ -150,10 +169,20 @@ fn catalog(cfg: &Config, own: &[Value]) -> Value {
         .map(|(name, priority)| {
             let mut entry = lookup(own, name).cloned().unwrap_or_else(unknown);
             let mine = cfg.models.get(name);
+            // The ChatGPT plan's `codex/<model>` that Codex's own name already picks is not listed twice.
+            let twice = name.strip_prefix("codex/").is_some_and(|slug| {
+                own.iter()
+                    .any(|e| e["slug"] == slug && e["visibility"] == "list")
+                    && answering(cfg, slug).is_some_and(|r| r.handle == name)
+            });
             entry["slug"] = json!(name);
             entry["display_name"] = json!(mine.map_or_else(|| name.clone(), |m| label(name, m)));
             entry["priority"] = json!(priority);
-            entry["visibility"] = json!(if mine.is_some() { "list" } else { "hide" });
+            entry["visibility"] = json!(if mine.is_some() && !twice {
+                "list"
+            } else {
+                "hide"
+            });
             entry["supported_in_api"] = json!(true);
             // Codex would offer to move from a model of yours to one of its own.
             entry["upgrade"] = Value::Null;
@@ -163,10 +192,10 @@ fn catalog(cfg: &Config, own: &[Value]) -> Value {
         })
         .collect();
     for entry in own {
-        let Some(slug) = entry["slug"]
-            .as_str()
-            .filter(|s| !cfg.models.contains_key(*s))
-        else {
+        let Some(slug) = entry["slug"].as_str().filter(|s| {
+            !cfg.models.contains_key(*s)
+                && (answering(cfg, s).is_some() || cfg.models.contains_key(&format!("codex/{s}")))
+        }) else {
             continue;
         };
         let mut entry = entry.clone();
@@ -197,8 +226,13 @@ fn write_catalog(real: &Path, cfg: &Config) -> Result<PathBuf, String> {
                 why.trim()
             )
         })?;
+    let catalog = catalog(cfg, &own);
+    // Codex does not start with an empty one.
+    if catalog["models"].as_array().is_none_or(Vec::is_empty) {
+        return Err("you have none".into());
+    }
     let path = state_dir().join("codex-models.json");
-    super::write_if_changed(&path, &catalog(cfg, &own).to_string())?;
+    super::write_if_changed(&path, &catalog.to_string())?;
     Ok(path)
 }
 
@@ -254,25 +288,36 @@ mod tests {
     #[test]
     fn the_catalog_lists_your_models_with_their_windows_and_levels_before_codexs_own() {
         let cfg = Config::parse(
-            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "messages", "baseUrl": "http://x" } },
+            r#"{ "sources": { "codex": false },
+                 "providers": { "p": { "api": "messages", "baseUrl": "http://x" },
+                                "r": { "api": "responses", "baseUrl": "http://y" } },
                  "models": {
                    "big": { "provider": "p", "id": "v/big", "context": 1000000, "reasoning": { "levels": ["low", "max"] } },
                    "codex/gpt-9": { "provider": "p", "id": "gpt-9", "context": 300000 },
+                   "codex/gpt-6": { "provider": "p", "id": "v/six" },
                    "gpt-7": { "provider": "p", "id": "v/seven", "context": 900000 },
-                   "pinned": { "provider": "p", "id": "v/pin", "reasoning": { "levels": ["low", "high"], "effort": "high" } },
+                   "pinned": { "provider": "p", "id": "v/pin", "reasoning": { "levels": ["low", "high"], "effort": "max" } },
+                   "plain": { "provider": "r", "id": "v/plain" },
                    "smart": { "provider": "p", "id": "gpt-8", "context": 50000 } },
                  "harnesses": { "codex": { "models": { "gpt-9-mini": "big", "gpt-7": "smart", "helper": "pinned" } } } }"#,
         )
         .unwrap();
-        let codexs =
-            |slug: &str| json!({ "slug": slug, "visibility": "list", "context_window": 272000 });
+        let efforts = |levels: &[&str]| -> Value {
+            levels
+                .iter()
+                .map(|l| json!({ "effort": l, "description": "" }))
+                .collect()
+        };
+        let codexs = |slug: &str| {
+            json!({ "slug": slug, "visibility": "list", "context_window": 272000, "max_context_window": 500000,
+                    "supported_reasoning_levels": efforts(&["low", "high"]) })
+        };
         let mut plan = codexs("gpt-9");
         plan["max_context_window"] = json!(872000);
         plan["auto_compact_token_limit"] = json!(200000);
         plan["tool_mode"] = json!("code_mode_only");
         plan["default_reasoning_level"] = json!("low");
         plan["upgrade"] = json!({ "model": "gpt-10" });
-        plan["supported_reasoning_levels"] = json!([{ "effort": "low", "description": "Fast" }]);
         let mut mini = codexs("gpt-9-mini");
         mini["default_reasoning_level"] = json!("medium");
         let own = [
@@ -281,17 +326,21 @@ mod tests {
             codexs("gpt-8"),
             codexs("gpt-7"),
             codexs("gpt-6"),
+            codexs("codex-auto-review"),
         ];
         let out = catalog(&cfg, &own);
         let models = out["models"].as_array().unwrap();
         let slugs: Vec<&str> = models.iter().map(|m| m["slug"].as_str().unwrap()).collect();
+        // Codex's own that nothing answers is left out: it would review approvals with it.
         assert_eq!(
             slugs,
             [
                 "big",
+                "codex/gpt-6",
                 "codex/gpt-9",
                 "gpt-7",
                 "pinned",
+                "plain",
                 "smart",
                 "helper",
                 "gpt-9",
@@ -318,20 +367,25 @@ mod tests {
         assert_eq!(window("big"), (Some(1000000), Some(1000000)));
         assert_eq!(entry("big")["base_instructions"], INSTRUCTIONS);
         assert_eq!(levels("big"), ["low", "max"]);
-        assert_eq!(entry("big")["priority"], -5);
+        assert_eq!(entry("big")["priority"], -7);
         // One Codex reads with a model of its own keeps that metadata.
         let plan = entry("codex/gpt-9");
         assert_eq!(plan["tool_mode"], "code_mode_only");
         assert_eq!(window("codex/gpt-9"), (Some(300000), Some(872000)));
         assert!(plan["auto_compact_token_limit"].is_null() && plan["upgrade"].is_null());
-        // An unknown window is assumed, and a pinned effort offers no choice.
+        // Not listed twice when Codex's own name picks it.
+        assert_eq!(plan["visibility"], "hide");
+        assert_eq!(entry("codex/gpt-6")["visibility"], "list");
+        // An unknown window is assumed, and a pinned effort is the only choice, as the model has it.
         let assumed = Some(crate::config::ASSUMED_CONTEXT);
         assert_eq!(window("pinned").0, assumed);
-        assert_eq!(levels("pinned"), ["medium"]);
-        // A name of Codex's own: the model that answers it, never more than Codex's window, and the default effort
-        // as it was, which the router maps.
-        assert_eq!(window("gpt-9-mini"), (Some(272000), Some(1000000)));
-        assert_eq!(levels("gpt-9-mini"), ["low", "max"]);
+        assert_eq!(levels("pinned"), ["high"]);
+        // No `reasoning` setup: `/model` must ask no `messages` model for an effort.
+        assert_eq!(levels("plain"), ["medium"]);
+        assert!(levels("smart").is_empty());
+        // A name of Codex's own: never more than Codex gives it, and its default effort, which the router maps.
+        assert_eq!(window("gpt-9-mini"), (Some(272000), Some(500000)));
+        assert_eq!(levels("gpt-9-mini"), ["low"]);
         assert_eq!(entry("gpt-9-mini")["default_reasoning_level"], "medium");
         // By upstream id, and by `models` before a model of yours with the same name.
         assert_eq!(window("gpt-8").0, Some(50000));
@@ -339,8 +393,6 @@ mod tests {
         // A name Codex does not have, only in `models`.
         assert_eq!(window("helper").0, assumed);
         assert_eq!(entry("helper")["visibility"], "hide");
-        // A name nothing of yours answers is as it was.
-        assert_eq!(entry("gpt-6"), &own[4]);
     }
 
     #[test]
