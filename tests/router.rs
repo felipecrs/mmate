@@ -501,6 +501,7 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
     init();
     let (an, anthropic, _) = fake("anthropic", false).await;
     let (down, limited) = (refusing(500).await, refusing(429).await);
+    let gone = refusing(404).await;
     // Takes connections and never answers one.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hung = silent.local_addr().unwrap();
@@ -513,17 +514,23 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
             "down": {{ "api": "chat", "baseUrl": "http://{down}" }},
             "limited": {{ "api": "chat", "baseUrl": "http://{limited}" }},
             "plain": {{ "api": "messages", "baseUrl": "http://{down}" }},
+            "gone": {{ "api": "messages", "baseUrl": "http://{gone}" }},
+            "strict": {{ "api": "messages", "baseUrl": "http://{hung}", "timeoutSeconds": 1,
+              "countTokens": "provider" }},
             "hung": {{ "api": "messages", "baseUrl": "http://{hung}", "timeoutSeconds": 1 }}
           }},
           "models": {{
             "down": {{ "provider": "down", "id": "d" }},
             "limited": {{ "provider": "limited", "id": "l" }},
             "chained": {{ "provider": "plain", "id": "c", "fallback": ["down"] }},
-            "hung": {{ "provider": "hung", "id": "h" }}
+            "hung": {{ "provider": "hung", "id": "h" }},
+            "strict": {{ "provider": "strict", "id": "s" }},
+            "missing": {{ "provider": "gone", "id": "m", "fallback": ["down"] }}
           }},
           "harnesses": {{ "claude": {{
             "anthropic": "http://{an}",
-            "models": {{ "haiku": "down", "sonnet": "chained", "opus": "hung" }},
+            "models": {{ "haiku": "down", "sonnet": "chained", "opus": "hung",
+              "claude-haiku-5-5": "missing" }},
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x", "opus": "claude-opus-x" }},
             "fallbackToNative": true
           }} }}
@@ -551,6 +558,12 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
     let (status, _, text) = send("/v1/messages/count_tokens", "mmate-opus").await;
     assert_eq!(status, 200);
     assert!(text.contains("input_tokens"), "{text}");
+    // One that must be asked is a 504.
+    assert_eq!(send("/v1/messages/count_tokens", "strict").await.0, 504);
+
+    // A 404 stops the chain there, and Claude is not asked in place of the rest of it.
+    assert_eq!(send("/v1/messages", "claude-haiku-5-5").await.0, 404);
+    assert!(anthropic.lock().unwrap().is_empty());
 
     for (alias, claude) in [
         ("mmate-haiku", "claude-haiku-x"),
@@ -569,6 +582,17 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
         assert_eq!(status, 429, "{path}");
         assert_eq!(wait.expect(path), "42", "{path}");
     }
+    // A continued thread is sent back whole, not to Claude: that 404 is the router's own.
+    let res = client()
+        .post(format!("http://{router}/v1/messages"))
+        .body(
+            json!({ "model": "mmate-haiku", "thread": { "type": "continue" }, "messages": [] })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
     assert_eq!(anthropic.lock().unwrap().len(), 3);
 }
 

@@ -1327,19 +1327,26 @@ async fn with_fallbacks(
             .unwrap_or_default(),
         _ => vec![],
     };
+    // A 404 stops a chain before its end, so only a model with no `fallback` list goes to Claude on one.
+    let alone = chain.is_empty();
     let res = along(app.clone(), parts, bytes.clone(), parsed, chain).await;
     match claude {
         // Opt-in: a delegate whose provider is gone is answered by Claude instead.
         Some((handle, model))
-            if res.status() == StatusCode::NOT_FOUND || res.status().is_server_error() =>
+            if res.status().is_server_error() || alone && res.status() == StatusCode::NOT_FOUND =>
         {
+            // The model of the chain that answered last, which its reply names.
+            let who = res.headers().get("x-mmate-model");
+            let who = who.and_then(|v| v.to_str().ok()).unwrap_or(&handle);
             let why = format!(
-                "{handle} answered {}, fell back to {model}",
+                "{who} answered {}, fell back to {model}",
                 res.status().as_u16()
             );
+            // The failed attempt is over: its audit line must not wait for Claude's answer.
+            drop(res);
             let mut request = switch::request(parts, bytes);
             request.extensions_mut().insert(ToClaude { model, why });
-            serve(State(app), request).await
+            retryable(serve(State(app), request).await).await
         }
         _ => res,
     }
