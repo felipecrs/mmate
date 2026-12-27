@@ -375,7 +375,7 @@ fn a_harness_from_npm_gets_every_argument_as_typed() {
         let seen = std::fs::read_to_string(s.dir.join("seen.txt")).unwrap();
         let mut seen: Vec<String> = serde_json::from_str(&seen).unwrap();
         // Claude Code also gets the `/model` rows of the config's `m1`, in a file of mmate's own.
-        if harness == "claude" {
+        if harness == "claude" && !bypass {
             assert_eq!(seen.remove(0), "--settings");
             assert!(seen.remove(0).ends_with(".json"));
         }
