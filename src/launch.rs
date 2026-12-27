@@ -100,35 +100,83 @@ pub fn bypass_env() -> bool {
 /// The harnesses a PATH shim can stand in for.
 pub const SHIM_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
 
-/// Where the launcher for `harness` is.
+/// Where the launcher for `harness` is. On Windows it is a program: Git Bash and a program that starts `claude` pass
+/// over a `.cmd`, and cmd.exe reads a `.cmd`'s arguments as batch text (ADR 0042).
 pub fn shim_path(harness: &str) -> PathBuf {
-    #[cfg(windows)]
-    return shim_dir().join(format!("{harness}.cmd"));
-    #[cfg(not(windows))]
-    return shim_dir().join(harness);
+    shim_dir().join(format!("{harness}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// The launcher for `harness`, which runs `<this program> <harness> <arguments>`.
-fn launcher(harness: &str, me: &Path) -> String {
-    #[cfg(windows)]
-    return format!("@echo off\r\n\"{}\" {harness} %*\r\n", me.display());
-    #[cfg(not(windows))]
-    return format!("#!/bin/sh\nexec \"{}\" {harness} \"$@\"\n", me.display());
+/// The launcher an older mmate wrote on Windows.
+fn batch_shim(harness: &str) -> PathBuf {
+    shim_dir().join(format!("{harness}.cmd"))
+}
+
+/// What the file beside a PATH shim on Windows starts with, before the path of the mmate the shim forwards to. A `.real`
+/// file beside it is what makes this program run as a shim.
+const PATH_SHIM: &str = "mmate path shim\n";
+
+/// The mmate the PATH shim `exe` forwards to; `None` when it is not one.
+pub fn shim_forwards_to(exe: &Path) -> Option<PathBuf> {
+    use std::io::Read;
+    // Beside Desktop's shim that file is Claude Code itself, hundreds of MB: only its start is read.
+    let mut text = String::new();
+    std::fs::File::open(crate::harness::claude::shim::original_of(exe))
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(PathBuf::from(text.strip_prefix(PATH_SHIM)?.trim_end()))
+}
+
+/// A copy of this program, which forwards to the installed mmate, so an upgrade needs no new shim.
+#[cfg(windows)]
+fn write_launcher(path: &Path, harness: &str) -> std::io::Result<()> {
+    use crate::harness::claude::shim;
+    let me = std::env::current_exe()?;
+    let installed = crate::process::stable(me.clone());
+    std::fs::write(
+        shim::original_of(path),
+        format!("{PATH_SHIM}{}\n", installed.display()),
+    )?;
+    let staged = path.with_extension("new");
+    std::fs::copy(me, &staged)?;
+    // A session may be running the shim.
+    shim::replace(&staged, path)?;
+    shim::sweep_asides(path);
+    let _ = std::fs::remove_file(batch_shim(harness));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_launcher(path: &Path, harness: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let me = crate::process::stable(std::env::current_exe()?);
+    // `--`, or `mmate claude` takes a first `--` of the caller's for its own.
+    let script = format!("#!/bin/sh\nexec \"{}\" {harness} -- \"$@\"\n", me.display());
+    std::fs::write(path, script)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
 /// Writes the launcher for `harness` and returns where it is.
 fn add_shim(harness: &str) -> Result<PathBuf, String> {
-    let me = crate::process::stable(std::env::current_exe().map_err(|e| e.to_string())?);
     std::fs::create_dir_all(shim_dir()).map_err(|e| e.to_string())?;
     let path = shim_path(harness);
-    std::fs::write(&path, launcher(harness, &me)).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
-    }
+    write_launcher(&path, harness).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Removes a launcher and the file beside it.
+fn remove_shim(path: &Path) -> std::io::Result<()> {
+    // Windows lets a running program be renamed, not removed (ADR 0006).
+    std::fs::remove_file(path).or_else(|e| {
+        if cfg!(windows) {
+            std::fs::rename(path, format!("{}.old", path.display()))
+        } else {
+            Err(e)
+        }
+    })?;
+    let _ = std::fs::remove_file(crate::harness::claude::shim::original_of(path));
+    Ok(())
 }
 
 /// The shims `install shims` writes: one for each harness on the PATH that has none yet.
@@ -170,11 +218,11 @@ impl crate::harness::Harness for Shims {
     fn uninstall(&self, _path: Option<&Path>) -> Vec<crate::harness::Outcome> {
         SHIM_TOOLS
             .into_iter()
-            .map(shim_path)
+            .flat_map(|t| [shim_path(t), batch_shim(t)])
             .filter(|p| p.is_file())
             .map(|p| crate::harness::Outcome {
                 target: p.display().to_string(),
-                result: std::fs::remove_file(&p)
+                result: remove_shim(&p)
                     .map(|()| "removed".into())
                     .map_err(|e| e.to_string()),
             })
@@ -187,7 +235,11 @@ impl crate::harness::Harness for Shims {
             .into_iter()
             .filter(|t| on_path(t).is_some())
             .map(|t| {
-                if !shim_path(t).is_file() {
+                if !shim_path(t).is_file() && batch_shim(t).is_file() {
+                    Check::fail(format!(
+                        "the {t} shim is from an older mmate: Git Bash and programs run {t} without mmate. Fix: mmate install shims"
+                    ))
+                } else if !shim_path(t).is_file() {
                     Check::info(format!(
                         "'mmate {t}' runs {t} under mmate; 'mmate install shims' makes plain `{t}` do the same"
                     ))
@@ -365,9 +417,52 @@ pub fn claude_args(
     args
 }
 
+/// The program, and its script, that a `.cmd` npm wrote (cmd-shim) runs; `None` for any other file.
+#[cfg(windows)]
+fn behind_npm_cmd(cmd: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
+    if !cmd.extension()?.eq_ignore_ascii_case("cmd") {
+        return None;
+    }
+    let text = std::fs::read_to_string(cmd).ok()?;
+    // A shebang that sets variables or gives node flags is not read: such a `.cmd` starts as it is.
+    if text.lines().any(|line| line.starts_with("@SET ")) {
+        return None;
+    }
+    // The last line is `"%dp0%\…\x.exe" %*`, or `… & "%_prog%"  "%dp0%\…\x.js" %*`.
+    let line = text.trim_end().lines().next_back()?;
+    let (run, target) = line
+        .strip_suffix("%*")?
+        .trim_end()
+        .strip_suffix('"')?
+        .rsplit_once("\"%dp0%\\")?;
+    let dir = cmd.parent()?;
+    let target = dir.join(target);
+    if !target.is_file() {
+        return None;
+    }
+    let run = run.trim_end();
+    if run.is_empty() {
+        let exe = target.extension()?.eq_ignore_ascii_case("exe");
+        return exe.then_some((target, None));
+    }
+    if !run.ends_with("\"%_prog%\"") || !text.contains("SET \"_prog=node\"") {
+        return None;
+    }
+    let node = dir.join("node.exe");
+    let node = if node.is_file() { node } else { "node".into() };
+    Some((node, Some(target)))
+}
+
 /// The command for the real harness. On Unix Rust forks and execs it (setting `arg0` to what it already is
 /// does that) instead of using posix_spawn, which macOS answers with ENOENT for a script it has not run before.
+/// On Windows npm installs a harness as a `.cmd`, which cannot be handed a line break: what it runs is started.
 pub fn command(real: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    if let Some((program, script)) = behind_npm_cmd(real) {
+        let mut command = std::process::Command::new(program);
+        command.args(script);
+        return command;
+    }
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut command = std::process::Command::new(real);
     #[cfg(unix)]
@@ -400,6 +495,49 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<OsString> {
         a.iter().map(OsString::from).collect()
+    }
+
+    /// The `.cmd` files as npm 12.2.3 writes them, for a script and for a program.
+    #[cfg(windows)]
+    #[test]
+    fn what_an_npm_cmd_runs_is_found() {
+        let dir = std::env::temp_dir().join(format!("mmate-npm-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        for file in ["x.js", "x.exe"] {
+            std::fs::write(dir.join("bin").join(file), "").unwrap();
+        }
+        let behind = |name: &str, body: &str| {
+            let head = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
+            let path = dir.join(name);
+            std::fs::write(&path, format!("{head}{body}\r\n")).unwrap();
+            behind_npm_cmd(&path)
+        };
+        let script = |prog: &str, flags: &str| {
+            format!(
+                "\r\nIF EXIST \"%dp0%\\{prog}.exe\" (\r\n  SET \"_prog=%dp0%\\{prog}.exe\"\r\n) ELSE (\r\n  SET \"_prog={prog}\"\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & \"%_prog%\" {flags} \"%dp0%\\bin\\x.js\" %*"
+            )
+        };
+        assert_eq!(
+            behind("x.cmd", &script("node", "")),
+            Some(("node".into(), Some(dir.join(r"bin\x.js"))))
+        );
+        assert_eq!(
+            behind("x.cmd", "\"%dp0%\\bin\\x.exe\"   %*"),
+            Some((dir.join(r"bin\x.exe"), None))
+        );
+        // What says more than which file to run is left to cmd.exe.
+        for body in [
+            script("node", "--no-warnings"),
+            format!("@SET FOO=1\r\n{}", script("node", "")),
+            script("bash", ""),
+            "\"%dp0%\\bin\\x.js\"   %*".into(),
+            "\"%dp0%\\bin\\gone.exe\"   %*".into(),
+            "\"C:\\x\\mmate.exe\" claude %*".into(),
+        ] {
+            assert_eq!(behind("x.cmd", &body), None, "{body}");
+        }
+        assert_eq!(behind("x.bat", "\"%dp0%\\bin\\x.exe\"   %*"), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
