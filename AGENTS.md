@@ -15,6 +15,8 @@ build, test and release details for everyone.
 
 - Run the router on a private port, with `MMATE_STATE` and `MMATE_CONFIG` pointing at a temporary
   folder, as the tests do. Never kill or replace the router the user's harnesses are using.
+- When you run the built program yourself, set `MMATE_KEYCHAIN=off`: cargo's setting does not reach it,
+  and a stored key would go to the user's real keychain.
 - Don't run `mmate setup`, `install`, `uninstall` or `auth` against the user's real folders unless
   asked. `install desktop --binary PATH`, `install plugin --from DIR` and `install vscode --vsix FILE`
   point them at a stand-in.
