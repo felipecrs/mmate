@@ -236,10 +236,10 @@ Switching mid-session between Claude and another model can fail on thinking-bloc
 
 The shim starts Claude Code with `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to the smallest `context` among the models a session's whole
-conversation can land on: the one it started on, the models mapped to `sonnet` and `opus`, and the
+conversation can land on: the one it started on, the models mapped to `sonnet`, `opus` and `fable`, and the
 [`onUsageLimit`](/guides/usage-limit/) and [`stuck`](/guides/stuck/) models (only when they are under
 400,000 tokens or another model already sets a limit, so they never widen Claude Code's own). Not
-`haiku`'s: Claude Code gives it only short requests of its own. In a [profile](#profiles) session, `sonnet` and `opus`
+`haiku`'s: Claude Code gives it only short requests of its own. In a [profile](#profiles) session, `sonnet`, `opus` and `fable`
 are the profile's models and `onUsageLimit` does not count. Claude Code ignores the first
 variable for Claude ids, so the auto-compact window is what bounds the session.
 

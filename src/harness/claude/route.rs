@@ -189,7 +189,7 @@ mod tests {
                              "other": { "provider": "p", "id": "v/other" }, "claude-paid": { "provider": "p", "id": "v/paid" },
                              "claude-kept": { "provider": "p", "id": "v/kept" } },
                  "harnesses": { "claude": { "models": { "sonnet": "other", "claude-opus-5-5": "other" }, "fallbackToNative": true } },
-                 "profiles": { "u": { "model": "big", "models": { "haiku": "small", "claude-opus-4-1": "other", "claude-kept": "claude-kept" } } } }"#,
+                 "profiles": { "u": { "model": "big", "models": { "haiku": "small", "fable": "other", "claude-opus-4-1": "other", "claude-kept": "claude-kept" } } } }"#,
         )
         .unwrap();
         let p = &cfg.profiles["u"];
@@ -209,7 +209,6 @@ mod tests {
         for id in [
             "claude-sonnet-5-5",
             "claude-opus-9-9",
-            "claude-fable-5-1",
             "claude-opus-5-5",
             "mmate-opus",
             "opus",
@@ -219,6 +218,7 @@ mod tests {
         assert_eq!(on("claude-haiku-4-5-20251001").as_deref(), Some("small"));
         assert_eq!(on("mmate-haiku").as_deref(), Some("small"));
         assert_eq!(on("claude-opus-4-1").as_deref(), Some("other"));
+        assert_eq!(on("claude-fable-5-1").as_deref(), Some("other"));
         // A key of `models` named like a Claude id is still a Claude id, unless the profile lists it.
         assert_eq!(on("claude-paid").as_deref(), Some("big"));
         assert_eq!(on("claude-kept").as_deref(), Some("claude-kept"));
@@ -234,7 +234,7 @@ mod tests {
         let cfg = Config::parse(
             r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": { "A": { "provider": "p", "id": "vendor/a", "vision": false, "context": 200000, "maxOutput": 64000,
                                     "reasoning": { "levels": ["low", "high", "medium", "max"], "map": { "xhigh": "max" } } } },
-                 "harnesses": { "claude": { "models": { "sonnet": "A", "claude-haiku-5-5": "A" } } } }"#,
+                 "harnesses": { "claude": { "models": { "sonnet": "A", "fable": "A", "claude-haiku-5-5": "A" } } } }"#,
         )
         .unwrap();
         let e = |m: &str| explain_in(&cfg, m, None, Mode::On, None);
@@ -247,6 +247,9 @@ mod tests {
         // with no entry stays on Claude.
         assert_eq!(e("claude-sonnet-9-9")["handle"], "A");
         assert_eq!(e("claude-opus-9-9")["via"], "claude");
+        assert_eq!(e("claude-fable-9-9")["handle"], "A");
+        let native = explain_in(&cfg, "fable", None, Mode::Native, None);
+        assert_eq!(native["claudeModel"], "claude-fable-5-2");
         let tap = e("sonnet");
         assert_eq!(tap["context"], 200000);
         assert_eq!(tap["maxOutput"], 64000);

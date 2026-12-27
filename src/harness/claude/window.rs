@@ -20,7 +20,7 @@ pub const MIN_COMPACT_WINDOW: u64 = 100_000;
 
 /// The smallest window among the models that can be handed the session's whole conversation: the
 /// one it was launched with (`picked`: a mapped Claude id or a model), the models behind the
-/// `sonnet` and `opus` aliases, which `/model` switches to mid-session, and the models the router can
+/// `sonnet`, `opus` and `fable` aliases, which `/model` switches to mid-session, and the models the router can
 /// move it to (`onUsageLimit`, `stuck.model`). In a `profile` session those aliases mean the profile's models,
 /// and Claude's usage limit never moves it.
 /// Not `haiku`: Claude Code gives it its own short requests (titles, summaries, the Explore subagent's
@@ -134,6 +134,9 @@ mod tests {
     fn a_small_haiku_does_not_shrink_the_session() {
         let c = cfg(r#"{ "models": { "haiku": "small", "sonnet": "b" } }"#);
         assert_eq!(context_limits(&c, None, None).window, Some(500000));
+        // `/model fable` can move the conversation, so its window counts.
+        let c = cfg(r#"{ "models": { "fable": "small", "sonnet": "b" } }"#);
+        assert_eq!(context_limits(&c, None, None).window, Some(128000));
     }
 
     #[test]

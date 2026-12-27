@@ -9,8 +9,8 @@ fn default_anthropic() -> String {
     "https://api.anthropic.com".into()
 }
 
-/// Claude Code's `haiku`, `sonnet`, `opus` and `fable` aliases, with the ids sessions of an earlier mmate were
-/// given for them (`mmate-sonnet`, still answered). Sessions now keep Claude Code's own ids and the
+/// Claude Code's aliases, each with the id an earlier mmate gave its sessions for it (`mmate-sonnet`, still
+/// answered; `fable` came later and only follows the pattern). Sessions now keep Claude Code's own ids and the
 /// router matches them by family.
 pub const DELEGATE_IDS: [(&str, &str); 4] = [
     ("haiku", "mmate-haiku"),
@@ -222,7 +222,7 @@ impl Default for ClaudeSettings {
 }
 
 impl ClaudeSettings {
-    /// The model behind one of Claude Code's aliases (`haiku`, `sonnet`, `opus`), when it is mapped.
+    /// The model behind one of Claude Code's aliases (`haiku`, `sonnet`, `opus`, `fable`), when it is mapped.
     pub fn delegate(&self, alias: &str) -> Option<&String> {
         DELEGATE_IDS
             .iter()
