@@ -360,6 +360,16 @@ mod tests {
         ] {
             assert!(dropped(lost.clone()).contains(&"cache_control"), "{lost}");
         }
+        // A marker leaves with its tool: a server tool, or one the request withdraws.
+        let server =
+            json!({ "type": "web_search_20250305", "name": "web_search", "cache_control": mark });
+        let gone = json!({ "name": "ls", "input_schema": {}, "cache_control": mark });
+        for tool in [server, gone] {
+            let body = json!({ "tools": [{ "name": "cat", "input_schema": {} }, tool], "messages": [{ "role": "system",
+                "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "ls" } }] }] });
+            let gaps = gaps(&body, Api::Chat, true);
+            assert!(gaps.dropped.contains(&"cache_control"), "{body}");
+        }
     }
 
     #[test]

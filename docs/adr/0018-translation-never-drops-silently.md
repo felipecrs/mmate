@@ -109,7 +109,10 @@ session store of the router. A feature that needs memory gets an ADR first.
   part (as OpenRouter's
   [AI SDK provider](https://github.com/OpenRouterTeam/ai-sdk-provider/blob/7c043a08/src/chat/convert-to-openrouter-chat-messages.ts)
   sends it, though its SDK types declare none) and the request's own field. A marker with no such place is logged.
-- Codex's `text.format` of type `json_object` was dropped. It is emulated with the instruction a chat client's
-  `response_format` already gets.
-- Codex's `namespace` groups (0.180.0 sends nine tools in three) and `custom` tools are still not carried, but are
-  logged. Carrying a group would mean mapping its calls back to the group Codex expects.
+  The same provider puts a tool result's marker on the `tool` message itself, and opencode#57199 is a gateway that
+  reads only that. The text part is what the SDK types declare, so it is the one sent.
+- A Responses client's `text.format` of type `json_object` was dropped. It is emulated with the instruction a chat
+  client's `response_format` already gets. Codex 0.180.0 itself has only `json_schema`.
+- Codex's `namespace` groups and `custom` tools are still not carried, but are logged. 0.180.0 sends its own tools
+  in three groups and each MCP server's in one more. Carrying a group would mean mapping its calls back to the group
+  Codex expects.

@@ -5,7 +5,7 @@
 //! after `finish_reason`.
 
 use super::completions::marked;
-use super::{definitions, is_server_tool};
+use super::{definitions, is_server_tool, withdrawn};
 use serde_json::{Map, Value, json};
 
 /// A tool call of a reply, offered for review: the id is what Claude Code correlates results by.
@@ -83,9 +83,9 @@ fn result_images(content: &Value, cache: bool) -> Vec<Value> {
 }
 
 /// What the `tool` message of a result says: its text, or where its image went.
-fn result_text(result: &Value) -> String {
+fn result_text(result: &Value, has_images: bool) -> String {
     let mut content = text_of(&result["content"]);
-    if content.is_empty() && !result_images(&result["content"], false).is_empty() {
+    if content.is_empty() && has_images {
         content = "(the result is an image, in the next message)".into();
     }
     if result["is_error"] == true && !content.starts_with("Error") {
@@ -102,16 +102,25 @@ fn result_mark(result: &Value) -> Option<&Value> {
 }
 
 /// Whether a `cache_control` marker of the request has no place in the chat one: on a tool call or another kind of
-/// block, on a result with nothing to say, or on a server tool, which is left out.
+/// block, on an empty result, or on a tool left out (a server tool, or one withdrawn).
 pub(super) fn loses_a_marker(body: &Value) -> bool {
     let marked = |v: &Value| !v["cache_control"].is_null();
+    let gone = withdrawn(body);
+    let left_out =
+        |t: &Value| is_server_tool(t) || t["name"].as_str().is_some_and(|n| gone.contains(&n));
     super::blocks_of(body).any(|b| match b["type"].as_str() {
         Some("text" | "image") => false,
-        Some("tool_result") => result_mark(b).is_some() && result_text(b).is_empty(),
+        Some("tool_result") => {
+            let images = || !result_images(&b["content"], false).is_empty();
+            result_mark(b).is_some() && result_text(b, images()).is_empty()
+        }
         _ => marked(b),
-    }) || definitions(body)
+    }) || body["tools"]
+        .as_array()
         .into_iter()
-        .any(|t| is_server_tool(t) && marked(t))
+        .flatten()
+        .chain(definitions(body))
+        .any(|t| marked(t) && left_out(t))
 }
 
 /// The user message that carries the images of tool results, which a `tool` message cannot.
@@ -164,8 +173,9 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
                 "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
                     "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
                 "tool_result" => {
-                    let said = result_text(b);
-                    result_images_of_message.extend(result_images(&b["content"], cache));
+                    let images = result_images(&b["content"], cache);
+                    let said = result_text(b, !images.is_empty());
+                    result_images_of_message.extend(images);
                     let content = match result_mark(b) {
                         Some(from) if cache && !said.is_empty() => {
                             json!([marked(json!({ "type": "text", "text": said }), from)])
@@ -895,10 +905,12 @@ mod tests {
     #[test]
     fn cache_markers_travel_only_to_a_provider_that_takes_them() {
         let body = json!({
+            "cache_control": { "type": "ephemeral" },
             "system": [{ "type": "text", "text": "be brief", "cache_control": { "type": "ephemeral" } }],
             "messages": [{ "role": "user", "content": [
                 { "type": "text", "text": "hello", "cache_control": { "type": "ephemeral" } }] }] });
         let plain = request(&body, "m", false);
+        assert!(plain["cache_control"].is_null(), "{plain}");
         assert_eq!(plain["messages"][0]["content"], "be brief");
         assert_eq!(plain["messages"][1]["content"], "hello");
         let cached = request(&body, "m", true);

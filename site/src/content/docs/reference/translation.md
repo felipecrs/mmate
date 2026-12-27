@@ -23,8 +23,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Documents, search results, any other block type | Refused | Refused |
 
 - **`cache_control` markers** on a `chat` provider with `cacheControl: true` go on text, images, tool
-  results, tool definitions and the request's own field. A marker on a tool call, on a result with no
-  text, or on a server tool has no place there, and is logged.
+  results, tool definitions and the request's own field. A marker on a tool call, on an empty result, or
+  on a tool that is left out (a server tool, or one withdrawn) has no place there, and is logged.
 - **Left out and logged** features are never all that a request asks for. The audit line has them
   under `dropped`. The exception is a JSON schema or the one-tool-call limit a `chat` provider refuses
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
@@ -44,8 +44,9 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 
 - **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
   for one JSON object. A `json_schema` is carried.
-- **Tool groups** (`namespace`: Codex's `goals`, `multi_agent_v1` and `message_user`) and **`custom`
-  tools** are left out and logged: the model cannot call them.
+- **Tool groups** (`namespace`) and **`custom` tools** are left out and logged: the model cannot call
+  them. Codex puts its `goals`, `multi_agent_v1` and `message_user` tools in such groups, and the tools of
+  every MCP server.
 
 ## Web search
 

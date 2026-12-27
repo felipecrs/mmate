@@ -80,7 +80,7 @@ const SERVER_TOOLS: [&str; 5] = [
 ];
 
 /// The tools of a Responses request that [`request`] leaves out (it carries `function` tools only), for a model on a
-/// `target` provider: refused when server tools are all there is.
+/// `target` provider: refused when it has server tools and that leaves it no tool.
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
     let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
