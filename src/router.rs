@@ -1298,20 +1298,13 @@ async fn with_fallbacks(
     let cfg = app.cfg();
     let profile = parts.extensions.get();
     let route = parsed.as_ref().map(|p| route(&cfg, p, profile));
-    // `fallbackToNative`: the Claude model that answers for an alias whose own model cannot. Not for a continued
-    // thread, which is answered `thread_not_found` and comes back whole.
-    let claude = match (&route, &parsed) {
-        (
-            Some(Route::Tap {
-                handle,
-                fallback: Some(claude),
-            }),
-            Some(body),
-        ) if cfg.resolve(handle).is_some()
-            && !threadless(&cfg, parts.uri.path(), body, profile) =>
-        {
-            Some((handle.clone(), claude.clone()))
-        }
+    // `fallbackToNative`: the Claude model that answers for an alias whose own model cannot. A continued thread
+    // never gets there: `serve` answers it `thread_not_found` first, on the second pass too.
+    let claude = match &route {
+        Some(Route::Tap {
+            handle,
+            fallback: Some(claude),
+        }) if cfg.resolve(handle).is_some() => Some((handle.clone(), claude.clone())),
         _ => None,
     };
     let chain: Vec<String> = match route {

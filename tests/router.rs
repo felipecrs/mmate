@@ -505,8 +505,10 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
     // Takes connections and never answers one.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hung = silent.local_addr().unwrap();
-    let cfg = Config::parse(&format!(
-        r#"{{
+    // The config with the aliases `aliases`, so that each way of failing gets one.
+    let config = |aliases: &str| {
+        Config::parse(&format!(
+            r#"{{
           "listen": {{ "port": 0 }},
           "auditLog": "",
           "sources": {{ "codex": false }},
@@ -525,20 +527,28 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
             "chained": {{ "provider": "plain", "id": "c", "fallback": ["down"] }},
             "hung": {{ "provider": "hung", "id": "h" }},
             "strict": {{ "provider": "strict", "id": "s" }},
+            "lone": {{ "provider": "gone", "id": "a" }},
             "missing": {{ "provider": "gone", "id": "m", "fallback": ["down"] }}
           }},
           "harnesses": {{ "claude": {{
             "anthropic": "http://{an}",
-            "models": {{ "haiku": "down", "sonnet": "chained", "opus": "hung",
-              "claude-haiku-5-5": "missing" }},
+            "models": {aliases},
             "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x", "opus": "claude-opus-x" }},
             "fallbackToNative": true
           }} }}
         }}"#
+        ))
+        .unwrap()
+    };
+    let (router, _handle) = router::spawn(config(
+        r#"{ "haiku": "down", "sonnet": "chained", "opus": "hung" }"#,
     ))
+    .await
     .unwrap();
-    let (router, _handle) = router::spawn(cfg).await.unwrap();
-    let send = async |path: &str, model: &str| {
+    let (second, _handle2) = router::spawn(config(r#"{ "haiku": "missing", "sonnet": "lone" }"#))
+        .await
+        .unwrap();
+    let send_to = async |router: SocketAddr, path: &str, model: &str| {
         let body = json!({ "model": model, "max_tokens": 8, "input": "hi",
             "messages": [{ "role": "user", "content": "hi" }] });
         let res = client()
@@ -553,6 +563,7 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
         let wait = res.headers().get("retry-after").cloned();
         (res.status().as_u16(), wait, res.text().await.unwrap())
     };
+    let send = async |path: &str, model: &str| send_to(router, path, model).await;
 
     // The count of a provider that says nothing is estimated once its time is up.
     let (status, _, text) = send("/v1/messages/count_tokens", "mmate-opus").await;
@@ -561,9 +572,12 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
     // One that must be asked is a 504.
     assert_eq!(send("/v1/messages/count_tokens", "strict").await.0, 504);
 
-    // A 404 stops the chain there, and Claude is not asked in place of the rest of it.
-    assert_eq!(send("/v1/messages", "claude-haiku-5-5").await.0, 404);
+    // A 404 stops a chain there, and Claude is not asked in place of the rest of it.
+    assert_eq!(send_to(second, "/v1/messages", "mmate-haiku").await.0, 404);
     assert!(anthropic.lock().unwrap().is_empty());
+    // A model with no chain has nothing else to try.
+    assert_eq!(send_to(second, "/v1/messages", "mmate-sonnet").await.0, 200);
+    anthropic.lock().unwrap().clear();
 
     for (alias, claude) in [
         ("mmate-haiku", "claude-haiku-x"),
