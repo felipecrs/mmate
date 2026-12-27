@@ -243,9 +243,18 @@ fn off_the_workers<T>(blocking: impl FnOnce() -> T) -> T {
 /// `upstream::missing_key` for the stored credentials, saying so when the key is in a keychain that
 /// cannot be read: storing it again is not the fix then.
 pub fn missing_key(name: &str, provider: &crate::config::Provider) -> Option<String> {
-    let missing = crate::upstream::missing_key(name, provider, &env, &stored_key)?;
+    missing_key_at(&path(), name, provider)
+}
+
+pub fn missing_key_at(
+    path: &Path,
+    name: &str,
+    provider: &crate::config::Provider,
+) -> Option<String> {
+    let stored = |c: &str| stored_key_at(path, c);
+    let missing = crate::upstream::missing_key(name, provider, &env, &stored)?;
     let unreadable = provider.auth.credential.as_deref().and_then(|c| {
-        let credential = load().ok()?.remove(c)?;
+        let credential = load_at(path).ok()?.remove(c)?;
         Some((c, secret(&credential).err()?))
     });
     Some(match unreadable {
@@ -398,7 +407,12 @@ fn forget(account: &str) {
     }
 }
 
-pub fn save_at(path: &Path, name: &str, mut credential: Credential) -> Result<(), String> {
+pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
+    // The router saves opencode's keys, and a locked keyring can take its time.
+    off_the_workers(|| store(path, name, credential))
+}
+
+fn store(path: &Path, name: &str, mut credential: Credential) -> Result<(), String> {
     let _lock = lock(path)?;
     let mut file = read_file(path)?.unwrap_or_default();
     let old = file.credentials.get(name).and_then(|c| c.keychain.clone());

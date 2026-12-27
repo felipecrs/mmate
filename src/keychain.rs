@@ -86,7 +86,8 @@ pub fn get(account: &str) -> Result<String, String> {
 }
 
 pub fn delete(account: &str) -> Result<(), String> {
-    if let Some(n) = store::get(account).ok().as_deref().and_then(parts) {
+    // Without this read the parts would be left behind, so a failure here deletes nothing.
+    if let Some(n) = parts(&store::get(account)?) {
         (0..n).try_for_each(|i| store::delete(&format!("{account}.{i}")))?;
     }
     store::delete(account)

@@ -28,7 +28,9 @@ as it was.
 - A key over 2,000 bytes takes several entries. Credential Manager takes 2,560 bytes each, a
   `security -i` line about 4,000, and an OAuth token from opencode can be longer than the first.
 - A moved credential has no `api_key` field. An mmate from before this requires it, so it cannot read
-  the file, and cannot write it back without the references to the entries.
+  the file, and cannot write it back without the references to the entries. With no key moved yet it
+  can, and its write drops the switch: keys stored after that are in the file, as `mmate auth list`
+  shows.
 
 ## How each store is reached
 

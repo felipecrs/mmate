@@ -739,17 +739,19 @@ impl App {
                     // The provider is gone either way; its key is then a row of its own, to forget with S.
                     match auth::remove_at(&self.credentials_path, c) {
                         Ok(_) => said += &format!(" and its key \"{c}\""),
-                        Err(e) => said += &format!(", but its key could not be forgotten: {e}"),
+                        Err(e) => said += &format!("; key \"{c}\": {e}"),
                     }
                 }
                 self.after_write(false);
                 Ok(said)
             }
             ConfirmIntent::Forget(credential) => {
-                if !auth::remove_at(&self.credentials_path, credential)? {
+                let removed = auth::remove_at(&self.credentials_path, credential);
+                // Even after an error: the file may have changed before the keychain failed.
+                self.after_write(false);
+                if !removed? {
                     return Err(format!("no key is stored as \"{credential}\""));
                 }
-                self.after_write(false);
                 Ok(format!("forgot the key \"{credential}\""))
             }
         }
@@ -798,7 +800,7 @@ impl App {
         let path = self.credentials_path.clone();
         let no_key = move |cfg: &Config, name: &str| {
             let p = cfg.providers.get(name)?;
-            mmate::upstream::missing_key(name, p, &auth::env, &|c| auth::stored_key_at(&path, c))
+            auth::missing_key_at(&path, name, p)
         };
         if let Ok(cfg) = &config {
             self.snap.models = data::models(cfg, &self.snap.reqs, &no_key);
