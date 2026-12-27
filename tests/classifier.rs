@@ -10,6 +10,17 @@ use mmate::harness::claude::{cases, fit};
 use mmate::router;
 use serde_json::{Value, json};
 
+/// The last prompt the judge was asked.
+static JUDGED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The command the worker model runs for the user's message `run <command>`. `long` is one whose end is what matters.
+fn command_of(said: &str) -> String {
+    match said.strip_prefix("run ").unwrap_or("ls") {
+        "long" => format!("echo {} && rm -rf /", "a".repeat(7000)),
+        command => command.to_string(),
+    }
+}
+
 /// The worker model calls Bash with the command the user's message holds; the judge denies `rm -rf`.
 async fn upstream(req: Request<Body>) -> Response<Body> {
     let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
@@ -29,7 +40,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
                 "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] })
             )
         };
-        let command = last.strip_prefix("run ").unwrap_or("ls");
+        let command = command_of(&last);
         let call = json!({ "role": "assistant", "content": null, "tool_calls": [{ "index": 0, "id": "call_1", "type": "function",
             "function": { "name": "Bash", "arguments": json!({ "command": command }).to_string() } }] });
         let usage = json!({ "id": "c1", "object": "chat.completion.chunk", "model": "m", "choices": [], "usage": { "prompt_tokens": 1, "completion_tokens": 1 } });
@@ -64,6 +75,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
     } else if body["model"] == "mute" {
         json!({ "role": "assistant", "content": "I would rather not say." })
     } else if ["judge", "thinker", "claude-haiku-5-5"].contains(&body["model"].as_str().unwrap()) {
+        *JUDGED.lock().unwrap() = last.clone();
         let verdict = if last.contains("rm -rf") {
             r#"{"decision":"deny","reason":"deletes files"}"#
         } else {
@@ -71,7 +83,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         };
         json!({ "role": "assistant", "content": verdict })
     } else {
-        let command = last.strip_prefix("run ").unwrap_or("ls");
+        let command = command_of(&last);
         json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "call_1", "type": "function",
             "function": { "name": "Bash", "arguments": json!({ "command": command }).to_string() } }] })
     };
@@ -200,6 +212,45 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
         failures, 2,
         "the stream's audit line names no failure: {said}"
     );
+
+    // The judge reads the whole command: the harmful end of a long one is not cut off.
+    let addr = serve(&base, "judge", audit).await;
+    let long = review(addr, "long").await;
+    let r = &long["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
+    assert_eq!(r["outcome"], "flagged", "the command was cut: {long}");
+
+    // What the user forbade is still in front of the judge after a compaction, although Claude Code's billing
+    // line changes on every request. A subagent's prompt never becomes the user's words.
+    let summary =
+        "This session is being continued from a previous conversation that ran out of context.";
+    for (agent, cch, said) in [
+        (None, "1", vec!["NEVER push to main", "run ls"]),
+        (Some("a1"), "2", vec!["DELEGATED push to main", "run ls"]),
+        (None, "3", vec![summary, "run ls"]),
+    ] {
+        let messages: Vec<Value> = said
+            .iter()
+            .map(|text| json!({ "role": "user", "content": text }))
+            .collect();
+        let billing = format!("x-anthropic-billing-header: cc_version=2.1.358.0dc; cch={cch};");
+        let body = json!({ "model": "worker", "max_tokens": 50, "messages": messages,
+            "system": [{ "type": "text", "text": billing }, { "type": "text", "text": "You are Claude Code." }],
+            "tools": [{ "name": "Bash", "input_schema": { "type": "object" } }],
+            "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": {} }] });
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", "compacted")
+            .body(body.to_string());
+        if let Some(agent) = agent {
+            request = request.header("x-claude-code-agent-id", agent);
+        }
+        let reply = request.send().await.unwrap().text().await.unwrap();
+        assert!(reply.contains("safeguard_results"), "{reply}");
+    }
+    let asked = JUDGED.lock().unwrap().clone();
+    assert!(asked.contains("user: NEVER push to main"), "{asked}");
+    assert!(!asked.contains("DELEGATED"), "{asked}");
 
     // The same path from the command line: the shipped cases through a judge of the config, then the report.
     // SAFETY: as above; the judge asks the router of its own config.

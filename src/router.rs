@@ -335,23 +335,15 @@ struct Guard {
 /// The `safeguards` entries of a request, when the classifier is configured to answer them.
 /// Absent when Claude Code asks for no review, or when no classifier would answer: the reply
 /// then carries no results and Claude Code falls back to its own classifier requests.
-fn guard_for(app: &App, parsed: &Value, session: Option<&str>) -> Option<Guard> {
+/// `key` is where what the user said is remembered: [`stuck::key`], so a subagent's prompt, which the
+/// agent wrote, never joins it. The system prompt cannot tell them apart: it opens with a line that
+/// changes on every request.
+fn guard_for(app: &App, parsed: &Value, key: Option<String>) -> Option<Guard> {
     let entry = parsed["safeguards"]
         .as_array()?
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
     let classifier = app.cfg().harnesses.claude.auto_mode.clone()?;
-    // A subagent shares its session's id and has its own system prompt and its own idea of "the user".
-    let key = session.map(|s| {
-        format!(
-            "{s}/{}",
-            parsed["system"]
-                .to_string()
-                .chars()
-                .take(400)
-                .collect::<String>()
-        )
-    });
     let mut none = Vec::new();
     let mut requests = app.requests.lock().unwrap();
     if requests.len() > 256 {
@@ -1715,7 +1707,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
-        let guard = guard_for(&app, &parsed, record.session.as_deref());
+        let guard = guard_for(&app, &parsed, stuck::key(&parts.headers));
         return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;

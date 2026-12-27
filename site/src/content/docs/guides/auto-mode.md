@@ -36,6 +36,11 @@ the verdicts as the server's own and stops falling back to its own classifier re
   are removed (your instruction files stay, so an instruction like "you may deploy to staging after the tests
   pass" counts), and the router remembers what you asked during the session in memory, so it still
   has your own words after Claude Code compacts the conversation.
+- Only what you typed can approve a call. The text of a skill or a `/command`, the output of a `!`
+  command, a compaction summary and messages from other agents are marked as not yours.
+- A tool call is never cut short. A command too long for the judge's model does not run. In a long
+  session the judge reads up to about 25,000 tokens of earlier calls, so give it a model with room
+  for them.
 - The policy is built in (destructive git, irreversible deletion, production and shared systems,
   external writes, credentials, weakened security, persistence and so on), plus the rules Claude
   Code compiles into the request's `classifier_context`, so rules you already wrote apply too.
