@@ -1774,7 +1774,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         record.dropped = gaps.dropped;
         record.dropped.extend(client.dropped);
     }
-    if crate::upstream::is_anthropic(r.provider) {
+    if crate::upstream::reads_as_claude(r.provider, r.model) {
         record
             .dropped
             .extend(crate::translate::for_anthropic(&mut parsed));

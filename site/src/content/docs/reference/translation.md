@@ -44,8 +44,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
 ## Back to Claude
 
 A conversation can move to Claude after another model answered part of it, by hand or with `fallbackToNative`.
-Anthropic refuses thinking it did not sign, so mmate leaves the other model's thinking out of what goes to
-`api.anthropic.com` and logs `another model's thinking` under `dropped`. A call id such as `functions.Read:0`
+Claude refuses thinking it did not sign, so for `api.anthropic.com`, and for a `messages` model whose id names
+Claude, mmate leaves out thinking with no signature or with one its chat, Responses and Gemini translators wrote,
+and logs `another model's thinking` under `dropped`. A call id such as `functions.Read:0`
 goes with `_` in place of the characters Anthropic refuses. Claude's own blocks go as they are.
 
 ## Gemini
@@ -67,6 +68,8 @@ turn.
 
 Their requests are translated for a `chat`, `messages` or `gemini` model; a `responses` model gets them as they are.
 
+- **A developer or system message after the model has answered** goes where it was said, as a user message.
+  Added to the system prompt, it would make Claude refuse its own earlier thinking.
 - **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
   for one JSON object. A `json_schema` is carried.
 - **Codex's tools** are carried wherever it puts them: in `tools`, or, under its newest GPT model names

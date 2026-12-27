@@ -718,7 +718,8 @@ impl Stream {
                     let id = c["id"]
                         .as_str()
                         .map(str::to_string)
-                        .unwrap_or_else(|| format!("toolu_{n}"));
+                        // Made from the reply's own id: Anthropic refuses a conversation with an id in two turns.
+                        .unwrap_or_else(|| super::textcall::id(&message_id(&self.id), n as usize));
                     self.block(out, Open::Tool(n), json!({ "type": "tool_use", "id": id, "name": c["function"]["name"], "input": {} }));
                     self.tools.push((n, i));
                     self.calls.push(Call {
