@@ -393,7 +393,7 @@ fn start(
         // Claude Desktop's picker is a list of its own.
         if !shim
             && !crate::launch::is_subcommand(&rest)
-            && let Err(e) = picker::add_rows(&mut rest, &cfg, &cwd, &claude_dir(), &state_dir())
+            && let Err(e) = picker::add_rows(&mut rest, &cfg, &claude_dir(), &state_dir())
         {
             eprintln!("{MARKER}: your models are not in `/model`: {e}");
         }

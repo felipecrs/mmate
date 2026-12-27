@@ -19,7 +19,8 @@ fn rows(cfg: &Config) -> Vec<Value> {
         .filter(|h| !ALIASES.contains(&h.split('[').next().unwrap_or_default()))
         .filter_map(|h| cfg.handle(h))
         .map(|r| {
-            let description = format!("{} on {}, through mmate", r.model.name, r.provider_name);
+            let name = r.model.name.as_deref().unwrap_or(&r.model.id);
+            let description = format!("{name} on {}, through mmate", r.provider_name);
             json!({ "model": r.handle, "label": r.handle, "description": description })
         })
         .collect()
@@ -32,7 +33,6 @@ fn rows(cfg: &Config) -> Vec<Value> {
 pub fn add_rows(
     args: &mut Vec<OsString>,
     cfg: &Config,
-    cwd: &Path,
     user: &Path,
     state: &Path,
 ) -> Result<(), String> {
@@ -102,7 +102,7 @@ mod tests {
         std::fs::create_dir_all(&user).unwrap();
         let run = |args: &[&str]| -> Vec<String> {
             let mut args = args.iter().map(OsString::from).collect();
-            add_rows(&mut args, &cfg, &dir, &user, &state).unwrap();
+            add_rows(&mut args, &cfg, &user, &state).unwrap();
             args.iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
