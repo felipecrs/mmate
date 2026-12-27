@@ -372,6 +372,15 @@ fn footer(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
             format!("{frame} {} ", what.join(", ")),
             t.accent(),
         ))
+    } else if let Some(warning) = &app.warning {
+        // The whole width, over the key hints, and until a key is pressed: nothing else says it.
+        Some(Span::styled(
+            format!(
+                " {} ",
+                trunc(warning, usize::from(area.width).saturating_sub(2))
+            ),
+            t.err().add_modifier(Modifier::BOLD),
+        ))
     } else {
         app.toast().map(|toast| {
             Span::styled(
@@ -1251,7 +1260,7 @@ fn help(f: &mut Frame, area: Rect, t: &Theme) {
 mod tests {
     use super::*;
     use crate::tui::state::tests_support::{app, press};
-    use crate::tui::state::{Id, Popup};
+    use crate::tui::state::{Id, Msg, Popup};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::KeyCode;
@@ -1362,6 +1371,21 @@ mod tests {
         }
         a.key(press(KeyCode::Char('1')));
         assert!(screen(&a, 100, 30).contains("No requests in the last 1h"));
+    }
+
+    #[test]
+    fn a_warning_shows_in_full_until_a_key_is_pressed() {
+        let mut a = app("");
+        let warning = "the old entry mmate:gw-000000000001 could not be deleted: it is locked";
+        a.warning = Some(warning.into());
+        // The reload that follows a new key covers it, and then says its own.
+        a.busy.insert("refresh");
+        a.key(press(KeyCode::Down));
+        a.msg(Msg::Refreshed(Ok("loaded the models".into())));
+        let shown = screen(&a, 100, 30);
+        assert!(shown.contains(warning), "{shown}");
+        a.key(press(KeyCode::Down));
+        assert!(!screen(&a, 100, 30).contains(warning));
     }
 
     #[test]

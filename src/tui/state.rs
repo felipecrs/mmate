@@ -134,6 +134,8 @@ pub struct App {
     pub probes: BTreeMap<String, Probe>,
     pub busy: BTreeSet<&'static str>,
     pub toast: Option<Toast>,
+    /// What a change left undone, such as a keychain entry that would not go.
+    pub warning: Option<String>,
     pub started: Instant,
     /// Where each table's window of rows starts, so the view does not jump as the cursor moves.
     pub ts_sessions: RefCell<TableState>,
@@ -197,6 +199,7 @@ impl App {
             probes: BTreeMap::new(),
             busy: BTreeSet::new(),
             toast: None,
+            warning: None,
             started: Instant::now(),
             ts_sessions: RefCell::default(),
             ts_models: RefCell::default(),
@@ -402,6 +405,10 @@ impl App {
         if ctrl && key.code == KeyCode::Char('c') {
             self.quit = true;
             return;
+        }
+        // The spinner covers a warning, so only a key pressed without one has seen it.
+        if self.busy.is_empty() {
+            self.warning = None;
         }
         if self.popup.is_some() {
             return self.popup_key(key);
@@ -812,15 +819,21 @@ pub fn edit_config(path: &Path, keys: &[&str], value: &str) -> Result<(), String
     }
 }
 
+/// `mmate <args>` as a hidden child that, like the dashboard, never asks to unlock the keychain.
+fn child<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<std::process::Command, String> {
+    let exe = mmate::process::exe_path().map_err(|e| e.to_string())?;
+    let mut command = mmate::process::hidden(std::process::Command::new(exe));
+    command
+        .args(args)
+        .env(mmate::keychain::NEVER_PROMPT_ENV, "1")
+        .stdin(std::process::Stdio::null());
+    Ok(command)
+}
+
 /// Runs `mmate <args>` as a hidden child and reads the JSON it prints. A command that exits 1 because
 /// something is wrong (`check`, `doctor`) still prints its JSON.
 fn run_self(args: &[&str]) -> Result<Value, String> {
-    let exe = mmate::process::exe_path().map_err(|e| e.to_string())?;
-    let out = mmate::process::hidden(std::process::Command::new(exe))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
+    let out = child(args)?.output().map_err(|e| e.to_string())?;
     serde_json::from_slice(&out.stdout).map_err(|_| {
         let err = String::from_utf8_lossy(&out.stderr);
         err.lines().next().map_or_else(
@@ -832,12 +845,7 @@ fn run_self(args: &[&str]) -> Result<Value, String> {
 
 /// Runs `mmate <args>` as a hidden child and returns the last line it printed, or why it failed.
 fn run_self_text(args: &[String]) -> Result<String, String> {
-    let exe = mmate::process::exe_path().map_err(|e| e.to_string())?;
-    let out = mmate::process::hidden(std::process::Command::new(exe))
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
+    let out = child(args)?.output().map_err(|e| e.to_string())?;
     let last = |bytes: &[u8]| {
         String::from_utf8_lossy(bytes)
             .lines()
@@ -957,6 +965,16 @@ pub mod tests_support {
 mod tests {
     use super::tests_support::{app, press};
     use super::*;
+
+    #[test]
+    fn the_commands_the_dashboard_runs_never_ask_to_unlock_the_keychain() {
+        let command = child(&["refresh", "--json"]).unwrap();
+        assert!(
+            command
+                .get_envs()
+                .any(|(k, v)| k == mmate::keychain::NEVER_PROMPT_ENV && v.is_some())
+        );
+    }
 
     #[test]
     fn digits_and_tab_move_between_tabs_and_q_leaves() {

@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static NEVER_PROMPT: AtomicBool = AtomicBool::new(false);
 
+/// Set, it does what `never_prompt` does: the dashboard sets it on the commands it runs, which have
+/// no one to answer a dialog either.
+pub const NEVER_PROMPT_ENV: &str = "MMATE_NEVER_PROMPT";
+
 /// For the router, which runs in the background: from here on a keychain that would ask to be
 /// unlocked is refused instead.
 pub fn never_prompt() {
@@ -13,7 +17,7 @@ pub fn never_prompt() {
 }
 
 fn unasked() -> Result<(), String> {
-    match NEVER_PROMPT.load(Ordering::Relaxed) {
+    match NEVER_PROMPT.load(Ordering::Relaxed) || std::env::var_os(NEVER_PROMPT_ENV).is_some() {
         true => store::unlocked(),
         false => Ok(()),
     }
@@ -123,6 +127,12 @@ pub fn delete(account: &str) -> Result<(), String> {
         (0..n).try_for_each(|i| store::delete(&format!("{account}.{i}")))?;
     }
     store::delete(account)
+}
+
+/// `delete`, only where it asks nothing: for an entry nobody is waiting on.
+pub fn delete_unasked(account: &str) -> Result<(), String> {
+    store::unlocked()?;
+    delete(account)
 }
 
 #[cfg(test)]

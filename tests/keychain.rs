@@ -87,6 +87,61 @@ fn the_other_tests_never_reach_the_real_keychain() {
     assert_eq!(std::env::var("MMATE_KEYCHAIN").as_deref(), Ok("off"));
 }
 
+/// A locked keyring, played by stand-ins for `dbus-send` and `secret-tool` on the PATH. A command
+/// the dashboard runs must not get as far as the lookup, which is what opens the unlock dialog.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_told_never_to_prompt_opens_no_unlock_dialog() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("mmate-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, mode: u32, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    write(
+        "dbus-send",
+        0o700,
+        "#!/bin/sh\ncase \"$*\" in\n*ReadAlias*) echo /org/freedesktop/secrets/collection/login ;;\n\
+         *) echo 'variant boolean true' ;;\nesac\n",
+    );
+    write(
+        "secret-tool",
+        0o700,
+        "#!/bin/sh\n[ $# = 0 ] || echo \"$1\" >>\"$MMATE_STATE/asked\"\nexit 1\n",
+    );
+    write(
+        "credentials.json",
+        0o600,
+        r#"{"credentials":{"first":{"keychain":"first-000000000001"}}}"#,
+    );
+    let list = |told: bool| {
+        let mut command = mmate::process::hidden(Command::new(env!("CARGO_BIN_EXE_mmate")));
+        command
+            .args(["auth", "list"])
+            .env("PATH", &dir)
+            .env("HOME", &dir)
+            .env("MMATE_STATE", &dir)
+            .env("MMATE_CONFIG", dir.join("config.jsonc"))
+            .env_remove(keychain::NEVER_PROMPT_ENV);
+        if told {
+            command.env(keychain::NEVER_PROMPT_ENV, "1");
+        }
+        let out = command.output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let asked = || std::fs::read_to_string(dir.join("asked")).unwrap_or_default();
+
+    let said = list(true);
+    assert!(said.contains("the keyring is locked"), "{said}");
+    assert_eq!(asked(), "");
+    // Without it, a command the user runs does ask: the stand-ins are what mmate reaches.
+    list(false);
+    assert_eq!(asked(), "lookup\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore = "uses the real keychain"]
 fn keys_live_in_the_real_keychain() {

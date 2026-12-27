@@ -24,9 +24,10 @@ wherever it works, for new keys and for those already in the file.
 - `mmate auth keychain off` moves every key back and sticks. `on` stays strict: a key that cannot be
   stored is an error, never a quiet write to the file. Both are all or nothing.
 - Nothing opens an unlock dialog on its own: not the default, not the router, which runs in the
-  background, and not the dashboard, which reads the keys again every second. Both refuse a locked
-  keychain with the reason, whatever was chosen. A command run by the user for a key that already
-  moved, or after `on`, may still be asked for the password.
+  background, and not the dashboard, which reads the keys again every second, nor the commands the
+  dashboard runs (it sets `MMATE_NEVER_PROMPT` on them). All refuse a locked keychain with the
+  reason, whatever was chosen. A command run by the user for a key that already moved, or after
+  `on`, may still be asked for the password.
 - A lock file (`credentials.lock`) is held while the file is read, changed and written back. Without
   it, a key the router stored during `off` could point at an entry `off` had just deleted.
 - `credentials.json` stays the list of credentials. For a moved key it holds the account name of its
@@ -35,6 +36,10 @@ wherever it works, for new keys and for those already in the file.
 - An entry is never written twice: storing a key again makes a new one, and the old one is deleted
   once the file names the new one. So the router keeps a key it has read for the life of the process
   and asks the keychain once per key. A read that failed is tried again after 10 seconds.
+- An old entry that cannot be deleted (a locked keyring) is listed under `unused` in
+  `credentials.json`, and every later change to the file tries it again, without asking to unlock.
+  The dashboard says so until a key is pressed, the command line prints it. Without the list nothing
+  would name the entry, and neither `auth remove` nor `off` could delete it.
 - A key over 2,000 bytes takes several entries. Credential Manager takes 2,560 bytes each, a
   `security -i` line about 4,000, and an OAuth token from opencode can be longer than the first.
 - A moved credential has no `api_key` field. An mmate from before 0.19.0 requires it, so it cannot
@@ -129,6 +134,9 @@ process and deletes them. CI runs it on every change:
 
 On Ubuntu under WSL without `libsecret-tools` it answers `secret-tool is not installed`.
 
+One more test there, on Linux, plays a locked keyring with stand-ins for `dbus-send` and
+`secret-tool`: a command told never to prompt stops before the lookup.
+
 ## What it protects
 
 The keys are encrypted with the user's login and leave the file that a backup, a sync folder, a
@@ -179,7 +187,7 @@ installed shim on a real Desktop.
 - Uninstalling mmate, or deleting the state folder, leaves the entries. `mmate auth keychain off` or
   `mmate auth remove` first deletes them.
 - 0.19.0 did not record `off`, so whoever turned it off there has to do it again. It also drops a
-  recorded `off` when it rewrites the file.
+  recorded `off`, and the `unused` list, when it rewrites the file.
 - A version before 0.19.0, a running router included, finds no key at all once one has moved. Run
   `mmate auth keychain off` before going back to one.
 - The macOS Keychain refuses a key with a quote, a backslash, a space or a non-ASCII character,

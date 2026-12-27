@@ -748,7 +748,7 @@ impl App {
                     // The provider is gone either way; its key is then a row of its own, to forget with S.
                     match auth::remove_at(&self.credentials_path, c) {
                         Ok(_) => said += &format!(" and its key \"{c}\""),
-                        Err(e) => said += &format!("; key \"{c}\": {e}"),
+                        Err(e) => self.warning = Some(format!("key \"{c}\": {e}")),
                     }
                 }
                 self.after_write(false);
@@ -778,7 +778,8 @@ impl App {
             None => None,
         };
         if let Some((credential, key)) = key {
-            auth::save_at(&self.credentials_path, credential, auth::from_key(key))?;
+            let stored = auth::save_at(&self.credentials_path, credential, auth::from_key(key))?;
+            self.warning = stored;
         }
         match staged {
             Some(s) => s.commit(),

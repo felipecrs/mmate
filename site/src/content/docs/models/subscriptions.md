@@ -60,6 +60,9 @@ fails with the reason, and mmate does not look for it in the file. If you work t
 `mmate auth keychain off`. What the keychain does and does not protect is in the
 [security model](/concepts/security/#what-it-keeps).
 
+Replace or forget such a key while the keyring is locked and its old entry stays in the keyring:
+mmate says so, and deletes it at a later key change once the keyring is unlocked.
+
 A router started over SSH on Windows or macOS also serves your desktop sessions until it stops, and
 cannot read moved keys for them either. Run `mmate restart` on the desktop, or
 `mmate auth keychain off` there.

@@ -87,6 +87,10 @@ struct File {
     keychain: Option<bool>,
     #[serde(default)]
     credentials: BTreeMap<String, Credential>,
+    /// Keychain entries no key names any more that could not be deleted, as with a locked keyring.
+    /// Every later change to the file tries them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unused: Vec<String>,
 }
 
 fn version() -> u32 {
@@ -414,7 +418,10 @@ pub fn from_key(key: &str) -> Credential {
 }
 
 pub fn save(name: &str, credential: Credential) -> Result<(), String> {
-    save_at(&path(), name, credential)
+    if let Some(warning) = save_at(&path(), name, credential)? {
+        eprintln!("mmate: {warning}");
+    }
+    Ok(())
 }
 
 /// Held while the file is read, changed and written back, as the router, `mmate auth` and the
@@ -437,14 +444,31 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
     open().map_err(|e| format!("{}: {e}", lock.display()))
 }
 
-/// Deletes an entry the file no longer names.
-fn forget(account: &str) {
-    if let Err(e) = keychain::delete(account) {
-        eprintln!("mmate: could not delete mmate:{account} from the {STORE}: {e}");
-    }
+/// Deletes the entry of a key that `file`, as saved, no longer names. One that cannot be deleted is
+/// noted in the file, and what to tell the user is returned.
+fn retire(path: &Path, file: &mut File, account: String) -> Option<String> {
+    let e = keychain::delete(&account).err()?;
+    // Short, and the reason before the name: the dashboard has one line for it.
+    let said = format!("old keychain entry not deleted ({e}): mmate:{account}");
+    file.unused.push(account);
+    Some(match write_file(path, file) {
+        Ok(()) => format!("{said}; a later key change tries again"),
+        Err(e) => format!("{said}; delete it by hand, as that could not be noted: {e}"),
+    })
 }
 
-pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
+/// Deletes entries the file never came to name, adding to `error` any that could not be.
+fn discard(entries: &[String], error: String) -> String {
+    entries
+        .iter()
+        .fold(error, |said, account| match keychain::delete(account) {
+            Ok(()) => said,
+            Err(e) => format!("{said}; could not delete mmate:{account} from the {STORE}: {e}"),
+        })
+}
+
+/// Stores the key, and returns what the user should know although it was stored.
+pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<Option<String>, String> {
     // The router saves opencode's keys, and a locked keyring can take its time.
     off_the_workers(|| store(path, name, credential))
 }
@@ -481,7 +505,7 @@ fn by_default(file: &File) -> bool {
         && keychain::usable().is_ok()
 }
 
-fn store(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
+fn store(path: &Path, name: &str, credential: Credential) -> Result<Option<String>, String> {
     let _lock = lock(path)?;
     let mut file = read_file(path)?.unwrap_or_default();
     let old = file.credentials.get(name).and_then(|c| c.keychain.clone());
@@ -491,22 +515,20 @@ fn store(path: &Path, name: &str, credential: Credential) -> Result<(), String> 
         let (_, entries, failed) = move_in(&mut file);
         // Asked for: never to the file instead. By default a key that cannot be moved stays there.
         if let (Some(true), Err(e)) = (file.keychain, failed) {
-            entries.iter().for_each(|a| forget(a));
-            return Err(format!("{e}; nothing was stored"));
+            return Err(discard(&entries, format!("{e}; nothing was stored")));
         }
         new = entries;
     }
     let named = file.credentials[name].keychain.clone();
-    let written = write_file(path, file);
-    match written {
-        Ok(()) => {
-            if let Some(account) = old.filter(|a| Some(a) != named.as_ref()) {
-                forget(&account);
-            }
-        }
-        Err(_) => new.iter().for_each(|a| forget(a)),
+    if let Err(e) = write_file(path, &mut file) {
+        return Err(discard(&new, e));
     }
-    written
+    let old = old.filter(|a| Some(a) != named.as_ref());
+    let warning = old.and_then(|account| retire(path, &mut file, account));
+    Ok(warning.map(|warning| match named {
+        Some(_) => warning,
+        None => format!("the new key is in credentials.json; {warning}"),
+    }))
 }
 
 /// The default's move for keys nothing stores again (ADR 0041), which the router makes when it
@@ -525,9 +547,8 @@ pub fn adopt_at(path: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let (moved, entries, failed) = move_in(&mut file);
-    if let Err(e) = write_file(path, file) {
-        entries.iter().for_each(|a| forget(a));
-        return Err(e);
+    if let Err(e) = write_file(path, &mut file) {
+        return Err(discard(&entries, e));
     }
     if let Err(e) = failed {
         eprintln!("mmate: {e}; it stays in {}", path.display());
@@ -590,19 +611,31 @@ pub fn set_keychain_at(path: &Path, on: bool) -> Result<Vec<String>, String> {
         }
     }
     file.keychain = Some(on);
-    let result = result.and_then(|()| write_file(path, file));
-    // Delete what is now a second copy: the new entries of a failed move in, the old ones of a move
-    // out that worked. After a failed move out the entries are still the only copy.
-    if on == result.is_err() {
-        for account in &entries {
-            forget(account);
+    match result.and_then(|()| write_file(path, &mut file)) {
+        // The new entries of a failed move in are a second copy of keys still in the file.
+        Err(e) if on => return Err(discard(&entries, e)),
+        // After a failed move out the entries are still the only copy.
+        Err(e) => return Err(e),
+        // The old entries of a move out that worked.
+        Ok(()) if !on => {
+            for account in entries {
+                if let Some(warning) = retire(path, &mut file, account) {
+                    eprintln!("mmate: {warning}");
+                }
+            }
         }
+        Ok(()) => {}
     }
-    result.map(|()| moved)
+    Ok(moved)
 }
 
-fn write_file(path: &Path, mut file: File) -> Result<(), String> {
+fn write_file(path: &Path, file: &mut File) -> Result<(), String> {
     file.version = version();
+    // What could not be deleted before, where that now asks nothing.
+    // shortcut: an entry someone deleted by hand stays listed, as `delete` fails on a missing one;
+    // drop it from the list once the stores can tell "not there" from "cannot read".
+    file.unused
+        .retain(|account| keychain::delete_unasked(account).is_err());
     let text = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())? + "\n";
     write_private(path, &text)
 }
@@ -651,13 +684,11 @@ pub fn remove_at(path: &Path, name: &str) -> Result<bool, String> {
     let Some(removed) = file.credentials.remove(name) else {
         return Ok(false);
     };
-    write_file(path, file)?;
-    if let Some(account) = removed.keychain {
-        keychain::delete(&account).map_err(|e| {
-            format!(
-                "\"{name}\" is forgotten, but its {STORE} entry mmate:{account} could not be deleted: {e}"
-            )
-        })?;
+    write_file(path, &mut file)?;
+    if let Some(account) = removed.keychain
+        && let Some(warning) = retire(path, &mut file, account)
+    {
+        return Err(format!("\"{name}\" is forgotten, but {warning}"));
     }
     Ok(true)
 }
@@ -1335,7 +1366,7 @@ mod tests {
             ..Credential::default()
         };
         file.credentials.insert("z".into(), unreadable);
-        write_file(&path, file).unwrap();
+        write_file(&path, &mut file).unwrap();
         assert!(set_keychain_at(&path, false).is_err());
         assert_eq!(stored_key_at(&path, "kept").as_deref(), Some("sk-a-000"));
         assert_eq!(stored_key_at(&path, "z"), None);
@@ -1375,6 +1406,30 @@ mod tests {
         for name in ["old", "new", "server"] {
             remove_at(&path, name).unwrap();
         }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_deleted_is_noted_and_deleted_later() {
+        let path = temp("unused");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        save_at(&path, "stuck", from_key("sk-a-000")).unwrap();
+        let first = load_at(&path).unwrap()["stuck"].keychain.clone().unwrap();
+        // The delete fails, and the new key goes to the file.
+        keychain::session(keychain::Session::Absent);
+        let said = save_at(&path, "stuck", from_key("sk-a-111")).unwrap();
+        let said = said.unwrap();
+        assert!(said.contains(&first) && !said.contains("sk-"), "{said}");
+        assert!(text().contains(&first), "noted: {}", text());
+        // A later change tries again, though never by asking to unlock.
+        keychain::session(keychain::Session::Locked);
+        save_at(&path, "other", from_key("sk-o-000")).unwrap();
+        assert!(keychain::prompts() == 0 && text().contains(&first));
+        keychain::session(keychain::Session::Unlocked);
+        remove_at(&path, "other").unwrap();
+        assert!(keychain::get(&first).is_err(), "the entry is deleted");
+        assert!(!text().contains("unused"), "{}", text());
+        remove_at(&path, "stuck").unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

@@ -651,11 +651,11 @@ fn sync_keys_at(path: &std::path::Path, keys: Vec<(String, String)>) -> Result<(
             // Writing would fail too, and the other providers' models must still be listed.
             Some(Err(e)) => eprintln!("mmate: cannot read the key \"{name}\": {e}"),
             // As above: `keychain on` with a locked keyring refuses the write.
-            _ => {
-                if let Err(e) = auth::save_at(path, &name, auth::from_key(&secret)) {
-                    eprintln!("mmate: cannot store the key \"{name}\": {e}");
-                }
-            }
+            _ => match auth::save_at(path, &name, auth::from_key(&secret)) {
+                Ok(Some(warning)) => eprintln!("mmate: {warning}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("mmate: cannot store the key \"{name}\": {e}"),
+            },
         }
     }
     Ok(())
