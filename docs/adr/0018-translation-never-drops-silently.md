@@ -122,14 +122,17 @@ session store of the router. A feature that needs memory gets an ADR first.
   shell among them (`exec`, a `custom` tool). The item was skipped with nothing logged, and is now logged. Carrying it
   is a change of its own: without `custom` tools the model would still have no shell.
 - The Codex translation still read only what it carried, so fields, past input items and content parts went with
-  nothing logged. It now keeps a list of what it carries, as the chat completions translation does. What the reply
-  itself answers is carried: `include` of `reasoning.encrypted_content`, a `reasoning.summary` of `auto` or `detailed`
-  (the whole thinking is the summary), and `prompt_cache_key`, which names the session. An image with a `file` source
-  in an Anthropic request is logged too. Logging is all this does: an image a tool returns still goes as base64 text,
-  and the `custom_tool_call_output` of a logged call is still sent without it.
+  nothing logged. It now keeps a list of what it carries, as the chat completions translation does. What needs
+  nothing done is carried: `include` of `reasoning.encrypted_content`, a `reasoning.context` of `all_turns`, a
+  `reasoning.summary` of `auto` or `detailed` (the thinking a provider returns is the summary) and
+  `prompt_cache_key`, which names the session. An image with a `file` source in an Anthropic request is logged too.
+  Logging is all this does: an image a tool returns still goes as base64 text, the `custom_tool_call_output` of a
+  logged call is still sent without it, which a provider may refuse, and Claude 4.7 and later on a `messages`
+  provider [return no thinking text](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting)
+  to summarize unless asked.
 
-- Later that day, all three were carried. Codex 0.180.0 runs what comes back, seen with `gpt-6.2-sol` and
-  `gpt-6-luna` (a shell command and an MCP call inside `exec`) and with a model name of the user's own (the MCP call by
+- Later that day, `namespace` groups, `custom` tools and `additional_tools` were carried. Codex 0.180.0 runs what
+  comes back, seen with `gpt-6.2-sol` and `gpt-6-luna` (a shell command and an MCP call inside `exec`) and with a model name of the user's own (the MCP call by
   its group), against stand-in `chat` and `messages` providers, and once on NanoGPT.
   - A `namespace` member is offered as `group__tool`, the name Codex's own code mode gives it
     ([code_mode.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tools/src/code_mode.rs)); the
@@ -143,3 +146,8 @@ session store of the router. A feature that needs memory gets an ADR first.
     result.
   - `tool_search` is still not carried. Codex runs it itself to bring in deferred tools, under `gpt-5.5` the MCP ones,
     and carrying it means adding to the tools list from a past output, as `tool_addition` does.
+  - A tool that cannot be carried, when it leaves the model no tool, now refuses the request, as server tools do.
+    Logging it only let the model make the result up.
+  - The output of a call that is not in the request is left out and logged, because a provider refuses a result
+    without its call. Codex pairs a `local_shell_call`, which is skipped, with a `function_call_output`
+    ([normalize.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/context_manager/normalize.rs)).

@@ -46,18 +46,25 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 - **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
   for one JSON object. A `json_schema` is carried.
 - **Codex's tools** are carried wherever it puts them: in `tools`, or, under its newest GPT model names
-  (`gpt-5.6-*`, `gpt-6*`), in an `additional_tools` input item. A tool in a group (`namespace`) is offered
-  as `group__tool`, such as `mcp__vault__secret_word`, and the call goes back to Codex under its group.
+  (`gpt-5.6-*`, `gpt-6*` and a few others), in an `additional_tools` input item. A tool in a group (`namespace`)
+  is offered as `group__tool`, such as `mcp__vault__secret_word`, and the call goes back to Codex under its group.
   What a group says of itself is added to the system prompt.
 - **A `custom` tool** takes free text: `exec`, the shell under those GPT names, and `apply_patch`. The model
   gets a function with one string argument, `input`, and the tool's grammar in its description. Neither API
   can hold a model to a grammar, so the log says `tool grammar`.
+- **A tool that cannot be carried** is logged, and the request is refused when that would leave the model
+  no tool. An output whose call is not in the request (a `local_shell_call`, or a call only OpenAI kept) is
+  left out and logged: a provider refuses a result without its call.
 - **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
-  only through it, so a translated model has none of them there.
+  only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
+  such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what
+  Codex sends.
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
-  content such as `input_file` or an image given by `file_id`; and `reasoning` that another provider
-  encrypted.
+  content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
+  another provider encrypted.
+- **A reasoning summary** is whatever thinking the provider returns. Claude 4.7 and later return none on a
+  `messages` provider unless asked for it, which mmate does not do.
 - **An image a tool returns** (Codex's `view_image`) reaches the model as an image, as in the table above.
 
 ## Web search
