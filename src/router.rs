@@ -2702,6 +2702,7 @@ async fn chat_call(
         let parsed = if responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
                 Ok(v) => {
+                    record.usage = crate::usage::Tokens::of(&v);
                     finish = Some(crate::translate::responses::finish(&v).to_string());
                     Ok(crate::translate::responses::response(&v, id))
                 }

@@ -15,14 +15,25 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// The `usage` object of a reply, or of a stream event (`message_start` nests it in `message`).
+    /// The `usage` object of a reply, or of a stream event (`message_start` nests it in `message`, the Responses
+    /// API's last event in `response`).
     fn take(&mut self, v: &Value) {
         let usage = if v["usage"].is_object() {
             &v["usage"]
+        } else if v["response"]["usage"].is_object() {
+            &v["response"]["usage"]
         } else {
             &v["message"]["usage"]
         };
         let n = |k: &str| usage[k].as_u64();
+        // The Responses API's `input_tokens` holds the tokens read from and written to the cache already.
+        let detail = |k: &str| usage["input_tokens_details"][k].as_u64();
+        if let Some(c) = detail("cached_tokens") {
+            self.cache_read = c;
+        }
+        if let Some(c) = detail("cache_write_tokens") {
+            self.cache_write = c;
+        }
         if let Some(c) = n("cache_read_input_tokens") {
             self.cache_read = c;
         }
@@ -50,12 +61,16 @@ impl Tokens {
         }
     }
 
-    pub fn of_json(bytes: &[u8]) -> Tokens {
+    pub fn of(v: &Value) -> Tokens {
         let mut t = Tokens::default();
-        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
-            t.take(&v);
-        }
+        t.take(v);
         t
+    }
+
+    pub fn of_json(bytes: &[u8]) -> Tokens {
+        serde_json::from_slice(bytes)
+            .map(|v| Tokens::of(&v))
+            .unwrap_or_default()
     }
 }
 

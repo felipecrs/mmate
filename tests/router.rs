@@ -1451,6 +1451,73 @@ async fn a_client_that_leaves_mid_stream_still_has_its_usage_counted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn a_responses_reply_has_its_usage_counted() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // As the Responses API words it: the input holds the cached and written tokens, and a stream has the usage inside `response`.
+    let app = Router::new().fallback(|asked: String| async move {
+        let done = json!({ "id": "resp_1", "object": "response", "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }],
+            "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 20 }, "output_tokens": 7 } });
+        if !asked.contains("\"stream\":true") {
+            return done.to_string();
+        }
+        let created = json!({ "type": "response.created", "response": { "usage": null } });
+        let completed = json!({ "type": "response.completed", "response": done });
+        format!("data: {created}\n\ndata: {completed}\n\n")
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-responses-usage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = json!({ "provider": "g", "id": "gpt-x" });
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "responses", "baseUrl": format!("http://{up}") } },
+            "models": { "streamed": model, "whole": model, "translated": model }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    // Passed through to Codex, streamed and not, and turned into a Messages reply for Claude Code, which the
+    // router always asks the provider to stream.
+    for (name, path, stream) in [
+        ("streamed", "/v1/responses", true),
+        ("whole", "/v1/responses", false),
+        ("translated", "/v1/messages", false),
+    ] {
+        client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": name, "stream": stream, "input": "hi", "messages": [] })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == name).await;
+        assert_eq!(
+            (
+                line["inputTokens"].as_u64(),
+                line["cacheReadTokens"].as_u64(),
+                line["cacheWriteTokens"].as_u64(),
+                line["outputTokens"].as_u64()
+            ),
+            (Some(100), Some(64), Some(20), Some(7)),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Stand-ins for a `chat` and a `messages` provider, which answer a request that is not streamed, and the audit
 /// line of the last one.
 async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
