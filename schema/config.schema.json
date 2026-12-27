@@ -68,7 +68,7 @@
           "$ref": "#/$defs/Api"
         },
         "baseUrl": {
-          "description": "Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI\nSDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.",
+          "description": "Messages API: the host root (`https://api.anthropic.com`). Gemini: the root with the version\n(`https://generativelanguage.googleapis.com/v1beta`). The others: the root the OpenAI SDKs\ntake (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.",
           "type": "string"
         },
         "auth": {
@@ -90,7 +90,7 @@
           }
         },
         "forwardHeaders": {
-          "description": "Headers of the client's request passed on to this provider. Nothing else of the client's\nis, and never its credentials (`authorization`, `x-api-key`, `cookie`).",
+          "description": "Headers of the client's request passed on to this provider. Nothing else of the client's\nis, and never its credentials (`authorization`, `x-api-key`, `x-goog-api-key`, `cookie`).",
           "type": "array",
           "items": {
             "type": "string"
@@ -179,7 +179,7 @@
           ]
         },
         "timeoutSeconds": {
-          "description": "Seconds to wait for the provider's reply to start: its headers, and for a request translated to a\nchat or Responses API its first token too, or the whole reply when it is not streamed (OpenRouter\nanswers at once and sends only comments while it waits for a host). After that the request ends as\na 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it\nstreams anything needs more.",
+          "description": "Seconds to wait for the provider's reply to start: its headers, and for a request translated to a\nanother API its first token too, or the whole reply when it is not streamed (OpenRouter\nanswers at once and sends only comments while it waits for a host). After that the request ends as\na 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it\nstreams anything needs more.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,
@@ -225,6 +225,11 @@
           "description": "OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex\nbackend speaks only this. Requests and replies are translated.",
           "type": "string",
           "const": "responses"
+        },
+        {
+          "description": "Google's Gemini API: `<baseUrl>/models/<model>:generateContent`, streamed as\n`:streamGenerateContent`. Requests and replies are translated.",
+          "type": "string",
+          "const": "gemini"
         }
       ]
     },
@@ -247,7 +252,7 @@
           ]
         },
         "header": {
-          "description": "Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer\ntoken) for the others and for the `claude-code` login.",
+          "description": "Header carrying the key: `x-api-key` for the Messages API, `x-goog-api-key` for Gemini,\n`authorization` (as a bearer token) for the others and for the `claude-code` login.",
           "type": [
             "string",
             "null"
@@ -463,7 +468,7 @@
       "type": "object",
       "properties": {
         "param": {
-          "description": "Where the level goes, as a dotted path in the request body. Default `output_config.effort`\nfor the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.",
+          "description": "Where the level goes, as a dotted path in the request body. Default `output_config.effort`\nfor the Messages API, `reasoning_effort` for chat, `reasoning.effort` for Responses and\n`generationConfig.thinkingConfig.thinkingLevel` for Gemini.",
           "type": [
             "string",
             "null"

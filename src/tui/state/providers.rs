@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 const KEY_HINT: &str = "typed or pasted, shown as dots, kept in mmate's credentials.json (or the OS keychain, when on) and never in the config";
 
 /// The APIs a provider can speak, in the order the form cycles them.
-pub const APIS: [&str; 3] = ["chat", "messages", "responses"];
+pub const APIS: [&str; 4] = ["chat", "messages", "responses", "gemini"];
 
 /// What the form starts from. A preset only fills fields in: every one can be changed.
 pub struct Preset {
@@ -32,7 +32,7 @@ pub struct Preset {
     pub example: &'static str,
 }
 
-pub const PRESETS: [Preset; 5] = [
+pub const PRESETS: [Preset; 6] = [
     Preset {
         title: "OpenRouter",
         what: "chat · hundreds of models, one key",
@@ -49,6 +49,15 @@ pub const PRESETS: [Preset; 5] = [
         api: "chat",
         base_url: "http://localhost:11434/v1",
         key: false,
+        example: "",
+    },
+    Preset {
+        title: "Google Gemini",
+        what: "gemini · Google's own API, with a key from AI Studio",
+        name: "gemini",
+        api: "gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta",
+        key: true,
         example: "",
     },
     Preset {
@@ -71,7 +80,7 @@ pub const PRESETS: [Preset; 5] = [
     },
     Preset {
         title: "Custom",
-        what: "start empty and choose the API yourself (chat, messages or responses)",
+        what: "start empty and choose the API yourself (chat, messages, responses or gemini)",
         name: "",
         api: "chat",
         base_url: "",
@@ -317,7 +326,7 @@ impl App {
                 field(
                     Id::Api,
                     "API",
-                    "←/→ chooses: chat (OpenAI), messages (Claude's) or responses",
+                    "←/→ chooses: chat, responses (OpenAI), messages (Claude) or gemini",
                     row.api,
                     false,
                 ),
@@ -486,7 +495,7 @@ impl App {
                 field(
                     Id::Api,
                     "API",
-                    "←/→ chooses: chat (OpenAI), messages (Claude's) or responses",
+                    "←/→ chooses: chat, responses (OpenAI), messages (Claude) or gemini",
                     preset.api,
                     false,
                 ),

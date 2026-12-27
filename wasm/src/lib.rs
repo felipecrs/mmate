@@ -11,7 +11,7 @@
 //! ```
 
 use mmate::config::{Api, Config};
-use mmate::translate::{chat, responses};
+use mmate::translate::{chat, gemini, responses};
 use mmate::upstream;
 use mmate::vscode_plan;
 use serde_json::{Value, json};
@@ -91,7 +91,7 @@ impl Core {
     }
 
     /// What to send for an Anthropic Messages request to this model:
-    /// `{ url, headers, body, api }`, `body` a string, `api` one of `messages`, `chat`, `responses`.
+    /// `{ url, headers, body, api }`, `body` a string, `api` one of `messages`, `chat`, `responses`, `gemini`.
     pub fn prepare(&self, handle: &str, request: &str, count: bool) -> Result<String, JsError> {
         let r = self
             .config
@@ -136,6 +136,10 @@ impl Core {
             Api::Messages => v,
             Api::Chat => chat::response(&v, &r.model.id),
             Api::Responses => responses::response(&v, &r.model.id),
+            Api::Gemini => match gemini::response(&v, &r.model.id) {
+                Ok((message, _)) => message,
+                Err(error) => error,
+            },
         }
         .to_string())
     }
@@ -150,6 +154,7 @@ impl Core {
             Api::Messages => Inner::Same,
             Api::Chat => Inner::Chat(chat::Stream::new(&r.model.id, false)),
             Api::Responses => Inner::Responses(responses::Stream::new(&r.model.id, false)),
+            Api::Gemini => Inner::Gemini(gemini::Stream::new(&r.model.id, false)),
         }))
     }
 
@@ -208,6 +213,7 @@ fn api_name(api: Api) -> &'static str {
         Api::Messages => "messages",
         Api::Chat => "chat",
         Api::Responses => "responses",
+        Api::Gemini => "gemini",
     }
 }
 
@@ -215,6 +221,7 @@ enum Inner {
     Same,
     Chat(chat::Stream),
     Responses(responses::Stream),
+    Gemini(gemini::Stream),
 }
 
 /// One streamed reply being turned into Anthropic's events.
@@ -229,6 +236,7 @@ impl Stream {
             Inner::Same => chunk.to_vec(),
             Inner::Chat(s) => s.feed(chunk),
             Inner::Responses(s) => s.feed(chunk),
+            Inner::Gemini(s) => s.feed(chunk),
         }
     }
 
@@ -238,6 +246,7 @@ impl Stream {
             Inner::Same => vec![],
             Inner::Chat(s) => s.finish(),
             Inner::Responses(s) => s.finish(),
+            Inner::Gemini(s) => s.finish(),
         }
     }
 }

@@ -28,6 +28,9 @@ pub enum Api {
     /// OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex
     /// backend speaks only this. Requests and replies are translated.
     Responses,
+    /// Google's Gemini API: `<baseUrl>/models/<model>:generateContent`, streamed as
+    /// `:streamGenerateContent`. Requests and replies are translated.
+    Gemini,
 }
 
 impl Api {
@@ -58,8 +61,8 @@ pub struct Auth {
     pub env: Option<String>,
     /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder or the OS keychain.
     pub credential: Option<String>,
-    /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
-    /// token) for the others and for the `claude-code` login.
+    /// Header carrying the key: `x-api-key` for the Messages API, `x-goog-api-key` for Gemini,
+    /// `authorization` (as a bearer token) for the others and for the `claude-code` login.
     pub header: Option<String>,
 }
 
@@ -140,8 +143,9 @@ impl Provider {
 pub struct Provider {
     /// The API the provider speaks.
     pub api: Api,
-    /// Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI
-    /// SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.
+    /// Messages API: the host root (`https://api.anthropic.com`). Gemini: the root with the version
+    /// (`https://generativelanguage.googleapis.com/v1beta`). The others: the root the OpenAI SDKs
+    /// take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.
     pub base_url: String,
     /// Where the key comes from.
     #[serde(default)]
@@ -153,7 +157,7 @@ pub struct Provider {
     #[serde(default)]
     pub headers: HashMap<String, Option<HeaderSetting>>,
     /// Headers of the client's request passed on to this provider. Nothing else of the client's
-    /// is, and never its credentials (`authorization`, `x-api-key`, `cookie`).
+    /// is, and never its credentials (`authorization`, `x-api-key`, `x-goog-api-key`, `cookie`).
     #[serde(default = "default_forward_headers")]
     pub forward_headers: Vec<String>,
     /// Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the
@@ -191,7 +195,7 @@ pub struct Provider {
     /// which goes through as it is, nor to a request that sets `tool_choice` to `none`.
     pub instructions: Option<String>,
     /// Seconds to wait for the provider's reply to start: its headers, and for a request translated to a
-    /// chat or Responses API its first token too, or the whole reply when it is not streamed (OpenRouter
+    /// another API its first token too, or the whole reply when it is not streamed (OpenRouter
     /// answers at once and sends only comments while it waits for a host). After that the request ends as
     /// a 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it
     /// streams anything needs more.
@@ -235,7 +239,8 @@ pub enum Off {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reasoning {
     /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`
-    /// for the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.
+    /// for the Messages API, `reasoning_effort` for chat, `reasoning.effort` for Responses and
+    /// `generationConfig.thinkingConfig.thinkingLevel` for Gemini.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub param: Option<String>,
     /// The model's levels, lowest reasoning first. A level that names one of them is sent as it is;
@@ -877,7 +882,8 @@ impl Config {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
             for h in p.forward_headers.iter_mut() {
                 *h = h.to_ascii_lowercase();
-                if ["authorization", "x-api-key", "cookie"].contains(&h.as_str()) {
+                if ["authorization", "x-api-key", "x-goog-api-key", "cookie"].contains(&h.as_str())
+                {
                     return Err(format!(
                         "providers.{name}.forwardHeaders: cannot include \"{h}\", the client's credentials never go to a provider"
                     ));
