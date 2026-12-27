@@ -60,5 +60,4 @@ invalid`), so mmate could not start the harness.
 - A shim started by a program with no console starts mmate in a hidden one, or a window would open.
 - A PATH shim of another state folder (`MMATE_STATE`) is not taken for the real harness: each would start
   the other without end. The `sh` shim on Unix is not told apart this way.
-- A harness installed by pnpm or yarn is still a `.cmd`, and still takes no line break. So does one from
-  npm that is run without mmate (`MMATE_BYPASS=1`, `mmate mode off`).
+- A harness installed by pnpm or yarn is still a `.cmd`, and still takes no line break.

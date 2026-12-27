@@ -373,12 +373,11 @@ fn finish_reason(stop: Option<&str>) -> &'static str {
 
 fn usage(u: &Value) -> Value {
     let cached = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
-    let input = u["input_tokens"].as_u64().unwrap_or(0)
-        + cached
-        + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let written = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let input = u["input_tokens"].as_u64().unwrap_or(0) + cached + written;
     let output = u["output_tokens"].as_u64().unwrap_or(0);
     json!({ "prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output,
-        "prompt_tokens_details": { "cached_tokens": cached } })
+        "prompt_tokens_details": { "cached_tokens": cached, "cache_write_tokens": written } })
 }
 
 fn completion_id(message_id: &Value) -> String {

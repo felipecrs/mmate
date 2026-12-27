@@ -957,7 +957,7 @@ fn profile_lines(cfg: &Config) -> String {
 fn run_claude(args: Vec<OsString>) -> ! {
     let real = real_claude();
     if launch::bypassed("claude") {
-        let mut plain = std::process::Command::new(&real);
+        let mut plain = launch::command(&real);
         plain.args(&args);
         claude::shim::supervise(plain, &real)
     }

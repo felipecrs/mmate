@@ -226,8 +226,15 @@ impl Target {
     pub async fn ask(&self, anthropic: &Value, stream: bool, limit: Duration) -> Reply {
         let mut waited = 0;
         loop {
-            let reply = self.ask_once(anthropic, stream, limit).await;
+            let mut reply = self.ask_once(anthropic, stream, limit).await;
             if reply.status != 429 || waited >= 3 {
+                // A chat provider was told long tool names shortened.
+                let tools = crate::translate::callable_tools(anthropic);
+                for b in &mut reply.blocks {
+                    if let Block::Tool { name, .. } = b {
+                        *name = crate::translate::long_name(name, &tools).to_string();
+                    }
+                }
                 return reply;
             }
             waited += 1;
