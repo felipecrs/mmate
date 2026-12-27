@@ -60,10 +60,10 @@ while the previous config keeps serving. `listen.host`, `listen.port` and `audit
 | Key | Meaning |
 |-----|---------|
 | `api` | The API the provider speaks. |
-| `baseUrl` | Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint. |
+| `baseUrl` | Messages API: the host root (`https://api.anthropic.com`). Gemini: the root with the version (`https://generativelanguage.googleapis.com/v1beta`). The others: the root the OpenAI SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint. |
 | `auth.env` | Environment variable holding the key, read from the router's environment: a router that Claude Desktop or an editor started does not see your shell's variables. Prefer `credential`. |
 | `auth.credential` | Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder. |
-| `auth.header` | Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer token) for the others and for the `claude-code` login. |
+| `auth.header` | Header carrying the key: `x-api-key` for the Messages API, `x-goog-api-key` for Gemini, `authorization` (as a bearer token) for the others and for the `claude-code` login. |
 | `headers` | Extra request headers. A string is sent as is (`${VAR}` is replaced from the environment). `null` drops the header from the request instead (for a gateway that rejects one the client sends). An object edits the comma-separated list in the header the client sent, with no need to list it in `forwardHeaders`, for example `{ "remove": ["oauth-*"] }` on `anthropic-beta`. |
 | `forwardHeaders` | Headers of the client's request passed on to this provider. Nothing else of the client's is, and never its credentials (`authorization`, `x-api-key`, `cookie`). |
 | `sessionHeaders` | Headers that carry the session's id (Claude Code's `x-claude-code-session-id`) to the provider, for gateways that keep one conversation on one backend so its prompt cache hits. |

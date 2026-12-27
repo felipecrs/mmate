@@ -433,10 +433,10 @@ pub fn headers(
             .auth
             .header
             .as_deref()
-            .unwrap_or(if p.api == Api::Messages {
-                "x-api-key"
-            } else {
-                "authorization"
+            .unwrap_or(match p.api {
+                Api::Messages => "x-api-key",
+                Api::Gemini => "x-goog-api-key",
+                Api::Chat | Api::Responses => "authorization",
             })
             .to_ascii_lowercase();
         let value = if name == "authorization" {
@@ -504,6 +504,7 @@ fn apply_reasoning(body: &mut Value, r: &Reasoning, api: Api, claude_level: Opti
         Api::Messages => "output_config.effort",
         Api::Chat => "reasoning_effort",
         Api::Responses => "reasoning.effort",
+        Api::Gemini => "generationConfig.thinkingConfig.thinkingLevel",
     });
     match claude_level {
         Some("off") => match &r.off {
@@ -574,6 +575,7 @@ pub fn prepare(
             }
             body
         }
+        Api::Gemini => crate::translate::gemini::request(&src),
     };
     // A pinned effort is sent whatever the request asked, and also when it asked nothing.
     let pinned = m.reasoning.as_ref().and_then(|r| r.effort.as_deref());
@@ -596,6 +598,18 @@ pub fn prepare(
         (Api::Messages, true) => p.url("/v1/messages/count_tokens"),
         (Api::Chat, _) => p.url("/chat/completions"),
         (Api::Responses, _) => p.url("/responses"),
+        // The model is part of the address, and streaming a different one.
+        (Api::Gemini, _) => {
+            let method = if anthropic["stream"] == true {
+                "streamGenerateContent?alt=sse"
+            } else {
+                "generateContent"
+            };
+            p.url(&format!(
+                "/models/{}:{method}",
+                m.id.trim_start_matches("models/")
+            ))
+        }
     };
     let mut headers = headers(client, session.as_deref(), r.provider, env, credential);
     // The Messages API requires it, and the client's own is not passed on (a chat or Responses client sends none).

@@ -648,8 +648,9 @@ impl Stream {
                 json!({ "type": "content_block_delta", "index": i, "delta": { "type": "thinking_delta", "thinking": r } }),
             );
         }
-        // Set by the Responses translator: the encrypted reasoning item, kept in the block's signature.
+        // Set by the Responses and Gemini translators: what the next turn must carry, kept in the block's signature.
         if let Some(sig) = delta["reasoning_signature"].as_str() {
+            self.release(out);
             self.start(out);
             let i = self.block(
                 out,

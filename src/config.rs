@@ -28,6 +28,9 @@ pub enum Api {
     /// OpenAI Responses: `<baseUrl>/responses`, always streamed. The ChatGPT subscription's Codex
     /// backend speaks only this. Requests and replies are translated.
     Responses,
+    /// Google's Gemini API: `<baseUrl>/models/<model>:generateContent`, streamed as
+    /// `:streamGenerateContent`. Requests and replies are translated.
+    Gemini,
 }
 
 impl Api {
@@ -58,8 +61,8 @@ pub struct Auth {
     pub env: Option<String>,
     /// Name of a key stored with `mmate auth add NAME`, kept in mmate's state folder.
     pub credential: Option<String>,
-    /// Header carrying the key: `x-api-key` for the Messages API, `authorization` (as a bearer
-    /// token) for the others and for the `claude-code` login.
+    /// Header carrying the key: `x-api-key` for the Messages API, `x-goog-api-key` for Gemini,
+    /// `authorization` (as a bearer token) for the others and for the `claude-code` login.
     pub header: Option<String>,
 }
 
@@ -140,8 +143,9 @@ impl Provider {
 pub struct Provider {
     /// The API the provider speaks.
     pub api: Api,
-    /// Messages API: the host root (`https://api.anthropic.com`). The others: the root the OpenAI
-    /// SDKs take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.
+    /// Messages API: the host root (`https://api.anthropic.com`). Gemini: the root with the version
+    /// (`https://generativelanguage.googleapis.com/v1beta`). The others: the root the OpenAI SDKs
+    /// take (`https://api.openai.com/v1`). A query on it (Azure's `?api-version=`) is kept, after the endpoint.
     pub base_url: String,
     /// Where the key comes from.
     #[serde(default)]
@@ -235,7 +239,8 @@ pub enum Off {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Reasoning {
     /// Where the level goes, as a dotted path in the request body. Default `output_config.effort`
-    /// for the Messages API, `reasoning_effort` for chat and `reasoning.effort` for Responses.
+    /// for the Messages API, `reasoning_effort` for chat, `reasoning.effort` for Responses and
+    /// `generationConfig.thinkingConfig.thinkingLevel` for Gemini.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub param: Option<String>,
     /// The model's levels, lowest reasoning first. A level that names one of them is sent as it is;

@@ -204,6 +204,7 @@ fn api_name(api: Api) -> &'static str {
         Api::Messages => "messages",
         Api::Chat => "chat",
         Api::Responses => "responses",
+        Api::Gemini => "gemini",
     }
 }
 

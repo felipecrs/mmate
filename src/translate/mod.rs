@@ -1,4 +1,4 @@
-//! Anthropic Messages <-> OpenAI chat completions and Responses, written here on purpose.
+//! Anthropic Messages <-> OpenAI chat completions, Responses and Google's Gemini API, written here on purpose.
 //!
 //! Crates checked on 2026-12-09 (docs and source): `llm_bridge_core` 0.5 (the engine behind
 //! `agent-proxy-rust-bridge`) covers all three formats but drops thinking blocks and images going to
@@ -12,6 +12,7 @@
 pub mod chat;
 pub mod codex;
 pub mod completions;
+pub mod gemini;
 pub mod responses;
 pub mod textcall;
 
@@ -33,7 +34,7 @@ const SKIPPED_BLOCKS: [&str; 8] = [
     "tool_search_tool_result",
 ];
 
-/// What the chat and Responses translators carry.
+/// What the translators carry.
 const CARRIED_BLOCKS: [&str; 5] = ["text", "image", "thinking", "tool_use", "tool_result"];
 
 /// Names of the tools a harness withdrew mid-conversation (`tool_removal` in a system message) and did not add
@@ -202,10 +203,10 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
     if !api.translated() {
         return out;
     }
-    let target = if api == Api::Chat {
-        "chat"
-    } else {
-        "responses"
+    let target = match api {
+        Api::Chat => "chat",
+        Api::Gemini => "gemini",
+        _ => "responses",
     };
     for b in blocks_of(body) {
         let kind = b["type"].as_str().unwrap_or("");
@@ -265,7 +266,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         }
         out.dropped.push("server tools");
     }
-    if !body["top_k"].is_null() {
+    if !body["top_k"].is_null() && api != Api::Gemini {
         out.dropped.push("top_k");
     }
     if api == Api::Responses {
@@ -279,6 +280,9 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             }
         }
     }
+    if api == Api::Gemini {
+        out.dropped.extend(gemini::lost(body));
+    }
     out
 }
 
@@ -287,18 +291,25 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
     if !api.translated() {
         return vec![("everything", "native: the request is sent as it is")];
     }
+    let gemini = api == Api::Gemini;
     let mut v = vec![
         ("text, images, tool calls and results", "native"),
         (
             "images inside a tool result",
-            "emulated: sent in a user message after the result",
+            if gemini {
+                "native"
+            } else {
+                "emulated: sent in a user message after the result"
+            },
         ),
         (
             "thinking history",
-            if api == Api::Responses {
-                "native: carried in the thinking block's signature"
-            } else {
-                "emulated: sent as reasoning text, with no signature"
+            match api {
+                Api::Responses => "native: carried in the thinking block's signature",
+                Api::Gemini => {
+                    "native: Gemini's thought signature rides in the thinking block's signature; another model's thinking is left out, and logged"
+                }
+                _ => "emulated: sent as reasoning text, with no signature",
             },
         ),
         (
@@ -326,19 +337,38 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "server tools (web search and the like)",
             "dropped, and logged; refused when the request has no other tool",
         ),
-        ("top_k", "dropped, and logged"),
         (
-            "a JSON schema for the reply, one tool call at a time",
-            if api == Api::Responses {
+            "top_k",
+            if gemini {
                 "native"
             } else {
-                "native: dropped, and logged, when the provider refuses it"
+                "dropped, and logged"
+            },
+        ),
+        (
+            "a JSON schema for the reply, one tool call at a time",
+            match api {
+                Api::Responses => "native",
+                Api::Gemini => "schema native; one call at a time dropped, and logged",
+                _ => "native: dropped, and logged, when the provider refuses it",
             },
         ),
     ];
+    if gemini {
+        v.push((
+            "a tool call of another model's turn (no thought signature)",
+            "emulated: sent with Google's documented skip value, and logged",
+        ));
+        v.push((
+            "an image by URL",
+            "native when the name ends in a PNG, JPEG or WebP ending; else dropped, and logged",
+        ));
+    }
     v.push((
         "cache_control markers",
-        if cache_markers && api == Api::Chat {
+        if gemini {
+            "dropped, and logged: Gemini caches on its own"
+        } else if cache_markers && api == Api::Chat {
             "native: passed on (cacheControl)"
         } else {
             "dropped, and logged (set cacheControl on a provider that takes them)"

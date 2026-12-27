@@ -42,6 +42,7 @@ speaks:
 | `messages` | The Anthropic Messages API, at `<baseUrl>/v1/messages` | Anthropic, and gateways that copy it. No translation for Claude Code. |
 | `chat` | OpenAI chat completions, at `<baseUrl>/chat/completions` | OpenRouter, Ollama, vLLM and most gateways. Requests and replies are translated. |
 | `responses` | OpenAI Responses, at `<baseUrl>/responses` | The ChatGPT backend, and Responses-only gateways. |
+| `gemini` | Google's Gemini API ([`generateContent`](https://ai.google.dev/api/generate-content)), at `<baseUrl>/models/<model>` | [Google's own API](/models/custom/#google-gemini) and gateways that serve it. Requests and replies are translated. |
 
 Claude Code and Copilot CLI speak the Messages API to the router, and Codex speaks Responses. Each
 can reach a model on any API.

@@ -1394,6 +1394,129 @@ async fn a_responses_reply_has_its_usage_counted() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A tool turn on a `gemini` provider: the model is in the URL, the thought signature comes back with the result.
+#[tokio::test]
+async fn a_gemini_tool_turn_carries_its_thought_signature_back() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    let seen = Log::default();
+    let app = Router::new()
+        .fallback(
+            |State(seen): State<Log>, req: Request<Body>| async move {
+                let path = req.uri().to_string();
+                let headers: HashMap<String, String> = req
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_string()))
+                    .collect();
+                let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                seen.lock().unwrap().push(Seen {
+                    path: path.clone(),
+                    headers,
+                    body: serde_json::from_slice(&bytes).ok(),
+                });
+                let usage = json!({ "promptTokenCount": 100, "cachedContentTokenCount": 64, "candidatesTokenCount": 5,
+                    "thoughtsTokenCount": 2 });
+                let reply = |part: Value| json!({ "responseId": "r", "usageMetadata": usage,
+                    "candidates": [{ "finishReason": "STOP", "content": { "role": "model", "parts": [part] } }] });
+                if path.contains(":streamGenerateContent") {
+                    let call = reply(json!({ "functionCall": { "id": "c1", "name": "ls", "args": { "p": "." } },
+                        "thoughtSignature": "SIG" }));
+                    format!("data: {call}\r\n\r\n")
+                } else {
+                    reply(json!({ "text": "done" })).to_string()
+                }
+            },
+        )
+        .with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-gemini-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "gemini", "baseUrl": format!("http://{up}/v1beta"), "auth": { "env": "TEST_USER" } } },
+            "models": { "flash": { "provider": "g", "id": "gemini-x", "reasoning": { "levels": ["low", "high"] } } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let ask = |messages: Value, stream: bool| async move {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": "flash", "max_tokens": 100, "stream": stream, "output_config": { "effort": "high" },
+                    "tools": [{ "name": "ls", "input_schema": { "type": "object" } }], "messages": messages })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    };
+    let hi = json!({ "role": "user", "content": "hi" });
+    let streamed = ask(json!([hi]), true).await;
+    let reply = mmate::threads::message_of(&streamed).unwrap();
+    assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"), "{streamed}");
+    assert_eq!(reply.content[0]["signature"], "gm:SIG");
+    assert_eq!(reply.content[1]["input"], json!({ "p": "." }));
+    let whole = ask(
+        json!([hi, { "role": "assistant", "content": reply.content },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "a.txt" }] }]),
+        false,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&whole).unwrap()["content"][0]["text"],
+        "done",
+        "{whole}"
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(
+            seen[0].path,
+            "/v1beta/models/gemini-x:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(seen[1].path, "/v1beta/models/gemini-x:generateContent");
+        assert_eq!(seen[0].headers["x-goog-api-key"], "tester");
+        assert!(!seen[0].headers.contains_key("authorization"));
+        let first = seen[0].body.as_ref().unwrap();
+        assert_eq!(
+            first["generationConfig"]["thinkingConfig"],
+            json!({ "includeThoughts": true, "thinkingLevel": "high" })
+        );
+        let second = seen[1].body.as_ref().unwrap();
+        assert_eq!(
+            second["contents"][1]["parts"][0]["thoughtSignature"], "SIG",
+            "{second}"
+        );
+        assert_eq!(
+            second["contents"][2]["parts"][0]["functionResponse"]["name"],
+            "ls"
+        );
+    }
+    // The last line is that of the whole reply: thinking counts as output.
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["stream"] == false).await;
+    assert_eq!(
+        (
+            line["inputTokens"].as_u64(),
+            line["cacheReadTokens"].as_u64(),
+            line["outputTokens"].as_u64()
+        ),
+        (Some(100), Some(64), Some(7)),
+        "{line}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Stand-ins for a `chat` and a `messages` provider, which answer a request that is not streamed, and the audit
 /// line of the last one.
 async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
