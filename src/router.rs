@@ -2746,7 +2746,11 @@ async fn chat_call(
                     finish = Some(crate::translate::responses::finish(&v).to_string());
                     Ok(crate::translate::responses::response(&v, id))
                 }
-                Err(e) => return json_response(StatusCode::BAD_GATEWAY, &e),
+                Err(e) => {
+                    record.status = 502;
+                    record.error = e["error"]["message"].as_str().map(str::to_string);
+                    return json_response(StatusCode::BAD_GATEWAY, &e);
+                }
             }
         } else {
             record.usage = crate::usage::Tokens::of_json(&bytes);
@@ -2771,6 +2775,7 @@ async fn chat_call(
         };
         let parsed = parsed.map(|mut message| {
             crate::translate::textcall::recover(&mut message, &offered, finish.as_deref());
+            crate::translate::restore_names(&mut message, &offered);
             message
         });
         return match parsed {

@@ -55,9 +55,9 @@ impl Tokens {
         }
         if let Some(i) = n("prompt_tokens") {
             self.input = i;
-            self.cache_read = usage["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or(0);
+            let detail = |k: &str| usage["prompt_tokens_details"][k].as_u64().unwrap_or(0);
+            self.cache_read = detail("cached_tokens");
+            self.cache_write = detail("cache_write_tokens");
         }
     }
 

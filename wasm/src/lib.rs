@@ -134,6 +134,7 @@ impl Core {
         let v: Value = serde_json::from_str(body).map_err(err)?;
         Ok(match r.provider.api {
             Api::Messages => v,
+            // shortcut: a tool name over 64 characters comes back short here; VS Code caps its MCP names at 64.
             Api::Chat => chat::response(&v, &r.model.id),
             Api::Responses => responses::response(&v, &r.model.id),
             Api::Gemini => match gemini::response(&v, &r.model.id) {

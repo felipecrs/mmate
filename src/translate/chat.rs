@@ -180,7 +180,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
                 "image" => parts.extend(image_url(b).map(|url| with_marker(url, b, cache))),
                 "thinking" => reasoning.push_str(b["thinking"].as_str().unwrap_or("")),
                 "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
-                    "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
+                    "function": { "name": super::short_name(b["name"].as_str().unwrap_or_default()), "arguments": b["input"].to_string() } })),
                 "tool_result" => {
                     let images = result_images(&b["content"], cache);
                     let said = result_text(b, !images.is_empty());
@@ -246,7 +246,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         out.insert("stream_options".into(), json!({ "include_usage": true }));
     }
     let tools: Vec<Value> = super::client_tools(body)
-        .map(|t| with_marker(json!({ "type": "function", "function": { "name": t["name"], "description": t["description"], "parameters": t["input_schema"] } }), t, cache))
+        .map(|t| with_marker(json!({ "type": "function", "function": { "name": super::short_name(t["name"].as_str().unwrap_or_default()), "description": t["description"], "parameters": t["input_schema"] } }), t, cache))
         .collect();
     if !tools.is_empty() {
         out.insert("tools".into(), Value::Array(tools));
@@ -254,7 +254,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
             Some("any") => Some(json!("required")),
             Some("none") => Some(json!("none")),
             Some("tool") => Some(
-                json!({ "type": "function", "function": { "name": body["tool_choice"]["name"] } }),
+                json!({ "type": "function", "function": { "name": super::short_name(body["tool_choice"]["name"].as_str().unwrap_or_default()) } }),
             ),
             Some("auto") => Some(json!("auto")),
             _ => None,
@@ -303,12 +303,13 @@ pub fn failure(v: &Value) -> Option<Value> {
     }
 }
 
-fn usage(u: &Value) -> Value {
-    let cached = u["prompt_tokens_details"]["cached_tokens"]
-        .as_u64()
-        .unwrap_or(0);
-    json!({ "input_tokens": u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached), "cache_read_input_tokens": cached,
-        "cache_creation_input_tokens": 0, "output_tokens": u["completion_tokens"].as_u64().unwrap_or(0) })
+/// Anthropic's usage for a chat one, whose prompt count holds the tokens read from and written to the cache.
+pub(super) fn usage(u: &Value) -> Value {
+    let detail = |k: &str| u["prompt_tokens_details"][k].as_u64().unwrap_or(0);
+    let (cached, written) = (detail("cached_tokens"), detail("cache_write_tokens"));
+    let input = u["prompt_tokens"].as_u64().unwrap_or(0);
+    json!({ "input_tokens": input.saturating_sub(cached + written), "cache_read_input_tokens": cached,
+        "cache_creation_input_tokens": written, "output_tokens": u["completion_tokens"].as_u64().unwrap_or(0) })
 }
 
 fn message_id(id: &Value) -> String {
@@ -362,12 +363,18 @@ pub fn response(chat: &Value, model: &str) -> Value {
     if let Some(t) = m["content"].as_str().filter(|t| !t.is_empty()) {
         content.push(json!({ "type": "text", "text": t }));
     }
-    for c in m["tool_calls"].as_array().into_iter().flatten() {
+    for (n, c) in m["tool_calls"].as_array().into_iter().flatten().enumerate() {
         let input = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
             .ok()
             .filter(|v: &Value| !v.is_null())
             .unwrap_or_else(|| json!({}));
-        content.push(json!({ "type": "tool_use", "id": c["id"], "name": c["function"]["name"], "input": input }));
+        let id = c["id"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| super::textcall::id(&message_id(&chat["id"]), n));
+        content.push(
+            json!({ "type": "tool_use", "id": id, "name": c["function"]["name"], "input": input }),
+        );
     }
     json!({ "id": message_id(&chat["id"]), "type": "message", "role": "assistant", "model": model, "content": content,
         "stop_reason": stop_reason(choice["finish_reason"].as_str(), m["tool_calls"].as_array().is_some_and(|c| !c.is_empty())), "stop_sequence": null, "usage": usage(&chat["usage"]) })
@@ -715,20 +722,23 @@ impl Stream {
                     self.tools.retain(|(k, _)| *k != n);
                     self.close(out);
                     let i = self.next_index;
+                    let told = c["function"]["name"].as_str().unwrap_or_default();
+                    let name = super::long_name(told, &self.offered).to_string();
                     let id = c["id"]
                         .as_str()
                         .map(str::to_string)
                         // Made from the reply's own id: Anthropic refuses a conversation with an id in two turns.
                         .unwrap_or_else(|| super::textcall::id(&message_id(&self.id), n as usize));
-                    self.block(out, Open::Tool(n), json!({ "type": "tool_use", "id": id, "name": c["function"]["name"], "input": {} }));
+                    self.block(
+                        out,
+                        Open::Tool(n),
+                        json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+                    );
                     self.tools.push((n, i));
                     self.calls.push(Call {
                         n,
                         id,
-                        name: c["function"]["name"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
+                        name,
                         args: String::new(),
                     });
                     i
@@ -1051,6 +1061,45 @@ mod tests {
         let reply = crate::threads::message_of(&out).unwrap();
         assert_eq!(reply.stop_reason.as_deref(), Some("tool_use"), "{out}");
         assert_eq!(reply.content.len(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_tool_name_too_long_for_chat_is_shortened_and_given_back() {
+        let long = "mcp__server__".repeat(6);
+        let tools = vec![json!({ "name": long, "input_schema": { "type": "object" } })];
+        let r = request(
+            &json!({ "messages": [], "tools": tools, "tool_choice": { "type": "tool", "name": long } }),
+            "m",
+            false,
+        );
+        let told = r["tools"][0]["function"]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(told.len(), 64);
+        assert_eq!(r["tool_choice"]["function"]["name"], told);
+        let call = json!({ "index": 0, "function": { "name": told, "arguments": "{}" } });
+        let mut s = Stream::new("m", false).offering(tools.clone());
+        let chunk = json!({ "id": "c", "choices": [{ "delta": { "tool_calls": [call] } }] });
+        let out = String::from_utf8(s.feed(format!("data: {chunk}\n").as_bytes())).unwrap();
+        assert!(out.contains(&format!("\"name\":\"{long}\"")), "{out}");
+        let mut whole = response(
+            &json!({ "choices": [{ "message": { "tool_calls": [call] } }] }),
+            "m",
+        );
+        crate::translate::restore_names(&mut whole, &tools);
+        assert_eq!(whole["content"][0]["name"], long.as_str());
+        assert_eq!(whole["content"][0]["id"], "toolu_0_0");
+    }
+
+    #[test]
+    fn cache_writes_are_counted_apart_from_the_input() {
+        let u = usage(&json!({ "prompt_tokens": 100, "completion_tokens": 5,
+            "prompt_tokens_details": { "cached_tokens": 30, "cache_write_tokens": 20 } }));
+        assert_eq!(
+            u,
+            json!({ "input_tokens": 50, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 20, "output_tokens": 5 })
+        );
     }
 
     #[test]
