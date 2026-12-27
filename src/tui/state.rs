@@ -593,11 +593,12 @@ impl App {
                     &format!("{model} is the default model"),
                 );
             }
-            KeyCode::Char(c @ ('H' | 'S' | 'O')) => {
+            KeyCode::Char(c @ ('H' | 'S' | 'O' | 'F')) => {
                 let slot = match c {
                     'H' => "haiku",
                     'S' => "sonnet",
-                    _ => "opus",
+                    'O' => "opus",
+                    _ => "fable",
                 };
                 self.set_config(
                     &["harnesses", "claude", "models", slot],

@@ -358,12 +358,15 @@ pub fn split(rows: &[Value]) -> Value {
     json!({ "claude": sum(true), "other": sum(false) })
 }
 
-/// List price in dollars per million tokens (input, output) of a Claude model id; cache reads cost a tenth of input.
-pub fn price(claude_id: &str) -> Option<(f64, f64)> {
+/// List price in dollars per million tokens (input, cache read, output) of the current model of a
+/// Claude id's family: <https://platform.claude.com/docs/en/about-claude/pricing>.
+pub fn price(claude_id: &str) -> Option<(f64, f64, f64)> {
     [
-        ("haiku", (0.10, 0.50)),
-        ("sonnet", (2.0, 10.0)),
-        ("opus", (4.0, 20.0)),
+        // Haiku's price for prompts up to 100,000 tokens.
+        ("haiku", (0.10, 0.01, 0.50)),
+        ("sonnet", (2.0, 0.10, 10.0)),
+        ("opus", (4.0, 0.20, 20.0)),
+        ("fable", (8.0, 0.20, 40.0)),
     ]
     .into_iter()
     .find(|(family, _)| claude_id.contains(family))
@@ -387,13 +390,10 @@ pub fn saved(rows: &[Value]) -> f64 {
     rows.iter()
         .filter(|r| r["target"] != "anthropic")
         .filter_map(|r| {
-            let (pi, po) = price(r["replaces"].as_str()?)?;
+            let (pi, pc, po) = price(r["replaces"].as_str()?)?;
             let n = |k: &str| r[k].as_f64().unwrap_or(0.0);
             let cached = n("cacheReadTokens");
-            Some(
-                ((n("inputTokens") - cached) * pi + cached * pi * 0.1 + n("outputTokens") * po)
-                    / 1e6,
-            )
+            Some(((n("inputTokens") - cached) * pi + cached * pc + n("outputTokens") * po) / 1e6)
         })
         .sum::<f64>()
         // An empty sum is -0.0, which JSON would print as is.
@@ -576,8 +576,10 @@ mod tests {
             json!({"target":"gw","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
             json!({"target":"anthropic","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
         ];
-        // 0.5M * $2 + 0.5M * $0.2 + 0.1M * $10
-        assert!((saved(&rows) - 2.1).abs() < 1e-9);
+        assert_eq!(price("claude-opus-5-6"), Some((4.0, 0.20, 20.0)));
+        assert_eq!(price("claude-fable-5-2"), Some((8.0, 0.20, 40.0)));
+        // 0.5M * $2 + 0.5M * $0.1 + 0.1M * $10
+        assert!((saved(&rows) - 2.05).abs() < 1e-9);
     }
 
     #[test]

@@ -146,7 +146,7 @@ pub struct ModelRow {
     /// Why its provider has no key, when it has none.
     pub no_key: Option<String>,
     pub is_default: bool,
-    /// The Claude Code aliases (`haiku`, `sonnet`, `opus`) and ids that go to it.
+    /// The Claude Code aliases (`haiku`, `sonnet`, `opus`, `fable`) and ids that go to it.
     pub slots: Vec<String>,
     pub requests: u64,
     pub failed: u64,
