@@ -15,14 +15,25 @@ pub struct Tokens {
 }
 
 impl Tokens {
-    /// The `usage` object of a reply, or of a stream event (`message_start` nests it in `message`).
+    /// The `usage` object of a reply, or of a stream event (`message_start` nests it in `message`, the Responses
+    /// API's last event in `response`).
     fn take(&mut self, v: &Value) {
         let usage = if v["usage"].is_object() {
             &v["usage"]
+        } else if v["response"]["usage"].is_object() {
+            &v["response"]["usage"]
         } else {
             &v["message"]["usage"]
         };
         let n = |k: &str| usage[k].as_u64();
+        // The Responses API's `input_tokens` holds the tokens read from and written to the cache already.
+        let detail = |k: &str| usage["input_tokens_details"][k].as_u64();
+        if let Some(c) = detail("cached_tokens") {
+            self.cache_read = c;
+        }
+        if let Some(c) = detail("cache_write_tokens") {
+            self.cache_write = c;
+        }
         if let Some(c) = n("cache_read_input_tokens") {
             self.cache_read = c;
         }
@@ -50,12 +61,16 @@ impl Tokens {
         }
     }
 
-    pub fn of_json(bytes: &[u8]) -> Tokens {
+    pub fn of(v: &Value) -> Tokens {
         let mut t = Tokens::default();
-        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
-            t.take(&v);
-        }
+        t.take(v);
         t
+    }
+
+    pub fn of_json(bytes: &[u8]) -> Tokens {
+        serde_json::from_slice(bytes)
+            .map(|v| Tokens::of(&v))
+            .unwrap_or_default()
     }
 }
 
@@ -65,15 +80,18 @@ pub struct Scan {
     pending: Vec<u8>,
     whole: Vec<u8>,
     tokens: Tokens,
-    sse: bool,
+    /// Unknown until the body says something other than blank space.
+    sse: Option<bool>,
 }
 
 impl Scan {
     pub fn feed(&mut self, chunk: &[u8]) {
-        if self.whole.is_empty() && self.pending.is_empty() {
-            self.sse = chunk.first() != Some(&b'{');
+        if self.sse.is_none() {
+            // A JSON reply can be padded with blank lines.
+            let first = chunk.iter().find(|b| !b.is_ascii_whitespace());
+            self.sse = first.map(|b| *b != b'{');
         }
-        if !self.sse {
+        if self.sse != Some(true) {
             self.whole.extend_from_slice(chunk);
             return;
         }
@@ -89,7 +107,7 @@ impl Scan {
     }
 
     pub fn finish(&mut self) -> Tokens {
-        if !self.sse {
+        if self.sse != Some(true) {
             return Tokens::of_json(&self.whole);
         }
         self.tokens
@@ -463,6 +481,14 @@ pub fn table(rows: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_space_before_a_json_reply_does_not_make_it_a_stream() {
+        let mut scan = Scan::default();
+        scan.feed(b"\n  ");
+        scan.feed(b"{\"usage\":{\"output_tokens\":7}}");
+        assert_eq!(scan.finish().output, 7);
+    }
 
     const NOW: &str = "2026-12-08T20:00:00.000Z";
 

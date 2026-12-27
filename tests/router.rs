@@ -1233,9 +1233,9 @@ async fn a_reply_that_is_not_streamed_has_its_usage_counted() {
     init();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let up = listener.local_addr().unwrap();
-    // A whole body, so it arrives with a `content-length`.
+    // A whole body, so it arrives with a `content-length`. Some providers pad it with blank lines.
     let app = Router::new().fallback(|| async {
-        r#"{"type":"message","usage":{"input_tokens":12,"output_tokens":77}}"#
+        "\n \r\n{\"type\":\"message\",\"usage\":{\"input_tokens\":12,\"output_tokens\":77}}"
     });
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let dir = std::env::temp_dir().join(format!("mmate-whole-{}", std::process::id()));
@@ -1280,8 +1280,231 @@ async fn a_reply_that_is_not_streamed_has_its_usage_counted() {
         .send()
         .await
         .unwrap();
-    assert_eq!(head.headers()["content-length"], "65");
+    assert_eq!(head.headers()["content-length"], "69");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_mid_stream_still_has_its_usage_counted() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // The stream says what it cost so far, then stays open.
+    let app = Router::new().fallback(|| async {
+        let start = futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from_static(
+            b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n",
+        ))]);
+        Body::from_stream(start.chain(futures_util::stream::pending()))
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-left-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "messages", "baseUrl": format!("http://{up}") } },
+            "models": { "mine": { "provider": "g", "id": "mine" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let res = client()
+        .post(format!("http://{router}/v1/messages"))
+        .body(json!({ "model": "mine", "stream": true, "messages": [] }).to_string())
+        .send()
+        .await
+        .unwrap();
+    let mut stream = res.bytes_stream();
+    stream.next().await.unwrap().unwrap();
+    drop(stream);
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == "mine").await;
+    assert_eq!(
+        (line["inputTokens"].as_u64(), line["outputTokens"].as_u64()),
+        (Some(12), Some(1)),
+        "{line}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_responses_reply_has_its_usage_counted() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // As the Responses API words it: the input holds the cached and written tokens, and a stream has the usage inside `response`.
+    let app = Router::new().fallback(|asked: String| async move {
+        let done = json!({ "id": "resp_1", "object": "response", "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }],
+            "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 20 }, "output_tokens": 7 } });
+        if !asked.contains("\"stream\":true") {
+            return done.to_string();
+        }
+        let created = json!({ "type": "response.created", "response": { "usage": null } });
+        let completed = json!({ "type": "response.completed", "response": done });
+        format!("data: {created}\n\ndata: {completed}\n\n")
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-responses-usage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = json!({ "provider": "g", "id": "gpt-x" });
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "g": { "api": "responses", "baseUrl": format!("http://{up}") } },
+            "models": { "streamed": model, "whole": model, "translated": model }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    // Passed through to Codex, streamed and not, and turned into a Messages reply for Claude Code, which the
+    // router always asks the provider to stream.
+    for (name, path, stream) in [
+        ("streamed", "/v1/responses", true),
+        ("whole", "/v1/responses", false),
+        ("translated", "/v1/messages", false),
+    ] {
+        client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": name, "stream": stream, "input": "hi", "messages": [] })
+                    .to_string(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == name).await;
+        assert_eq!(
+            (
+                line["inputTokens"].as_u64(),
+                line["cacheReadTokens"].as_u64(),
+                line["cacheWriteTokens"].as_u64(),
+                line["outputTokens"].as_u64()
+            ),
+            (Some(100), Some(64), Some(20), Some(7)),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stand-ins for a `chat` and a `messages` provider, which answer a request that is not streamed, and the audit
+/// line of the last one.
+async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
+    init();
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let reply = if path.ends_with("/chat/completions") {
+            json!({ "id": "c", "choices": [{ "finish_reason": "stop", "message": { "content": "{}" } }] })
+        } else {
+            json!({ "id": "msg_1", "type": "message", "content": [{ "type": "text", "text": "{}" }] })
+        };
+        seen.lock().unwrap().push(Seen {
+            path,
+            headers: HashMap::new(),
+            body: serde_json::from_slice(&bytes).ok(),
+        });
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(reply.to_string()))
+            .unwrap()
+    }
+    let seen = Log::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handler).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": audit, "sources": { "codex": false },
+            "providers": {
+                "c": { "api": "chat", "cacheControl": true, "baseUrl": format!("http://{gw}/v1") },
+                "m": { "api": "messages", "baseUrl": format!("http://{gw}") }
+            },
+            "models": { "chat": { "provider": "c", "id": "v/chat" }, "claude": { "provider": "m", "id": "v/claude" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen,
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    (r, audit)
+}
+
+/// JSON mode has no field on the Messages API, and a `namespace` of tools none anywhere.
+#[tokio::test]
+async fn codex_json_mode_is_emulated_and_the_tools_left_out_are_logged() {
+    let (r, audit) = translating("codex-left").await;
+    for (n, model) in ["chat", "claude"].into_iter().enumerate() {
+        let body = json!({ "model": model, "input": "hi", "text": { "format": { "type": "json_object" } }, "tools": [
+            { "type": "function", "name": "ls" },
+            { "type": "namespace", "name": "goals", "tools": [{ "type": "function", "name": "get_goal" }] },
+            { "type": "custom", "name": "apply_patch" } ] });
+        assert_eq!(call(&r, "/v1/responses", body).await.status(), 200);
+        let sent = r.gateway.lock().unwrap()[n].body.clone().unwrap();
+        assert!(sent.to_string().contains("one JSON object"), "{sent}");
+        assert_eq!(sent["tools"].as_array().unwrap().len(), 1, "{sent}");
+        let line = line_of(&audit, |l| {
+            l["model"] == format!("v/{model}") || l["handle"] == model
+        })
+        .await;
+        assert_eq!(
+            line["dropped"],
+            json!(["namespace tools", "custom tools"]),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_file(&audit);
+}
+
+#[tokio::test]
+async fn a_chat_provider_with_cache_control_gets_the_markers_of_tools_results_and_images() {
+    let (r, audit) = translating("chat-marks").await;
+    let mark = json!({ "type": "ephemeral" });
+    let image = json!({ "type": "image", "source": { "type": "url", "url": "http://x/a.png" }, "cache_control": mark });
+    let body = json!({ "model": "chat", "max_tokens": 9, "cache_control": mark,
+        "tools": [{ "name": "ls", "input_schema": {}, "cache_control": mark }],
+        "messages": [
+            { "role": "user", "content": [image] },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "ls", "input": {} },
+                { "type": "tool_use", "id": "t2", "name": "ls", "input": {} }] },
+            { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "content": "a.txt", "cache_control": mark },
+                { "type": "tool_result", "tool_use_id": "t2", "content": [{ "type": "text", "text": "b", "cache_control": mark }, image] }] }] });
+    assert_eq!(call(&r, "/v1/messages", body).await.status(), 200);
+    let sent = r.gateway.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(sent["cache_control"], mark, "{sent}");
+    assert_eq!(sent["tools"][0]["cache_control"], mark, "{sent}");
+    let messages = sent["messages"].as_array().unwrap();
+    assert_eq!(messages[0]["content"][0]["cache_control"], mark, "{sent}");
+    for (at, text) in [(2, "a.txt"), (3, "b")] {
+        assert_eq!(
+            messages[at]["content"],
+            json!([{ "type": "text", "text": text, "cache_control": mark }]),
+            "{sent}"
+        );
+    }
+    assert_eq!(messages[4]["content"][1]["cache_control"], mark, "{sent}");
+    let line = line_of(&audit, |l| l["handle"] == "chat").await;
+    assert_eq!(line["dropped"], Value::Null, "{line}");
+    let _ = std::fs::remove_file(&audit);
 }
 
 #[tokio::test]

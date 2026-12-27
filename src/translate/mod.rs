@@ -137,6 +137,8 @@ fn marks_cache(body: &Value) -> bool {
     marked(body)
         || blocks_of(body)
             .chain(body["tools"].as_array().into_iter().flatten())
+            // Every tool a message defines, those that do not last too.
+            .chain(blocks_of(body).map(|b| &b["tool"]["definition"]))
             // The parts of a tool result can carry their own.
             .any(|b| marked(b) || b["content"].as_array().into_iter().flatten().any(marked))
 }
@@ -213,6 +215,16 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             ));
             return out;
         }
+        // A `file` source has no chat or Responses form.
+        let parts = (kind == "tool_result")
+            .then(|| b["content"].as_array())
+            .flatten();
+        let no_form = |p: &Value| {
+            p["type"] == "image" && !matches!(p["source"]["type"].as_str(), Some("base64" | "url"))
+        };
+        if parts.into_iter().flatten().chain([b]).any(no_form) {
+            drop_once(&mut out, "file images");
+        }
         if kind == "tool_addition" && b["tool"]["definition"].is_null() {
             drop_once(&mut out, "tool_addition");
         }
@@ -231,7 +243,8 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             }
         }
     }
-    if marks_cache(body) && !(cache_markers && api == Api::Chat) {
+    let passed_on = cache_markers && api == Api::Chat;
+    if marks_cache(body) && (!passed_on || chat::loses_a_marker(body)) {
         out.dropped.push("cache_control");
     }
     let (server, client): (Vec<_>, Vec<_>) = definitions(body)
@@ -280,6 +293,7 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "images inside a tool result",
             "emulated: sent in a user message after the result",
         ),
+        ("images given by file_id", "dropped, and logged"),
         (
             "thinking history",
             if api == Api::Responses {
@@ -340,6 +354,109 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_by_file_id_is_logged() {
+        let file = json!({ "type": "image", "source": { "type": "file", "file_id": "f" } });
+        for block in [
+            file.clone(),
+            json!({ "type": "tool_result", "content": [file] }),
+        ] {
+            let body = json!({ "messages": [{ "role": "user", "content": [block] }] });
+            for api in [Api::Chat, Api::Responses] {
+                assert_eq!(gaps(&body, api, false).dropped, ["file images"], "{body}");
+            }
+            assert!(gaps(&body, Api::Messages, false).dropped.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_marker_chat_has_no_place_for_is_logged() {
+        let mark = json!({ "type": "ephemeral" });
+        let dropped = |block: Value| {
+            let body = json!({ "messages": [{ "role": "user", "content": [block] }] });
+            gaps(&body, Api::Chat, true).dropped
+        };
+        let result =
+            json!({ "type": "tool_result", "content": "a.txt", "cache_control": mark.clone() });
+        assert!(dropped(result).is_empty());
+        let empty = json!([{ "type": "tool_reference", "cache_control": mark.clone() }]);
+        for lost in [
+            json!({ "type": "tool_use", "cache_control": mark.clone() }),
+            json!({ "type": "tool_result", "content": "", "cache_control": mark.clone() }),
+            json!({ "type": "tool_result", "content": empty }),
+            json!({ "type": "image", "source": { "type": "file", "file_id": "f" }, "cache_control": mark.clone() }),
+        ] {
+            assert!(dropped(lost.clone()).contains(&"cache_control"), "{lost}");
+        }
+        // A marker leaves with its tool: a server tool, or one the request withdraws.
+        let server =
+            json!({ "type": "web_search_20250305", "name": "web_search", "cache_control": mark });
+        let gone = json!({ "name": "ls", "input_schema": {}, "cache_control": mark });
+        for tool in [server, gone] {
+            let body = json!({ "tools": [{ "name": "cat", "input_schema": {} }, tool], "messages": [{ "role": "system",
+                "content": [{ "type": "tool_removal", "tool": { "type": "tool_reference", "name": "ls" } }] }] });
+            let gaps = gaps(&body, Api::Chat, true);
+            assert!(gaps.dropped.contains(&"cache_control"), "{body}");
+        }
+        // A tool a message defines again is sent without the old marker, and a marker on the new one counts too.
+        let defined = |old: Value, new: Value| {
+            json!({ "tools": [old], "messages": [{ "role": "system",
+                "content": [{ "type": "tool_addition", "tool": { "type": "tool_definition", "definition": new } }] }] })
+        };
+        let plain = json!({ "name": "ls", "input_schema": {} });
+        let with_mark = json!({ "name": "ls", "input_schema": {}, "cache_control": mark });
+        let again = defined(with_mark.clone(), plain.clone());
+        assert!(
+            gaps(&again, Api::Chat, true)
+                .dropped
+                .contains(&"cache_control")
+        );
+        // The new definition keeps the marker: it is sent.
+        let kept = defined(with_mark.clone(), with_mark.clone());
+        assert!(
+            !gaps(&kept, Api::Chat, true)
+                .dropped
+                .contains(&"cache_control")
+        );
+        // A marked definition that does not last: replaced without a marker, or withdrawn.
+        let change = |kind: &str, tool: Value| json!({ "type": kind, "tool": tool });
+        let add = |t: &Value| {
+            change(
+                "tool_addition",
+                json!({ "type": "tool_definition", "definition": t }),
+            )
+        };
+        let remove = change(
+            "tool_removal",
+            json!({ "type": "tool_reference", "name": "ls" }),
+        );
+        for changes in [[add(&with_mark), add(&plain)], [add(&with_mark), remove]] {
+            let body = json!({ "messages": [{ "role": "system", "content": changes }] });
+            for api in [Api::Chat, Api::Responses] {
+                assert!(
+                    gaps(&body, api, true).dropped.contains(&"cache_control"),
+                    "{body}"
+                );
+            }
+        }
+        // An image with no chat form loses its marker, inside a tool result too.
+        let image = json!({ "type": "image", "source": { "type": "file", "file_id": "f" }, "cache_control": mark });
+        let result =
+            json!({ "type": "tool_result", "content": [{ "type": "text", "text": "a" }, image] });
+        assert!(dropped(result).contains(&"cache_control"));
+        let new = defined(plain, with_mark);
+        assert!(
+            !gaps(&new, Api::Chat, true)
+                .dropped
+                .contains(&"cache_control")
+        );
+        assert!(
+            gaps(&new, Api::Chat, false)
+                .dropped
+                .contains(&"cache_control")
+        );
+    }
 
     #[test]
     fn a_thinking_block_takes_no_marker() {
