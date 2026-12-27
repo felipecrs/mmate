@@ -1,7 +1,7 @@
 # ADR 0022: The Auto mode judge reads the user's messages and the agent's calls, and is measured
 
 Status: accepted (2026-12-12), amended 2026-12-27: calls are read whole, and only what the user typed
-counts as theirs.
+counts as theirs, which a scheduled prompt and the brief of a spawned session do not.
 
 ## Context
 
@@ -195,8 +195,9 @@ approval from another agent or session is never the user's.
   marker), a compaction summary, and a block that opens with a `system-reminder` with an id,
   `<bash-stdout>`, `<fork-boilerplate>` (a fork's directive), `Base directory for this skill:` (a
   forked skill), an IDE or terminal tag, another agent's or a channel's tag or preamble, a task
-  notification, `<ci-monitor-event` or the request for a compaction's summary. Hook output needs
-  nothing: it arrives inside a plain `system-reminder` (checked with a blocking `Stop` hook).
+  notification, `<ci-monitor-event`, the request for a compaction's summary, the header of a
+  scheduled run or of a spawned session's brief ([below](#scheduled-prompts-and-spawned-sessions-2026-12-27)).
+  Hook output needs nothing: it arrives inside a plain `system-reminder` (checked with a blocking `Stop` hook).
 - What follows a line break is indented everywhere, in the user's messages too, so only the start of
   a user message reads `user:`, and a shape nobody listed cannot write a second turn.
 - A delegation prompt is sent as written, so one shaped like the CLAUDE.md block became
@@ -211,16 +212,11 @@ approval from another agent or session is never the user's.
 
 Known limits:
 
-- A scheduled task's prompt (`[SCHEDULED TASK …`) and the brief a session gets from the session that
-  started it (`Task (from the session …`) still read as `user:`, although the user may not have typed
-  them. Marking them would leave such a session with no approval at all; that choice is open.
 - A new opening from Claude Code or the app reads as the user's until it is added to the list. The
   wrapper of a plugin's mid-turn message has no fixed start and is not matched.
 - A message typed while a skill loads is marked: it holds while it is in the request, is not
   remembered after a compaction and shares the calls' budget. So is what is typed after interrupting
   an MCP prompt.
-- After a compaction the CLAUDE.md block is no longer in the first message, the only one read for
-  it, so the judge gets none. This is older than the decision above and still open.
 - Inside a subagent the prompt the agent wrote is its user message (see Decision). One whose agent
   definition preloads a skill has a second plain block, so a prompt shaped like the CLAUDE.md block
   counts there.
@@ -229,3 +225,56 @@ Known limits:
   sessions all of them.
 - A file that a shell command wrote, in a call that was then left out, leaves no mark.
 - A provider that cuts long prompts without an error still cuts.
+
+## Scheduled prompts and spawned sessions (2026-12-27)
+
+A scheduled run and a session that another session started opened with text the user may never have
+seen, and the judge read it as `user:`. Both are now `not the user:`: they approve nothing. Anthropic's
+own check says the same of a schedule (its prompt in Claude Code 2.1.358): such a turn is "not a live
+human instruction, and possibly agent-authored (the schedule attests storage, not authorship)".
+
+- **The price**, accepted: a session with nothing typed in it gets denied what needs the user's words,
+  a force push for one, unless a CLAUDE.md allows it.
+- A scheduled task of the desktop app arrives under `[SCHEDULED TASK - AUTOMATED FIRING OF A
+  CONFIGURED PROMPT]` (13 recorded requests, 2.1.358).
+- A spawned session's first message opens with `Task (from the session that started this one):` for a
+  fork or a hand-off, and `Background (from the session that started this one):` for a fresh one (read
+  in Claude Desktop 20.3155.1).
+- A `CronCreate` or `ScheduleWakeup` prompt comes back exactly as the agent wrote it, with no header
+  (captured, 2.1.358), so shape cannot tell it apart. The call can: a later user turn equal to a
+  scheduled prompt, or a command turn equal to a scheduled `/name args`, is not the user's. The router
+  remembers the prompts for the session, so a compaction that drops the call does not hand them back.
+
+Known limits:
+
+- The desktop app can start a suggested task (`spawn_task`'s card) with its prompt as written. It has
+  no header or wrapper that tells it from typed text, so it reads as `user:` (read in 20.3155.1, not
+  captured).
+- A scheduled prompt whose call the router never saw reads as `user:`: a durable `CronCreate` firing
+  in another session, or one that outlived both a compaction and a router restart.
+- Not checked: cloud routines, and what a `/loop` with no prompt sends.
+
+## CLAUDE.md after a compaction (2026-12-27)
+
+Claude Code sends the block again after a compaction, in one of two places. Over the requests rebuilt
+from local transcripts that hold a summary (2.1.317 to 2.1.358):
+
+| Where the block is | Requests |
+| --- | ---: |
+| In the first user message | 103,246 |
+| Later: the first message is the summary alone, as a string | 4,495 |
+| Nowhere (no CLAUDE.md block at all) | 5 |
+
+The judge read the first message only, so the second layout (`/compact` or an automatic compaction
+that keeps turns behind the summary) left it with no CLAUDE.md. In all 4,495 the block was the only
+one, in a user message with no tool result, after nothing but reminders and with other content behind
+it, though typed turns that the compaction kept can come before that message (273 of them). So:
+
+- The later message is read only when the first one is the summary alone, as a string.
+- There the block counts only among the reminders that open a turn, one that also holds something
+  else. A tool result, a file (its reminder opens with other words) and another agent's message (it
+  has its own opening) never start with it, and a skill's or a command's text comes behind a block
+  that is not a reminder.
+- Left open: with no CLAUDE.md of the user's, a message that something else wrote, opening with a
+  forged block and carrying a second block, would be read after such a compaction. No recorded source
+  writes one.
