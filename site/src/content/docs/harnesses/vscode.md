@@ -138,10 +138,10 @@ works too), and **Edit Models and Providers** opens the setting. `mmate.mode` pi
 `auto` (the default) uses the mmate router when one answers or can be started and the core when not,
 `router` only the router, `standalone` only the core.
 
-A repository's `.vscode/settings.json` cannot set `mmate.binary`, `mmate.url`, `mmate.mode` or
-`mmate.config`, so it cannot make the extension run its program, call its server or send it a key. The
-first three come from your user settings, or in a remote window (SSH, WSL, a container) from the remote
-settings. `mmate.config` comes from your user settings only.
+A repository's `.vscode/settings.json` cannot set `mmate.binary`, `mmate.url` or `mmate.config`, so it
+cannot make the extension run its program, call its server or send it a key. `mmate.binary` and
+`mmate.url` come from your user settings, but in a remote window (SSH, WSL, a container) only from the
+remote settings. `mmate.config` comes from the user settings of your default profile.
 
 The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
 provider's model list, and the dashboard's view of every request. In a browser the page itself calls the

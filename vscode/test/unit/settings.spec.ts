@@ -31,5 +31,5 @@ test("argv.json gets the extension once, keeps its comments and gives it up agai
 test("a repository cannot set what runs a program or gets a key", () => {
   // VS Code takes these scopes from the user (or remote) settings only, never from a workspace.
   const scopes = Object.fromEntries(Object.entries(manifest.contributes.configuration.properties).map(([key, p]) => [key, (p as { scope?: string }).scope]))
-  expect(scopes).toMatchObject({ "mmate.binary": "machine", "mmate.url": "machine", "mmate.mode": "machine", "mmate.config": "application" })
+  expect(scopes).toMatchObject({ "mmate.binary": "machine", "mmate.url": "machine", "mmate.config": "application" })
 })

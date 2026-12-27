@@ -148,7 +148,6 @@
         },
         "mmate.mode": {
           "type": "string",
-          "scope": "machine",
           "enum": [
             "auto",
             "router",
