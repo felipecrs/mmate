@@ -81,14 +81,6 @@ mmate run uncensored
 Everything after the name goes to Claude Code (`mmate run uncensored -p "fix the test"`), and `mmate run` lists your
 profiles. `mmate run` adds `--model` for the profile's `model` (unless you name one) and its `args` before yours.
 
-With a Claude Code subcommand after the name:
-
-- `agents` and `remote-control` give the sessions they start the profile. Remote Control takes none of the profile's
-  `args`: put its own options after it.
-- `stop`, `kill`, `logs` and `rm` run as typed.
-- `attach`, `respawn`, `daemon`, `self-hosted-runner` and `ultrareview` are refused: the profile cannot apply to them,
-  so run them with `mmate claude`.
-
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
   subagents, agent definitions that name a full Claude id, background requests and web search (which fails on a model
   that is not on the `messages` API, see [Web search](/reference/translation/#web-search)). `models` lists the
@@ -106,6 +98,16 @@ With a Claude Code subcommand after the name:
   both off, so no provider sees them. A request naming a profile the router does not know fails instead of going to
   Claude. A session started from inside one inherits the headers, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
   ([ADR 0038](https://github.com/felipecrs/mmate/blob/master/docs/adr/0038-profiles-are-a-header-not-alias-variables.md)).
+
+With a Claude Code subcommand after the name:
+
+- `agents` gives the profile to the sessions you dispatch from it.
+- `remote-control` (or `rc`) takes the profile through its own `--settings`, for the sessions it starts (not tried end
+  to end). Claude Code then gives sessions started from a project no auto-compact, and no auto mode ahead of this
+  computer's settings. None of the profile's `args` are passed: put Remote Control's options after it.
+- `stop`, `kill`, `logs` and `rm` run as typed.
+- `attach`, `respawn`, `daemon`, `self-hosted-runner`, `self-hosted-agent-proxy` and `ultrareview` are refused: the
+  profile cannot apply to them, so run them with `mmate claude`.
 
 `mmate run` refuses to start, with the reason, when the profile would not hold:
 

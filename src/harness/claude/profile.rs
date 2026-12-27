@@ -113,7 +113,9 @@ pub fn with_header(
 ) -> Result<Named, String> {
     let sub = crate::launch::first_only(&args);
     let remote = matches!(sub, Some("remote-control" | "rc"));
-    if args.first().is_some_and(|a| a == "ultrareview") {
+    // Anywhere before `--`: it is still read as the subcommand behind the profile's `args` or a flag of yours.
+    let mut before = args.iter().take_while(|a| *a != "--");
+    if before.any(|a| a == "ultrareview") {
         return Err("`claude ultrareview` runs in Anthropic's cloud, which no profile reaches: run `mmate claude ultrareview`".into());
     }
     match sub {
@@ -404,6 +406,8 @@ mod tests {
         for sub in ["attach", "respawn", "daemon", "ultrareview"] {
             assert!(plain(&[sub]).unwrap_err().contains(sub), "{sub}");
         }
+        // As `mmate run` passes it for a profile with `args`.
+        assert!(plain(&["--yolo", "ultrareview"]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
