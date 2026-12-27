@@ -6,6 +6,8 @@
 use crate::config::state_dir;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Where the launchers live.
 pub fn shim_dir() -> PathBuf {
@@ -37,9 +39,9 @@ pub fn find_real(name: &str) -> Option<PathBuf> {
     on_path(name).map(|path| unshim(name, path, None))
 }
 
-/// `find_real` for what mmate hands your logins or keys: answered as in the home folder, so that a project mmate
-/// was started in (the router keeps that folder) cannot put its own program there, through a `mise` pin or a
-/// relative PATH entry.
+/// `find_real` for what mmate runs for itself: the programs it hands your logins or keys, and the `claude` and `code`
+/// it checks and installs into. Answered as in the home folder, so that a project mmate was started in (the router
+/// keeps that folder) cannot put its own program there, through a `mise` pin or a relative PATH entry.
 pub fn find_own(name: &str) -> Option<PathBuf> {
     let home = crate::config::home();
     on_path_in(name, Some(&home), own_path(&home)).map(|path| unshim(name, path, Some(&home)))
@@ -61,6 +63,15 @@ fn own_path(home: &Path) -> Option<OsString> {
     if std::env::var_os("__MISE_DIFF").is_none() {
         return std::env::var_os("PATH");
     }
+    // `mise` takes hundreds of milliseconds to answer, and one `doctor` looks up and runs several programs. Not kept
+    // for longer: the router lives on while your pins change.
+    static LAST: Mutex<Option<(Instant, Option<OsString>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, path)) = &*last
+        && at.elapsed() < Duration::from_secs(10)
+    {
+        return path.clone();
+    }
     let ask = || {
         let mut env = std::process::Command::new(own_mise(home)?);
         env.args(["env", "--json"]).current_dir(home);
@@ -69,7 +80,9 @@ fn own_path(home: &Path) -> Option<OsString> {
         vars["PATH"].as_str().map(OsString::from)
     };
     // The PATH from before the activation holds no project's tools either.
-    ask().or_else(|| std::env::var_os("__MISE_ORIG_PATH"))
+    let path = ask().or_else(|| std::env::var_os("__MISE_ORIG_PATH"));
+    *last = Some((Instant::now(), path.clone()));
+    path
 }
 
 /// The `mise` that mmate asks for itself. A project can pin a tool called `mise` too, so an activated shell's PATH

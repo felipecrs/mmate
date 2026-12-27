@@ -163,10 +163,12 @@ fn download(url: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Runs your own editor, from the home folder: the extension is installed for you, not for the folder mmate runs in.
 fn editor(name: &str, args: &[&str]) -> Result<String, String> {
-    let real = launch::find_real(name).ok_or_else(|| format!("{name} is not on the PATH"))?;
+    let real = launch::find_own(name).ok_or_else(|| format!("{name} is not on the PATH"))?;
     let mut command = Command::new(real);
     command.args(args);
+    launch::at_home(&mut command);
     // Never a console window: this runs from places that have none (a Claude session, an extension).
     let out = process::hidden(command)
         .output()
@@ -192,7 +194,7 @@ impl Harness for VsCode {
     fn install(&self, vsix: Option<&Path>) -> Vec<Outcome> {
         let present: Vec<&str> = EDITORS
             .into_iter()
-            .filter(|e| launch::find_real(e).is_some())
+            .filter(|e| launch::find_own(e).is_some())
             .collect();
         if present.is_empty() {
             return vec![Outcome {
@@ -205,7 +207,8 @@ impl Harness for VsCode {
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
         let file = match local {
-            Some(p) => Ok(p),
+            // The editor runs in the home folder: a relative path is from this one.
+            Some(p) => std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display())),
             None => download(&vsix_url(env!("CARGO_PKG_VERSION"))),
         };
         let mut outcomes: Vec<Outcome> = argv_files()
@@ -241,7 +244,7 @@ impl Harness for VsCode {
         outcomes.extend(
             EDITORS
                 .into_iter()
-                .filter(|e| launch::find_real(e).is_some())
+                .filter(|e| launch::find_own(e).is_some())
                 .map(|name| Outcome {
                     target: name.to_string(),
                     result: editor(name, &["--uninstall-extension", EXTENSION])
@@ -338,12 +341,12 @@ fn utility_checks(file: &Path, settings: &Value, cfg: &Config) -> Vec<Check> {
         .collect()
 }
 
-/// Each VS Code command line on the PATH, and whether the extension is installed in it. Asks each
+/// Each VS Code command line on your PATH, and whether the extension is installed in it. Asks each
 /// editor (`--list-extensions`), so only `doctor` and `setup` call it.
 pub fn extension_in() -> Vec<(&'static str, bool)> {
     EDITORS
         .into_iter()
-        .filter(|e| launch::find_real(e).is_some())
+        .filter(|e| launch::find_own(e).is_some())
         .map(|name| {
             let has = editor(name, &["--list-extensions"])
                 .is_ok_and(|t| t.lines().any(|l| l.eq_ignore_ascii_case(EXTENSION)));

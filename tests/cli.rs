@@ -41,13 +41,9 @@ impl Env {
         self.dir.join("config.jsonc")
     }
 
-    /// The stand-ins and nothing else, except `/usr/bin` on macOS: installing the shim runs `codesign`.
+    /// The stand-ins and nothing else.
     fn path(&self) -> std::ffi::OsString {
-        let mut dirs = vec![self.dir.join("bin")];
-        if cfg!(target_os = "macos") {
-            dirs.push("/usr/bin".into());
-        }
-        std::env::join_paths(dirs).unwrap()
+        self.dir.join("bin").into()
     }
 
     /// A stand-in harness on this PATH that appends its arguments to `<name>.seen` beside it.
@@ -1040,6 +1036,88 @@ fn under_mise_activate_a_pin_on_the_path_does_not_choose_the_program_that_renews
             "mise in {folder}: your codex ran the pinned node: {run}"
         );
         assert_ne!(env.seen_in("installed", "node"), "", "{run}");
+    }
+}
+
+/// `doctor`, `setup` and `install` are about your own setup, whatever folder you run them in.
+#[test]
+fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
+    // The project's programs are on the PATH by a relative entry, then as `mise activate` puts its pins there.
+    for pinned in [false, true] {
+        let env = Env::new(&empty());
+        for name in ["claude", "code"] {
+            env.tool(name);
+            env.script(
+                "project/bin",
+                name,
+                "echo ran >> \"%~dp0%~n0.seen\"",
+                "echo ran >> \"$0.seen\"",
+            );
+        }
+        env.script(
+            "bin",
+            "mise",
+            "type \"%~dp0env.json\"",
+            "read -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
+        );
+        let json = serde_json::json!({ "PATH": env.path().to_str().unwrap() });
+        std::fs::write(env.dir.join("bin/env.json"), json.to_string()).unwrap();
+        std::fs::create_dir_all(env.dir.join("project/checkout")).unwrap();
+        std::fs::write(env.dir.join("project/mmate.vsix"), "").unwrap();
+
+        for args in [
+            &["doctor"][..],
+            &["setup", "--yes"],
+            &[
+                "install",
+                "plugin",
+                "vscode",
+                "--from",
+                "checkout",
+                "--vsix",
+                "mmate.vsix",
+            ],
+            &["uninstall", "plugin", "vscode"],
+        ] {
+            let mut command = env.in_project(args);
+            // `setup` takes no `--vsix`, and must not download one here.
+            command.env("MMATE_VSIX", "mmate.vsix");
+            if pinned {
+                let mut dirs = vec![env.dir.join("project/bin")];
+                dirs.extend(std::env::split_paths(&env.path()));
+                command
+                    .env("PATH", std::env::join_paths(dirs).unwrap())
+                    .env("__MISE_DIFF", "set by mise")
+                    .env("__MISE_ORIG_PATH", env.path());
+            }
+            let before = ["claude", "code"].map(|name| env.seen(name).len());
+            let run = Run(command.output().unwrap());
+            // With no models, `doctor` finds a problem.
+            let code = i32::from(args == ["doctor"]);
+            assert_eq!(run.code(), Some(code), "{args:?}: {run}");
+            for (name, before) in ["claude", "code"].into_iter().zip(before) {
+                assert_eq!(
+                    env.seen_in("project/bin", name),
+                    "",
+                    "pinned {pinned}: {args:?} ran the project's {name}: {run}"
+                );
+                assert!(
+                    env.seen(name).len() > before,
+                    "pinned {pinned}: {args:?} did not run your {name}: {run}"
+                );
+            }
+        }
+        // They run from the home folder, and a relative path is still the folder you are in.
+        let project = Path::new("project");
+        let claude = env.seen("claude");
+        let from = plain(&format!(
+            "{} --scope user",
+            project.join("checkout").display()
+        ));
+        assert!(claude.contains(&from), "{claude}");
+        let code = env.seen("code");
+        let vsix = plain(&format!("{} --force", project.join("mmate.vsix").display()));
+        assert_eq!(code.matches(&vsix).count(), 2, "{code}");
     }
 }
 
