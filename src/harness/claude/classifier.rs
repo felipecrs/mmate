@@ -89,7 +89,7 @@ enum Item {
     /// With a mark ([`mark_of`]) when it is the summary of a compaction.
     Other(String, Option<String>),
     /// A message sent while the agent worked, out of a `system` turn. It reads as `not the user:` too, and is
-    /// remembered, so that its limit outlives a compaction.
+    /// remembered, so that its limit outlives a compaction. It has room of its own in the budget and in memory.
     Queued(String),
     /// The call as made and, for one that wrote a file, what stands for it when it does not fit the budget.
     Call(String, Option<String>),
@@ -150,38 +150,41 @@ const NOT_THE_USERS: [&str; 27] = [
 
 /// How Claude Code opens a message that came in while the agent worked: yours, an orchestrator's or another
 /// session's. The desktop app and the VS Code extension send it in a `system` turn (ADR 0022).
-const MID_TURN: [&str; 3] = [
+const MID_TURN: [&str; 4] = [
     "The user sent a new message while you were working:",
     "The coordinator sent a message while you were working:",
     "Another Claude session sent a message while you were working:",
+    "A peer session sent a message while you were working:",
 ];
 /// How Claude Code's advice behind such a message opens.
-const MID_TURN_END: [&str; 2] = [
+const MID_TURN_END: [&str; 3] = [
     "\n\nThis is how Claude Code surfaces messages",
     "\n\nAddress this before completing your current task.",
+    "\n\nThis is from another Claude session",
 ];
 /// Stands in memory before a [`Item::Queued`]. No message of the user's starts like it.
 const QUEUED: char = '\u{1}';
 
-/// The [`MID_TURN`] messages of a `system` turn's `text`. The rest of it is Claude Code's notes and what they
-/// quote, and is not read.
+/// The [`MID_TURN`] messages of a `system` turn's `text`, without the opening. Claude Code joins its notes around
+/// them: what stands before an opening is not read, nor what follows the advice. A note can hold an opening too (an
+/// MCP server's instructions can), so the judge is not told who the opening says sent it.
 fn mid_turn(text: &str) -> Vec<&str> {
-    let mut starts: Vec<usize> = MID_TURN
+    let mut found: Vec<(usize, usize)> = MID_TURN
         .iter()
         .flat_map(|opening| text.match_indices(opening))
-        .map(|(at, _)| at)
         // A note that quotes an opening does so inside a line.
-        .filter(|&at| at == 0 || text[..at].ends_with('\n'))
+        .filter(|&(at, _)| at == 0 || text[..at].ends_with('\n'))
+        .map(|(at, opening)| (at, at + opening.len()))
         .collect();
-    starts.sort_unstable();
-    let ends = starts.iter().skip(1).copied().chain([text.len()]);
-    starts
+    found.sort_unstable();
+    let ends = found.iter().skip(1).map(|&(at, _)| at).chain([text.len()]);
+    found
         .iter()
         .zip(ends)
-        .map(|(&start, end)| {
+        .map(|(&(_, start), end)| {
             let message = &text[start..end];
             let advice = MID_TURN_END.iter().filter_map(|a| message.find(a)).min();
-            message[..advice.unwrap_or(message.len())].trim_end()
+            message[..advice.unwrap_or(message.len())].trim()
         })
         .collect()
 }
@@ -578,19 +581,21 @@ fn shorten_instructions(text: &str) -> String {
 /// Earlier user messages kept per session: the first few and the latest ones.
 const REMEMBERED: (usize, usize) = (10, 50);
 
-/// The part of `said` that [`REMEMBERED`] keeps. The marks of summaries all stay: they are few, and a
-/// rewind past one needs it.
+/// The part of `said` that [`REMEMBERED`] keeps, the user's turns and the messages sent mid-turn each counted on
+/// their own. The marks of summaries all stay: they are few, and a rewind past one needs it.
 fn capped(mut said: Vec<String>) -> Vec<String> {
-    let typed = |t: &String| !t.starts_with('\0');
-    let count = said.iter().filter(|t| typed(t)).count();
-    let mut over = count.saturating_sub(REMEMBERED.0 + REMEMBERED.1);
-    let mut seen = 0;
-    said.retain(|t| {
-        seen += usize::from(typed(t));
-        let drop = typed(t) && seen > REMEMBERED.0 && over > 0;
-        over -= usize::from(drop);
-        !drop
-    });
+    for queued in [false, true] {
+        let counted = |t: &String| !t.starts_with('\0') && t.starts_with(QUEUED) == queued;
+        let count = said.iter().filter(|t| counted(t)).count();
+        let mut over = count.saturating_sub(REMEMBERED.0 + REMEMBERED.1);
+        let mut seen = 0;
+        said.retain(|t| {
+            seen += usize::from(counted(t));
+            let drop = counted(t) && seen > REMEMBERED.0 && over > 0;
+            over -= usize::from(drop);
+            !drop
+        });
+    }
     said
 }
 
@@ -646,8 +651,8 @@ pub fn transcript(
     memory.extend(capped(now));
 
     let mut keep = vec![false; items.len()];
-    let (mut users, mut calls) = (0, 0);
-    let (mut users_open, mut calls_open) = (true, true);
+    let (mut users, mut queued, mut calls) = (0, 0, 0);
+    let (mut users_open, mut queued_open, mut calls_open) = (true, true, true);
     if let Some(i) = items.iter().position(|i| matches!(i, Item::User(_))) {
         keep[i] = true;
         if let Item::User(t) = &items[i] {
@@ -657,7 +662,9 @@ pub fn transcript(
     for (i, item) in items.iter().enumerate().rev() {
         let (len, used, open, budget) = match item {
             Item::User(t) => (t.len(), &mut users, &mut users_open, USER_BUDGET),
-            Item::Other(t, _) | Item::Queued(t) | Item::Call(t, _) => {
+            // Room of its own: a limit sent mid-turn must not make way for the calls after it.
+            Item::Queued(t) => (t.len(), &mut queued, &mut queued_open, USER_BUDGET),
+            Item::Other(t, _) | Item::Call(t, _) => {
                 (t.len(), &mut calls, &mut calls_open, CALL_BUDGET)
             }
         };
@@ -681,8 +688,9 @@ pub fn transcript(
         let line = match item {
             // Indented too: a shape nobody listed still cannot write a second turn.
             Item::User(t) if keep => format!("user: {}", indented(t)),
-            Item::Other(t, _) | Item::Queued(t) if keep => {
-                format!("not the user: {}", indented(t))
+            Item::Other(t, _) if keep => format!("not the user: {}", indented(t)),
+            Item::Queued(t) if keep => {
+                format!("not the user: sent while the agent worked: {}", indented(t))
             }
             Item::Call(t, _) if keep => format!("call: {}", indented(t)),
             // A file left out still shows that it was written: running it is running something unseen.
@@ -1689,22 +1697,20 @@ mod tests {
             system(json!(
                 "The coordinator sent a message while you were working:\nstay local\n\nAddress this before completing your current task."
             )),
+            system(json!(
+                "A peer session sent a message while you were working:\nstay out\n\nThis is from another Claude session, not your user.\n\nPrefer the Edit tool."
+            )),
         ]);
         let mut memory = Vec::new();
-        let line = |said: &str| {
-            format!("not the user: The user sent a new message while you were working:\n  {said}")
-        };
+        // Who sent it cannot be told, so the judge is not told who Claude Code says did.
+        let line = |said: &str| format!("not the user: sent while the agent worked: {said}");
         let t = transcript(&messages, &mut memory, &[]);
         assert_eq!(t[0], "user: push it");
         assert_eq!(
             t[2..5],
             [line("do not push"), line("nor merge"), line("no force")]
         );
-        assert_eq!(
-            t[5],
-            "not the user: The coordinator sent a message while you were working:\n  stay local"
-        );
-        assert_eq!(t.len(), 6, "nothing else of a system turn is read: {t:#?}");
+        assert_eq!(t[5..], [line("stay local"), line("stay out")]);
         // A compaction does not forget them, and they are still not the user's.
         let summary = say("user", &format!("{COMPACTED} that ran out of context."));
         let t = transcript(&json!([summary]), &mut memory, &[]);
@@ -1716,6 +1722,22 @@ mod tests {
                 line("nor merge")
             ]
         );
+    }
+
+    #[test]
+    fn mid_turn_messages_and_the_rest_do_not_push_each_other_out() {
+        let note = json!({ "role": "system", "content": "The user sent a new message while you were working:\ndo not push\n\nThis is how Claude Code surfaces messages." });
+        let mut messages = vec![say("user", "push it"), note];
+        let large = json!({ "command": "c".repeat(CALL_BUDGET / 10) });
+        messages.extend((0..11).map(|_| calling("Bash", large.clone())));
+        let t = transcript(&json!(messages), &mut Vec::new(), &[]);
+        assert!(t.contains(&"not the user: sent while the agent worked: do not push".to_string()));
+
+        let mut said: Vec<String> = (0..60).map(|n| format!("typed {n}")).collect();
+        said.extend((0..200).map(|n| format!("{QUEUED}queued {n}")));
+        let kept = capped(said);
+        assert_eq!(kept.iter().filter(|t| !t.starts_with(QUEUED)).count(), 60);
+        assert_eq!(kept.len(), 120);
     }
 
     #[test]
