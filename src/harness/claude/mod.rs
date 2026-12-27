@@ -98,7 +98,7 @@ impl Harness for Claude {
                 .any(|(alias, _)| cfg.harnesses.claude.delegate(alias).is_some())
             {
                 out.push(Check::info(
-                    "harnesses.claude.models maps no alias, so haiku, sonnet and opus stay on Claude",
+                    "harnesses.claude.models maps no alias, so haiku, sonnet, opus and fable stay on Claude",
                 ));
             }
         }
