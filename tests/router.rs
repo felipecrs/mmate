@@ -447,6 +447,129 @@ async fn a_thread_is_continued_on_claude_only() {
         .unwrap();
     let seen = r.anthropic.lock().unwrap()[0].body.clone().unwrap();
     assert_eq!(seen["thread"]["type"], "continue");
+
+    // A thread's own path is a model call too, whether or not the body says `thread`. One that names no model
+    // cannot be told apart, so it is not passed on either.
+    let path = "/v1/messages/threads/msg_1/messages";
+    for body in [
+        continued("haiku"),
+        json!({ "model": "haiku", "messages": [] }),
+        json!({ "messages": [] }),
+    ] {
+        let res = call(&r, path, body).await;
+        assert_eq!(res.status(), 404);
+        assert_eq!(
+            json(res).await["error"]["details"]["error_code"],
+            "thread_not_found"
+        );
+    }
+    assert!(r.gateway.lock().unwrap().is_empty());
+    call(
+        &r,
+        path,
+        json!({ "model": "claude-opus-5-5", "messages": [] }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let anthropic = r.anthropic.lock().unwrap();
+    assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
+}
+
+/// A provider that answers every request with `status`, asking to be left alone for 42 s.
+async fn refusing(status: u16) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let reply = move || async move {
+        Response::builder()
+            .status(status)
+            .header("retry-after", "42")
+            .body(Body::from(r#"{"error":{"message":"no"}}"#))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
+    init();
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let (down, limited) = (refusing(500).await, refusing(429).await);
+    // Takes connections and never answers one.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hung = silent.local_addr().unwrap();
+    let cfg = Config::parse(&format!(
+        r#"{{
+          "listen": {{ "port": 0 }},
+          "auditLog": "",
+          "sources": {{ "codex": false }},
+          "providers": {{
+            "down": {{ "api": "chat", "baseUrl": "http://{down}" }},
+            "limited": {{ "api": "chat", "baseUrl": "http://{limited}" }},
+            "plain": {{ "api": "messages", "baseUrl": "http://{down}" }},
+            "hung": {{ "api": "messages", "baseUrl": "http://{hung}", "timeoutSeconds": 1 }}
+          }},
+          "models": {{
+            "down": {{ "provider": "down", "id": "d" }},
+            "limited": {{ "provider": "limited", "id": "l" }},
+            "chained": {{ "provider": "plain", "id": "c", "fallback": ["down"] }},
+            "hung": {{ "provider": "hung", "id": "h" }}
+          }},
+          "harnesses": {{ "claude": {{
+            "anthropic": "http://{an}",
+            "models": {{ "haiku": "down", "sonnet": "chained", "opus": "hung" }},
+            "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x", "opus": "claude-opus-x" }},
+            "fallbackToNative": true
+          }} }}
+        }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let send = async |path: &str, model: &str| {
+        let body = json!({ "model": model, "max_tokens": 8, "input": "hi",
+            "messages": [{ "role": "user", "content": "hi" }] });
+        let res = client()
+            .post(format!("http://{router}{path}"))
+            .header("anthropic-version", "2000-01-01")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .unwrap();
+        let wait = res.headers().get("retry-after").cloned();
+        (res.status().as_u16(), wait, res.text().await.unwrap())
+    };
+
+    // The count of a provider that says nothing is estimated once its time is up.
+    let (status, _, text) = send("/v1/messages/count_tokens", "mmate-opus").await;
+    assert_eq!(status, 200);
+    assert!(text.contains("input_tokens"), "{text}");
+
+    for (alias, claude) in [
+        ("mmate-haiku", "claude-haiku-x"),
+        ("mmate-sonnet", "claude-sonnet-x"),
+        ("mmate-opus", "claude-opus-x"),
+    ] {
+        let (status, _, text) = send("/v1/messages", alias).await;
+        assert_eq!(status, 200, "{alias}: {text}");
+        let seen = anthropic.lock().unwrap().last().unwrap().body.clone();
+        assert_eq!(seen.unwrap()["model"], claude);
+    }
+
+    // A translated model's 429 says how long to wait, and it is no reason to spend the subscription.
+    for path in ["/v1/messages", "/v1/responses", "/v1/chat/completions"] {
+        let (status, wait, _) = send(path, "limited").await;
+        assert_eq!(status, 429, "{path}");
+        assert_eq!(wait.expect(path), "42", "{path}");
+    }
+    assert_eq!(anthropic.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]
