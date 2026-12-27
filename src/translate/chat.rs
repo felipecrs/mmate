@@ -1054,6 +1054,15 @@ mod tests {
     }
 
     #[test]
+    fn a_call_with_no_id_gets_one_of_its_replys_own() {
+        let out = replied(&[
+            json!({ "tool_calls": [{ "index": 0, "function": { "name": "ls", "arguments": "{}" } }] }),
+        ]);
+        // From the reply's id, so the next turn's call has another.
+        assert!(out.contains("\"id\":\"toolu_1_0\""), "{out}");
+    }
+
+    #[test]
     fn held_text_goes_out_before_what_the_model_says_next() {
         let held = json!({ "content": "See:\n<tool_calls>" });
         let call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "ls", "arguments": "{}" } }] });
