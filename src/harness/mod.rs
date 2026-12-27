@@ -57,7 +57,7 @@ pub trait Harness {
     fn name(&self) -> &'static str;
     /// Points the harness at the router. `path` is what its path flag names: `--binary` a stand-in Claude
     /// Code binary replaced instead of Desktop's; `--from` and `--vsix` only where the band and the
-    /// extension come from, still installed into the `claude` and `code` on the PATH.
+    /// extension come from, still installed into your own `claude` and `code` (`launch::find_own`).
     fn install(&self, path: Option<&Path>) -> Vec<Outcome>;
     fn uninstall(&self, path: Option<&Path>) -> Vec<Outcome>;
     /// Everything that can silently stop the harness from reaching the router.

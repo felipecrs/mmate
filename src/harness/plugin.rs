@@ -68,10 +68,14 @@ fn unpack() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Runs your own `claude`, from the home folder: the band is installed for you, not for the folder mmate runs in.
 fn claude(args: &[&str]) -> Result<String, String> {
-    let real = launch::find_real("claude").ok_or("claude is not on the PATH")?;
+    let real = launch::find_own("claude").ok_or("claude is not on your home folder's PATH")?;
     let mut command = Command::new(real);
     command.args(args).env("MMATE_BYPASS", "1");
+    launch::at_home(&mut command);
+    let var = "CLAUDE_CONFIG_DIR";
+    crate::auth::pin_folder(&mut command, var, std::env::var_os(var));
     // Never a console window: this runs from places that have none.
     let out = crate::process::hidden(command)
         .output()
@@ -88,10 +92,10 @@ fn claude(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Whether the band is installed (and turned on): `None` when Claude Code is not on the PATH. Runs
+/// Whether the band is installed (and turned on): `None` when you have no Claude Code (`launch::find_own`). Runs
 /// `claude plugin list`, so only `doctor` and `setup` ask.
 pub fn installed() -> Option<Result<bool, String>> {
-    launch::find_real("claude")?;
+    launch::find_own("claude")?;
     Some(claude(&["plugin", "list"]).map(|listed| {
         listed
             .split(ID)
@@ -123,6 +127,8 @@ impl Harness for ClaudePlugin {
         let result = from
             .map(|dir| Ok(dir.to_path_buf()))
             .unwrap_or_else(unpack)
+            // `claude` runs in the home folder: a relative path is from this one.
+            .and_then(|dir| std::path::absolute(dir).map_err(|e| e.to_string()))
             .and_then(|dir| {
                 // Claude Code keeps one source per marketplace name: one declared before (a checkout, GitHub)
                 // goes, and the install below adds this one.
@@ -156,7 +162,9 @@ impl Harness for ClaudePlugin {
 
     fn doctor(&self, _cfg: Option<&Config>) -> Vec<Check> {
         vec![match installed() {
-            None => Check::info("Claude Code is not on the PATH, so there is no band to check"),
+            None => Check::info(
+                "Claude Code is not on your home folder's PATH, so there is no band to check",
+            ),
             Some(Ok(true)) => Check::ok("the band (Claude Code plugin) is installed"),
             Some(Ok(false)) => Check::info(
                 "the band (Claude Code plugin) is not installed or is turned off; 'mmate install plugin' adds it",
