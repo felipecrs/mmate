@@ -74,6 +74,8 @@ fn claude(args: &[&str]) -> Result<String, String> {
     let mut command = Command::new(real);
     command.args(args).env("MMATE_BYPASS", "1");
     launch::at_home(&mut command);
+    let var = "CLAUDE_CONFIG_DIR";
+    crate::auth::pin_folder(&mut command, var, std::env::var_os(var));
     // Never a console window: this runs from places that have none.
     let out = crate::process::hidden(command)
         .output()

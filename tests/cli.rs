@@ -1045,10 +1045,23 @@ fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
     // The project's programs are on the PATH by a relative entry, then as `mise activate` puts its pins there.
     for pinned in [false, true] {
         let env = Env::new(&empty());
+        // Yours start `node` by name, as npm's do, and note the Claude folder they are given.
         for name in ["claude", "code"] {
-            env.tool(name);
             env.script(
-                "project/bin",
+                "bin",
+                name,
+                "call node\r\necho \"%CLAUDE_CONFIG_DIR%\" %* >> \"%~dp0%~n0.seen\"",
+                "node\necho \"$CLAUDE_CONFIG_DIR $@\" >> \"$0.seen\"",
+            );
+        }
+        for (folder, name) in [
+            ("bin", "node"),
+            ("project/bin", "node"),
+            ("project/bin", "claude"),
+            ("project/bin", "code"),
+        ] {
+            env.script(
+                folder,
                 name,
                 "echo ran >> \"%~dp0%~n0.seen\"",
                 "echo ran >> \"$0.seen\"",
@@ -1057,13 +1070,35 @@ fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
         env.script(
             "bin",
             "mise",
-            "type \"%~dp0env.json\"",
-            "read -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
+            "echo %* >> \"%~dp0%~n0.seen\"\r\ntype \"%~dp0env.json\"",
+            "echo \"$@\" >> \"$0.seen\"\nread -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
         );
         let json = serde_json::json!({ "PATH": env.path().to_str().unwrap() });
         std::fs::write(env.dir.join("bin/env.json"), json.to_string()).unwrap();
         std::fs::create_dir_all(env.dir.join("project/checkout")).unwrap();
         std::fs::write(env.dir.join("project/mmate.vsix"), "").unwrap();
+
+        let in_project = |args: &[&str]| {
+            let mut command = env.in_project(args);
+            // `setup` takes no `--vsix`, and must not download one here.
+            command
+                .env("MMATE_VSIX", "mmate.vsix")
+                .env("CLAUDE_CONFIG_DIR", "scratch");
+            if pinned {
+                let mut dirs = vec![env.dir.join("project/bin")];
+                dirs.extend(std::env::split_paths(&env.path()));
+                command
+                    .env("PATH", std::env::join_paths(dirs).unwrap())
+                    .env("__MISE_DIFF", "set by mise")
+                    .env("__MISE_ORIG_PATH", env.path());
+            }
+            command
+        };
+        let projects_ran = || {
+            ["claude", "code", "node"]
+                .map(|name| env.seen_in("project/bin", name))
+                .concat()
+        };
 
         for args in [
             &["doctor"][..],
@@ -1079,33 +1114,22 @@ fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
             ],
             &["uninstall", "plugin", "vscode"],
         ] {
-            let mut command = env.in_project(args);
-            // `setup` takes no `--vsix`, and must not download one here.
-            command.env("MMATE_VSIX", "mmate.vsix");
-            if pinned {
-                let mut dirs = vec![env.dir.join("project/bin")];
-                dirs.extend(std::env::split_paths(&env.path()));
-                command
-                    .env("PATH", std::env::join_paths(dirs).unwrap())
-                    .env("__MISE_DIFF", "set by mise")
-                    .env("__MISE_ORIG_PATH", env.path());
-            }
             let before = ["claude", "code"].map(|name| env.seen(name).len());
-            let run = Run(command.output().unwrap());
+            let asked = env.seen("mise").lines().count();
+            let run = Run(in_project(args).output().unwrap());
             // With no models, `doctor` finds a problem.
             let code = i32::from(args == ["doctor"]);
             assert_eq!(run.code(), Some(code), "{args:?}: {run}");
+            assert_eq!(projects_ran(), "", "pinned {pinned}: {args:?}: {run}");
             for (name, before) in ["claude", "code"].into_iter().zip(before) {
-                assert_eq!(
-                    env.seen_in("project/bin", name),
-                    "",
-                    "pinned {pinned}: {args:?} ran the project's {name}: {run}"
-                );
                 assert!(
                     env.seen(name).len() > before,
                     "pinned {pinned}: {args:?} did not run your {name}: {run}"
                 );
             }
+            // Its answer is kept: a command looks programs up several times.
+            let asked = env.seen("mise").lines().count() - asked;
+            assert!(asked <= 2, "{args:?} asked mise {asked} times");
         }
         // They run from the home folder, and a relative path is still the folder you are in.
         let project = Path::new("project");
@@ -1115,9 +1139,23 @@ fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
             project.join("checkout").display()
         ));
         assert!(claude.contains(&from), "{claude}");
+        let config = plain(&project.join("scratch").display().to_string());
+        assert!(claude.contains(&config), "{claude}");
         let code = env.seen("code");
         let vsix = plain(&format!("{} --force", project.join("mmate.vsix").display()));
         assert_eq!(code.matches(&vsix).count(), 2, "{code}");
+        assert_ne!(env.seen("node"), "");
+
+        // With none of your own there is nothing to check, however many the folder has.
+        for name in ["claude", "code"] {
+            let file = if cfg!(windows) { ".cmd" } else { "" };
+            std::fs::remove_file(env.dir.join(format!("bin/{name}{file}"))).unwrap();
+        }
+        let run = Run(in_project(&["doctor"]).output().unwrap());
+        assert_eq!(projects_ran(), "", "pinned {pinned}: {run}");
+        for missing in ["Claude Code is not", "VS Code is not"] {
+            assert!(run.out().contains(missing), "pinned {pinned}: {run}");
+        }
     }
 }
 

@@ -526,7 +526,9 @@ fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
             .env("USERPROFILE", &empty)
             .env_remove("MMATE_REAL_CLAUDE")
             .env_remove("MMATE_REAL_COPILOT")
-            .env_remove("MMATE_REAL_CODEX");
+            .env_remove("MMATE_REAL_CODEX")
+            // In a `mise activate` shell `doctor` would ask mise for the PATH instead.
+            .env_remove("__MISE_DIFF");
         if codex {
             c.env("MMATE_REAL_CODEX", s.tool());
         }
