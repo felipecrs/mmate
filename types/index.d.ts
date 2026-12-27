@@ -58,7 +58,7 @@ export type Status = {
   stuck?: { model: string; requests: number } | null
   problems: string[]
   route?: Route | null
-  delegates?: { haiku?: Route; sonnet?: Route; opus?: Route }
+  delegates?: { haiku?: Route; sonnet?: Route; opus?: Route; fable?: Route }
   totals?: { claude?: Totals; other?: Totals }
   savedUsd?: number
   // `claimCheck` is on, and this session's flagged claims, oldest first.

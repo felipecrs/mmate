@@ -149,9 +149,9 @@ export function health(s: Status): { ok: boolean; value: string; images: string 
   return { ok: ok && !problem, value: problem ?? (ok ? 'ok' : 'not ok'), images }
 }
 
-// `haiku → FLASH-2 · sonnet → LARGE-1 · opus → Claude`
+// `haiku → FLASH-2 · sonnet → LARGE-1 · opus → Claude · fable → Claude`
 export function delegateLine(delegates: Status['delegates']): string {
-  return (['haiku', 'sonnet', 'opus'] as const)
+  return (['haiku', 'sonnet', 'opus', 'fable'] as const)
     .filter(name => delegates?.[name] != null)
     .map(name => {
       const d = delegates?.[name]

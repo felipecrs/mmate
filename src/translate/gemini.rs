@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use super::chat;
 
 /// Marks a thinking block's signature as a Gemini thought signature.
-const SIGNED: &str = "gm:";
+pub(super) const SIGNED: &str = "gm:";
 
 /// The value Google documents for a function call that no Gemini model signed (history from another model).
 const UNSIGNED: &str = "skip_thought_signature_validator";

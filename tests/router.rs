@@ -277,6 +277,52 @@ async fn a_picker_entry_runs_its_model() {
 }
 
 #[tokio::test]
+async fn claude_takes_over_a_conversation_another_model_answered() {
+    let dir = std::env::temp_dir().join(format!("mmate-takeover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let audit = dir.join("audit.jsonl");
+    let r = rig(audit.to_str().unwrap(), false).await;
+    let messages = json!([
+        { "role": "user", "content": "hi" },
+        { "role": "assistant", "content": [{ "type": "thinking", "thinking": "hm", "signature": "" }] },
+        { "role": "user", "content": "go" },
+        { "role": "assistant", "content": [
+            { "type": "thinking", "thinking": "hm", "signature": "rs:1:x" },
+            { "type": "thinking", "thinking": "mine", "signature": "EqQB" },
+            { "type": "tool_use", "id": "functions.Read:0", "name": "Read", "input": {} }] },
+        { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "functions.Read:0", "content": "x" }] }
+    ]);
+    call(
+        &r,
+        "/v1/messages",
+        json!({ "model": "claude-opus-5-5", "messages": messages }),
+    )
+    .await
+    .text()
+    .await
+    .unwrap();
+    let sent = r.anthropic.lock().unwrap()[0].body.clone().unwrap();
+    assert_eq!(
+        sent["messages"],
+        json!([
+            { "role": "user", "content": "hi" },
+            { "role": "user", "content": "go" },
+            { "role": "assistant", "content": [
+                { "type": "thinking", "thinking": "mine", "signature": "EqQB" },
+                { "type": "tool_use", "id": "functions_Read_0", "name": "Read", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "functions_Read_0", "content": "x" }] }
+        ])
+    );
+    let line = line_of(&audit, |l| l["model"] == "claude-opus-5-5").await;
+    assert_eq!(
+        line["dropped"],
+        json!(["another model's thinking"]),
+        "{line}"
+    );
+}
+
+#[tokio::test]
 async fn a_picker_session_flips_between_the_gateway_and_claude_from_one_request_to_the_next() {
     use mmate::mode::{Mode, set};
     init();

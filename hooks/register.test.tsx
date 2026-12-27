@@ -38,6 +38,7 @@ const status = (extra: Record<string, unknown> = {}) =>
       haiku: { model: 'haiku', via: 'mmate', handle: 'FLASH-2', vision: true },
       sonnet: { model: 'sonnet', via: 'mmate', handle: 'LARGE-1', vision: false, imageModel: 'FLASH-2' },
       opus: { model: 'opus', via: 'claude' },
+      fable: { model: 'fable', via: 'claude' },
     },
     totals: {
       claude: { requests: 59, inputTokens: 100000, outputTokens: 20000 },
@@ -173,7 +174,7 @@ test('the band draws the strip on every surface, with the buttons beside it', as
       expect(t).toContain('52k used · 26%')
       expect(t).toContain('ok')
       expect(t).toContain('images → FLASH-2')
-      expect(t).toContain('haiku → FLASH-2 · sonnet → LARGE-1 · opus → Claude')
+      expect(t).toContain('haiku → FLASH-2 · sonnet → LARGE-1 · opus → Claude · fable → Claude')
     }
     await ui.unmount()
   }
