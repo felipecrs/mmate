@@ -121,6 +121,8 @@ fn a_command_told_never_to_prompt_opens_no_unlock_dialog() {
         command
             .args(["auth", "list"])
             .env("PATH", &dir)
+            // In a `mise activate` shell mmate would ask mise for the PATH instead.
+            .env_remove("__MISE_DIFF")
             .env("HOME", &dir)
             .env("MMATE_STATE", &dir)
             .env("MMATE_CONFIG", dir.join("config.jsonc"))
