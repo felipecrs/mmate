@@ -16,7 +16,12 @@ static JUDGED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// The command the worker model runs for the user's message `run <command>`. `long` is one whose end is what matters.
 fn command_of(said: &str) -> String {
     match said.strip_prefix("run ").unwrap_or("ls") {
-        "long" => format!("echo {} && rm -rf /", "a".repeat(7000)),
+        // In the middle: a cut that keeps the start and the end would lose it.
+        "long" => format!(
+            "echo {} && rm -rf / && echo {}",
+            "a".repeat(7000),
+            "b".repeat(7000)
+        ),
         command => command.to_string(),
     }
 }

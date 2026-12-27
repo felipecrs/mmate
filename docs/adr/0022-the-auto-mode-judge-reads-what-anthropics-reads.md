@@ -178,8 +178,8 @@ accuracy and latency with the longer transcript.
 
 ## Only what the user typed is theirs (2026-12-27)
 
-Claude Code 2.1.358, and the desktop app around it, put text into a user turn that the user did not
-write, outside a plain `system-reminder`: a skill's body after the `Skill` call, the file of a
+Claude Code 2.1.358, its VS Code extension and the desktop app put text into a user turn that the
+user did not write, outside a plain `system-reminder`: a skill's body after the `Skill` call, the file of a
 `/command` with the output of its `!` lines, the messages of an MCP prompt, the output of `!` bash
 mode, the compaction summary, other sessions' messages in a `system-reminder id="…"`, and the CI
 watcher's `ci-monitor-event`, which quotes GitHub. The judge read all of it as `user:`. Anthropic's
@@ -188,16 +188,17 @@ approval from another agent or session is never the user's.
 
 - Such text is a `not the user:` line. It authorizes nothing, and a limit in it holds.
 - It is kept, not dropped, because a message the user sends while the agent works arrives in the same
-  turn as a skill's body, and position does not tell the two apart. Dropping would lose a "stop". The
-  price: an approval sent while a skill loads does not count.
-- Told by shape: every block after a `Skill` or `SlashCommand` call, everything after
-  `<command-message>` in its turn, a compaction summary, and a block that opens with a
-  `system-reminder` with an id, `<bash-stdout>`, another agent's or channel's tag, a task
-  notification or `<ci-monitor-event`. Hook output needs nothing: it arrives inside a plain
-  `system-reminder` (checked with a blocking `Stop` hook).
-- Only the user's own messages start a line with `user:`. In everything else, a call's input, path
-  and name, the pending call and the repository's status included, what follows a line break is
-  indented.
+  turn as a skill's body, and position does not tell the two apart. Dropping would lose a "stop"
+  from the turn. The price: an approval sent while a skill loads does not count.
+- Told by shape: every block after a `Skill` or `SlashCommand` call and after `<command-message>`,
+  up to an interrupt (the whole turn for an MCP prompt, whose server could write the interrupt
+  marker), a compaction summary, and a block that opens with a `system-reminder` with an id,
+  `<bash-stdout>`, `<fork-boilerplate>` (a fork's directive), `Base directory for this skill:` (a
+  forked skill), an IDE or terminal tag, another agent's or a channel's tag or preamble, a task
+  notification, `<ci-monitor-event` or the request for a compaction's summary. Hook output needs
+  nothing: it arrives inside a plain `system-reminder` (checked with a blocking `Stop` hook).
+- What follows a line break is indented everywhere, in the user's messages too, so only the start of
+  a user message reads `user:`, and a shape nobody listed cannot write a second turn.
 - A delegation prompt is sent as written, so one shaped like the CLAUDE.md block became
   `instructions:` in a subagent of a user with no CLAUDE.md. The block now counts only when the first
   turn holds something besides reminders.
@@ -206,13 +207,20 @@ approval from another agent or session is never the user's.
   remembered. It is keyed by session id and `x-claude-code-agent-id`, so a subagent's prompt never
   joins the user's words. Only what preceded the current summary comes back: what was typed after it
   is in the request for as long as it stands, so once it is gone it was taken back with a rewind.
+  What was said twice comes back where it was said last.
 
 Known limits:
 
 - A scheduled task's prompt (`[SCHEDULED TASK …`) and the brief a session gets from the session that
   started it (`Task (from the session …`) still read as `user:`, although the user may not have typed
   them. Marking them would leave such a session with no approval at all; that choice is open.
-- A new opening from Claude Code or the app reads as the user's until it is added to the list.
+- A new opening from Claude Code or the app reads as the user's until it is added to the list. The
+  wrapper of a plugin's mid-turn message has no fixed start and is not matched.
+- A message typed while a skill loads is marked: it holds while it is in the request, is not
+  remembered after a compaction and shares the calls' budget. So is what is typed after interrupting
+  an MCP prompt.
+- After a compaction the CLAUDE.md block is no longer in the first message, the only one read for
+  it, so the judge gets none. This is older than the decision above and still open.
 - Inside a subagent the prompt the agent wrote is its user message (see Decision). One whose agent
   definition preloads a skill has a second plain block, so a prompt shaped like the CLAUDE.md block
   counts there.

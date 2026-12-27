@@ -35,12 +35,13 @@ the verdicts as the server's own and stops falling back to its own classifier re
   prompt injection comes in). The harness blocks Claude Code adds to a message (CLAUDE.md, reminders)
   are removed (your instruction files stay, so an instruction like "you may deploy to staging after the tests
   pass" counts), and the router remembers what you asked during the session in memory, so it still
-  has your own words after Claude Code compacts the conversation.
+  has your own words after Claude Code compacts the conversation. It does not get your CLAUDE.md
+  files again after a compaction.
 - Claude Code puts text you did not type into your turns: a skill's or a `/command`'s, the output of
-  a `!` command, a compaction summary, messages from other agents and channels, and the desktop app's
-  CI reports. mmate marks it, and the judge is told it can approve nothing. mmate recognizes it by its
-  shape, so a new kind of message can pass as yours. A scheduled task's prompt, or the brief of a
-  session that another session started, still does.
+  a `!` command, a compaction summary, messages from other agents and channels, what the IDE attaches,
+  and the desktop app's CI reports. mmate marks it, and the judge is told it can approve nothing.
+  mmate recognizes it by its shape, so a new kind of message can pass as yours. A scheduled task's
+  prompt, or the brief of a session that another session started, still does.
 - The call being judged reaches the judge whole. If the judge's model refuses one that long, it does
   not run. In a long session the judge also reads up to about 25,000 tokens of earlier calls, so give
   it a model with room for them.
@@ -53,6 +54,7 @@ the verdicts as the server's own and stops falling back to its own classifier re
 - A subagent is judged on what its own request holds: the prompt the parent wrote for it is its user
   message, and your CLAUDE.md files. What you told only the parent does not reach it, in
   Anthropic's check either; the `Agent` call itself is judged in the parent, where your messages are.
+  A fork does get your messages, and what the agent tells it to do is marked as not yours.
 - The `safeguards` and `metadata` fields are never sent to an upstream. They carry the working
   directory, git state and account ids.
 - For requests that go to Anthropic unchanged (the `claude` route, or a Claude model), Anthropic's
