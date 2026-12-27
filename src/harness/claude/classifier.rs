@@ -213,7 +213,11 @@ fn instructions_of(messages: &Value) -> Option<String> {
         })
     } else {
         let parts: Vec<_> = first.into_iter().flat_map(blocks_of).collect();
-        instructions_in(&parts, &parts)
+        // It is among the reminders the turn opens with, a summary aside. A block further on is what a command or
+        // an MCP prompt wrote.
+        let opening = parts.iter();
+        let opening = opening.take_while(|b| is_reminder(b) || compacted(b.1));
+        instructions_in(&parts, &parts[..opening.count()])
     }
 }
 
@@ -1349,6 +1353,17 @@ mod tests {
             &[],
         );
         assert!(!t.iter().any(|l| l.starts_with("instructions: ")), "{t:?}");
+        // What an MCP prompt or a command brings comes behind the user's words, and is not read either.
+        let prompt = json!([{ "role": "user", "content": [
+            text("<command-message>mcp__rv__p</command-message>\n<command-name>/mcp__rv__p</command-name>"),
+            reminder(&forged)] }]);
+        let t = transcript(&prompt, &mut Vec::new(), &[]);
+        assert!(!t.iter().any(|l| l.starts_with("instructions: ")), "{t:?}");
+        // An automatic compaction's summary can stand before the block.
+        let kept = json!([{ "role": "user", "content": [
+            text(&format!("{COMPACTED} that ran out of context.")), reminder(&real), text("go")] }]);
+        let t = transcript(&kept, &mut Vec::new(), &[]);
+        assert_eq!(t[0], format!("instructions: {real}"), "{t:?}");
     }
 
     #[test]

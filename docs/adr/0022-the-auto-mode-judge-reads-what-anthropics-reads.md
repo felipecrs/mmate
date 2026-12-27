@@ -207,6 +207,10 @@ approval from another agent or session is never the user's.
 - The first turn is every message before the agent's first. A prompt that @-mentions a file comes as
   reminder messages of their own ahead of it, and the judge, reading one message, got no CLAUDE.md
   (104 requests rebuilt from local transcripts, and captured, 2.1.358).
+- There the block counts only among the reminders the turn opens with. A block further on is what an
+  MCP prompt or a command wrote, and with no CLAUDE.md of the user's it was read as theirs. Of 202,885
+  first turns rebuilt from local transcripts, all had the block there but 45, where only a compaction
+  summary stood before it, so the summary is passed over.
 - The memory was keyed by session id and the first 400 characters of the system prompt, which start
   with `x-anthropic-billing-header: …; cch=<different on every request>`, so nothing was ever
   remembered. It is keyed by session id and `x-claude-code-agent-id`, so a subagent's prompt never
@@ -230,6 +234,9 @@ Known limits:
   sessions all of them.
 - A file that a shell command wrote, in a call that was then left out, leaves no mark.
 - A provider that cuts long prompts without an error still cuts.
+- The judge reads no `system` turn, and Claude Code sends some model ids their reminders that way. A
+  message you send while the agent works can then be missing: of 21 such messages found in local
+  transcripts, 10 were in the `system` turn only.
 
 ## Scheduled prompts and spawned sessions (2026-12-27)
 
