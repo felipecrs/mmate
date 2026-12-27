@@ -136,7 +136,8 @@ runs in VS Code for the Web (vscode.dev, github.dev), where no process can run.
 **Store a Provider's Key** keeps each key in VS Code's secret storage (on the desktop the environment
 works too), and **Edit Models and Providers** opens the setting. `mmate.mode` picks the source:
 `auto` (the default) uses the mmate router when one answers or can be started and the core when not,
-`router` only the router, `standalone` only the core.
+`router` only the router, `standalone` only the core. When `auto` goes to the core, the `mmate` output
+channel (**Show Log**) says why the router was passed over.
 
 The router has more than the core can reach: opencode's models, the ChatGPT login, the discovery of each
 provider's model list, and the dashboard's view of every request. In a browser the page itself calls the

@@ -83,8 +83,13 @@ test("auto takes the router when it answers and the core when it does not, and l
   const router = named("router", () => down)
   const core = named("core", () => false)
   let mode: "auto" | "router" | "standalone" = "auto"
-  const auto = new Auto(router, core, () => mode)
+  const told: string[] = []
+  const auto = new Auto(router, core, () => mode, (why) => told.push(why))
   expect((await auto.models())[0]!.handle).toBe("core")
+  // Why the router was passed over is told once, not on every new look.
+  auto.reset()
+  await auto.models()
+  expect(told).toEqual(["down"])
   expect(auto.using).toBe("standalone")
   down = false
   expect((await auto.models())[0]!.handle).toBe("core")
