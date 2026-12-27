@@ -846,7 +846,7 @@ mod tests {
         sync_keys_at(&path, keys.to_vec()).unwrap();
         let stored = auth::load_at(&path).unwrap();
         assert_eq!(stored["a"].keychain.as_deref(), Some("locked-a"));
-        assert_eq!(stored["b"].api_key, "sk-b");
+        assert_eq!(auth::stored_key_at(&path, "b").as_deref(), Some("sk-b"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

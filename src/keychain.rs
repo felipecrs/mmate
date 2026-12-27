@@ -2,6 +2,34 @@
 //! the Secret Service through libsecret's `secret-tool`. An entry belongs to the service `mmate`;
 //! `credentials.json` keeps its account name, never the key.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static NEVER_PROMPT: AtomicBool = AtomicBool::new(false);
+
+/// For the router, which runs in the background: from here on a keychain that would ask to be
+/// unlocked is refused instead.
+pub fn never_prompt() {
+    NEVER_PROMPT.store(true, Ordering::Relaxed);
+}
+
+fn unasked() -> Result<(), String> {
+    match NEVER_PROMPT.load(Ordering::Relaxed) {
+        true => store::unlocked(),
+        false => Ok(()),
+    }
+}
+
+/// Whether keys can go to the keychain of a user who never chose: it works now, and asks nothing
+/// of them. `mmate auth keychain on` asks for it, and goes by `check`, which may prompt.
+pub fn usable() -> Result<(), String> {
+    // The unit tests have a keychain of their own; `.cargo/config.toml` sets this for all others.
+    if !cfg!(test) && std::env::var_os("MMATE_KEYCHAIN").is_some_and(|v| v == "off") {
+        return Err("MMATE_KEYCHAIN is off".into());
+    }
+    store::unlocked()?;
+    check()
+}
+
 /// What the store is called where the user reads it.
 pub const STORE: &str = if cfg!(windows) {
     "Windows Credential Manager"
@@ -26,10 +54,11 @@ pub fn account(name: &str) -> Result<String, String> {
 
 /// Writes, reads back and deletes a throwaway entry: whether this session has a keychain at all.
 pub fn check() -> Result<(), String> {
+    unasked()?;
     let account = account("check")?;
-    set(&account, "check")?;
-    let read = get(&account);
-    delete(&account)?;
+    store::set(&account, "check")?;
+    let read = store::get(&account);
+    store::delete(&account)?;
     read.map(|_| ())
 }
 
@@ -49,6 +78,7 @@ fn parts(entry: &str) -> Option<usize> {
 }
 
 pub fn set(account: &str, secret: &str) -> Result<(), String> {
+    unasked()?;
     if secret.len() <= PART {
         return store::set(account, secret);
     }
@@ -76,6 +106,7 @@ pub fn set(account: &str, secret: &str) -> Result<(), String> {
 }
 
 pub fn get(account: &str) -> Result<String, String> {
+    unasked()?;
     let entry = store::get(account)?;
     match parts(&entry) {
         Some(n) => (0..n)
@@ -86,6 +117,7 @@ pub fn get(account: &str) -> Result<String, String> {
 }
 
 pub fn delete(account: &str) -> Result<(), String> {
+    unasked()?;
     // Without this read the parts would be left behind, so a failure here deletes nothing.
     if let Some(n) = parts(&store::get(account)?) {
         (0..n).try_for_each(|i| store::delete(&format!("{account}.{i}")))?;
@@ -94,21 +126,58 @@ pub fn delete(account: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-pub use fake::count;
+pub use fake::{Session, count, prompts, session};
 
 /// A keychain in memory for the unit tests, which never touch the real one. An account that starts
 /// with `locked` cannot be written or read.
 #[cfg(test)]
 mod fake {
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     static ENTRIES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
+    /// What the keychain of the test's own thread is like.
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Session {
+        Unlocked,
+        /// Using it opens a dialog.
+        Locked,
+        /// A headless server: there is none.
+        Absent,
+    }
+
+    thread_local! {
+        static SESSION: Cell<Session> = const { Cell::new(Session::Unlocked) };
+        static PROMPTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn session(now: Session) {
+        SESSION.set(now);
+    }
+
+    /// How many dialogs this thread's keychain opened.
+    pub fn prompts() -> usize {
+        PROMPTS.get()
+    }
+
     fn open(account: &str) -> Result<(), String> {
+        match SESSION.get() {
+            Session::Absent => return Err("no keychain".into()),
+            Session::Locked => PROMPTS.set(PROMPTS.get() + 1),
+            Session::Unlocked => {}
+        }
         match account.starts_with("locked") {
             true => Err("the keychain is locked".into()),
             false => Ok(()),
+        }
+    }
+
+    pub fn unlocked() -> Result<(), String> {
+        match SESSION.get() {
+            Session::Locked => Err("the keychain is locked".into()),
+            _ => Ok(()),
         }
     }
 
@@ -138,6 +207,11 @@ mod fake {
     }
 
     pub fn delete(account: &str) -> Result<(), String> {
+        match SESSION.get() {
+            Session::Absent => return Err("no keychain".into()),
+            Session::Locked => PROMPTS.set(PROMPTS.get() + 1),
+            Session::Unlocked => {}
+        }
         ENTRIES.lock().unwrap().remove(account);
         Ok(())
     }
@@ -150,6 +224,11 @@ mod os {
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
         CredReadW, CredWriteW,
     };
+
+    /// Credential Manager has no lock and never asks.
+    pub fn unlocked() -> Result<(), String> {
+        Ok(())
+    }
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain([0]).collect()
@@ -277,6 +356,24 @@ mod os {
     mod tool {
         use super::{failure, run};
 
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" {
+            /// A null keychain is the default one. Reading its status asks nothing.
+            fn SecKeychainGetStatus(keychain: *const std::ffi::c_void, status: *mut u32) -> i32;
+        }
+
+        /// `security` asks for the password of a locked keychain (a session over SSH has one).
+        pub fn unlocked() -> Result<(), String> {
+            const UNLOCKED: u32 = 1; // kSecUnlockStateStatus
+            let mut status = 0;
+            // SAFETY: writes the one integer it is given.
+            match unsafe { SecKeychainGetStatus(std::ptr::null(), &mut status) } {
+                0 if status & UNLOCKED != 0 => Ok(()),
+                0 => Err("the keychain is locked".into()),
+                error => Err(format!("no default keychain (status {error})")),
+            }
+        }
+
         const SECURITY: &str = "/usr/bin/security";
         /// `errSecItemNotFound`, as `security` exits with it.
         const NOT_FOUND: i32 = 44;
@@ -333,6 +430,47 @@ mod os {
     mod tool {
         use super::{failure, run};
 
+        /// Asked over the session bus, which unlocks nothing: `secret-tool` itself opens the
+        /// unlock dialog of a locked keyring.
+        pub fn unlocked() -> Result<(), String> {
+            // Says so when the tool is missing, which the bus would not.
+            run("secret-tool", &[], "")?;
+            let ask = |path: &str, method: &str, args: &[&str]| {
+                let mut all = vec![
+                    "--session",
+                    "--print-reply=literal",
+                    "--reply-timeout=5000",
+                    "--dest=org.freedesktop.secrets",
+                    path,
+                    method,
+                ];
+                all.extend(args);
+                let out = run("dbus-send", &all, "")?;
+                match out.status.success() {
+                    true => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+                    false => Err(failure("dbus-send", &out)),
+                }
+            };
+            let keyring = ask(
+                "/org/freedesktop/secrets",
+                "org.freedesktop.Secret.Service.ReadAlias",
+                &["string:default"],
+            )?;
+            // `/` is none, and the `session` keyring is in memory, gone at logout.
+            if keyring == "/" || keyring.ends_with("/session") {
+                return Err("there is no default keyring that keeps its keys".into());
+            }
+            let locked = ask(
+                &keyring,
+                "org.freedesktop.DBus.Properties.Get",
+                &["string:org.freedesktop.Secret.Collection", "string:Locked"],
+            )?;
+            match locked.ends_with("false") {
+                true => Ok(()),
+                false => Err("the keyring is locked".into()),
+            }
+        }
+
         fn secret_tool(
             verb: &[&str],
             account: &str,
@@ -370,5 +508,5 @@ mod os {
         }
     }
 
-    pub use tool::{delete, get, set};
+    pub use tool::{delete, get, set, unlocked};
 }

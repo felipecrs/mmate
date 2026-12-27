@@ -30,9 +30,10 @@ credentials, and stops it. Requests then go straight from mmate to each model's 
 - the user agent (`opencode/<version>`), session headers and cache key that opencode itself sends.
   Providers you define yourself keep mmate's user agent.
 
-While `sources.opencode` is on, opencode's keys are copied into mmate's `credentials.json` (or
-[the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain)) as
-`opencode:<provider>`, so the router can send them without opencode running. Turning opencode off
+While `sources.opencode` is on, opencode's keys are copied into
+[the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain) (or mmate's
+`credentials.json`, where there is none) as `opencode:<provider>`, so the router can send them
+without opencode running. Turning opencode off
 stops the copying but leaves what was copied: `mmate auth list` shows it and `mmate auth remove`
 deletes it. With opencode v2, an OAuth token about to end is renewed by asking opencode for a short
 answer.

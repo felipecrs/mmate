@@ -17,7 +17,7 @@ The state folder holds:
 | File | What it is |
 |------|------------|
 | `audit.jsonl` | One JSON line per model request. |
-| `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. With [`mmate auth keychain on`](/models/subscriptions/#keep-keys-in-the-os-keychain), only their names. |
+| `credentials.json` | Keys stored with `mmate auth`, and copied from opencode while its models are on. For a key [in the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain), only its name. |
 | `opencode-models.json` | The models read from opencode. |
 | `bin` | The path `install` recorded for `mmate`, for harnesses that cannot find it on the `PATH`. |
 | `shims/` | The shims made by `mmate install shims`. |
@@ -39,6 +39,7 @@ program.
 |----------|---------|
 | `MMATE_CONFIG` | The config file. Same as `--config`. |
 | `MMATE_STATE` | The state folder. |
+| `MMATE_KEYCHAIN` | `off` leaves stored keys in the file unless you ran `mmate auth keychain on`: for a test or a script that must not touch your [keychain](/models/subscriptions/#keep-keys-in-the-os-keychain). The router takes it from whatever started it. |
 | `MMATE_MODE` | The mode for sessions started here: `on`, `native` or `off`. It wins over `mmate mode`. `off` makes every shim run its harness without mmate. |
 | `MMATE_BYPASS` | Any value but empty or `0` runs the real `claude`, `codex` or `copilot` without mmate. |
 | `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real harness, when it is not on the `PATH` or the first one there is the wrong one. |

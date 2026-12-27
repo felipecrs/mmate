@@ -81,9 +81,10 @@ pub struct CredentialInfo {
 struct File {
     #[serde(default = "version")]
     version: u32,
-    /// New keys go to the keychain: `mmate auth keychain on`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    keychain: bool,
+    /// `mmate auth keychain on|off`. Unset, the default: the keychain while it can be used without
+    /// asking for anything, else this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keychain: Option<bool>,
     #[serde(default)]
     credentials: BTreeMap<String, Credential>,
 }
@@ -448,38 +449,95 @@ pub fn save_at(path: &Path, name: &str, credential: Credential) -> Result<(), St
     off_the_workers(|| store(path, name, credential))
 }
 
-fn store(path: &Path, name: &str, mut credential: Credential) -> Result<(), String> {
+/// Puts each key still in the file into a new keychain entry: a new one each time, so the one the
+/// file names stays whole until the file names this one. Returns the names moved, their entries, and
+/// why the first key that could not be moved could not; such a key stays as it was.
+fn move_in(file: &mut File) -> (Vec<String>, Vec<String>, Result<(), String>) {
+    let (mut moved, mut entries, mut failed) = (Vec::new(), Vec::new(), Ok(()));
+    for (name, c) in &mut file.credentials {
+        if c.api_key.is_empty() {
+            continue;
+        }
+        match keychain::account(name).and_then(|a| keychain::set(&a, &c.api_key).map(|()| a)) {
+            Ok(account) => {
+                c.api_key.clear();
+                c.keychain = Some(account.clone());
+                moved.push(name.clone());
+                entries.push(account);
+            }
+            Err(e) => {
+                failed = failed.and(Err(format!("cannot store \"{name}\" in the {STORE}: {e}")))
+            }
+        }
+    }
+    (moved, entries, failed)
+}
+
+/// Whether the default moves keys now: the user never chose, the file has a key, and the keychain
+/// can be used without asking for anything.
+fn by_default(file: &File) -> bool {
+    file.keychain.is_none()
+        && file.credentials.values().any(|c| !c.api_key.is_empty())
+        && keychain::usable().is_ok()
+}
+
+fn store(path: &Path, name: &str, credential: Credential) -> Result<(), String> {
     let _lock = lock(path)?;
     let mut file = read_file(path)?.unwrap_or_default();
     let old = file.credentials.get(name).and_then(|c| c.keychain.clone());
-    let mut new = None;
-    if file.keychain && !credential.api_key.is_empty() {
-        // A new entry each time, so the one the file names stays whole until the file names this one.
-        let account = keychain::account(name)?;
-        // Never to the file instead: the user asked for the key to stay out of it.
-        keychain::set(&account, &credential.api_key).map_err(|e| {
-            format!("cannot store \"{name}\" in the {STORE}: {e}; nothing was stored")
-        })?;
-        credential.api_key.clear();
-        credential.keychain = Some(account.clone());
-        new = Some(account);
-    }
-    let named = credential.keychain.clone();
     file.credentials.insert(name.to_string(), credential);
+    let mut new = Vec::new();
+    if file.keychain == Some(true) || by_default(&file) {
+        let (_, entries, failed) = move_in(&mut file);
+        // Asked for: never to the file instead. By default a key that cannot be moved stays there.
+        if let (Some(true), Err(e)) = (file.keychain, failed) {
+            entries.iter().for_each(|a| forget(a));
+            return Err(format!("{e}; nothing was stored"));
+        }
+        new = entries;
+    }
+    let named = file.credentials[name].keychain.clone();
     let written = write_file(path, file);
-    let unused = match written {
-        Ok(()) => old.filter(|a| Some(a) != named.as_ref()),
-        Err(_) => new,
-    };
-    if let Some(account) = unused {
-        forget(&account);
+    match written {
+        Ok(()) => {
+            if let Some(account) = old.filter(|a| Some(a) != named.as_ref()) {
+                forget(&account);
+            }
+        }
+        Err(_) => new.iter().for_each(|a| forget(a)),
     }
     written
 }
 
-/// Whether new keys go to the keychain.
-pub fn keychain_on() -> Result<bool, String> {
-    Ok(read_file(&path())?.is_some_and(|f| f.keychain))
+/// The default's move for keys nothing stores again (ADR 0041), which the router makes when it
+/// starts: those an mmate from before, or a session without a keychain, left in the file.
+pub fn adopt() -> Result<Vec<String>, String> {
+    adopt_at(&path())
+}
+
+pub fn adopt_at(path: &Path) -> Result<Vec<String>, String> {
+    check_private(path)?;
+    let _lock = lock(path)?;
+    let Some(mut file) = read_file(path)? else {
+        return Ok(Vec::new());
+    };
+    if !by_default(&file) {
+        return Ok(Vec::new());
+    }
+    let (moved, entries, failed) = move_in(&mut file);
+    if let Err(e) = write_file(path, file) {
+        entries.iter().for_each(|a| forget(a));
+        return Err(e);
+    }
+    if let Err(e) = failed {
+        eprintln!("mmate: {e}; it stays in {}", path.display());
+    }
+    Ok(moved)
+}
+
+/// What the user chose with `mmate auth keychain`: `None` is the default.
+pub fn keychain_choice() -> Result<Option<bool>, String> {
+    Ok(read_file(&path())?.and_then(|f| f.keychain))
 }
 
 /// Where the key stored under `name` is, in words.
@@ -495,7 +553,8 @@ pub fn set_keychain(on: bool) -> Result<Vec<String>, String> {
 }
 
 /// Moves every stored key into the keychain (`on`) or back into the file, and returns their names.
-/// New keys follow. All or nothing: when a key cannot be moved, the file stays as it was.
+/// New keys follow, and the choice is kept. All or nothing: when a key cannot be moved, the file
+/// stays as it was.
 pub fn set_keychain_at(path: &Path, on: bool) -> Result<Vec<String>, String> {
     check_private(path)?;
     let _lock = lock(path)?;
@@ -504,19 +563,17 @@ pub fn set_keychain_at(path: &Path, on: bool) -> Result<Vec<String>, String> {
         keychain::check()
             .map_err(|e| format!("no keychain here: {e}. Keys stay in {}", path.display()))?;
     }
-    let mut moved = Vec::new();
     // The entries: written here when moving in, to be emptied once the file is saved when moving out.
-    let mut entries = Vec::new();
-    let mut result = Ok(());
-    for (name, c) in &mut file.credentials {
-        if on && c.keychain.is_none() && !c.api_key.is_empty() {
-            let account = keychain::account(name)?;
-            result = keychain::set(&account, &c.api_key)
-                .map_err(|e| format!("cannot store \"{name}\": {e}. Nothing was moved"));
-            entries.push(account.clone());
-            c.keychain = Some(account);
-            c.api_key.clear();
-        } else if !on && let Some(account) = c.keychain.take() {
+    let (mut moved, mut entries, mut result) = (Vec::new(), Vec::new(), Ok(()));
+    if on {
+        let failed;
+        (moved, entries, failed) = move_in(&mut file);
+        result = failed.map_err(|e| format!("{e}. Nothing was moved"));
+    } else {
+        for (name, c) in &mut file.credentials {
+            let Some(account) = c.keychain.take() else {
+                continue;
+            };
             match keychain::get(&account) {
                 Ok(key) => c.api_key = key,
                 Err(e) => {
@@ -526,15 +583,13 @@ pub fn set_keychain_at(path: &Path, on: bool) -> Result<Vec<String>, String> {
                 }
             }
             entries.push(account);
-        } else {
-            continue;
+            if result.is_err() {
+                break;
+            }
+            moved.push(name.clone());
         }
-        if result.is_err() {
-            break;
-        }
-        moved.push(name.clone());
     }
-    file.keychain = on;
+    file.keychain = Some(on);
     let result = result.and_then(|()| write_file(path, file));
     // Delete what is now a second copy: the new entries of a failed move in, the old ones of a move
     // out that worked. After a failed move out the entries are still the only copy.
@@ -652,7 +707,7 @@ pub struct SignedIn {
 /// `open_browser` only controls whether it tries to launch one, the URL is always printed.
 pub async fn login(name: &str, manual: bool, open_browser: bool) -> Result<SignedIn, String> {
     // Before a key is made at the Console that there would be nowhere to keep.
-    if keychain_on()? {
+    if keychain_choice()? == Some(true) {
         keychain::check().map_err(|e| format!("cannot use the {STORE}: {e}"))?;
     }
     let verifier = random_token()?;
@@ -1208,7 +1263,7 @@ mod tests {
         )
         .unwrap();
         let stored = load_at(&path).unwrap();
-        assert_eq!(stored["console"].api_key, "sk-ant-api03-secret");
+        assert_eq!(secret(&stored["console"]).unwrap(), "sk-ant-api03-secret");
         assert_eq!(stored["console"].organization.as_deref(), Some("Acme"));
         assert_eq!(stored["console"].created_at, 42);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1219,6 +1274,7 @@ mod tests {
         let path = temp("keychain");
         let text = || std::fs::read_to_string(&path).unwrap();
         let key = |name| stored_key_at(&path, name);
+        set_keychain_at(&path, false).unwrap();
         save_at(&path, "old", from_key("sk-old-000")).unwrap();
         assert_eq!(set_keychain_at(&path, true).unwrap(), ["old"]);
         save_at(&path, "new", from_key("sk-new-000")).unwrap();
@@ -1241,7 +1297,7 @@ mod tests {
         assert!(keychain::get(&account).is_err(), "the entry is deleted");
         let account = load_at(&path).unwrap()["old"].keychain.clone().unwrap();
         assert_eq!(set_keychain_at(&path, false).unwrap(), ["old"]);
-        assert!(text().contains("sk-old-000") && !text().contains("keychain"));
+        assert!(text().contains("sk-old-000") && text().contains(r#""keychain": false"#));
         assert!(keychain::get(&account).is_err(), "the entry is deleted");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1249,14 +1305,15 @@ mod tests {
     #[test]
     fn a_keychain_that_fails_loses_no_key_and_never_falls_back_to_the_file() {
         let path = temp("locked");
-        // "a" moves, then "locked" cannot be written: nothing changes.
-        save_at(&path, "a", from_key("sk-a-000")).unwrap();
+        // "kept" moves, then "locked" cannot be written: nothing changes.
+        set_keychain_at(&path, false).unwrap();
+        save_at(&path, "kept", from_key("sk-a-000")).unwrap();
         save_at(&path, "locked", from_key("sk-l-000")).unwrap();
         let before = std::fs::read_to_string(&path).unwrap();
         let e = set_keychain_at(&path, true).unwrap_err();
         assert!(e.contains("Nothing was moved") && !e.contains("sk-"), "{e}");
         assert_eq!(
-            keychain::count("a-"),
+            keychain::count("kept-"),
             0,
             "the entry written first is deleted"
         );
@@ -1271,7 +1328,7 @@ mod tests {
         );
         assert!(!std::fs::read_to_string(&path).unwrap().contains("sk-"));
 
-        // "a" comes out, then "z" cannot be read: the file and the entry of "a" stay.
+        // "kept" comes out, then "z" cannot be read: the file and the entry of "kept" stay.
         let mut file = read_file(&path).unwrap().unwrap();
         let unreadable = Credential {
             keychain: Some("locked-z".into()),
@@ -1280,9 +1337,82 @@ mod tests {
         file.credentials.insert("z".into(), unreadable);
         write_file(&path, file).unwrap();
         assert!(set_keychain_at(&path, false).is_err());
-        assert_eq!(stored_key_at(&path, "a").as_deref(), Some("sk-a-000"));
+        assert_eq!(stored_key_at(&path, "kept").as_deref(), Some("sk-a-000"));
         assert_eq!(stored_key_at(&path, "z"), None);
         assert!(secret(&load_at(&path).unwrap()["z"]).is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn by_default_keys_go_to_the_keychain_and_those_in_the_file_move_with_them() {
+        let path = temp("default");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        // As an mmate from before the default left it.
+        std::fs::write(
+            &path,
+            r#"{"version":1,"credentials":{"old":{"api_key":"sk-old-0"}}}"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        save_at(&path, "new", from_key("sk-new-0")).unwrap();
+        assert!(!text().contains("sk-"), "{}", text());
+        assert_eq!(stored_key_at(&path, "old").as_deref(), Some("sk-old-0"));
+        assert_eq!(stored_key_at(&path, "new").as_deref(), Some("sk-new-0"));
+        // Not a choice: nothing is recorded, and a session without a keychain still stores.
+        assert!(!text().contains(r#""keychain": true"#), "{}", text());
+        keychain::session(keychain::Session::Absent);
+        save_at(&path, "server", from_key("sk-srv-0")).unwrap();
+        assert!(text().contains("sk-srv-0"), "{}", text());
+        assert_eq!(adopt_at(&path).unwrap(), Vec::<String>::new());
+        // Back where there is one, the router moves it when it starts.
+        keychain::session(keychain::Session::Unlocked);
+        assert_eq!(adopt_at(&path).unwrap(), ["server"]);
+        assert!(!text().contains("sk-"), "{}", text());
+        for name in ["old", "new", "server"] {
+            remove_at(&path, name).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_keychain_turned_off_stays_off() {
+        let path = temp("off");
+        let text = || std::fs::read_to_string(&path).unwrap();
+        set_keychain_at(&path, false).unwrap();
+        save_at(&path, "a", from_key("sk-a-000")).unwrap();
+        assert_eq!(adopt_at(&path).unwrap(), Vec::<String>::new());
+        save_at(&path, "b", from_key("sk-b-000")).unwrap();
+        assert!(
+            text().contains("sk-a-000") && text().contains("sk-b-000"),
+            "{}",
+            text()
+        );
+        assert!(text().contains(r#""keychain": false"#), "{}", text());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_locked_keychain_is_not_asked_to_unlock_by_the_default_or_in_the_background() {
+        let path = temp("asked");
+        keychain::session(keychain::Session::Locked);
+        save_at(&path, "a", from_key("sk-a-000")).unwrap();
+        assert_eq!(adopt_at(&path).unwrap(), Vec::<String>::new());
+        assert_eq!(stored_key_at(&path, "a").as_deref(), Some("sk-a-000"));
+        assert_eq!(keychain::prompts(), 0);
+        // A key moved while it was open, read by the router once it has locked. A foreground
+        // command would have asked for the password; other tests are not locked, so this stays on.
+        keychain::session(keychain::Session::Unlocked);
+        adopt_at(&path).unwrap();
+        keychain::session(keychain::Session::Locked);
+        keychain::never_prompt();
+        let e = secret(&load_at(&path).unwrap()["a"]).unwrap_err();
+        assert!(e.contains("locked") && keychain::prompts() == 0, "{e}");
+        keychain::session(keychain::Session::Unlocked);
+        remove_at(&path, "a").unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1353,7 +1483,7 @@ mod tests {
         save_at(&path, "a", from_key("sk-a")).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
-        assert_eq!(load_at(&path).unwrap()["a"].api_key, "sk-a");
+        assert_eq!(stored_key_at(&path, "a").as_deref(), Some("sk-a"));
         save_at(&path, "b", from_key("sk-b")).unwrap();
         assert_eq!(load_at(&path).unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
