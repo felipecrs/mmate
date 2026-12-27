@@ -41,6 +41,13 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - Emulation is stateless: what it needs travels in a block the client sends back, never in memory
   of the router.
 
+## Back to Claude
+
+A conversation can move to Claude after another model answered part of it, by hand or with `fallbackToNative`.
+Anthropic refuses thinking it did not sign, so mmate leaves the other model's thinking out of what goes to
+`api.anthropic.com` and logs `another model's thinking` under `dropped`. A call id such as `functions.Read:0`
+goes with `_` in place of the characters Anthropic refuses. Claude's own blocks go as they are.
+
 ## Gemini
 
 Gemini 3 and later return a

@@ -1680,7 +1680,10 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     {
         record.claim = claims::watch(&app.threads, &parsed, !own);
     }
-    let to_claude = |mut record: Record, parsed: &Value| {
+    let to_claude = |mut record: Record, parsed: &mut Value| {
+        record
+            .dropped
+            .extend(crate::translate::for_anthropic(parsed));
         record.watch = stuck_key
             .as_deref()
             .map(|key| stuck::Watch::new(app.stuck.clone(), key, &asked));
@@ -1712,7 +1715,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         parsed["model"] = json!(model);
         record.model = Some(model.clone());
         record.error = Some(why.clone());
-        return to_claude(record, &parsed).await;
+        return to_claude(record, &mut parsed).await;
     }
     // Delegate ids stand for a configured model, or for Claude when the session chose that.
     let handle = match route(&cfg, &parsed, profile) {
@@ -1721,7 +1724,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 parsed["model"] = Value::String(claude.clone());
                 record.model = Some(claude);
             }
-            return to_claude(record, &parsed).await;
+            return to_claude(record, &mut parsed).await;
         }
         Route::Tap { handle, .. } => handle,
     };
@@ -1729,7 +1732,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         // Claude's own models go to Claude; anything else is a model name with a typo in it, which
         // Anthropic would only answer with an unrelated auth error.
         if handle.is_empty() || handle.starts_with("claude-") {
-            return to_claude(record, &parsed).await;
+            return to_claude(record, &mut parsed).await;
         }
         let message = cfg.no_model(&handle);
         record.target = "-".into(); // nothing was sent to any provider
@@ -1770,6 +1773,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         }
         record.dropped = gaps.dropped;
         record.dropped.extend(client.dropped);
+    }
+    if crate::upstream::is_anthropic(r.provider) {
+        record
+            .dropped
+            .extend(crate::translate::for_anthropic(&mut parsed));
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and

@@ -532,6 +532,10 @@ pub fn prepare(
     strip_first_party_only(&mut src);
     let level = src["output_config"]["effort"].as_str().map(str::to_string);
     src["model"] = json!(m.id);
+    // The router did this already, to log it: the VS Code core comes here with no router before it.
+    if is_anthropic(p) {
+        crate::translate::for_anthropic(&mut src);
+    }
     if !m.vision {
         strip_images(&mut src);
     }
@@ -790,6 +794,11 @@ pub fn mark_cache(r: &Resolved, body: &mut Value) {
     if !set(&r.provider.body) && !set(&r.model.body) {
         crate::translate::mark_cache(body);
     }
+}
+
+/// Anthropic's own API, which takes only its own thinking signatures and plain call ids.
+pub fn is_anthropic(p: &Provider) -> bool {
+    p.api == Api::Messages && p.base_url.contains("//api.anthropic.com")
 }
 
 /// The headers that say what a request carries, for the providers that ask for them.
