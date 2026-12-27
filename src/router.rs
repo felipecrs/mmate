@@ -1407,7 +1407,7 @@ fn is_thread_path(path: &str) -> bool {
 }
 
 /// Whether `path` asks a model for a reply in the Anthropic API.
-fn is_messages(path: &str) -> bool {
+pub(crate) fn is_messages(path: &str) -> bool {
     path == "/v1/messages" || is_thread_path(path)
 }
 
@@ -1418,6 +1418,24 @@ fn threadless(cfg: &Config, path: &str, body: &Value, profile: Option<&Profile>)
         return !body["model"].is_string() || to_own_model(cfg, body, profile);
     }
     body["thread"]["type"] == "continue" && to_own_model(cfg, body, profile)
+}
+
+/// Whether a body posted beside the model calls is about a model of the user's. Its `model` is what the reply named,
+/// for one of theirs mostly its upstream id. A body that cannot be read counts: it cannot be told whose it is.
+fn of_a_users_model(cfg: &Config, body: &[u8], profile: Option<&Profile>) -> bool {
+    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+        return true;
+    };
+    let Some(model) = body["model"].as_str() else {
+        return false;
+    };
+    cfg.models.values().any(|m| m.id == model)
+        || match route(cfg, &body, profile) {
+            Route::Native(_) => false,
+            Route::Tap { handle, .. } => {
+                cfg.resolve(&handle).is_some() || !handle.starts_with("claude-")
+            }
+        }
 }
 
 /// Whether a request asks a model for a reply, or to count its tokens.
@@ -1455,6 +1473,15 @@ fn chat_models(cfg: &Config, id: Option<&str>) -> Response<Body> {
             &format!("mmate: {}", cfg.no_model(&id)),
         ),
     }
+}
+
+async fn read_body(body: Body) -> Result<Bytes, Response<Body>> {
+    axum::body::to_bytes(body, MAX_BODY).await.map_err(|e| {
+        error_response(
+            StatusCode::BAD_REQUEST,
+            &format!("cannot read request body: {e}"),
+        )
+    })
 }
 
 async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
@@ -1608,8 +1635,26 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
 
     if !is_model_call {
-        let record = Record::new(&app, &parts.method, &path, None);
-        let body = reqwest::Body::wrap_stream(body.into_data_stream());
+        let mut record = Record::new(&app, &parts.method, &path, None);
+        // Claude Code posts conversations to other paths under `/v1/messages/` too: its review of a subagent's work
+        // (`evaluate_safeguards`) holds all the subagent read and did. Anthropic gets those of Claude models only.
+        let beside = parts.method == Method::POST && path.starts_with("/v1/messages/");
+        let body = if beside {
+            let bytes = match read_body(body).await {
+                Ok(bytes) => bytes,
+                Err(response) => return response,
+            };
+            if !bytes.is_empty() && of_a_users_model(&cfg, &bytes, parts.extensions.get()) {
+                let message = "Anthropic does not review a model of yours";
+                record.target = "-".into(); // nothing was sent anywhere
+                record.status = 404;
+                record.error = Some(message.into());
+                return error_response(StatusCode::NOT_FOUND, message);
+            }
+            reqwest::Body::from(bytes)
+        } else {
+            reqwest::Body::wrap_stream(body.into_data_stream())
+        };
         return app
             .forward(
                 record,
@@ -1621,14 +1666,9 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .await;
     }
 
-    let bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+    let bytes = match read_body(body).await {
         Ok(b) => b,
-        Err(e) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                &format!("cannot read request body: {e}"),
-            );
-        }
+        Err(response) => return response,
     };
     let mut parsed: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,

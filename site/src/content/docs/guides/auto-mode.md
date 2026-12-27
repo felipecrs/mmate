@@ -53,6 +53,13 @@ the verdicts as the server's own and stops falling back to its own classifier re
 The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change
 it.
 
+## What goes to Anthropic
+
+When a subagent finishes, Claude Code asks Anthropic to review its work, and sends the subagent's
+whole conversation to `/v1/messages/evaluate_safeguards`. mmate passes that on for a Claude model
+only. For one of yours it answers 404, and Claude Code hands the subagent's report on with a warning
+that nothing reviewed it. The judge above has still checked each of the subagent's tool calls.
+
 ## Try a model as the judge
 
 `mmate check` and `mmate doctor --models` ask the judge as they do every model the config points at, so a
