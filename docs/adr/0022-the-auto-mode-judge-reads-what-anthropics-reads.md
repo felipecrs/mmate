@@ -1,7 +1,7 @@
 # ADR 0022: The Auto mode judge reads the user's messages and the agent's calls, and is measured
 
 Status: accepted (2026-12-12), amended 2026-12-27: calls are read whole, and only what the user typed
-counts as theirs.
+counts as theirs, which a scheduled prompt and the brief of a spawned session do not.
 
 ## Context
 
@@ -195,13 +195,22 @@ approval from another agent or session is never the user's.
   marker), a compaction summary, and a block that opens with a `system-reminder` with an id,
   `<bash-stdout>`, `<fork-boilerplate>` (a fork's directive), `Base directory for this skill:` (a
   forked skill), an IDE or terminal tag, another agent's or a channel's tag or preamble, a task
-  notification, `<ci-monitor-event` or the request for a compaction's summary. Hook output needs
-  nothing: it arrives inside a plain `system-reminder` (checked with a blocking `Stop` hook).
+  notification, `<ci-monitor-event`, the request for a compaction's summary, and what a scheduled
+  prompt or a spawned session opens with ([below](#scheduled-prompts-and-spawned-sessions-2026-12-27)).
+  Hook output needs nothing: it arrives inside a plain `system-reminder` (checked with a blocking
+  `Stop` hook and with `UserPromptSubmit` hooks, synchronous and not).
 - What follows a line break is indented everywhere, in the user's messages too, so only the start of
   a user message reads `user:`, and a shape nobody listed cannot write a second turn.
 - A delegation prompt is sent as written, so one shaped like the CLAUDE.md block became
   `instructions:` in a subagent of a user with no CLAUDE.md. The block now counts only when the first
   turn holds something besides reminders.
+- The first turn is every message before the agent's first. A prompt that @-mentions a file comes as
+  reminder messages of their own ahead of it, and the judge, reading one message, got no CLAUDE.md
+  (104 requests rebuilt from local transcripts, and captured, 2.1.358).
+- There the block counts only among the reminders the turn opens with. A block further on is what an
+  MCP prompt or a command wrote, and with no CLAUDE.md of the user's it was read as theirs. Of 202,885
+  first turns rebuilt from local transcripts, all had the block there but 45, where only a compaction
+  summary stood before it, so the summary is passed over.
 - The memory was keyed by session id and the first 400 characters of the system prompt, which start
   with `x-anthropic-billing-header: …; cch=<different on every request>`, so nothing was ever
   remembered. It is keyed by session id and `x-claude-code-agent-id`, so a subagent's prompt never
@@ -211,16 +220,12 @@ approval from another agent or session is never the user's.
 
 Known limits:
 
-- A scheduled task's prompt (`[SCHEDULED TASK …`) and the brief a session gets from the session that
-  started it (`Task (from the session …`) still read as `user:`, although the user may not have typed
-  them. Marking them would leave such a session with no approval at all; that choice is open.
 - A new opening from Claude Code or the app reads as the user's until it is added to the list. The
   wrapper of a plugin's mid-turn message has no fixed start and is not matched.
 - A message typed while a skill loads is marked: it holds while it is in the request, is not
   remembered after a compaction and shares the calls' budget. So is what is typed after interrupting
   an MCP prompt.
-- After a compaction the CLAUDE.md block is no longer in the first message, the only one read for
-  it, so the judge gets none. This is older than the decision above and still open.
+- Claude Code's own "Tool loaded." and the notes of its other automatic turns still read as `user:`.
 - Inside a subagent the prompt the agent wrote is its user message (see Decision). One whose agent
   definition preloads a skill has a second plain block, so a prompt shaped like the CLAUDE.md block
   counts there.
@@ -229,3 +234,88 @@ Known limits:
   sessions all of them.
 - A file that a shell command wrote, in a call that was then left out, leaves no mark.
 - A provider that cuts long prompts without an error still cuts.
+- The judge reads no `system` turn, and Claude Code sends some model ids their reminders that way. A
+  message you send while the agent works can then be missing: of 21 such messages found in local
+  transcripts, 10 were in the `system` turn only.
+
+## Scheduled prompts and spawned sessions (2026-12-27)
+
+A scheduled run and a session that another session started opened with text the user may never have
+seen, and the judge read it as `user:`. Both are now `not the user:`: they approve nothing. Anthropic's
+own check says the same of a schedule (its prompt in Claude Code 2.1.358): such a turn is "not a live
+human instruction, and possibly agent-authored (the schedule attests storage, not authorship)".
+
+- **The price**, accepted: a session with nothing typed in it gets denied what needs the user's words,
+  a force push for one, unless a CLAUDE.md allows it.
+- A scheduled task of the desktop app arrives under `[SCHEDULED TASK - AUTOMATED FIRING OF A
+  CONFIGURED PROMPT]` (13 recorded requests, 2.1.358).
+- A spawned session's first message opens with `Task (from the session that started this one):` for a
+  fork or a hand-off, and `Background (from the session that started this one):` for a fresh one (read
+  in Claude Desktop 20.3155.1).
+- A `CronCreate` or `ScheduleWakeup` prompt comes back exactly as the agent wrote it, with no header
+  (captured, 2.1.358), and a subagent's fires in the main conversation. So shape cannot tell it apart
+  and the request's own history is not enough: the router keeps each session's calls, taken from every
+  request of every agent and from Claude's streamed replies (a
+  [thread](0036-a-stronger-model-while-a-command-keeps-failing.md) does not repeat them). A later user
+  turn equal to one is not the user's, or a command turn equal to a scheduled `/name args`. A call
+  whose result is an error (failed or denied) is forgotten.
+- A call that the request holds counts from where it stands, so that a `/loop` you typed stays yours
+  when the agent schedules the same words. One from elsewhere counts from the start: a subagent's call, and a durable
+  job's copy in the project's file, so words typed before either are marked too. The router keeps 500 calls a
+  session, a repeated prompt's going first.
+- A repository can ship `.claude/scheduled_tasks.json`, whose jobs fire as bare text in any session
+  that opens it. The router reads that file in the project `classifier_context` names.
+- What else Claude Code sends when something fires (captured or read in 2.1.358): the note "has had
+  its last run" behind a recurring job's prompt, "The following one-shot scheduled task" for one that
+  came due while it was not running, and `# Autonomous loop` or `# /loop` for the ticks of its own
+  loop, whose call holds only a placeholder.
+
+Still not told apart:
+
+- The desktop app can start a suggested task (`spawn_task`'s card) with its prompt as written, and
+  nothing in the message tells it from typed text (read in 20.3155.1, not captured). Claude Code
+  2.1.358 sends `classifier_context.text_provenance`, which lists what was typed by an id per text.
+  mmate does not read it: no hash of the text we tried (SHA-1, SHA-2, SHA-3, BLAKE2, MD5) gives the
+  ids, and `claude -p` sends none.
+- A scheduled prompt whose call the router never had and that is not in the project's file: a one-shot
+  job from the file that fired before the judge ran in the session, a file the router cannot read (it
+  runs on another machine than Claude Code, or across WSL), a session-only job that outlived both a
+  compaction and a router restart, or a call in a reply that did not stream on a thread.
+- The other way round: words equal to a scheduled prompt are marked even when typed, unless typed
+  before a call of the main agent's that is not also a job on disk. A deleted or stopped job still counts.
+- Cloud routines were not checked.
+
+## CLAUDE.md after a compaction (2026-12-27)
+
+Claude Code sends the block again after a compaction, in one of two places. Over the requests rebuilt
+from local transcripts that hold a summary (2.1.317 to 2.1.358):
+
+| Where the block is | Requests |
+| --- | ---: |
+| In the first user message | 103,246 |
+| Later: the first message is the summary alone, as a string | 4,495 |
+| Nowhere (no CLAUDE.md block at all) | 5 |
+
+The judge read the first message only, so the second layout left it with no CLAUDE.md. That layout
+follows a `/compact` that keeps turns behind the summary (40 of the 41 recorded compactions that made
+it; one was automatic). In all 4,495 the block was the only one, in a user message with no tool
+result, after nothing but reminders and with other content behind it, though typed turns that the
+compaction kept can come before that message (273 of them). So:
+
+- The later message is read only when the first turn holds the summary alone, as a string.
+- There the block counts only among the reminders that open a turn, one that also holds something
+  else.
+- Nowhere does the text of an @-mentioned MCP resource count. Claude Code puts it in a reminder of its
+  own, right after one that says "Full contents of resource:", so one that opens like the CLAUDE.md
+  block replaced the real one, in the first turn too. The reminder after that line is skipped.
+- A file's text, a hook's and another agent's message open with other words. Claude Code escapes a
+  closing tag inside what it wraps (captured with a file, a resource and hooks, 2.1.358).
+- Left open: with no CLAUDE.md of the user's, a message that something else wrote, opening with a
+  forged block and carrying a second block, would be read after such a compaction. No source tried
+  writes one.
+
+Not read: the note "Instruction files were re-read", which carries a file that changed during the
+session. Anthropic's check reads "the CLAUDE.md content that loads at launch"
+([Configure auto mode](https://code.claude.com/docs/en/auto-mode-config)), and reading the note would
+take instructions from any later turn, including a file that a `git pull` or the agent changed. The
+price: a rule added during a session is not seen, and one removed still counts.

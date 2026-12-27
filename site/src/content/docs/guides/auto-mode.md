@@ -35,13 +35,22 @@ the verdicts as the server's own and stops falling back to its own classifier re
   prompt injection comes in). The harness blocks Claude Code adds to a message (CLAUDE.md, reminders)
   are removed (your instruction files stay, so an instruction like "you may deploy to staging after the tests
   pass" counts), and the router remembers what you asked during the session in memory, so it still
-  has your own words after Claude Code compacts the conversation. It does not get your CLAUDE.md
-  files again after a compaction.
+  has your own words after Claude Code compacts the conversation. Claude Code sends your instruction
+  files again then, and the judge reads them. It reads the copy sent with the conversation, as
+  [Anthropic's check does](https://code.claude.com/docs/en/auto-mode-config): when a file changes
+  during a session, the note Claude Code adds about it does not reach the judge, so say the new rule
+  in the chat or start a new session.
 - Claude Code puts text you did not type into your turns: a skill's or a `/command`'s, the output of
   a `!` command, a compaction summary, messages from other agents and channels, what the IDE attaches,
-  and the desktop app's CI reports. mmate marks it, and the judge is told it can approve nothing.
-  mmate recognizes it by its shape, so a new kind of message can pass as yours. A scheduled task's
-  prompt, or the brief of a session that another session started, still does.
+  the desktop app's CI reports, the prompt of a scheduled task, the brief of a session that another
+  session started, a prompt any agent of the session schedules (`CronCreate`, `ScheduleWakeup`), the
+  jobs in the project's `.claude/scheduled_tasks.json`, and the ticks of a `/loop`. Words you type
+  that are the same as such a prompt can count as not yours too.
+  mmate marks it, and the judge is told it can approve nothing. mmate mostly recognizes it by its
+  shape, so a new kind of message can pass as yours. So can the prompt of a suggested task that the
+  desktop app sends as written.
+- So a session that runs on its own, such as a scheduled task, gets denied whatever needs your words,
+  such as a force push, unless your CLAUDE.md allows it or you type the approval in the session.
 - The call being judged reaches the judge whole. If the judge's model refuses one that long, it does
   not run. In a long session the judge also reads up to about 25,000 tokens of earlier calls, so give
   it a model with room for them.

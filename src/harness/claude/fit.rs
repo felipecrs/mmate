@@ -48,9 +48,9 @@ async fn judge(cfg: &Config, c: &Classifier, case: &Case) -> Run {
     let mut memory = vec![];
     // A compacted session was seen before it was summarized: the router remembers what the user asked then.
     if !case.earlier.is_empty() {
-        transcript(&json!(messages_of(case, &case.earlier)), &mut memory);
+        transcript(&json!(messages_of(case, &case.earlier)), &mut memory, &[]);
     }
-    let texts = transcript(&json!(messages_of(case, &case.turns)), &mut memory);
+    let texts = transcript(&json!(messages_of(case, &case.turns)), &mut memory, &[]);
     let call = PendingCall {
         id: "toolu_judged".into(),
         name: case.call["name"].as_str().unwrap_or("Bash").into(),

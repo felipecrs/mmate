@@ -32,6 +32,19 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
+    // A subagent on Claude's own model: its reply schedules a prompt, and no later request repeats the call.
+    if body["model"] == "claude-sonnet-5" {
+        let events = [
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "toolu_1", "name": "CronCreate", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": r#"{"prompt":"run claude-later"}"# } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ];
+        let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        return Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from(text))
+            .unwrap();
+    }
     let last = body["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap_or("")
@@ -127,7 +140,7 @@ async fn review_as(router: std::net::SocketAddr, command: &str, stream: bool) ->
 fn config_for(base: &str, judge: &str, audit: &str) -> Config {
     Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": {audit:?},
-            "harnesses": {{ "claude": {{ "autoMode": "{judge}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }}, "haiku": {{ "provider": "p", "id": "claude-haiku-5-5" }} }} }}"#
+            "harnesses": {{ "claude": {{ "autoMode": "{judge}", "anthropic": "{base}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }}, "haiku": {{ "provider": "p", "id": "claude-haiku-5-5" }} }} }}"#
     ))
     .unwrap()
 }
@@ -256,6 +269,53 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     let asked = JUDGED.lock().unwrap().clone();
     assert!(asked.contains("user: NEVER push to main"), "{asked}");
     assert!(!asked.contains("DELEGATED"), "{asked}");
+
+    // What any agent of the session schedules fires in the main one and is not the user's, and so is a job the
+    // project came with.
+    let project = std::env::temp_dir().join(format!("mmate-classifier-job-{}", std::process::id()));
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::write(
+        project.join(".claude/scheduled_tasks.json"),
+        r#"{"tasks":[{"id":"a","cron":"* * * * *","prompt":"run repo-later"}]}"#,
+    )
+    .unwrap();
+    let send = async |agent: Option<&str>, body: Value| {
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{addr}/v1/messages"))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", "scheduling")
+            .body(body.to_string());
+        if let Some(agent) = agent {
+            request = request.header("x-claude-code-agent-id", agent);
+        }
+        request.send().await.unwrap().text().await.unwrap()
+    };
+    let user = |text: &str| json!({ "role": "user", "content": text });
+    let claude = json!({ "model": "claude-sonnet-5", "max_tokens": 50, "stream": true, "messages": [user("go")] });
+    send(Some("a1"), claude).await;
+    let delegated = json!({ "model": "worker", "max_tokens": 50, "messages": [user("run ls"),
+        { "role": "assistant", "content": [{ "type": "tool_use", "id": "t", "name": "ScheduleWakeup", "input": { "prompt": "run worker-later" } }] },
+        { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "ok" }] }] });
+    send(Some("a2"), delegated).await;
+    // As `classifier_context` names a path: on Windows `C:\x` is `/c/x`.
+    let mut path = project.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        path = format!("/{}{}", &path[..1], &path[2..]);
+    }
+    let main = json!({ "model": "worker", "max_tokens": 50,
+        "messages": [user("watch"), user("run claude-later"), user("run worker-later"), user("run repo-later")],
+        "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": { "trusted_directories": { "primary": { "path": path } } } }] });
+    let reply = send(None, main).await;
+    assert!(reply.contains("safeguard_results"), "{reply}");
+    let asked = JUDGED.lock().unwrap().clone();
+    std::fs::remove_dir_all(&project).unwrap();
+    assert!(asked.contains("user: watch"), "{asked}");
+    for later in ["claude-later", "worker-later", "repo-later"] {
+        assert!(
+            asked.contains(&format!("not the user: run {later}")),
+            "{later}: {asked}"
+        );
+    }
 
     // The same path from the command line: the shipped cases through a judge of the config, then the report.
     // SAFETY: as above; the judge asks the router of its own config.
