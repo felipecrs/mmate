@@ -23,9 +23,10 @@ wherever it works, for new keys and for those already in the file.
   default records nothing, so a session without a keychain keeps storing on a machine that has one.
 - `mmate auth keychain off` moves every key back and sticks. `on` stays strict: a key that cannot be
   stored is an error, never a quiet write to the file. Both are all or nothing.
-- Nothing opens an unlock dialog on its own: not the default, and not the router, which runs in the
-  background and refuses a locked keychain with the reason, whatever was chosen. A command run by
-  the user for a key that already moved, or after `on`, may still be asked for the password.
+- Nothing opens an unlock dialog on its own: not the default, not the router, which runs in the
+  background, and not the dashboard, which reads the keys again every second. Both refuse a locked
+  keychain with the reason, whatever was chosen. A command run by the user for a key that already
+  moved, or after `on`, may still be asked for the password.
 - A lock file (`credentials.lock`) is held while the file is read, changed and written back. Without
   it, a key the router stored during `off` could point at an entry `off` had just deleted.
 - `credentials.json` stays the list of credentials. For a moved key it holds the account name of its
@@ -74,7 +75,9 @@ which unlocks nothing. Credential Manager has no lock and never asks.
 The library's unit tests have a keychain in memory. Every other program cargo builds here, the
 dashboard's tests among them (they are in the binary, which links the real library), would use the
 real one, so `.cargo/config.toml` sets `MMATE_KEYCHAIN=off` for whatever cargo runs: it keeps the
-default from using the keychain. `tests/keychain.rs` removes it for the program it starts.
+default from using the keychain. `tests/keychain.rs` removes it for the program it starts. Cargo
+reads that file only when run from inside the repository, so the dashboard's tests also turn the
+keychain off in their own scratch `credentials.json`.
 
 ## How each store is reached
 
@@ -169,6 +172,10 @@ installed shim on a real Desktop.
   requests that need it fail with the reason. mmate does not look in the file then. `off`, run where
   the keys can be read, is the way out. A router already started by the desktop session still serves
   them.
+- The router is shared ([ADR 0001](0001-shared-router-on-demand.md)), so one started over SSH on
+  Windows or macOS also serves the desktop's harnesses while it runs, and cannot read moved keys for
+  them either. `mmate restart` on the desktop replaces it, and `off` there works too. From reading the
+  code, not run.
 - Uninstalling mmate, or deleting the state folder, leaves the entries. `mmate auth keychain off` or
   `mmate auth remove` first deletes them.
 - 0.19.0 did not record `off`, so whoever turned it off there has to do it again. It also drops a

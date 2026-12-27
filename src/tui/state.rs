@@ -217,6 +217,8 @@ impl App {
     pub fn in_folder(mut self, dir: &Path) -> App {
         self.config_path = dir.join("config.jsonc");
         self.credentials_path = dir.join("state").join("credentials.json");
+        // These tests link the real keychain, also where `.cargo/config.toml` is not read.
+        mmate::auth::set_keychain_at(&self.credentials_path, false).expect("keychain off");
         self.spawn = false;
         self
     }

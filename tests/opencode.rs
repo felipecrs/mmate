@@ -27,7 +27,9 @@ fn mmate(dir: &std::path::Path, args: &[&str]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_mmate"));
     c.args(args)
         .env("MMATE_STATE", dir.join("state"))
-        .env("MMATE_CONFIG", dir.join("config.jsonc"));
+        .env("MMATE_CONFIG", dir.join("config.jsonc"))
+        // It copies your opencode keys, which must not end up in your keychain.
+        .env("MMATE_KEYCHAIN", "off");
     c
 }
 

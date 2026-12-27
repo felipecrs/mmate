@@ -60,6 +60,10 @@ fails with the reason, and mmate does not look for it in the file. If you work t
 `mmate auth keychain off`. What the keychain does and does not protect is in the
 [security model](/concepts/security/#what-it-keeps).
 
+A router started over SSH on Windows or macOS also serves your desktop sessions until it stops, and
+cannot read moved keys for them either. Run `mmate restart` on the desktop, or
+`mmate auth keychain off` there.
+
 Version 0.19.0 had the keychain as an option and did not record `off`: if you turned it off there,
 run `mmate auth keychain off` again. Run it before going back to a version older than 0.19.0, which
 cannot read a moved key.

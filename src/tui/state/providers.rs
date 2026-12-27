@@ -1056,7 +1056,7 @@ mod tests {
         );
         assert!(cfg.providers["ollama"].auth.credential.is_none());
         assert!(
-            !a.credentials_path.exists(),
+            auth::list_at(&a.credentials_path).unwrap().is_empty(),
             "no key was given, so nothing is stored"
         );
     }
@@ -1098,7 +1098,7 @@ mod tests {
                 "the form stays open to be fixed"
             );
             assert_eq!(config_of(&a), before);
-            assert!(!a.credentials_path.exists());
+            assert!(auth::list_at(&a.credentials_path).unwrap().is_empty());
             assert!(!a.config_path.with_extension("jsonc.tmp").exists());
             a.key(press(KeyCode::Esc));
             assert!(a.popup.is_none());
