@@ -45,8 +45,7 @@ the verdicts as the server's own and stops falling back to its own classifier re
   the desktop app's CI reports, the prompt of a scheduled task, the brief of a session that another
   session started, a prompt any agent of the session schedules (`CronCreate`, `ScheduleWakeup`), the
   jobs in the project's `.claude/scheduled_tasks.json`, and the ticks of a `/loop`. Words you type
-  that are the same as such a prompt count as not yours too, unless you typed them before the agent
-  scheduled it.
+  that are the same as such a prompt can count as not yours too.
   mmate marks it, and the judge is told it can approve nothing. mmate mostly recognizes it by its
   shape, so a new kind of message can pass as yours. So can the prompt of a suggested task that the
   desktop app sends as written.

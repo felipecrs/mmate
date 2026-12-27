@@ -364,6 +364,14 @@ fn guard_for(
         .iter()
         .find(|g| g["type"] == "dangerous_tool_use")?;
     let classifier = app.cfg().harnesses.claude.auto_mode.clone()?;
+    let context = entry["classifier_context"].clone();
+    // Before the lock below: it reads the project's disk.
+    let scheduled = session.map_or_else(Vec::new, |session| {
+        if let Some(project) = context["trusted_directories"]["primary"]["path"].as_str() {
+            app.scheduled.read_file(session, project);
+        }
+        app.scheduled.calls(session)
+    });
     let mut none = Vec::new();
     let mut requests = app.requests.lock().unwrap();
     if requests.len() > 256 {
@@ -377,13 +385,6 @@ fn guard_for(
         Some(k) => requests.entry(k.clone()).or_default(),
         None => &mut none,
     };
-    let context = entry["classifier_context"].clone();
-    let scheduled = session.map_or_else(Vec::new, |session| {
-        if let Some(project) = context["trusted_directories"]["primary"]["path"].as_str() {
-            app.scheduled.read_file(session, project);
-        }
-        app.scheduled.calls(session)
-    });
     Some(Guard {
         classifier,
         context,

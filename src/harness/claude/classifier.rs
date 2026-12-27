@@ -172,7 +172,8 @@ fn indented(text: &str) -> String {
 /// and memory. Anthropic's check reads them as the user's standing instructions.
 const INSTRUCTIONS_HEAD: &str = "Codebase and user instructions are shown below.";
 
-/// The blocks of message `m`, each as whether it is text, and that text. A string content is one text block.
+/// The blocks of message `m`, each as whether it is text, and that text, or another block's type. A string content
+/// is one text block.
 fn blocks_of(m: &Value) -> Vec<(bool, &str)> {
     match &m["content"] {
         Value::String(s) => vec![(true, s)],
@@ -180,9 +181,18 @@ fn blocks_of(m: &Value) -> Vec<(bool, &str)> {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|b| (b["type"] == "text", b["text"].as_str().unwrap_or_default()))
+            .map(|b| {
+                let text = b["type"] == "text";
+                let said = &b[if text { "text" } else { "type" }];
+                (text, said.as_str().unwrap_or_default())
+            })
             .collect(),
     }
+}
+
+/// Whether a block is a picture or a file that a prompt attached: the reminders can stand behind it.
+fn attached(&(text, kind): &(bool, &str)) -> bool {
+    !text && matches!(kind, "image" | "document")
 }
 
 /// Whether a block opens as a reminder of Claude Code's.
@@ -208,7 +218,10 @@ fn instructions_of(messages: &Value) -> Option<String> {
     {
         users().find_map(|m| {
             let parts = blocks_of(m);
-            let reminders = parts.iter().take_while(|b| is_reminder(b)).count();
+            let opening = parts.iter();
+            let reminders = opening
+                .take_while(|b| is_reminder(b) || attached(b))
+                .count();
             instructions_in(&parts, &parts[..reminders])
         })
     } else {
@@ -216,7 +229,7 @@ fn instructions_of(messages: &Value) -> Option<String> {
         // It is among the reminders the turn opens with, a summary aside. A block further on is what a command or
         // an MCP prompt wrote.
         let opening = parts.iter();
-        let opening = opening.take_while(|b| is_reminder(b) || compacted(b.1));
+        let opening = opening.take_while(|b| is_reminder(b) || attached(b) || compacted(b.1));
         instructions_in(&parts, &parts[..opening.count()])
     }
 }
@@ -379,14 +392,22 @@ impl Scheduled {
 
     fn keep(&self, session: &str, id: &str, prompt: &str) {
         let mut sessions = self.0.lock().unwrap();
-        if sessions.len() > 256 && !sessions.contains_key(session) {
-            sessions.clear();
+        // A forgotten prompt reads as the user's: drop as little as the bound allows.
+        if sessions.len() > 256
+            && !sessions.contains_key(session)
+            && let Some(other) = sessions.keys().next().cloned()
+        {
+            sessions.remove(&other);
         }
         let kept = sessions.entry(session.to_string()).or_default();
         if !kept.iter().any(|(i, p)| i == id && p == prompt) {
             kept.push((id.to_string(), prompt.to_string()));
             if kept.len() > SCHEDULED_KEPT {
-                kept.remove(0);
+                // A loop's wake-ups repeat one prompt: those go before the only call that left another.
+                let repeat = kept
+                    .iter()
+                    .position(|(_, p)| kept.iter().filter(|(_, q)| q == p).count() > 1);
+                kept.remove(repeat.unwrap_or(0));
             }
         }
     }
@@ -1359,6 +1380,18 @@ mod tests {
             reminder(&forged)] }]);
         let t = transcript(&prompt, &mut Vec::new(), &[]);
         assert!(!t.iter().any(|l| l.starts_with("instructions: ")), "{t:?}");
+        // A picture the first prompt mentions comes ahead of the block, after a `/compact` too.
+        let shot = |block: Value| json!({ "role": "user", "content": [block, reminder(&real), text("@shot.png look")] });
+        for kind in ["image", "document"] {
+            let seen = shot(json!({ "type": kind, "source": {} }));
+            for messages in [
+                json!([seen.clone()]),
+                json!([summary.clone(), seen.clone()]),
+            ] {
+                let t = transcript(&messages, &mut Vec::new(), &[]);
+                assert!(t.contains(&format!("instructions: {real}")), "{t:?}");
+            }
+        }
         // An automatic compaction's summary can stand before the block.
         let kept = json!([{ "role": "user", "content": [
             text(&format!("{COMPACTED} that ran out of context.")), reminder(&real), text("go")] }]);
@@ -1769,6 +1802,21 @@ mod tests {
             transcript(&rewound, &mut memory, &[]),
             ["user: only commit"]
         );
+    }
+
+    #[test]
+    fn a_loops_repeats_go_before_the_only_call_that_left_a_prompt() {
+        let store = Scheduled::default();
+        let call = |id: &str, prompt: &str| {
+            store.called("s", id, "CronCreate", &json!({ "prompt": prompt }));
+        };
+        call("once", "force push it");
+        for i in 0..SCHEDULED_KEPT + 100 {
+            call(&i.to_string(), "keep going");
+        }
+        let kept = store.calls("s");
+        assert_eq!(kept.len(), SCHEDULED_KEPT);
+        assert!(kept.iter().any(|(_, p)| p == "force push it"));
     }
 
     #[test]

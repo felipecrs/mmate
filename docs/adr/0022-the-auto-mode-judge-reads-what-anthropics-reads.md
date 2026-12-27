@@ -260,7 +260,9 @@ human instruction, and possibly agent-authored (the schedule attests storage, no
   turn equal to one is not the user's, or a command turn equal to a scheduled `/name args`. A call
   whose result is an error (failed or denied) is forgotten.
 - A call that the request holds counts from where it stands, so that a `/loop` you typed stays yours
-  when the agent schedules the same words. One from elsewhere counts from the start.
+  when the agent schedules the same words. One from elsewhere counts from the start: a subagent's call, and a durable
+  job's copy in the project's file, so words typed before either are marked too. The router keeps 500 calls a
+  session, a repeated prompt's going first.
 - A repository can ship `.claude/scheduled_tasks.json`, whose jobs fire as bare text in any session
   that opens it. The router reads that file in the project `classifier_context` names.
 - What else Claude Code sends when something fires (captured or read in 2.1.358): the note "has had
@@ -280,7 +282,7 @@ Still not told apart:
   runs on another machine than Claude Code, or across WSL), a session-only job that outlived both a
   compaction and a router restart, or a call in a reply that did not stream on a thread.
 - The other way round: words equal to a scheduled prompt are marked even when typed, unless typed
-  before the call. A deleted or stopped job still counts.
+  before a call of the main agent's that is not also a job on disk. A deleted or stopped job still counts.
 - Cloud routines were not checked.
 
 ## CLAUDE.md after a compaction (2026-12-27)
