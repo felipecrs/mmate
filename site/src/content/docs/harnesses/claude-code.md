@@ -189,6 +189,14 @@ It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own
 line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real harness without
 mmate.
 
+On Windows each shim is a program (`claude.exe`, a copy of mmate that hands over to the installed one), so cmd.exe,
+PowerShell, Git Bash and programs that start `claude` all find it, and get your arguments to the harness as your shell
+passed them. An older mmate wrote `.cmd` files, which Git Bash and programs passed over: run `mmate install shims`
+once ([ADR 0042](https://github.com/felipecrs/mmate/blob/master/docs/adr/0042-the-windows-path-shim-is-a-program.md)).
+A harness from npm is a `.cmd` too, so mmate starts what that file runs, and a prompt with line breaks works. It still
+does not with a harness from pnpm or yarn, nor with a `claude` from npm run without mmate (`MMATE_BYPASS=1`, or
+`mmate mode off`).
+
 ## Remote Control
 
 Remote Control, which steers a session from claude.ai/code or the Claude app, works in a session that runs through

@@ -306,6 +306,23 @@ fn refuse(reason: &str) -> ! {
 /// A missing binary exits 127, a config or router that cannot start exits 78.
 pub fn run(args: Vec<OsString>) -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+    // A PATH shim on Windows is this program too: it hands over to the installed mmate (ADR 0042).
+    if let Some(mmate) = crate::launch::shim_forwards_to(&exe) {
+        let harness = exe.file_stem().unwrap_or_default().to_ascii_lowercase();
+        let mut command = Command::new(&mmate);
+        // `--`, or `mmate claude` takes a first `--` of the caller's for its own.
+        command.arg(harness).arg("--").args(&args[1..]);
+        // Or that mmate gets a second copy of the pipes a caller captures this through, and the router it starts keeps
+        // them.
+        process::keep_std_handles_private();
+        // A console program started with no console opens a window of its own.
+        #[cfg(windows)]
+        // SAFETY: GetConsoleCP only reads; it returns 0 when this process has no console.
+        if unsafe { windows_sys::Win32::System::Console::GetConsoleCP() } == 0 {
+            command = process::hidden(command);
+        }
+        supervise(command, &mmate)
+    }
     start(original_of(&exe), &args[0], args[1..].to_vec(), true, None)
 }
 
@@ -331,7 +348,7 @@ fn start(
     shim: bool,
     profile: Option<&str>,
 ) -> ! {
-    let mut command = Command::new(&real);
+    let mut command = crate::launch::command(&real);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -951,7 +968,7 @@ fn write_payload(payload: &Path, binary: &Path) -> std::io::Result<()> {
 
 /// Removes the copies earlier installs moved aside (`claude.exe.old`, `claude.exe.real.old.2`)
 /// that nothing runs any more; a running one stays until a later install.
-fn sweep_asides(binary: &Path) {
+pub(crate) fn sweep_asides(binary: &Path) {
     let (Some(dir), Some(name)) = (binary.parent(), binary.file_name().and_then(|n| n.to_str()))
     else {
         return;
@@ -1056,20 +1073,25 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// The first free `.old` name for `binary`: one an earlier move left behind is removed if nothing runs it.
+pub(crate) fn aside(binary: &Path) -> PathBuf {
+    (0..)
+        .map(|n| match n {
+            0 => PathBuf::from(format!("{}.old", binary.display())),
+            _ => PathBuf::from(format!("{}.old.{n}", binary.display())),
+        })
+        .find(|p| !p.exists() || std::fs::remove_file(p).is_ok())
+        .expect("an unbounded range ends at a free name")
+}
+
 /// Renames `from` over `to`. Windows lets a running program be renamed but not replaced, so there
 /// the file in the way is first moved aside to `.old`: a name an earlier install left behind is
 /// removed if its sessions are gone, and otherwise the next free one is used.
 // shortcut: an aside that is still running stays until a later replace finds it gone.
-fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     if to.exists() {
-        let aside = (0..)
-            .map(|n| match n {
-                0 => PathBuf::from(format!("{}.old", to.display())),
-                _ => PathBuf::from(format!("{}.old.{n}", to.display())),
-            })
-            .find(|p| !p.exists() || std::fs::remove_file(p).is_ok())
-            .expect("an unbounded range ends at a free name");
+        let aside = aside(to);
         rename(to, &aside)?;
         if let Err(e) = rename(from, to) {
             let _ = rename(&aside, to);
