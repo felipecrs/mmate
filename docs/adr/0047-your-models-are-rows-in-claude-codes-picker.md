@@ -1,6 +1,6 @@
 # ADR 0047: Your models are rows in Claude Code's picker
 
-Status: accepted. Measured with Claude Code 2.1.358 on Windows against a stand-in (2026-12-27). Not tried: Claude Desktop, macOS, managed settings.
+Status: accepted. Measured with Claude Code 2.1.358 on Windows against a stand-in (2026-12-27): the rows in an interactive `/model`, a pick answered by the model's upstream, a user's own `modelPicker` and a profile session. Not tried: Claude Desktop, macOS, managed settings.
 
 ## Context
 
@@ -29,4 +29,5 @@ Without it, a row changes nothing about a request: it is the request `/model big
 
 ## Consequences
 
+- `Enter` on a row saves the name as Claude Code's default in the user settings, as `/model` does for any model, and a `claude` without mmate cannot answer it. The docs say to press `s` for one session.
 - Picking a row in a session is `/model <name>`: the window mmate set at launch does not change. A model with a smaller window than the launch allowed for behaves as it did when typed.

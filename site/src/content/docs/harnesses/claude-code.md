@@ -33,7 +33,8 @@ running session, `/model big` switches to another of your models, and `/model so
 whatever `sonnet` is mapped to (below).
 
 The `/model` picker lists the models you named in `models` after Claude's own, so you can pick `big` instead of
-typing it. The models a provider or a source lists are not added, nor a name Claude Code reads as an alias, such as
+typing it. In the picker, `Enter` also saves your pick as Claude Code's default, which a `claude` started without mmate
+cannot answer: press `s` to use it for this session only. The models a provider or a source lists are not added, nor a name Claude Code reads as an alias, such as
 `haiku`. To choose the rows yourself, set
 [`modelPicker`](https://code.claude.com/docs/en/settings-reference#modelpicker) in your user settings or in
 `--settings`: yours replaces mmate's (`{ "options": [] }` keeps only Claude's). With a `--settings` file of your
