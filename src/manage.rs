@@ -81,22 +81,26 @@ pub(super) fn auth_command(command: AuthCommand) -> Result<ExitCode, String> {
                 println!("{line}");
             }
         }
-        AuthCommand::Keychain { action: None } => match auth::keychain_on()? {
-            false => println!(
-                "off: keys are kept in {}; 'mmate auth keychain on' moves them to the {}",
-                auth::path().display(),
-                keychain::STORE
-            ),
-            true => match keychain::check() {
-                Ok(()) => println!("on: keys are kept in the {}", keychain::STORE),
-                Err(e) => {
-                    return Err(format!(
-                        "on, but the {} cannot be used here: {e}",
-                        keychain::STORE
-                    ));
-                }
-            },
-        },
+        AuthCommand::Keychain { action: None } => {
+            let (file, store) = (auth::path().display().to_string(), keychain::STORE);
+            match auth::keychain_choice()? {
+                Some(false) => println!(
+                    "off: keys are kept in {file}; 'mmate auth keychain on' moves them to the {store}"
+                ),
+                Some(true) => match keychain::check() {
+                    Ok(()) => println!("on: keys are kept in the {store}"),
+                    Err(e) => return Err(format!("on, but the {store} cannot be used here: {e}")),
+                },
+                None => match keychain::usable() {
+                    Ok(()) => println!(
+                        "on by default: keys go to the {store}; 'mmate auth keychain off' keeps them in {file}"
+                    ),
+                    Err(e) => println!(
+                        "on by default, but the {store} cannot be used here ({e}): new keys are kept in {file}"
+                    ),
+                },
+            }
+        }
         AuthCommand::Keychain {
             action: Some(action),
         } => {

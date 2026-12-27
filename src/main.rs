@@ -351,7 +351,7 @@ enum AuthCommand {
         /// The name it was stored under
         name: String,
     },
-    /// Keep stored keys in the OS keychain: on moves them there, off back to the file
+    /// Whether stored keys are kept in the OS keychain, as they are by default where there is one
     Keychain {
         #[arg(value_enum)]
         action: Option<OnOff>,
@@ -715,6 +715,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
 /// session's registration closes and hands the listening socket to a new binary when this one is
 /// replaced on disk; a successor is started with `--fd` to receive that socket.
 fn serve(on_demand: bool) -> ExitCode {
+    // Nobody is there to type a password into a dialog. Before `load`, which can store opencode's keys.
+    keychain::never_prompt();
     let cfg = match load() {
         Ok(c) => c,
         Err(e) => return fail(&e),
@@ -767,6 +769,7 @@ fn serve(on_demand: bool) -> ExitCode {
         tokio::spawn(mmate::opencode::keep(state.clone()));
         tokio::spawn(mmate::discover::keep(state.clone()));
         mmate::mode::prune_sessions();
+        tokio::spawn(adopt_keys());
         tokio::spawn(router::watch_config(
             state.clone(),
             default_config_path(),
@@ -811,6 +814,22 @@ fn serve(on_demand: bool) -> ExitCode {
         }
         ExitCode::SUCCESS
     })
+}
+
+/// Keys still in the file move to the keychain (ADR 0041). Not at once: the router this one may be
+/// replacing still answers, and one from before the keychain cannot read a moved key.
+async fn adopt_keys() {
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let _ = tokio::task::spawn_blocking(|| match auth::adopt() {
+        Ok(moved) if moved.is_empty() => {}
+        Ok(moved) => eprintln!(
+            "mmate: moved to the {}: {}",
+            keychain::STORE,
+            moved.join(", ")
+        ),
+        Err(e) => eprintln!("mmate: {e}"),
+    })
+    .await;
 }
 
 /// The pid of the router this state folder started.

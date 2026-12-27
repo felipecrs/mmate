@@ -1,0 +1,4 @@
+# The programs cargo runs here (tests, `cargo run`) must not put keys in your real keychain, which
+# mmate otherwise does by default (docs/adr/0041). `tests/keychain.rs` removes this for its own.
+[env]
+MMATE_KEYCHAIN = "off"

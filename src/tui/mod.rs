@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub fn run() -> Result<ExitCode, String> {
+    // The keys are read again every second: a locked keyring must not open a dialog each time.
+    mmate::keychain::never_prompt();
     let (tx, rx) = mpsc::channel();
     // The window the loader reads, which `w` changes.
     let window = Arc::new(Mutex::new(data::WINDOWS[2]));

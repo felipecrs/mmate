@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use std::collections::BTreeSet;
 
 /// Under the key field: where the key goes, and where it does not.
-const KEY_HINT: &str = "typed or pasted, shown as dots, kept in mmate's credentials.json (or the OS keychain, when on) and never in the config";
+const KEY_HINT: &str = "typed or pasted, shown as dots, kept in the OS keychain (or mmate's credentials.json) and never in the config";
 
 /// The APIs a provider can speak, in the order the form cycles them.
 pub const APIS: [&str; 4] = ["chat", "messages", "responses", "gemini"];
@@ -748,7 +748,7 @@ impl App {
                     // The provider is gone either way; its key is then a row of its own, to forget with S.
                     match auth::remove_at(&self.credentials_path, c) {
                         Ok(_) => said += &format!(" and its key \"{c}\""),
-                        Err(e) => said += &format!("; key \"{c}\": {e}"),
+                        Err(e) => self.warning = Some(format!("key \"{c}\": {e}")),
                     }
                 }
                 self.after_write(false);
@@ -778,7 +778,8 @@ impl App {
             None => None,
         };
         if let Some((credential, key)) = key {
-            auth::save_at(&self.credentials_path, credential, auth::from_key(key))?;
+            let stored = auth::save_at(&self.credentials_path, credential, auth::from_key(key))?;
+            self.warning = stored;
         }
         match staged {
             Some(s) => s.commit(),
@@ -1056,7 +1057,7 @@ mod tests {
         );
         assert!(cfg.providers["ollama"].auth.credential.is_none());
         assert!(
-            !a.credentials_path.exists(),
+            auth::list_at(&a.credentials_path).unwrap().is_empty(),
             "no key was given, so nothing is stored"
         );
     }
@@ -1098,7 +1099,7 @@ mod tests {
                 "the form stays open to be fixed"
             );
             assert_eq!(config_of(&a), before);
-            assert!(!a.credentials_path.exists());
+            assert!(auth::list_at(&a.credentials_path).unwrap().is_empty());
             assert!(!a.config_path.with_extension("jsonc.tmp").exists());
             a.key(press(KeyCode::Esc));
             assert!(a.popup.is_none());

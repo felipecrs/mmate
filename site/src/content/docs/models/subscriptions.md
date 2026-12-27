@@ -28,31 +28,48 @@ mmate auth add openrouter
 
 It reads the key from your terminal, or from `--key`. Then name it in a provider with
 `"auth": { "credential": "openrouter" }`. `mmate auth list` shows what is stored (names, never the
-keys) and where each key is kept, and `mmate auth remove NAME` deletes one. They live in
-`credentials.json` in [the state folder](/reference/environment/#files), unless you move them to the
-keychain.
+keys) and where each key is kept, and `mmate auth remove NAME` deletes one. They are kept in
+[the OS keychain](#keep-keys-in-the-os-keychain) where there is one, else in `credentials.json` in
+[the state folder](/reference/environment/#files).
 
 ## Keep keys in the OS keychain
 
+This is what mmate does by itself, wherever there is a keychain: Windows Credential Manager, the
+macOS Keychain or the Secret Service (GNOME Keyring, KWallet). Keys you store go there, from
+`mmate auth`, the dashboard or opencode, and keys already in `credentials.json` move there when the
+router starts or the next key is stored. The file keeps their names, never a moved key.
+
+Where there is no keychain (a headless server, a container, CI, WSL without `libsecret-tools`), or
+it is locked, keys stay in `credentials.json` and nothing fails. mmate never opens an unlock dialog
+on its own. `mmate auth list` says where each key is.
+
 ```sh
-mmate auth keychain on
+mmate auth keychain        # says which it is
+mmate auth keychain off    # moves the keys back to the file, and keeps them there
+mmate auth keychain on     # insists on the keychain: a key it cannot take is an error
 ```
 
-It moves every stored key out of `credentials.json` into Windows Credential Manager, the macOS
-Keychain or the Secret Service (GNOME Keyring, KWallet), and keys you store after that go there
-too: from `mmate auth`, the dashboard or opencode. `mmate auth keychain off` moves them back,
-and `mmate auth keychain` says which it is. `credentials.json` keeps the names, never a moved key.
-
-Restart a running router after an upgrade, before `on`: an older mmate finds no key once one has
-moved. Run `off` before going back to an older version.
-
 On Linux it needs `secret-tool` (the `libsecret-tools` package on Debian and Ubuntu, `libsecret`
-elsewhere) and a running Secret Service. A headless server or a plain WSL has no Secret Service:
-`on` says so and leaves the keys in the file. For servers and CI, `auth.env` needs neither.
+elsewhere), `dbus-send`, and a Secret Service with an unlocked default keyring. A machine that logs
+you in without your password usually has a locked one, so its keys stay in the file. For servers and
+CI, `auth.env` needs none of this.
 
-If the keychain cannot be read later (a locked keyring, an SSH session), requests that need the key
-fail with the reason. mmate does not fall back to the file. What the keychain does and does not
-protect is in the [security model](/concepts/security/#what-it-keeps).
+A key that has moved is only in that keychain, on that computer. Where it cannot be read (a session
+over SSH, a locked keyring, a state folder copied to another computer), a request that needs it
+fails with the reason, and mmate does not look for it in the file. If you work that way, run
+`mmate auth keychain off`. What the keychain does and does not protect is in the
+[security model](/concepts/security/#what-it-keeps).
+
+Replace or forget such a key while the keyring is locked and its old entry stays in the keyring:
+mmate says so, and deletes it at a later key change once the keyring is unlocked.
+
+A router started over SSH on Windows or macOS also serves your desktop sessions until it stops, and
+cannot read moved keys for them either. Run `mmate restart` on the desktop, or
+`mmate auth keychain off` there.
+
+Version 0.19.0 had the keychain as an option and did not record `off`: if you turned it off there,
+run `mmate auth keychain off` again. Run it before going back to a version older than 0.19.0, which
+cannot read a moved key.
 
 ## ChatGPT, through Codex
 

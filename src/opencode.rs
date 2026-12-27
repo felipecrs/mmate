@@ -657,7 +657,12 @@ fn sync_keys_at(path: &std::path::Path, keys: Vec<(String, String)>) -> Result<(
             Some(Ok(current)) if current == secret => {}
             // Writing would fail too, and the other providers' models must still be listed.
             Some(Err(e)) => eprintln!("mmate: cannot read the key \"{name}\": {e}"),
-            _ => auth::save_at(path, &name, auth::from_key(&secret))?,
+            // As above: `keychain on` with a locked keyring refuses the write.
+            _ => match auth::save_at(path, &name, auth::from_key(&secret)) {
+                Ok(Some(warning)) => eprintln!("mmate: {warning}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("mmate: cannot store the key \"{name}\": {e}"),
+            },
         }
     }
     Ok(())
@@ -844,7 +849,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_key_the_keychain_cannot_read_does_not_stop_the_sync() {
+    fn a_key_the_keychain_cannot_read_or_store_does_not_stop_the_sync() {
         let dir = std::env::temp_dir().join(format!("mmate-sync-{}", std::process::id()));
         let path = dir.join("credentials.json");
         let mut locked = auth::from_key("");
@@ -854,7 +859,12 @@ mod tests {
         sync_keys_at(&path, keys.to_vec()).unwrap();
         let stored = auth::load_at(&path).unwrap();
         assert_eq!(stored["a"].keychain.as_deref(), Some("locked-a"));
-        assert_eq!(stored["b"].api_key, "sk-b");
+        assert_eq!(auth::stored_key_at(&path, "b").as_deref(), Some("sk-b"));
+        // `keychain on`, and then no keychain to take a new key.
+        auth::set_keychain_at(&path, true).unwrap();
+        crate::keychain::session(crate::keychain::Session::Absent);
+        sync_keys_at(&path, vec![("c".into(), "sk-c".into())]).unwrap();
+        assert!(!auth::load_at(&path).unwrap().contains_key("c"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
