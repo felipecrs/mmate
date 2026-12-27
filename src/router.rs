@@ -189,7 +189,11 @@ fn dump_request(
                 Some(p) => {
                     matches!(
                         k.as_str(),
-                        "authorization" | "x-api-key" | "cookie" | "proxy-authorization"
+                        "authorization"
+                            | "x-api-key"
+                            | "x-goog-api-key"
+                            | "cookie"
+                            | "proxy-authorization"
                     ) || p
                         .auth
                         .header
@@ -1826,6 +1830,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.upstream_effort = p.body["reasoning_effort"]
         .as_str()
         .or(p.body["output_config"]["effort"].as_str())
+        .or(p.body["generationConfig"]["thinkingConfig"]["thinkingLevel"].as_str())
         .map(str::to_string);
     if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
@@ -2185,10 +2190,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         inner = inner.header("x-claude-code-session-id", id);
     }
     // The translation carries no tool OpenAI runs itself.
-    let target = if r.provider.api == Api::Chat {
-        "chat"
-    } else {
-        "messages"
+    let target = match r.provider.api {
+        Api::Chat => "chat",
+        Api::Gemini => "gemini",
+        _ => "messages",
     };
     let left = crate::translate::codex::gaps(&parsed, target);
     // The reply's calls go back under the client's own names.
@@ -2487,7 +2492,9 @@ async fn completions_pivot(
         // No way to turn reasoning off.
         Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
         // A Responses model with no reasoning setup is not sent the setting.
-        Some(_) => r.provider.api == Api::Responses && r.model.reasoning.is_none(),
+        Some(_) => {
+            matches!(r.provider.api, Api::Responses | Api::Gemini) && r.model.reasoning.is_none()
+        }
         None => false,
     };
     if lost {
@@ -2587,55 +2594,64 @@ fn event_stream(body: Body) -> Response<Body> {
     response
 }
 
-/// The reply stream of a translated model: chat completions or Responses.
+/// The reply stream of a translated model: chat completions, Responses or Gemini.
 enum Translator {
     Chat(crate::translate::chat::Stream),
     Responses(crate::translate::responses::Stream),
+    Gemini(crate::translate::gemini::Stream),
 }
 
 impl Translator {
-    fn new(responses: bool, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
-        if responses {
-            Translator::Responses(
+    fn new(api: Api, model: &str, hold: bool, offered: Vec<Value>) -> Translator {
+        match api {
+            Api::Responses => Translator::Responses(
                 crate::translate::responses::Stream::new(model, hold).offering(offered),
-            )
-        } else {
-            Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
+            ),
+            Api::Gemini => Translator::Gemini(
+                crate::translate::gemini::Stream::new(model, hold).offering(offered),
+            ),
+            _ => {
+                Translator::Chat(crate::translate::chat::Stream::new(model, hold).offering(offered))
+            }
         }
     }
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.feed(bytes),
             Translator::Responses(s) => s.feed(bytes),
+            Translator::Gemini(s) => s.feed(bytes),
         }
     }
     fn host(&self) -> Option<String> {
         match self {
             Translator::Chat(s) => s.host(),
-            Translator::Responses(_) => None,
+            Translator::Responses(_) | Translator::Gemini(_) => None,
         }
     }
     fn pending(&self) -> Vec<crate::translate::chat::PendingCall> {
         match self {
             Translator::Chat(s) => s.pending(),
             Translator::Responses(s) => s.pending(),
+            Translator::Gemini(s) => s.pending(),
         }
     }
     fn finish(&mut self) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.finish(),
             Translator::Responses(s) => s.finish(),
+            Translator::Gemini(s) => s.finish(),
         }
     }
     fn finish_with(&mut self, safeguards: &Value) -> Vec<u8> {
         match self {
             Translator::Chat(s) => s.finish_with(safeguards),
             Translator::Responses(s) => s.finish_with(safeguards),
+            Translator::Gemini(s) => s.finish_with(safeguards),
         }
     }
 }
 
-/// A model served through a chat-completions API: the request is translated on the way out and the
+/// A model served through a translated API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
     app: &Arc<App>,
@@ -2647,7 +2663,6 @@ async fn chat_call(
 ) -> Response<Body> {
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
-    let responses = p.api == Api::Responses;
     let offered = crate::translate::callable_tools(asked.0);
     dump_request(
         app,
@@ -2734,7 +2749,29 @@ async fn chat_call(
         // Why the model stopped: a call in its text is only made from a reply it finished.
         let mut finish = None;
         // The Responses API is always streamed upstream: the finished message is the stream's last event.
-        let parsed = if responses {
+        let parsed = if p.api == Api::Gemini {
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) => match crate::translate::gemini::response(&v, id) {
+                    Ok((message, said)) => {
+                        record.usage = crate::usage::Tokens::of(&message);
+                        finish = Some(said.to_string());
+                        Ok(message)
+                    }
+                    Err(e) => {
+                        let status = if e["error"]["type"] == "overloaded_error" {
+                            529
+                        } else {
+                            502
+                        };
+                        record.status = status;
+                        record.error = e["error"]["message"].as_str().map(str::to_string);
+                        let status = StatusCode::from_u16(status).expect("a status");
+                        return json_response(status, &e);
+                    }
+                },
+                Err(e) => Err(e),
+            }
+        } else if p.api == Api::Responses {
             match crate::translate::responses::completed(&String::from_utf8_lossy(&bytes)) {
                 Ok(v) => {
                     record.usage = crate::usage::Tokens::of(&v);
@@ -2807,7 +2844,7 @@ async fn chat_call(
     }
     use futures_util::StreamExt;
     let hold = guard.is_some();
-    let translator = Arc::new(Mutex::new(Translator::new(responses, id, hold, offered)));
+    let translator = Arc::new(Mutex::new(Translator::new(p.api, id, hold, offered)));
     let (live, last) = (translator.clone(), translator.clone());
     let mut chunks = Box::pin(
         res.bytes_stream()
@@ -2954,13 +2991,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_translators_are_told_the_tools() {
+    fn every_translator_is_told_the_tools() {
         let tool = serde_json::json!({ "name": "ls", "input_schema": { "type": "object" } });
         let chat: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
         let responses: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
-        for (is_responses, reply) in [(false, chat), (true, responses)] {
-            let mut t = Translator::new(is_responses, "m", false, vec![tool.clone()]);
-            let out = String::from_utf8(t.feed(reply)).unwrap();
+        let gemini: &[u8] = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"<invoke name=\\\"ls\\\">\\n</invoke>\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        for (api, reply) in [
+            (Api::Chat, chat),
+            (Api::Responses, responses),
+            (Api::Gemini, gemini),
+        ] {
+            let mut t = Translator::new(api, "m", false, vec![tool.clone()]);
+            let mut out = t.feed(reply);
+            // Gemini sends no `[DONE]`: the end of the stream closes the reply.
+            out.extend(t.finish());
+            let out = String::from_utf8(out).unwrap();
             assert!(out.contains("\"stop_reason\":\"tool_use\""), "{out}");
         }
     }

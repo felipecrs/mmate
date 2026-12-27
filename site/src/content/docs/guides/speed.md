@@ -18,7 +18,7 @@ makes it write less. Anything that does is a trade you choose ([below](#what-cha
 - When the router in front of a chat model says which host served a request (OpenRouter does), the audit line
   has `host`, and `mmate status` prints a line under the model:
   `served by BaseTen (24 req, 524 tok/s), ...`. A Responses provider names none.
-- For a request mmate translates to a chat or Responses API, [`timeoutSeconds`](/models/custom/) counts to the
+- For a request mmate translates to another API, [`timeoutSeconds`](/models/custom/) counts to the
   first token of the reply and not only to the headers, and a reply that is not streamed has the same time for
   all of it. A request that never starts ends as a 504, and an error or a clean end that comes before the first
   token ends the request at once. All are error statuses, so a [`fallback`](/guides/fallback/) takes over.

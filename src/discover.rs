@@ -9,7 +9,8 @@
 //!   `architecture.input_modalities` (`image` or not).
 //! - Anthropic: `display_name`, `max_input_tokens`, `max_tokens`, `capabilities.image_input.supported`
 //!   and `capabilities.effort`, from <https://docs.anthropic.com/en/api/models-list>.
-//! - Gemini's own API: `models[].name` (`models/<id>`), `inputTokenLimit`, `outputTokenLimit`.
+//! - Gemini's own API: `models[].name` (`models/<id>`), `displayName`, `inputTokenLimit`, `outputTokenLimit`,
+//!   `supportedGenerationMethods`, from <https://ai.google.dev/api/models>.
 //!
 //! Whatever is missing stays unknown: nothing is refused for lacking metadata.
 
@@ -108,6 +109,8 @@ pub fn problem(name: &str, p: &Provider, used: bool) -> Option<String> {
 fn url_of(p: &Provider) -> String {
     match p.api {
         Api::Messages => p.url("/v1/models?limit=1000"),
+        // shortcut: one page of the most Gemini gives, so follow `nextPageToken` if a provider ever lists more.
+        Api::Gemini => p.url("/models?pageSize=1000"),
         _ => p.url("/models"),
     }
 }
@@ -121,6 +124,13 @@ pub fn parse_list(list: &Value) -> BTreeMap<String, Value> {
         .or_else(|| list.as_array());
     let mut out = BTreeMap::new();
     for m in items.into_iter().flatten() {
+        // Gemini lists embedding and other models too, and says what each one does.
+        if m["supportedGenerationMethods"]
+            .as_array()
+            .is_some_and(|a| !a.iter().any(|x| x == "generateContent"))
+        {
+            continue;
+        }
         let Some(id) = m["id"]
             .as_str()
             .or_else(|| m["name"].as_str().map(|n| n.trim_start_matches("models/")))
@@ -133,6 +143,7 @@ pub fn parse_list(list: &Value) -> BTreeMap<String, Value> {
         // A display name other than the id: Anthropic's `display_name`, OpenRouter's `name`.
         if let Some(name) = m["display_name"]
             .as_str()
+            .or(m["displayName"].as_str())
             .or_else(|| m["id"].as_str().and(m["name"].as_str()))
             .filter(|n| *n != id)
         {

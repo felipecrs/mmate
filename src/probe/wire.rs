@@ -172,6 +172,8 @@ impl Target {
         let p = self.prepare(&probe).ok_or("no such model")?;
         let url = match r.provider.api {
             Api::Messages => r.provider.url(&format!("/v1/{path}")),
+            // Google lists 50 unless asked for more.
+            Api::Gemini if path == "models" => r.provider.url("/models?pageSize=1000"),
             _ => r.provider.url(&format!("/{path}")),
         };
         let mut req = self.client.get(url).timeout(limit);
@@ -325,6 +327,7 @@ impl Target {
 enum Translator {
     Chat(crate::translate::chat::Stream),
     Responses(crate::translate::responses::Stream),
+    Gemini(crate::translate::gemini::Stream),
     Messages,
 }
 
@@ -335,6 +338,7 @@ impl Translator {
             Api::Responses => {
                 Translator::Responses(crate::translate::responses::Stream::new(model, false))
             }
+            Api::Gemini => Translator::Gemini(crate::translate::gemini::Stream::new(model, false)),
             Api::Messages => Translator::Messages,
         }
     }
@@ -342,6 +346,7 @@ impl Translator {
         match self {
             Translator::Chat(s) => s.feed(bytes),
             Translator::Responses(s) => s.feed(bytes),
+            Translator::Gemini(s) => s.feed(bytes),
             Translator::Messages => bytes.to_vec(),
         }
     }
@@ -349,6 +354,7 @@ impl Translator {
         match self {
             Translator::Chat(s) => s.finish(),
             Translator::Responses(s) => s.finish(),
+            Translator::Gemini(s) => s.finish(),
             Translator::Messages => vec![],
         }
     }
@@ -506,6 +512,13 @@ fn read_message(reply: &mut Reply, body: &[u8], api: Api, model: &str) {
     let message = match api {
         Api::Chat => crate::translate::chat::response(&v, model),
         Api::Responses => crate::translate::responses::response(&v, model),
+        Api::Gemini => match crate::translate::gemini::response(&v, model) {
+            Ok((message, _)) => message,
+            Err(e) => {
+                reply.error = e["error"]["message"].as_str().map(str::to_string);
+                return;
+            }
+        },
         Api::Messages => v,
     };
     for b in message["content"].as_array().into_iter().flatten() {

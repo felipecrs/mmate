@@ -28,7 +28,7 @@ tokens does make sessions compact sooner from the start ([below](#choose-the-mod
 
 In Auto mode, set [`autoMode`](/guides/auto-mode/) too. Anthropic cannot check another model's tool
 calls, so without it the calls that need a check are refused while the limit lasts, as in any session
-on your own model. It works with a `chat` or `responses` provider.
+on your own model. It works with a `chat`, `responses` or `gemini` provider.
 
 ## What happens
 
@@ -56,7 +56,7 @@ A session on [`native`](/harnesses/claude-code/#mode-on-native-or-off) is never 
   than 400,000 tokens makes sessions compact sooner, limit or not. Claude Code does not compact
   below 100,000 tokens, so a smaller model cannot take over a long session, and `mmate doctor` says so.
 - **It needs tools.** It runs the same agent: it reads and edits your files.
-- **A PDF in the conversation needs a `messages` provider.** `chat` and `responses` providers refuse
+- **A PDF in the conversation needs a `messages` provider.** `chat`, `responses` and `gemini` providers refuse
   it, so every moved request would fail.
 - **It gets your conversation.** Set it only to a provider you would send your code to.
 

@@ -96,12 +96,36 @@ details.
   carry the working directory, git state and account ids), and `body` is JSON merged over every
   request body. A model's own `drop` and `body` override the provider's.
 - `timeoutSeconds` (default 300) is how long the provider may take to start answering: for a request mmate
-  translates to a chat or Responses API, to the first token of a streamed reply (or to the whole reply when it
+  translates to another API, to the first token of a streamed reply (or to the whole reply when it
   is not streamed), since OpenRouter answers at once and only sends comments while it waits for a host. An
   error or a clean end that comes before the first token ends the request at once. Either way it ends as an
   error status, and a `fallback` takes over. A model that thinks for minutes before it streams anything needs more.
   A model's own `timeoutSeconds` replaces the provider's, so a small model with a `fallback` can switch over
   sooner than a large one on the same provider.
+
+## Google Gemini
+
+Store a key from [Google AI Studio](https://aistudio.google.com/apikey) with `mmate auth add gemini`:
+
+```jsonc partial
+"providers": {
+  "gemini": { "api": "gemini", "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+    "auth": { "credential": "gemini" } }
+},
+"models": {
+  "flash": { "provider": "gemini", "id": "gemini-3.8-flash",
+    "reasoning": { "levels": ["low", "medium", "high"] } }
+}
+```
+
+- `baseUrl` ends with the version. mmate adds `/models/<model>:generateContent`, or `:streamGenerateContent` for a
+  streamed reply, and sends the key in `x-goog-api-key` (`auth.header` names another header, such as `authorization`
+  for a bearer token).
+- Set `reasoning` for thought summaries, and for Claude Code's effort level to reach the model, as
+  [`thinkingLevel`](https://ai.google.dev/gemini-api/docs/thinking). Which levels a model takes differs.
+- A tool turn that another model wrote goes without its
+  [thought signature](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures), which
+  [Translation](/reference/translation/#gemini) explains.
 
 ## Prompt caching and sessions
 
@@ -120,4 +144,4 @@ tool results and tool definitions.
 
 `countTokens` says how Claude Code's token counts are answered: `auto` asks the provider and counts
 locally when it fails, `local` never asks, `provider` relays the provider's answer. Providers on the
-`chat` and `responses` APIs are always counted locally.
+`chat`, `responses` and `gemini` APIs are always counted locally.
