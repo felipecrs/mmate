@@ -98,3 +98,35 @@ session store of the router. A feature that needs memory gets an ADR first.
   all. Only `function` tools count there, since no other is translated. A chat client's `web_search_options`
   follows the same rule. The advisor alone is not refused: the router leaves it out for every provider of the
   user's anyway, and a reply without it makes nothing up.
+
+## Addendum, 2026-12-27
+
+- A `chat` provider with `cacheControl: true` got markers on text only. The one Claude Code puts on the last tool
+  result was lost, with nothing logged, so of a tool loop only the system prompt was marked for the cache. Markers now go where
+  OpenRouter takes them: a text part inside the `tool` message (cache reads reported for that place in
+  [opencode#57199](https://github.com/anomalyco/opencode/issues/57199)), the
+  [tool definition](https://cdn.jsdelivr.net/npm/@openrouter/sdk@1.5.290/esm/models/chatfunctiontool.d.ts), the image
+  part (as OpenRouter's
+  [AI SDK provider](https://github.com/OpenRouterTeam/ai-sdk-provider/blob/7c043a08/src/chat/convert-to-openrouter-chat-messages.ts)
+  sends it, though its SDK types declare none) and the request's own field. A marker with no such place is logged.
+  The same provider puts a tool result's marker on the `tool` message itself, and opencode#57199 is a gateway that
+  reads only that. The text part is what the SDK types declare, so it is the one sent.
+- A Responses client's `text.format` of type `json_object` was dropped. It is emulated with the instruction a chat
+  client's `response_format` already gets. Codex 0.180.0 itself has only `json_schema`.
+- Codex's `namespace` groups and `custom` tools are still not carried, but are logged. 0.180.0 sends its own tools
+  in three groups and each MCP server's in one more. Carrying a group would mean mapping its calls back to the group
+  Codex expects.
+- For the GPT models its catalog marks `use_responses_lite`
+  ([models.json](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json)), Codex sends
+  no `tools`: they travel in an `input` item of type `additional_tools`. With `gpt-6.2-sol` every tool was there, the
+  shell among them (`exec`, a `custom` tool). The item was skipped with nothing logged, and is now logged. Carrying it
+  is a change of its own: without `custom` tools the model would still have no shell.
+- The Codex translation still read only what it carried, so fields, past input items and content parts went with
+  nothing logged. It now keeps a list of what it carries, as the chat completions translation does. What needs
+  nothing done is carried: `include` of `reasoning.encrypted_content`, a `reasoning.context` of `all_turns`, a
+  `reasoning.summary` of `auto` or `detailed` (the thinking a provider returns is the summary) and
+  `prompt_cache_key`, which names the session. An image with a `file` source in an Anthropic request is logged too.
+  Logging is all this does: an image a tool returns still goes as base64 text, the `custom_tool_call_output` of a
+  logged call is still sent without it, which a provider may refuse, and Claude 4.7 and later on a `messages`
+  provider [return no thinking text](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting)
+  to summarize unless asked.

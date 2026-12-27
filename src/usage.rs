@@ -65,15 +65,18 @@ pub struct Scan {
     pending: Vec<u8>,
     whole: Vec<u8>,
     tokens: Tokens,
-    sse: bool,
+    /// Unknown until the body says something other than blank space.
+    sse: Option<bool>,
 }
 
 impl Scan {
     pub fn feed(&mut self, chunk: &[u8]) {
-        if self.whole.is_empty() && self.pending.is_empty() {
-            self.sse = chunk.first() != Some(&b'{');
+        if self.sse.is_none() {
+            // A JSON reply can be padded with blank lines.
+            let first = chunk.iter().find(|b| !b.is_ascii_whitespace());
+            self.sse = first.map(|b| *b != b'{');
         }
-        if !self.sse {
+        if self.sse != Some(true) {
             self.whole.extend_from_slice(chunk);
             return;
         }
@@ -89,7 +92,7 @@ impl Scan {
     }
 
     pub fn finish(&mut self) -> Tokens {
-        if !self.sse {
+        if self.sse != Some(true) {
             return Tokens::of_json(&self.whole);
         }
         self.tokens
@@ -463,6 +466,14 @@ pub fn table(rows: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_space_before_a_json_reply_does_not_make_it_a_stream() {
+        let mut scan = Scan::default();
+        scan.feed(b"\n  ");
+        scan.feed(b"{\"usage\":{\"output_tokens\":7}}");
+        assert_eq!(scan.finish().output, 7);
+    }
 
     const NOW: &str = "2026-12-08T20:00:00.000Z";
 

@@ -14,6 +14,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Text, images, tool calls and results | Carried | Carried |
 | A JSON schema for the reply, one tool call at a time | Carried; left out and logged if the provider refuses it | Carried |
 | Images inside a tool result | Emulated: sent in a user message after the result | Same |
+| Images given by `file_id` | Left out and logged | Same |
 | Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged |
 | `top_k` | Left out and logged | Left out and logged |
@@ -22,6 +23,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | `redacted_thinking` and Anthropic's own server-side results | Skipped: they only record work Anthropic did | Same |
 | Documents, search results, any other block type | Refused | Refused |
 
+- **`cache_control` markers** on a `chat` provider with `cacheControl: true` go on text, images, tool
+  results, tool definitions and the request's own field. A marker on a tool call, on an empty result, or
+  on a tool that is left out (a server tool, or one withdrawn) has no place there, and is logged.
 - **Left out and logged** features are never all that a request asks for. The audit line has them
   under `dropped`. The exception is a JSON schema or the one-tool-call limit a `chat` provider refuses
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
@@ -34,6 +38,28 @@ translated request, and no feature is dropped silently. Each has one of four fat
   answered without it.
 - Emulation is stateless: what it needs travels in a block the client sends back, never in memory
   of the router.
+
+## Codex and other Responses clients
+
+Their requests are translated for a `chat` or `messages` model; a `responses` model gets them as they are.
+
+- **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
+  for one JSON object. A `json_schema` is carried.
+- **Tool groups** (`namespace`) and **`custom` tools** are left out and logged: the model cannot call
+  them. Codex puts its `goals`, `multi_agent_v1` and `message_user` tools in such groups, and the tools of
+  every MCP server.
+- **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*` and a few others) make it send every tool
+  inside an `additional_tools` input item, which is not translated: the model gets no tools, and the log
+  says `additional_tools`. Set Codex's own `model` to a name of yours, such as `big`, and it sends its
+  tools as usual. Mapping a GPT name with `harnesses.codex.models` does not change what Codex sends.
+- **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
+  with every request), `verbosity` or `previous_response_id`; past items such as `custom_tool_call`;
+  content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
+  another provider encrypted.
+- **A reasoning summary** is whatever thinking the provider returns. Claude 4.7 and later return none on a
+  `messages` provider unless asked for it, which mmate does not do.
+- **An image a tool returns** (Codex's `view_image`) goes as base64 text, which the model cannot see. The
+  log says `tool output images`.
 
 ## Web search
 

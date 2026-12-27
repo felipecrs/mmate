@@ -81,7 +81,12 @@ fn strip_images(v: &mut Value) {
         Value::Array(items) => {
             for item in items.iter_mut() {
                 if is_image(&item["type"]) {
-                    *item = json!({ "type": "text", "text": "[an image was here; this model cannot read images]" });
+                    let mut note = json!({ "type": "text", "text": "[an image was here; this model cannot read images]" });
+                    // The client's cache marker stays where the image was.
+                    if let Some(mark) = item.get("cache_control") {
+                        note["cache_control"] = mark.clone();
+                    }
+                    *item = note;
                 } else {
                     strip_images(item);
                 }
@@ -1299,6 +1304,10 @@ mod tests {
         assert!(p.body.get("max_tokens").is_none());
         assert_eq!(p.body["extra"]["b"], 2);
         assert!(p.body.get("reasoning_effort").is_none());
+        // The client's cache marker stays where the image was.
+        let mut marked = json!([{ "type": "image", "cache_control": { "type": "ephemeral" } }]);
+        strip_images(&mut marked);
+        assert_eq!(marked[0]["cache_control"]["type"], "ephemeral");
     }
 
     #[test]
