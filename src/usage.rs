@@ -576,6 +576,8 @@ mod tests {
             json!({"target":"gw","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
             json!({"target":"anthropic","replaces":null,"inputTokens":9_000_000,"outputTokens":0}),
         ];
+        assert_eq!(price("claude-opus-5-6"), Some((4.0, 0.20, 20.0)));
+        assert_eq!(price("claude-fable-5-2"), Some((8.0, 0.20, 40.0)));
         // 0.5M * $2 + 0.5M * $0.1 + 0.1M * $10
         assert!((saved(&rows) - 2.05).abs() < 1e-9);
     }
