@@ -783,6 +783,15 @@ fn drop_gemini(body: &mut Value, drop: &[String]) {
     }
 }
 
+/// Marks the prompt cache ([`crate::translate::mark_cache`]) of a request whose client marks none, unless the config's
+/// `body` sets `cache_control` itself: a block marker that lives a shorter time than that one is refused.
+pub fn mark_cache(r: &Resolved, body: &mut Value) {
+    let set = |b: &Option<Value>| b.as_ref().is_some_and(|b| !b["cache_control"].is_null());
+    if !set(&r.provider.body) && !set(&r.model.body) {
+        crate::translate::mark_cache(body);
+    }
+}
+
 /// The headers that say what a request carries, for the providers that ask for them.
 fn mark(p: &Provider, headers: &mut HeaderMap, request: &Value) {
     if let Some(name) = &p.initiator_header {

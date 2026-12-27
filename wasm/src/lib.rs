@@ -97,7 +97,11 @@ impl Core {
             .config
             .resolve(handle)
             .ok_or_else(|| err(format!("no model \"{handle}\"")))?;
-        let body: Value = serde_json::from_str(request).map_err(err)?;
+        let mut body: Value = serde_json::from_str(request).map_err(err)?;
+        // A chat (streamed) marks no prompt cache of its own, and Claude caches only what is marked.
+        if body["stream"] == true {
+            upstream::mark_cache(&r, &mut body);
+        }
         let p = upstream::prepare(
             &r,
             &body,

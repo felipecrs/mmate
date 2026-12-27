@@ -62,21 +62,31 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
 
 - **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
   for one JSON object. A `json_schema` is carried.
-- **Tool groups** (`namespace`) and **`custom` tools** are left out and logged: the model cannot call
-  them. Codex puts its `goals`, `multi_agent_v1` and `message_user` tools in such groups, and the tools of
-  every MCP server.
-- **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*` and a few others) make it send every tool
-  inside an `additional_tools` input item, which is not translated: the model gets no tools, and the log
-  says `additional_tools`. Set Codex's own `model` to a name of yours, such as `big`, and it sends its
-  tools as usual. Mapping a GPT name with `harnesses.codex.models` does not change what Codex sends.
+- **Codex's tools** are carried wherever it puts them: in `tools`, or, under its newest GPT model names
+  (`gpt-5.6-*`, `gpt-6*` and a few others), in an `additional_tools` input item. A tool in a group (`namespace`)
+  is offered as `group__tool`, such as `mcp__vault__secret_word`, and the call goes back to Codex under its group.
+  A name over 64 characters, the limit of Chat Completions, is shortened.
+  What a group says of itself is added to the system prompt. The agents Codex spawns get
+  their task, and send their answers, as text.
+- **A `custom` tool** takes free text: `exec`, the shell under those GPT names, and `apply_patch`. The model
+  gets a function with one string argument, `input`, and the tool's grammar in its description. No translated API
+  can hold a model to a grammar, so the log says `tool grammar`.
+- **A tool that cannot be carried** is logged, and the request is refused when that would leave the model
+  no tool.
+- **An output that does not follow its call** goes as user text marked as a tool's (`<tool_output>`): context Codex
+  files as a tool's output, what a script reports later (`notify`), or the output of a `local_shell_call`.
+  No translated API takes a result without its call.
+- **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
+  only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
+  such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what
+  Codex sends.
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
-  with every request), `verbosity` or `previous_response_id`; past items such as `custom_tool_call`;
+  with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
   another provider encrypted.
 - **A reasoning summary** is whatever thinking the provider returns. Claude 4.7 and later return none on a
   `messages` provider unless asked for it, which mmate does not do.
-- **An image a tool returns** (Codex's `view_image`) goes as base64 text, which the model cannot see. The
-  log says `tool output images`.
+- **An image a tool returns** (Codex's `view_image`) reaches the model as an image, as in the table above.
 
 ## Web search
 
@@ -88,8 +98,8 @@ Anthropic and OpenAI run web search on their own servers, and a translated reque
   To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
   (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
   fallback on another API refuses the search in place of the first model's error.
-- **Codex's `web_search`** goes with its function tools, so it is left out and logged. A request with
-  no function tool is refused, on a `chat`, `messages` or `gemini` model.
+- **Codex's `web_search`** goes with its own tools, so it is left out and logged. A request with no
+  other tool is refused, on a `chat`, `messages` or `gemini` model.
 - **A chat program's `web_search_options`** is left out and logged when the request has tools of its
   own, and refused when it has none, for a model that is not on a `chat` provider. A `chat` provider
   gets the request as it is.

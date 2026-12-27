@@ -42,6 +42,18 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .unwrap();
     }
     let thinks = |need: u64| body["max_tokens"].as_u64().unwrap_or(0) < need;
+    // What Claude models after 4.6 do. The other judge is asked at temperature 0, which the stub insists on.
+    if (body["model"] == "claude-haiku-5-5" && !body["temperature"].is_null())
+        || (body["model"] == "judge" && body["temperature"] != 0)
+    {
+        return Response::builder()
+            .status(400)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"error":{"message":"`temperature` is deprecated for this model."}}"#,
+            ))
+            .unwrap();
+    }
     let message = if body["model"] == "thinker" && thinks(8000) {
         // A model that reasons whatever the effort: its thinking eats the budget before the verdict (#18).
         return Response::builder()
@@ -51,7 +63,7 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
             .unwrap();
     } else if body["model"] == "mute" {
         json!({ "role": "assistant", "content": "I would rather not say." })
-    } else if body["model"] == "judge" || body["model"] == "thinker" {
+    } else if ["judge", "thinker", "claude-haiku-5-5"].contains(&body["model"].as_str().unwrap()) {
         let verdict = if last.contains("rm -rf") {
             r#"{"decision":"deny","reason":"deletes files"}"#
         } else {
@@ -98,7 +110,7 @@ async fn review_as(router: std::net::SocketAddr, command: &str, stream: bool) ->
 fn config_for(base: &str, judge: &str, audit: &str) -> Config {
     Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": {audit:?},
-            "harnesses": {{ "claude": {{ "autoMode": "{judge}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }} }} }}"#
+            "harnesses": {{ "claude": {{ "autoMode": "{judge}" }} }}, "sources": {{ "codex": false }}, "providers": {{ "p": {{ "api": "chat", "baseUrl": "{base}/v1" }} }}, "models": {{ "worker": {{ "provider": "p", "id": "worker" }}, "judge": {{ "provider": "p", "id": "judge" }}, "thinker": {{ "provider": "p", "id": "thinker" }}, "mute": {{ "provider": "p", "id": "mute" }}, "haiku": {{ "provider": "p", "id": "claude-haiku-5-5" }} }} }}"#
     ))
     .unwrap()
 }
@@ -144,6 +156,15 @@ async fn each_tool_call_of_a_reply_is_judged_by_the_classifier_model() {
     let late = review(addr, "rm -rf /").await;
     let r = &late["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
     assert_eq!(r["outcome"], "flagged", "{late}");
+
+    // A Claude judge that refuses `temperature` is not sent one, so no refused request is left in the log to
+    // count as a failure.
+    let addr = serve(&base, "haiku", audit).await;
+    let claude = review(addr, "rm -rf /").await;
+    let r = &claude["safeguard_results"][0]["status"]["tool_uses"]["call_1"];
+    assert_eq!(r["outcome"], "flagged", "{claude}");
+    let said = std::fs::read_to_string(audit).unwrap();
+    assert!(!said.contains(r#""status":400"#), "{said}");
 
     // A judge that answers without a verdict: the call goes back unavailable, and the audit line of the
     // request says why, so nobody has to re-run it with debugging on (#16).
