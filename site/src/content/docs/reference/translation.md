@@ -47,6 +47,9 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 - **Tool groups** (`namespace`) and **`custom` tools** are left out and logged: the model cannot call
   them. Codex puts its `goals`, `multi_agent_v1` and `message_user` tools in such groups, and the tools of
   every MCP server.
+- **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*`) make it send every tool inside an
+  `additional_tools` input item, which is not translated: the model gets no tools, and the log says
+  `additional_tools`. Under a name of your own, such as `big`, Codex sends its tools as usual.
 
 ## Web search
 

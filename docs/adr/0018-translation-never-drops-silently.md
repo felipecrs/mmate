@@ -102,8 +102,8 @@ session store of the router. A feature that needs memory gets an ADR first.
 ## Addendum, 2026-12-27
 
 - A `chat` provider with `cacheControl: true` got markers on text only. The one Claude Code puts on the last tool
-  result was lost, with nothing logged, so a tool loop was never read from the cache. Markers now go where OpenRouter
-  takes them: a text part inside the `tool` message (cache reads reported for that place in
+  result was lost, with nothing logged, so of a tool loop only the system prompt was marked for the cache. Markers now go where
+  OpenRouter takes them: a text part inside the `tool` message (cache reads reported for that place in
   [opencode#57199](https://github.com/anomalyco/opencode/issues/57199)), the
   [tool definition](https://cdn.jsdelivr.net/npm/@openrouter/sdk@1.5.290/esm/models/chatfunctiontool.d.ts), the image
   part (as OpenRouter's
@@ -116,3 +116,8 @@ session store of the router. A feature that needs memory gets an ADR first.
 - Codex's `namespace` groups and `custom` tools are still not carried, but are logged. 0.180.0 sends its own tools
   in three groups and each MCP server's in one more. Carrying a group would mean mapping its calls back to the group
   Codex expects.
+- For the GPT models its catalog marks `use_responses_lite`
+  ([models.json](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json)), Codex sends
+  no `tools`: they travel in an `input` item of type `additional_tools`. With `gpt-6.2-sol` every tool was there, the
+  shell among them (`exec`, a `custom` tool). The item was skipped with nothing logged, and is now logged. Carrying it
+  is a change of its own: without `custom` tools the model would still have no shell.

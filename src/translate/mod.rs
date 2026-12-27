@@ -137,6 +137,8 @@ fn marks_cache(body: &Value) -> bool {
     marked(body)
         || blocks_of(body)
             .chain(body["tools"].as_array().into_iter().flatten())
+            // A tool a message defines.
+            .chain(definitions(body))
             // The parts of a tool result can carry their own.
             .any(|b| marked(b) || b["content"].as_array().into_iter().flatten().any(marked))
 }
@@ -357,6 +359,7 @@ mod tests {
             json!({ "type": "tool_use", "cache_control": mark.clone() }),
             json!({ "type": "tool_result", "content": "", "cache_control": mark.clone() }),
             json!({ "type": "tool_result", "content": empty }),
+            json!({ "type": "image", "source": { "type": "file", "file_id": "f" }, "cache_control": mark.clone() }),
         ] {
             assert!(dropped(lost.clone()).contains(&"cache_control"), "{lost}");
         }
@@ -370,6 +373,30 @@ mod tests {
             let gaps = gaps(&body, Api::Chat, true);
             assert!(gaps.dropped.contains(&"cache_control"), "{body}");
         }
+        // A tool a message defines again is sent without the old marker, and a marker on the new one counts too.
+        let defined = |old: Value, new: Value| {
+            json!({ "tools": [old], "messages": [{ "role": "system",
+                "content": [{ "type": "tool_addition", "tool": { "type": "tool_definition", "definition": new } }] }] })
+        };
+        let plain = json!({ "name": "ls", "input_schema": {} });
+        let with_mark = json!({ "name": "ls", "input_schema": {}, "cache_control": mark });
+        let again = defined(with_mark.clone(), plain.clone());
+        assert!(
+            gaps(&again, Api::Chat, true)
+                .dropped
+                .contains(&"cache_control")
+        );
+        let new = defined(plain, with_mark);
+        assert!(
+            !gaps(&new, Api::Chat, true)
+                .dropped
+                .contains(&"cache_control")
+        );
+        assert!(
+            gaps(&new, Api::Chat, false)
+                .dropped
+                .contains(&"cache_control")
+        );
     }
 
     #[test]

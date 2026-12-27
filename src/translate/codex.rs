@@ -102,6 +102,12 @@ pub fn gaps(body: &Value, target: &str) -> Gaps {
         };
         drop_once(&mut out, what);
     }
+    // For the models its catalog marks "lite" (gpt-5.6 and later) Codex sends every tool in such an input item,
+    // and none in `tools`. It is not read.
+    let input = body["input"].as_array().into_iter().flatten();
+    if input.into_iter().any(|i| i["type"] == "additional_tools") {
+        out.dropped.push("additional_tools");
+    }
     if !server.is_empty() {
         if !other.iter().any(|t| t["type"] == "function") && body["tool_choice"] != "none" {
             out.refused = Some(only_server_tools(&server, target, "responses"));
@@ -651,6 +657,9 @@ mod tests {
         );
         alone["tool_choice"] = json!("none");
         assert_eq!(gaps(&alone, "chat").refused, None);
+        let lite =
+            json!({ "input": [{ "type": "additional_tools", "role": "developer", "tools": [] }] });
+        assert_eq!(gaps(&lite, "chat").dropped, ["additional_tools"]);
     }
 
     #[test]

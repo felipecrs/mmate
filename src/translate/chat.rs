@@ -5,7 +5,7 @@
 //! after `finish_reason`.
 
 use super::completions::marked;
-use super::{definitions, is_server_tool, withdrawn};
+use super::definitions;
 use serde_json::{Map, Value, json};
 
 /// A tool call of a reply, offered for review: the id is what Claude Code correlates results by.
@@ -102,14 +102,16 @@ fn result_mark(result: &Value) -> Option<&Value> {
 }
 
 /// Whether a `cache_control` marker of the request has no place in the chat one: on a tool call or another kind of
-/// block, on an empty result, or on a tool left out (a server tool, or one withdrawn).
+/// block, on an empty result, on an image with no chat form, or on a tool that is not sent.
 pub(super) fn loses_a_marker(body: &Value) -> bool {
     let marked = |v: &Value| !v["cache_control"].is_null();
-    let gone = withdrawn(body);
-    let left_out =
-        |t: &Value| is_server_tool(t) || t["name"].as_str().is_some_and(|n| gone.contains(&n));
+    let sent: Vec<&Value> = super::client_tools(body).collect();
+    // A server tool, one withdrawn, or one a message defines again is not sent as it is.
+    let left_out = |t: &Value| !sent.iter().any(|s| std::ptr::eq(*s, t));
     super::blocks_of(body).any(|b| match b["type"].as_str() {
-        Some("text" | "image") => false,
+        Some("text") => false,
+        // A `file` source has no chat form.
+        Some("image") => marked(b) && image_url(b).is_none(),
         Some("tool_result") => {
             let images = || !result_images(&b["content"], false).is_empty();
             result_mark(b).is_some() && result_text(b, images()).is_empty()

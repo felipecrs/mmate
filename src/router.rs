@@ -692,7 +692,7 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
 fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
-    // With a length hyper stops at the last byte, so the body is never read to its end, where usage is counted.
+    // With a length hyper stops at the last byte, so the body never reaches the end that `Tracked` waits for.
     // A `HEAD` reply has no body to read, and its length is all it says of one.
     if record.method != "HEAD" {
         headers.remove("content-length");
@@ -2350,7 +2350,7 @@ async fn completions_forward(
     }
     let mut headers = res.headers().clone();
     strip_hop_by_hop(&mut headers);
-    // Without a length the reply is read to its end, where its usage is counted.
+    // Without a length the reply is read to its end, as in `relay`.
     headers.remove("content-length");
     record.status = status.as_u16();
     // A provider can accept a request and then say it failed. Read until it says something, or for a reply that is

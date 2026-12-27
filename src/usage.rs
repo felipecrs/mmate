@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn blank_space_before_a_json_reply_does_not_make_it_a_stream() {
         let mut scan = Scan::default();
-        scan.feed(b"\n\n");
+        scan.feed(b"\n  ");
         scan.feed(b"{\"usage\":{\"output_tokens\":7}}");
         assert_eq!(scan.finish().output, 7);
     }
