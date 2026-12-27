@@ -5,7 +5,7 @@ use crate::auth::write_private;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The header `mmate run` adds; the router takes it out of the request.
@@ -60,6 +60,33 @@ fn value_of(env: &Map<String, Value>, variable: &str) -> Option<String> {
     )
 }
 
+/// The `--settings` Claude Code would take, the last one before `--`: the argument that holds its value, what stands
+/// before the value in it, and the value.
+pub(super) fn last_settings(args: &[OsString]) -> Option<(usize, &'static str, String)> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    (0..end).rev().find_map(|i| {
+        let arg = args[i].to_string_lossy();
+        if let Some(value) = arg.strip_prefix("--settings=") {
+            return Some((i, "--settings=", value.to_string()));
+        }
+        (i > 0 && args[i - 1] == "--settings").then(|| (i, "", arg.into_owned()))
+    })
+}
+
+/// Writes `settings` to a file of mmate's own, named by what it holds, so a session never reads another's. The
+/// router deletes these after a month (`prune_sessions`).
+pub(super) fn own_file(state: &Path, settings: &Value) -> Result<PathBuf, String> {
+    let text = settings.to_string();
+    let digest: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let file = state.join("profiles").join(format!("{digest}.json"));
+    write_private(&file, &text)?;
+    Ok(file)
+}
+
 /// What to start Claude Code with so that its requests name the profile.
 pub struct Named {
     pub args: Vec<OsString>,
@@ -84,15 +111,7 @@ pub fn with_header(
     state: &Path,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Named, String> {
-    // The last `--settings` before `--`: the argument that holds its value, behind what, and the value.
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let yours = (0..end).rev().find_map(|i| {
-        let arg = args[i].to_string_lossy();
-        if let Some(value) = arg.strip_prefix("--settings=") {
-            return Some((i, "--settings=", value.to_string()));
-        }
-        (i > 0 && args[i - 1] == "--settings").then(|| (i, "", arg.into_owned()))
-    });
+    let yours = last_settings(&args);
     let inline = yours
         .as_ref()
         .is_some_and(|(_, _, value)| value.trim_start().starts_with('{'));
@@ -222,15 +241,7 @@ pub fn with_header(
             })
         }
         None => {
-            let text = json!({ "env": { HEADERS: headers } }).to_string();
-            // Named by what it holds, so a session never reads another's.
-            let digest: String = Sha256::digest(text.as_bytes())
-                .iter()
-                .take(8)
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            let file = state.join("profiles").join(format!("{digest}.json"));
-            write_private(&file, &text)?;
+            let file = own_file(state, &json!({ "env": { HEADERS: headers } }))?;
             args.splice(0..0, [OsString::from("--settings"), file.into_os_string()]);
             Ok(Named {
                 args,
