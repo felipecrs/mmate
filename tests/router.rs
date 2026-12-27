@@ -1505,7 +1505,7 @@ async fn a_gemini_tool_turn_carries_its_thought_signature_back() {
         );
     }
     // The last line is that of the whole reply: thinking counts as output.
-    let line = line_of(&dir.join("audit.jsonl"), |l| l["stream"] == false).await;
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["id"] == 2).await;
     assert_eq!(
         (
             line["inputTokens"].as_u64(),
