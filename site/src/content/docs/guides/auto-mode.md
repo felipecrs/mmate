@@ -58,10 +58,15 @@ it.
 When a subagent finishes, Claude Code asks Anthropic to review its work, and sends the subagent's
 whole conversation to `/v1/messages/evaluate_safeguards`. mmate passes that on for a Claude model
 only. For one of yours it answers 404, and Claude Code hands the subagent's report on with a warning
-that nothing reviewed it. The judge above has still checked each of the subagent's tool calls.
+that nothing reviewed it. With `autoMode` set, the judge above has still checked each of the subagent's
+tool calls.
 
 A session that has also used a model of yours with `claude` in its id gets no review at all: the name
 in the request can't tell it from Claude's.
+
+When Claude Code runs its own classifier instead of the server's check, that asks a Sonnet model, with
+your messages and the tool calls. It goes to your model only if you
+[map `sonnet`](/harnesses/claude-code/#choose-a-model).
 
 ## Try a model as the judge
 

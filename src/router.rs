@@ -1653,7 +1653,6 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let anthropic_url = format!("{}{}{}", cfg.harnesses.claude.anthropic, path, query);
 
     if !is_model_call {
-        let mut record = Record::new(&app, &parts.method, &path, None);
         // Claude Code posts conversations to other paths under `/v1/messages/` too: its review of a subagent's work
         // (`evaluate_safeguards`) holds all the subagent read and did. Anthropic gets those of Claude models only.
         let beside = parts.method == Method::POST && path.starts_with("/v1/messages/");
@@ -1662,24 +1661,23 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 Ok(bytes) => bytes,
                 Err(response) => return response,
             };
-            record.harness = harness_of(&parts.headers, false);
-            record.session = claude_session(&parts.headers);
             let parsed = serde_json::from_slice::<Value>(&bytes).ok();
-            let session = record.session.as_deref();
+            let session = claude_session(&parts.headers);
+            let profile = parts.extensions.get();
             if !bytes.is_empty()
-                && of_a_users_model(&app, parsed.as_ref(), session, parts.extensions.get())
+                && of_a_users_model(&app, parsed.as_ref(), session.as_deref(), profile)
             {
-                let message = "not a Claude model's, so not sent to Anthropic";
-                record.model = parsed.and_then(|b| b["model"].as_str().map(str::to_string));
-                record.target = "-".into(); // nothing was sent anywhere
-                record.status = 404;
-                record.error = Some(message.into());
-                return error_response(StatusCode::NOT_FOUND, message);
+                // Not audited: with no reply to show, it would count as a failed request in `mmate status`.
+                return error_response(
+                    StatusCode::NOT_FOUND,
+                    "not a Claude model's, so not sent to Anthropic",
+                );
             }
             reqwest::Body::from(bytes)
         } else {
             reqwest::Body::wrap_stream(body.into_data_stream())
         };
+        let record = Record::new(&app, &parts.method, &path, None);
         return app
             .forward(
                 record,

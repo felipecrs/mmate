@@ -29,16 +29,18 @@ A `POST` under `/v1/messages/` that is not a model call is passed on only when i
 Claude model's: a Claude id that `/v1/messages` would not send to a provider. A body that cannot be
 read, or that holds messages and names no model, is held back. So is every review of a session that a
 model of the user's with `claude` in its id has answered, since the name cannot tell the two apart.
-What is held back gets a 404 and an audit line.
+What is held back gets a 404. It gets no audit line: with no reply to show, one counts as a failed
+request, and `mmate status` then asks for attention after every subagent.
 
 The upstream ids of all models were considered instead: discovery lists Claude's own ids, so that
 held back the reviews of sessions on Claude.
 
 ## Consequences
 
-- A subagent on a model of the user's is not reviewed as a whole. Each of its tool calls still is, by
-  `autoMode`'s judge. This holds under a Claude main session too: the subagent's files and command
-  output stay away from Anthropic, and the parent is warned.
+- A subagent on a model of the user's is not reviewed as a whole, under a Claude main session too,
+  and the parent is warned. With `autoMode` set, each of its tool calls was still checked.
+- This covers the review only. Claude Code's own classifier, used without the server check, sends a
+  subagent's tool calls to a Sonnet model as an ordinary request, which goes where `sonnet` is mapped.
 - A session that uses both a provider's Claude model and Claude has no subagent reviewed by Anthropic.
 - A provider whose ids do not say `claude`, but whose replies name a Claude model that is neither
   configured nor mapped, still gets through. So does a review right after the router restarts.

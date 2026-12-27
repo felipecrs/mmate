@@ -480,7 +480,9 @@ async fn a_thread_is_continued_on_claude_only() {
 /// Claude Code's review of a subagent's work holds the subagent's whole conversation.
 #[tokio::test]
 async fn anthropic_does_not_review_a_model_of_the_users() {
-    let r = rig("", false).await;
+    let audit = std::env::temp_dir().join(format!("mmate-held-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let r = rig(audit.to_str().unwrap(), false).await;
     let path = "/v1/messages/evaluate_safeguards";
     let of = |model: &str| json!({ "model": model, "messages": [] });
     // An upstream id (what a reply of theirs names), a model, a mapped alias, a mapped Claude id, a mapped family,
@@ -508,6 +510,9 @@ async fn anthropic_does_not_review_a_model_of_the_users() {
         .unwrap();
     assert_eq!(unread.status(), 404);
     assert!(r.anthropic.lock().unwrap().is_empty());
+    // Nor does `mmate status` count them as failed requests.
+    let logged = std::fs::read_to_string(&audit).unwrap_or_default();
+    assert_eq!(logged, "");
     // A Claude model's goes on unchanged, as does what holds no conversation.
     for (path, body) in [
         (path, of("claude-opus-5-5")),
@@ -521,6 +526,7 @@ async fn anthropic_does_not_review_a_model_of_the_users() {
             (path, Some(&body))
         );
     }
+    let _ = std::fs::remove_file(&audit);
 }
 
 /// A reply of a provider's Claude model names a Claude id too: its session tells the two apart.
