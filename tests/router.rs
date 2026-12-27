@@ -523,6 +523,325 @@ async fn a_thread_is_continued_on_claude_only() {
     assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
 }
 
+#[tokio::test]
+async fn a_cooldown_is_the_model_that_failed() {
+    init();
+    let (good, _, _) = fake("gateway", false).await;
+    let (dead, dead_hits) = counting(500, None).await;
+    // Answers 500 once, then 200.
+    let flaky = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let flaky_addr = flaky.local_addr().unwrap();
+    let flaky_hits = Arc::new(AtomicUsize::new(0));
+    let counted = flaky_hits.clone();
+    let reply = move || async move {
+        let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+        let status = if first { 500 } else { 200 };
+        let body = r#"{"type":"message","role":"assistant","content":[]}"#;
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(flaky, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+          "providers": {{
+            "good": {{ "api": "messages", "baseUrl": "http://{good}" }},
+            "dead": {{ "api": "messages", "baseUrl": "http://{dead}" }},
+            "flaky": {{ "api": "messages", "baseUrl": "http://{flaky_addr}" }}
+          }},
+          "models": {{
+            "ok": {{ "provider": "good", "id": "o" }},
+            "seer": {{ "provider": "dead", "id": "s", "vision": true }},
+            "blind": {{ "provider": "good", "id": "b", "vision": false, "imageModel": "seer", "fallback": ["ok"] }},
+            "chained": {{ "provider": "dead", "id": "c", "fallback": ["ok"] }},
+            "shaky": {{ "provider": "flaky", "id": "f", "fallback": ["ok"] }},
+            "after": {{ "provider": "dead", "id": "a", "fallback": ["shaky"] }},
+            "spoken": {{ "provider": "dead", "id": "p", "fallback": ["shaky"] }}
+          }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg.clone()).await.unwrap();
+    let send = async |path: &str, model: &str, content: serde_json::Value| {
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content }] });
+        let res = client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let who = res.headers().get("x-mmate-model").cloned();
+        assert_eq!(res.status(), 200, "{model}");
+        res.bytes().await.unwrap();
+        who.unwrap()
+    };
+    let text = async |model: &str| send("/v1/messages", model, json!("hi")).await;
+    let hits = |counter: &AtomicUsize| counter.swap(0, Ordering::SeqCst);
+
+    // A failing `imageModel` leaves the model that asked for it alone.
+    let image = json!([{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA==" } }]);
+    assert_eq!(send("/v1/messages", "blind", image.clone()).await, "ok");
+    assert_eq!(text("blind").await, "blind");
+    assert_eq!(send("/v1/messages", "blind", image).await, "ok");
+    assert_eq!(hits(&dead_hits), 1);
+    // A success ends the cooldown.
+    assert_eq!(text("shaky").await, "ok");
+    assert_eq!(text("after").await, "shaky");
+    assert_eq!(text("shaky").await, "shaky");
+    assert_eq!(flaky_hits.load(Ordering::SeqCst), 3);
+    // Chat completions skip too.
+    hits(&dead_hits);
+    for _ in 0..2 {
+        send("/v1/chat/completions", "spoken", json!("hi")).await;
+    }
+    assert_eq!(hits(&dead_hits), 1);
+}
+
+/// A tool call written as text, or a malformed one, is the model's slip: the provider is up.
+#[tokio::test]
+async fn a_models_own_slip_starts_no_cooldown() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    let slips = Arc::new(AtomicUsize::new(0));
+    let counted = slips.clone();
+    let reply = move |uri: axum::http::Uri| async move {
+        let path = uri.path().to_string();
+        let said = |body: serde_json::Value| body.to_string();
+        let slip = json!({ "candidates": [{ "content": { "role": "model", "parts": [] },
+            "finishReason": "MALFORMED_FUNCTION_CALL" }] });
+        let (kind, body) = if path.contains("/v1/messages") {
+            let ok = json!({ "type": "message", "role": "assistant", "content": [] });
+            ("application/json", said(ok))
+        } else {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if path.ends_with("/chat/completions") {
+                let leaked = json!({ "role": "assistant", "content": "Now.<tool_call>`true`\n</tool_call>" });
+                let body = json!({ "choices": [{ "message": leaked, "finish_reason": "stop" }] });
+                ("application/json", said(body))
+            } else if path.contains(":streamGenerateContent") {
+                ("text/event-stream", format!("data: {slip}\n\n"))
+            } else {
+                ("application/json", said(slip))
+            }
+        };
+        Response::builder()
+            .header("content-type", kind)
+            .body(Body::from(body))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+          "providers": {{
+            "g": {{ "api": "gemini", "baseUrl": "http://{up}/v1beta" }},
+            "c": {{ "api": "chat", "baseUrl": "http://{up}" }},
+            "ok": {{ "api": "messages", "baseUrl": "http://{up}" }}
+          }},
+          "models": {{
+            "gem": {{ "provider": "g", "id": "gemini-x", "fallback": ["ok"] }},
+            "texty": {{ "provider": "c", "id": "t", "fallback": ["ok"] }},
+            "ok": {{ "provider": "ok", "id": "o" }}
+          }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let send = async |path: &str, model: &str, stream: bool| {
+        let body = json!({ "model": model, "stream": stream, "messages": [{ "role": "user", "content": "hi" }] });
+        let res = client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        res.bytes().await.unwrap();
+    };
+    for (path, model, stream) in [
+        ("/v1/messages", "gem", false),
+        ("/v1/messages", "gem", true),
+        ("/v1/chat/completions", "gem", false),
+        ("/v1/messages", "texty", false),
+    ] {
+        for _ in 0..2 {
+            send(path, model, stream).await;
+        }
+        assert_eq!(
+            slips.swap(0, Ordering::SeqCst),
+            2,
+            "{path} {model} {stream}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_config_reload_tries_every_model_again() {
+    init();
+    let (good, _, _) = fake("gateway", false).await;
+    let (dead, dead_hits) = counting(500, None).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+          "providers": {{
+            "good": {{ "api": "messages", "baseUrl": "http://{good}" }},
+            "dead": {{ "api": "messages", "baseUrl": "http://{dead}" }}
+          }},
+          "models": {{
+            "ok": {{ "provider": "good", "id": "o" }},
+            "chained": {{ "provider": "dead", "id": "c", "fallback": ["ok"] }}
+          }} }}"#
+    ))
+    .unwrap();
+    let (app, state) = router::app(cfg.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = async || {
+        let res = client()
+            .post(format!("http://{addr}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(json!({ "model": "chained", "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        res.bytes().await.unwrap();
+    };
+    ask().await;
+    ask().await;
+    assert_eq!(dead_hits.load(Ordering::SeqCst), 1);
+    state.reload(cfg);
+    ask().await;
+    assert_eq!(dead_hits.load(Ordering::SeqCst), 2);
+}
+
+/// A provider that answers every request with `status` and the `retry-after` given, counting them.
+async fn counting(status: u16, wait: Option<&'static str>) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let reply = move || async move {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let mut res = Response::builder().status(status);
+        if let Some(wait) = wait {
+            res = res.header("retry-after", wait);
+        }
+        res.body(Body::from(r#"{"error":{"message":"no"}}"#))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    (addr, hits)
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_is_skipped_for_a_while() {
+    init();
+    let (good, gateway, _) = fake("gateway", false).await;
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let (dead, dead_hits) = counting(500, None).await;
+    let (limited, limited_hits) = counting(429, None).await;
+    let (back, back_hits) = counting(503, Some("0")).await;
+    let (brief, brief_hits) = counting(500, Some("1")).await;
+    let config = |cooldown: &str| {
+        Config::parse(&format!(
+            r#"{{
+          "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, {cooldown}
+          "providers": {{
+            "good": {{ "api": "messages", "baseUrl": "http://{good}" }},
+            "dead": {{ "api": "messages", "baseUrl": "http://{dead}" }},
+            "limited": {{ "api": "messages", "baseUrl": "http://{limited}" }},
+            "back": {{ "api": "messages", "baseUrl": "http://{back}" }},
+            "brief": {{ "api": "messages", "baseUrl": "http://{brief}" }}
+          }},
+          "models": {{
+            "ok": {{ "provider": "good", "id": "o" }},
+            "chained": {{ "provider": "dead", "id": "c", "fallback": ["ok"] }},
+            "back": {{ "provider": "back", "id": "b", "fallback": ["ok"] }},
+            "brief": {{ "provider": "brief", "id": "r", "fallback": ["ok"] }},
+            "both": {{ "provider": "limited", "id": "l", "fallback": ["dead"] }},
+            "dead": {{ "provider": "dead", "id": "d" }},
+            "limited": {{ "provider": "limited", "id": "m" }},
+            "mixed": {{ "provider": "good", "id": "x", "fallback": ["dead"] }}
+          }},
+          "harnesses": {{ "claude": {{
+            "anthropic": "http://{an}",
+            "models": {{ "haiku": "dead", "sonnet": "limited", "opus": "mixed" }},
+            "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x", "opus": "claude-opus-x" }},
+            "fallbackToNative": true
+          }} }}
+        }}"#
+        ))
+        .unwrap()
+    };
+    let (router, _handle) = router::spawn(config("")).await.unwrap();
+    let ask = async |router: SocketAddr, model: &str| {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status();
+        res.bytes().await.unwrap();
+        status
+    };
+    let hits = |counter: &AtomicUsize| counter.swap(0, Ordering::SeqCst);
+
+    // A chain goes past it, and a `retry-after` of nothing leaves no cooldown.
+    for _ in 0..2 {
+        assert_eq!(ask(router, "chained").await, 200);
+        assert_eq!(ask(router, "back").await, 200);
+    }
+    assert_eq!((hits(&dead_hits), hits(&back_hits)), (1, 2));
+    assert_eq!(gateway.lock().unwrap().len(), 4);
+    // The provider's `retry-after` replaces `cooldownSeconds`.
+    for wait in [0, 0, 1100] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        assert_eq!(ask(router, "brief").await, 200);
+    }
+    assert_eq!(hits(&brief_hits), 2);
+    // The last of a chain is tried all the same, and so is a model asked for by itself.
+    for _ in 0..2 {
+        assert_eq!(ask(router, "both").await, 500);
+        assert_eq!(ask(router, "dead").await, 500);
+    }
+    assert_eq!((hits(&limited_hits), hits(&dead_hits)), (1, 4));
+
+    // An alias with `fallbackToNative` goes straight to Claude, but not over a rate limit.
+    let (router, _other) = router::spawn(config("")).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(ask(router, "claude-haiku-9").await, 200);
+        assert_eq!(ask(router, "claude-sonnet-9").await, 429);
+    }
+    assert_eq!((hits(&dead_hits), hits(&limited_hits)), (1, 2));
+    assert_eq!(anthropic.lock().unwrap().len(), 2);
+    // Only its fallback is cooling: the model itself answers, not Claude.
+    assert_eq!(ask(router, "claude-opus-9").await, 200);
+    assert_eq!(anthropic.lock().unwrap().len(), 2);
+
+    let (router, _off) = router::spawn(config(r#""cooldownSeconds": 0,"#))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(ask(router, "chained").await, 200);
+    }
+    assert_eq!(hits(&dead_hits), 2);
+}
+
 /// Claude Code's review of a subagent's work holds the subagent's whole conversation.
 #[tokio::test]
 async fn anthropic_does_not_review_a_model_of_the_users() {

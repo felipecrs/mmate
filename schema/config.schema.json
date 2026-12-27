@@ -56,6 +56,15 @@
         "string",
         "null"
       ]
+    },
+    "cooldownSeconds": {
+      "description": "How long, in seconds, later requests skip a model that answered 429, 402 or 5xx, or did not answer in time,\nand go to its fallback. The provider's `retry-after` wins. Never more than an hour. 0 turns it off. Default: 60.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
     }
   },
   "additionalProperties": false,

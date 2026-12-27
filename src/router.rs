@@ -76,7 +76,14 @@ pub struct App {
     threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
+    /// The models requests skip for their fallback (`cooldownSeconds`): until when, and what they answered. In memory
+    /// only.
+    cooling: Mutex<std::collections::HashMap<String, (Instant, StatusCode)>>,
 }
+
+/// `cooldownSeconds` when unset, and the longest a `retry-after` is honoured.
+const COOLDOWN: u64 = 60;
+const MAX_COOLDOWN: u64 = 3600;
 
 /// The conversations kept for the claim check: the sessions and subagents at work at once.
 const KEPT_THREADS: usize = 32;
@@ -731,6 +738,8 @@ impl App {
         cfg.listen.port = current.listen.port;
         cfg.audit_log = current.audit_log.clone();
         *self.cfg.write().unwrap() = Arc::new(cfg);
+        // The change may be the fix for what a model was skipped for.
+        self.cooling.lock().unwrap().clear();
     }
 
     /// How long a model may take to start answering: its own `timeoutSeconds`, else its provider's.
@@ -775,7 +784,34 @@ impl App {
             stuck: Default::default(),
             threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
+            cooling: Mutex::new(Default::default()),
         }
+    }
+
+    /// What `handle` answered, while requests still skip it for that.
+    fn cooling(&self, handle: &str) -> Option<StatusCode> {
+        let (until, status) = *self.cooling.lock().unwrap().get(handle)?;
+        (Instant::now() < until).then_some(status)
+    }
+
+    /// Notes an answer of `handle`, a model with something to skip to.
+    fn heard(&self, handle: &str, res: &Response<Body>) {
+        let status = res.status();
+        let default = self.cfg().cooldown_seconds.unwrap_or(COOLDOWN);
+        let mut cooling = self.cooling.lock().unwrap();
+        if status.is_success() {
+            cooling.remove(handle);
+        }
+        if default == 0 || !worth_a_fallback(status) || res.extensions().get::<Slip>().is_some() {
+            return;
+        }
+        let asked = res.headers().get("retry-after");
+        let seconds = asked
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(default)
+            .min(MAX_COOLDOWN);
+        let until = Instant::now() + Duration::from_secs(seconds);
+        cooling.insert(handle.to_string(), (until, status));
     }
 
     async fn forward(
@@ -1307,7 +1343,9 @@ async fn with_fallbacks(
         Some(Route::Tap {
             handle,
             fallback: Some(claude),
-        }) if cfg.resolve(handle).is_some() => Some((handle.clone(), claude.clone())),
+        }) => cfg
+            .resolve(handle)
+            .map(|r| (r.handle.to_string(), claude.clone())),
         _ => None,
     };
     let chain: Vec<String> = match route {
@@ -1325,7 +1363,33 @@ async fn with_fallbacks(
     };
     // A 404 stops a chain before its end, so only a model with no `fallback` list goes to Claude on one.
     let alone = chain.is_empty();
+    // Every model there is to try is cooling down, and the last one's failure is one Claude answers for.
+    if let Some((handle, model)) = &claude
+        && let Some(body) = &parsed
+    {
+        let models = if alone {
+            std::slice::from_ref(handle)
+        } else {
+            &chain
+        };
+        let cooling = |m: &String| app.cooling(&answering(&cfg, m, body));
+        if models.iter().all(|m| cooling(m).is_some())
+            && let Some(last) = models.last()
+            && let Some(status) = cooling(last).filter(StatusCode::is_server_error)
+        {
+            let status = status.as_u16();
+            let why = format!("{last} is cooling down after {status}, fell back to {model}");
+            return ask_claude(app, parts, bytes, model.clone(), why).await;
+        }
+    }
+    let asked_alone = claude.as_ref().filter(|_| alone);
+    let asked_alone = asked_alone
+        .zip(parsed.as_ref())
+        .map(|((handle, _), body)| answering(&cfg, handle, body));
     let res = along(app.clone(), parts, bytes.clone(), parsed, chain).await;
+    if let Some(who) = asked_alone {
+        app.heard(&who, &res);
+    }
     match claude {
         // Opt-in: a delegate whose provider is gone is answered by Claude instead.
         Some((handle, model))
@@ -1340,12 +1404,51 @@ async fn with_fallbacks(
             );
             // The failed attempt is over: its audit line must not wait for Claude's answer.
             drop(res);
-            let mut request = switch::request(parts, bytes);
-            request.extensions_mut().insert(ToClaude { model, why });
-            retryable(serve(State(app), request).await).await
+            ask_claude(app, parts, bytes, model, why).await
         }
         _ => res,
     }
+}
+
+/// Sends the request to the Claude model that answers for one of the user's.
+async fn ask_claude(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    model: String,
+    why: String,
+) -> Response<Body> {
+    let mut request = switch::request(parts, bytes);
+    request.extensions_mut().insert(ToClaude { model, why });
+    retryable(serve(State(app), request).await).await
+}
+
+/// Marks an error that is the model's own slip (a tool call written as text, a malformed one): the router says
+/// "overloaded" so the harness retries, and the provider is up, so it starts no cooldown.
+#[derive(Clone)]
+struct Slip;
+
+/// Marks `res` when `error` is a slip: only a translator says "overloaded" of a reply that did arrive.
+fn mark_slip(res: &mut Response<Body>, error: &Value) {
+    if error["error"]["type"] == "overloaded_error" {
+        res.extensions_mut().insert(Slip);
+    }
+}
+
+/// The `imageModel` that answers instead of `r`, for a new image that `r` cannot see.
+fn image_stand_in<'a>(cfg: &'a Config, r: &Resolved<'a>, body: &Value) -> Option<Resolved<'a>> {
+    let other = r.model.image_model.as_deref().filter(|_| !r.model.vision)?;
+    cfg.resolve(other)
+        .filter(|_| crate::upstream::has_new_image(body))
+}
+
+/// The handle of the model that answers when `handle` is asked for `body`: a cooldown is that model's.
+fn answering(cfg: &Config, handle: &str, body: &Value) -> String {
+    let Some(r) = cfg.resolve(handle) else {
+        return handle.to_string();
+    };
+    let r = image_stand_in(cfg, &r, body).unwrap_or(r);
+    r.handle.to_string()
 }
 
 /// A Claude model to send this request to as it is, instead of where its route says, and why.
@@ -1369,9 +1472,15 @@ async fn along(
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
+        // The last is tried however it is doing: there is nothing after it.
+        let who = answering(&app.cfg(), handle, &parsed);
+        if i < last && app.cooling(&who).is_some() {
+            continue;
+        }
         parsed["model"] = json!(handle);
         let request = switch::request(parts, Bytes::from(parsed.to_string()));
         let mut res = retryable(serve(State(app.clone()), request).await).await;
+        app.heard(&who, &res);
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
@@ -1793,10 +1902,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     };
     let mut handle = handle;
     debug_tail(&app, &parsed);
-    if !r.model.vision
-        && crate::upstream::has_new_image(&parsed)
-        && let Some(other) = r.model.image_model.as_deref().and_then(|h| cfg.resolve(h))
-    {
+    if let Some(other) = image_stand_in(&cfg, &r, &parsed) {
         handle = other.handle.to_string();
         r = other;
     }
@@ -2318,24 +2424,25 @@ async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         let why = format!("mmate: {}", cfg.no_model(asked));
         return openai_error(StatusCode::NOT_FOUND, &why);
     };
-    let new_image = crate::upstream::has_new_image(&parsed);
     let chain: Vec<&str> = std::iter::once(first.handle)
         .chain(first.model.fallback.iter().map(String::as_str))
         .collect();
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
         let mut r = cfg.resolve(handle).expect("a fallback names a model");
-        if !r.model.vision
-            && new_image
-            && let Some(other) = r.model.image_model.as_deref().and_then(|h| cfg.resolve(h))
-        {
-            r = other;
+        r = image_stand_in(&cfg, &r, &parsed).unwrap_or(r);
+        let who = r.handle.to_string();
+        if i < last && app.cooling(&who).is_some() {
+            continue;
         }
         let mut res = if r.provider.api == Api::Chat {
             completions_forward(&app, &parts, &r, &parsed, asked).await
         } else {
             completions_pivot(&app, &parts, &r, &parsed).await
         };
+        if last > 0 {
+            app.heard(&who, &res);
+        }
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
@@ -2574,6 +2681,9 @@ async fn completions_pivot(
         if let Some(wait) = head.headers.get("retry-after") {
             res.headers_mut().insert("retry-after", wait.clone());
         }
+        if head.extensions.get::<Slip>().is_some() {
+            res.extensions_mut().insert(Slip);
+        }
         return res;
     };
     let created = now_ms() / 1000;
@@ -2790,7 +2900,9 @@ async fn chat_call(
                         record.status = status;
                         record.error = e["error"]["message"].as_str().map(str::to_string);
                         let status = StatusCode::from_u16(status).expect("a status");
-                        return json_response(status, &e);
+                        let mut res = json_response(status, &e);
+                        mark_slip(&mut res, &e);
+                        return res;
                     }
                 },
                 Err(e) => Err(e),
@@ -2845,10 +2957,12 @@ async fn chat_call(
                 // 529 is Anthropic's "overloaded": the harness retries it.
                 record.status = 529;
                 record.error = Some(LEAKED.into());
-                json_response(
+                let mut res = json_response(
                     StatusCode::from_u16(529).expect("a status"),
                     &json!({ "type": "error", "error": { "type": "overloaded_error", "message": LEAKED } }),
-                )
+                );
+                res.extensions_mut().insert(Slip);
+                res
             }
             Ok(mut message) => {
                 if let Some(g) = &guard {
@@ -2901,7 +3015,9 @@ async fn chat_call(
             record.error = e["error"]["message"]
                 .as_str()
                 .map(|m| m.chars().take(400).collect());
-            return json_response(StatusCode::BAD_GATEWAY, &e);
+            let mut res = json_response(StatusCode::BAD_GATEWAY, &e);
+            mark_slip(&mut res, &e);
+            return res;
         }
     }
     let chunks = futures_util::stream::iter(held.into_iter().map(Ok)).chain(chunks);
