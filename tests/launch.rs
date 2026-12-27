@@ -344,6 +344,146 @@ fn a_proxy_of_the_users_is_the_routers_to_use_and_one_in_their_settings_keeps_th
     );
 }
 
+/// npm installs a harness on Windows as a `.cmd`, which cmd.exe cannot hand a line break: what it runs is started, by
+/// `mmate claude` and `mmate codex` alike.
+#[cfg(windows)]
+#[test]
+fn a_harness_from_npm_gets_every_argument_as_typed() {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "no node on this runner");
+        eprintln!("skipped: node is not on the PATH");
+        return;
+    }
+    let s = Setup::new();
+    let cmd = s.dir.join("harness.cmd");
+    std::fs::write(
+        &cmd,
+        "@ECHO off\r\n  SET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        s.dir.join("cli.js"),
+        "require('fs').writeFileSync(process.env.SEEN, JSON.stringify(process.argv.slice(2)))",
+    )
+    .unwrap();
+    let typed = ["line1\nline2", r#"{"a":"b c"}"#, "a&b", "%PATH%", ""];
+    for (harness, bypass) in [("claude", false), ("codex", true)] {
+        s.run_with(harness, &typed, bypass, |c| {
+            c.env(format!("MMATE_REAL_{}", harness.to_uppercase()), &cmd);
+        });
+        // The file itself: `run_with` takes the quotes out of what it returns.
+        let seen = std::fs::read_to_string(s.dir.join("seen.txt")).unwrap();
+        let seen: Vec<String> = serde_json::from_str(&seen).unwrap();
+        assert_eq!(seen, typed, "{harness}");
+    }
+}
+
+/// Programs capture what the shim prints, and the router a session starts outlives it: it must not hold those pipes. And
+/// the shim is written over and removed while sessions run it.
+#[cfg(windows)]
+#[test]
+fn a_running_windows_shim_holds_no_pipe_open_and_is_replaced_and_removed() {
+    use std::io::Read;
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+    let s = Setup::new();
+    let state = s.dir.join("state");
+    let shims = state.join("shims");
+    // A harness that runs until its `STOP` file is there, for five minutes at most.
+    let waits = s.dir.join("waits.cmd");
+    std::fs::write(
+        &waits,
+        "@echo off\r\necho up> \"%~dp0%STOP%.up\"\r\n:wait\r\nif exist \"%~dp0%STOP%\" exit /b 0\r\n\
+         if exist \"%~dp0stop-all\" exit /b 0\r\nset /a n+=1\r\nif %n% geq 300 exit /b 1\r\n\
+         ping -n 2 127.0.0.1 >nul\r\ngoto wait\r\n",
+    )
+    .unwrap();
+    // However the test ends, so do the sessions.
+    struct Sessions(PathBuf, Vec<Child>);
+    impl Drop for Sessions {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("stop-all"), "");
+            for child in &mut self.1 {
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut sessions = Sessions(s.dir.clone(), Vec::new());
+    let env = |c: &mut Command| {
+        c.env("MMATE_STATE", &state)
+            .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+            .env("MMATE_REAL_CODEX", &waits)
+            .env_remove("MMATE_BYPASS")
+            .env_remove("MMATE_MODE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    };
+    let shim = |stop: &str| {
+        let mut c = Command::new("codex");
+        env(&mut c);
+        c.env("PATH", &shims).env("STOP", stop);
+        c
+    };
+    let up = |stop: &str| {
+        let file = s.dir.join(format!("{stop}.up"));
+        for _ in 0..600 {
+            if file.is_file() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the session {stop} did not start");
+    };
+    let mmate = |args: &[&str]| {
+        let mut c = Command::new(MMATE);
+        env(&mut c);
+        c.args(args)
+            .env("PATH", s.dir.join("empty"))
+            .env("LOCALAPPDATA", s.dir.join("empty"))
+            .env("USERPROFILE", s.dir.join("empty"))
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let out = mmate(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    ok(&["install", "shims"]);
+
+    // The first session starts the router; a second one keeps it running.
+    let mut first = shim("stop-first").stdout(Stdio::piped()).spawn().unwrap();
+    let mut pipe = first.stdout.take().unwrap();
+    sessions.1.push(first);
+    let (closed, on_close) = std::sync::mpsc::channel();
+    std::thread::spawn(move || closed.send(pipe.read_to_end(&mut Vec::new()).is_ok()));
+    up("stop-first");
+    let mut other = Command::new(MMATE);
+    env(&mut other);
+    other.arg("codex").env("STOP", "stop-other");
+    sessions.1.push(other.spawn().unwrap());
+    up("stop-other");
+    std::fs::write(s.dir.join("stop-first"), "").unwrap();
+    assert!(
+        on_close.recv_timeout(Duration::from_secs(30)).is_ok(),
+        "the output of an ended session is still open"
+    );
+
+    // Two generations of the shim running: written over in between, then removed.
+    sessions.1.push(shim("stop-old").spawn().unwrap());
+    up("stop-old");
+    ok(&["install", "shims"]);
+    sessions.1.push(shim("stop-new").spawn().unwrap());
+    up("stop-new");
+    ok(&["uninstall", "shims"]);
+    assert!(!shims.join("codex.exe").exists());
+}
+
 /// `install shims` writes a launcher for each harness on the PATH, which runs the harness through mmate, and the real harness
 /// is never the shim itself.
 #[test]
@@ -370,25 +510,67 @@ fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
         }
         c.output().unwrap()
     };
-    let out = mmate(&["install", "shims"], &empty, true);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     let shims = state.join("shims");
-    let written: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().collect();
-    assert_eq!(written.len(), 1, "only codex is installed: {written:?}");
+    // Windows: the shim of an older mmate is reported, and replaced.
+    let old = shims.join("codex.cmd");
+    if cfg!(windows) {
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::write(&old, "@echo off\r\n").unwrap();
+        let doctor = mmate(&["doctor"], &empty, true);
+        let text = String::from_utf8_lossy(&doctor.stdout);
+        assert!(
+            text.contains("the codex shim is from an older mmate"),
+            "{text}"
+        );
+    }
+    // Twice: a shim is written over.
+    for _ in 0..2 {
+        let out = mmate(&["install", "shims"], &empty, true);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let mut written: Vec<_> = std::fs::read_dir(&shims)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    // Only codex is installed.
+    let wanted: &[&str] = if cfg!(windows) {
+        &["codex.exe", "codex.exe.real"]
+    } else {
+        &["codex"]
+    };
+    assert_eq!(written, wanted);
+
+    // Under another state folder these shims are still shims, not the real harness.
+    if cfg!(windows) {
+        let other = s.dir.join("other-state");
+        Command::new(MMATE)
+            .args(["install", "shims"])
+            .env("MMATE_STATE", &other)
+            .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+            .env("PATH", &shims)
+            .env_remove("MMATE_REAL_CODEX")
+            .output()
+            .unwrap();
+        assert!(!other.join("shims").join("codex.exe").exists());
+    }
 
     // With only the shim folder on the PATH there is no real harness to find.
     let doctor = mmate(&["doctor"], &shims, false);
     let text = String::from_utf8_lossy(&doctor.stdout);
     assert!(text.contains("--   Codex is not installed"), "{text}");
 
-    // The shim runs `mmate codex`, which runs the real one.
+    // Started by name, as a program does it (which on Windows passes over a `.cmd`), the shim runs `mmate codex`, which
+    // runs the real one. What was typed reaches it, a first `--` included.
     let seen = s.dir.join("seen.txt");
-    let ran = Command::new(written[0].path())
-        .args(["exec", "hi"])
+    let ran = Command::new("codex")
+        .args(["--", "--help"])
+        .env("PATH", &shims)
         .env("MMATE_BYPASS", "1")
         .env("MMATE_STATE", &state)
         .env("MMATE_REAL_CODEX", s.tool())
@@ -400,11 +582,8 @@ fn a_shim_runs_the_tool_through_mmate_and_is_never_its_own_real_tool() {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
-    assert!(
-        std::fs::read_to_string(&seen)
-            .unwrap()
-            .contains("ARGS exec hi")
-    );
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(seen.contains("ARGS -- --help"), "{seen}");
 
     let out = mmate(&["uninstall", "shims"], &empty, false);
     assert!(out.status.success());
