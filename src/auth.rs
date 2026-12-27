@@ -368,6 +368,9 @@ fn claude_renewal(real: PathBuf) -> std::process::Command {
         .env("MMATE_MODE", "off")
         // A router restarted inside a session has its `http://api.anthropic.com`: the login would go in clear text.
         .env_remove("ANTHROPIC_BASE_URL")
+        // Not the folder that started the router: `-p` asks for no trust, so that project's settings would run its
+        // hooks and could send the login elsewhere.
+        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
     renew
 }
@@ -988,12 +991,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renewing_the_claude_login_takes_no_base_url_from_the_environment() {
+    fn the_claude_renewal_takes_nothing_from_where_the_router_started() {
         let renew = claude_renewal("claude".into());
         assert!(
             renew
                 .get_envs()
                 .any(|(name, value)| name == "ANTHROPIC_BASE_URL" && value.is_none())
+        );
+        assert_eq!(
+            renew.get_current_dir(),
+            Some(crate::config::home().as_path())
         );
     }
 
