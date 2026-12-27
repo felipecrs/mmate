@@ -140,6 +140,7 @@ impl Env {
             // A shell with `mise activate` would have the lookups ask mise.
             "__MISE_DIFF",
             "__MISE_ORIG_PATH",
+            "__MISE_ACTIVATE_DIR",
         ] {
             c.env_remove(name);
         }
@@ -958,69 +959,88 @@ fn the_keychain_tool_is_yours_not_one_of_the_folder_mmate_runs_in() {
 
 #[test]
 fn under_mise_activate_a_pin_on_the_path_does_not_choose_the_program_that_renews() {
-    let env = Env::new(&format!(
-        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
-             "providers": {{ "x": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }} }} }},
-             "models": {{ "x": {{ "provider": "x", "id": "x" }} }} }}"#,
-        free_port()
-    ));
-    let codex = stale_codex_login(&env);
-    // Your codex starts `node` by name, as npm's does.
-    env.script(
-        "bin",
-        "codex",
-        "call node\r\necho %* >> \"%~dp0%~n0.seen\"",
-        "node\necho \"$@\" >> \"$0.seen\"",
-    );
-    // The folder an activated shell puts on the PATH for the project's pins.
-    for (folder, name) in [
-        ("project/pinned", "codex"),
-        ("project/pinned", "node"),
-        ("bin", "node"),
+    // Where `mise` is found: on the PATH from before the activation; in the folder the activation added for it,
+    // as when it is run by its full path; in its default folder, which is all that is left after `mise x`.
+    for (folder, activated) in [
+        ("activate", true),
+        ("bin", true),
+        ("home/.local/bin", false),
     ] {
+        let env = Env::new(&format!(
+            r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+                 "providers": {{ "x": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }} }} }},
+                 "models": {{ "x": {{ "provider": "x", "id": "x" }} }} }}"#,
+            free_port()
+        ));
+        let codex = stale_codex_login(&env);
+        // Your codex is one `mise` installed, on no PATH but the one `mise` has for the home folder. It starts
+        // `node` by name, as npm's does.
+        env.script(
+            "installed",
+            "codex",
+            "call node\r\necho %* >> \"%~dp0%~n0.seen\"",
+            "node\necho \"$@\" >> \"$0.seen\"",
+        );
+        // The folder an activated shell puts on the PATH for the project's pins.
+        for (folder, name) in [
+            ("project/pinned", "codex"),
+            ("project/pinned", "node"),
+            ("installed", "node"),
+        ] {
+            env.script(
+                folder,
+                name,
+                "echo ran >> \"%~dp0%~n0.seen\"",
+                "echo ran >> \"$0.seen\"",
+            );
+        }
+        // A `mise` whose `env --json`, asked from home, has the PATH without the project's folder.
         env.script(
             folder,
-            name,
-            "echo ran >> \"%~dp0%~n0.seen\"",
-            "echo ran >> \"$0.seen\"",
+            "mise",
+            "type \"%~dp0env.json\"",
+            "read -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
         );
-    }
-    // A `mise` whose `env --json`, asked from home, has the PATH without that folder.
-    env.script(
-        "bin",
-        "mise",
-        "type \"%~dp0env.json\"",
-        "read -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
-    );
-    let yours = serde_json::json!({ "PATH": env.path().to_str().unwrap() });
-    std::fs::write(env.dir.join("bin/env.json"), yours.to_string()).unwrap();
+        let mut yours = vec![env.dir.join("installed")];
+        yours.extend(std::env::split_paths(&env.path()));
+        let yours = std::env::join_paths(yours).unwrap();
+        let json = serde_json::json!({ "PATH": yours.to_str().unwrap() });
+        std::fs::write(env.dir.join(folder).join("env.json"), json.to_string()).unwrap();
 
-    let mut dirs = vec![env.dir.join("project/pinned")];
-    dirs.extend(std::env::split_paths(&env.path()));
-    let run = Run(env
-        .in_project(&["check", "x"])
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env("__MISE_DIFF", "set by mise activate")
-        .env("__MISE_ORIG_PATH", env.path())
-        .env("CODEX_HOME", &codex)
-        .output()
-        .unwrap());
-    assert_eq!(
-        env.seen_in("project/pinned", "codex"),
-        "",
-        "the pinned codex ran: {run}"
-    );
-    assert_eq!(
-        env.seen("codex").lines().count(),
-        1,
-        "your codex renews: {run}"
-    );
-    assert_eq!(
-        env.seen_in("project/pinned", "node"),
-        "",
-        "your codex ran the pinned node: {run}"
-    );
-    assert_ne!(env.seen("node"), "", "{run}");
+        let mut dirs = vec![env.dir.join("project/pinned")];
+        if folder == "activate" {
+            dirs.push(env.dir.join(folder));
+        }
+        dirs.extend(std::env::split_paths(&env.path()));
+        let mut check = env.in_project(&["check", "x"]);
+        check
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .env("__MISE_DIFF", "set by mise")
+            .env("CODEX_HOME", &codex);
+        if activated {
+            check.env("__MISE_ORIG_PATH", env.path());
+        }
+        if folder == "activate" {
+            check.env("__MISE_ACTIVATE_DIR", env.dir.join(folder));
+        }
+        let run = Run(check.output().unwrap());
+        assert_eq!(
+            env.seen_in("project/pinned", "codex"),
+            "",
+            "mise in {folder}: the pinned codex ran: {run}"
+        );
+        assert_eq!(
+            env.seen_in("installed", "codex").lines().count(),
+            1,
+            "mise in {folder}: your codex renews: {run}"
+        );
+        assert_eq!(
+            env.seen_in("project/pinned", "node"),
+            "",
+            "mise in {folder}: your codex ran the pinned node: {run}"
+        );
+        assert_ne!(env.seen_in("installed", "node"), "", "{run}");
+    }
 }
 
 /// `xdg-open` is handed the sign-in address.

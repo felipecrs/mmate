@@ -73,10 +73,21 @@ fn own_path(home: &Path) -> Option<OsString> {
 }
 
 /// The `mise` that mmate asks for itself. A project can pin a tool called `mise` too, so an activated shell's PATH
-/// is read as it was before the activation.
+/// is read as it was before the activation. The activation adds `mise`'s own folder after saving that PATH and
+/// records it apart; `mise x` records neither, so `mise`'s default folder comes last.
+// shortcut: under `mise x` run inside a project, a pinned tool named `mise` would still be asked; telling them apart
+// means decoding `__MISE_DIFF`.
 fn own_mise(home: &Path) -> Option<PathBuf> {
-    let path = std::env::var_os("__MISE_ORIG_PATH").or_else(|| std::env::var_os("PATH"));
-    on_path_in("mise", Some(home), path)
+    let var = std::env::var_os;
+    let added = var("__MISE_ACTIVATE_DIR").map(PathBuf::from);
+    let path = var("__MISE_ORIG_PATH")
+        .or_else(|| var("PATH"))
+        .unwrap_or_default();
+    let dirs = added
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .chain([home.join(".local").join("bin")]);
+    on_path_in("mise", Some(home), std::env::join_paths(dirs).ok())
 }
 
 /// `find_own` for a `command` that may also be a path, taken from the home folder. One that is not found gives a
