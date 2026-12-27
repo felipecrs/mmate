@@ -7,7 +7,6 @@ use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
@@ -120,29 +119,15 @@ struct Tool<'a> {
     spec: &'a Value,
 }
 
-/// What Chat Completions takes of a function name
-/// ([openai-python](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/function_definition.py));
-/// Codex allows an MCP tool 128.
-const NAME_LIMIT: usize = 64;
-
 /// The one name of a tool in a namespace, as Codex's own code mode builds it: the default namespace adds nothing.
-/// A name over [`NAME_LIMIT`] is cut, with a hash of the whole to keep two that start alike apart.
+/// A name too long for Chat Completions is cut ([`super::short_name`]).
 fn flat(namespace: Option<&str>, name: &str) -> String {
     let whole = match namespace {
         None | Some(DEFAULT_NAMESPACE) => name.into(),
         Some(ns) if ns.ends_with('_') || name.starts_with('_') => format!("{ns}{name}"),
         Some(ns) => format!("{ns}__{name}"),
     };
-    if whole.len() <= NAME_LIMIT {
-        return whole;
-    }
-    let hash: String = Sha256::digest(whole.as_bytes())
-        .iter()
-        .take(4)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let start: String = whole.chars().take(NAME_LIMIT - 1 - hash.len()).collect();
-    format!("{start}_{hash}")
+    super::short_name(&whole).into_owned()
 }
 
 fn runs_here(spec: &Value) -> bool {
@@ -612,7 +597,13 @@ pub fn request(body: &Value) -> Value {
                 if let Some(last) = blocks.last_mut() {
                     *last = marked(last.take(), item);
                 }
-                if role == "system" || role == "developer" {
+                let system_role = role == "system" || role == "developer";
+                // Once the model has answered, `system` must not change: Claude refuses a request whose
+                // prompt differs from the one it thought under. The message goes where it was said.
+                if system_role && messages.iter().any(|m| m["role"] == "assistant") {
+                    blocks.retain(|b| b["type"] == "text");
+                    push(&mut messages, "user", blocks);
+                } else if system_role {
                     for b in &blocks {
                         system.push_str(&format!("\n\n{}", b["text"].as_str().unwrap_or("")));
                         if !b["cache_control"].is_null() {
@@ -748,7 +739,8 @@ fn usage(u: &Value) -> Value {
         + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
     let output = u["output_tokens"].as_u64().unwrap_or(0);
     json!({ "input_tokens": input, "output_tokens": output, "total_tokens": input + output,
-        "input_tokens_details": { "cached_tokens": cached }, "output_tokens_details": { "reasoning_tokens": 0 } })
+        "input_tokens_details": { "cached_tokens": cached, "cache_write_tokens": u["cache_creation_input_tokens"].as_u64().unwrap_or(0) },
+        "output_tokens_details": { "reasoning_tokens": 0 } })
 }
 
 fn item_of(block: &Value, n: usize, names: &Names) -> Option<Value> {
@@ -912,8 +904,14 @@ impl Stream {
             }
             "message_delta" => {
                 self.stop = v["delta"]["stop_reason"].as_str().map(String::from);
-                if let Some(n) = v["usage"]["output_tokens"].as_u64() {
-                    self.usage["output_tokens"] = json!(n);
+                // A translated model says 0 input in `message_start`: the real counts come here.
+                if !self.usage.is_object() {
+                    self.usage = json!({});
+                }
+                for (k, n) in v["usage"].as_object().into_iter().flatten() {
+                    if !n.is_null() {
+                        self.usage[k] = n.clone();
+                    }
                 }
             }
             "message_stop" => self.complete(out),
@@ -1369,7 +1367,7 @@ mod tests {
             "input": [{ "type": "function_call", "call_id": "l", "name": long, "namespace": "mcp__v", "arguments": "{}" }] });
         let r = request(&body);
         let sent = r["tools"][0]["name"].as_str().unwrap();
-        assert_eq!(sent.len(), NAME_LIMIT);
+        assert_eq!(sent.len(), crate::translate::NAME_LIMIT);
         assert_ne!(r["tools"][1]["name"], sent);
         assert_eq!(r["messages"][0]["content"][0]["name"], sent);
         let back = Names::of(&body).item("fc_0", "l", sent, "{}");
@@ -1503,6 +1501,38 @@ mod tests {
         );
         assert!(!text.contains("response.completed"), "{text}");
         assert!(s.finish().is_empty(), "nothing follows a failure");
+    }
+
+    #[test]
+    fn a_translated_models_input_counts_come_with_the_last_event() {
+        let mut s = Stream::new("m", Names::default());
+        let mut out = vec![];
+        for e in [
+            json!({ "type": "message_start", "message": { "id": "m", "usage": { "input_tokens": 0, "output_tokens": 0 } } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "input_tokens": 9, "cache_read_input_tokens": 4, "output_tokens": 2 } }),
+            json!({ "type": "message_stop" }),
+        ] {
+            out.extend(s.feed(format!("data: {e}\n").as_bytes()));
+        }
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"input_tokens\":13"), "{text}");
+    }
+
+    #[test]
+    fn a_later_developer_message_leaves_the_system_prompt_alone() {
+        let said = |role: &str, text: &str| json!({ "type": "message", "role": role, "content": [{ "type": "input_text", "text": text }] });
+        let input = [
+            said("developer", "a"),
+            said("user", "hi"),
+            said("assistant", "ok"),
+            said("developer", "b"),
+        ];
+        let r = request(&json!({ "input": input }));
+        assert_eq!(r["system"], "a");
+        assert_eq!(
+            r["messages"][2],
+            json!({ "role": "user", "content": [{ "type": "text", "text": "b" }] })
+        );
     }
 
     #[test]

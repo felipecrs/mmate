@@ -144,6 +144,8 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
     let mut calls = vec![];
     while let Some(r) = rest.strip_prefix(&invoke) {
         let (name, r) = r.split_once("\">")?;
+        // A model calls the tool by the name it was told, which may be the short one.
+        let name = super::long_name(name, tools);
         let schema = &tools.iter().find(|t| t["name"] == name)?["input_schema"];
         let mut input = Map::new();
         let mut r = r.trim_start();
