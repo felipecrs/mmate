@@ -7,7 +7,6 @@ use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
@@ -120,29 +119,15 @@ struct Tool<'a> {
     spec: &'a Value,
 }
 
-/// What Chat Completions takes of a function name
-/// ([openai-python](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/function_definition.py));
-/// Codex allows an MCP tool 128.
-const NAME_LIMIT: usize = 64;
-
 /// The one name of a tool in a namespace, as Codex's own code mode builds it: the default namespace adds nothing.
-/// A name over [`NAME_LIMIT`] is cut, with a hash of the whole to keep two that start alike apart.
+/// A name too long for Chat Completions is cut ([`super::short_name`]).
 fn flat(namespace: Option<&str>, name: &str) -> String {
     let whole = match namespace {
         None | Some(DEFAULT_NAMESPACE) => name.into(),
         Some(ns) if ns.ends_with('_') || name.starts_with('_') => format!("{ns}{name}"),
         Some(ns) => format!("{ns}__{name}"),
     };
-    if whole.len() <= NAME_LIMIT {
-        return whole;
-    }
-    let hash: String = Sha256::digest(whole.as_bytes())
-        .iter()
-        .take(4)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let start: String = whole.chars().take(NAME_LIMIT - 1 - hash.len()).collect();
-    format!("{start}_{hash}")
+    super::short_name(&whole).into_owned()
 }
 
 fn runs_here(spec: &Value) -> bool {
@@ -754,7 +739,8 @@ fn usage(u: &Value) -> Value {
         + u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
     let output = u["output_tokens"].as_u64().unwrap_or(0);
     json!({ "input_tokens": input, "output_tokens": output, "total_tokens": input + output,
-        "input_tokens_details": { "cached_tokens": cached }, "output_tokens_details": { "reasoning_tokens": 0 } })
+        "input_tokens_details": { "cached_tokens": cached, "cache_write_tokens": u["cache_creation_input_tokens"].as_u64().unwrap_or(0) },
+        "output_tokens_details": { "reasoning_tokens": 0 } })
 }
 
 fn item_of(block: &Value, n: usize, names: &Names) -> Option<Value> {
@@ -1381,7 +1367,7 @@ mod tests {
             "input": [{ "type": "function_call", "call_id": "l", "name": long, "namespace": "mcp__v", "arguments": "{}" }] });
         let r = request(&body);
         let sent = r["tools"][0]["name"].as_str().unwrap();
-        assert_eq!(sent.len(), NAME_LIMIT);
+        assert_eq!(sent.len(), crate::translate::NAME_LIMIT);
         assert_ne!(r["tools"][1]["name"], sent);
         assert_eq!(r["messages"][0]["content"][0]["name"], sent);
         let back = Names::of(&body).item("fc_0", "l", sent, "{}");

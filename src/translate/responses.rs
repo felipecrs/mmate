@@ -168,7 +168,8 @@ fn signature(item: &Value) -> Option<String> {
 
 fn usage(u: &Value) -> Value {
     json!({ "prompt_tokens": u["input_tokens"], "completion_tokens": u["output_tokens"],
-        "prompt_tokens_details": { "cached_tokens": u["input_tokens_details"]["cached_tokens"] } })
+        "prompt_tokens_details": { "cached_tokens": u["input_tokens_details"]["cached_tokens"],
+            "cache_write_tokens": u["input_tokens_details"]["cache_write_tokens"] } })
 }
 
 /// The chat `finish_reason` of a Responses object.
@@ -230,14 +231,9 @@ pub fn response(r: &Value, model: &str) -> Value {
         "content_filter" => "refusal",
         _ => "end_turn",
     };
-    let u = usage(&r["usage"]);
-    let cached = u["prompt_tokens_details"]["cached_tokens"]
-        .as_u64()
-        .unwrap_or(0);
     json!({ "id": format!("msg_{}", r["id"].as_str().unwrap_or("0").trim_start_matches("resp_")), "type": "message", "role": "assistant",
         "model": model, "content": content, "stop_reason": stop, "stop_sequence": null,
-        "usage": { "input_tokens": u["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached), "cache_read_input_tokens": cached,
-            "cache_creation_input_tokens": 0, "output_tokens": u["completion_tokens"].as_u64().unwrap_or(0) } })
+        "usage": chat::usage(&usage(&r["usage"])) })
 }
 
 /// The `response` object of the last `response.completed` (or `.incomplete`) event of a whole SSE body.

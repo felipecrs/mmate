@@ -145,6 +145,8 @@ impl Core {
     }
 
     /// Turns the provider's stream into Anthropic's, chunk by chunk.
+    // shortcut: a tool name over 64 characters comes back short from a `chat` provider, here and in `reply`, which
+    // are not given the request. VS Code caps its MCP names at 64; pass the tools in when another source has longer.
     pub fn stream(&self, handle: &str) -> Result<Stream, JsError> {
         let r = self
             .config

@@ -1545,6 +1545,10 @@ async fn a_responses_reply_has_its_usage_counted() {
         let done = json!({ "id": "resp_1", "object": "response", "status": "completed",
             "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }],
             "usage": { "input_tokens": 100, "input_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 20 }, "output_tokens": 7 } });
+        if asked.contains("boom") {
+            let failed = json!({ "type": "response.failed", "response": { "error": { "message": "it broke" } } });
+            return format!("data: {failed}\n\n");
+        }
         if !asked.contains("\"stream\":true") {
             return done.to_string();
         }
@@ -1599,6 +1603,89 @@ async fn a_responses_reply_has_its_usage_counted() {
             "{line}"
         );
     }
+    // A reply that fails is logged as the 502 the client gets.
+    let res = client()
+        .post(format!("http://{router}/v1/messages"))
+        .header("content-type", "application/json")
+        .body(
+            json!({ "model": "translated", "messages": [{ "role": "user", "content": "boom" }] })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["error"].is_string()).await;
+    assert_eq!(
+        (&line["status"], &line["error"]),
+        (&json!(502), &json!("it broke")),
+        "{line}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tool name over Chat Completions' 64 characters goes short and comes back whole, and a reply that is no JSON is
+/// logged as the 502 the client gets.
+#[tokio::test]
+async fn a_chat_provider_gets_short_tool_names_and_gives_long_ones_back() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    let app = Router::new().fallback(|asked: String| async move {
+        if asked.contains("boom") {
+            return "<html>".to_string();
+        }
+        let asked: Value = serde_json::from_str(&asked).unwrap();
+        // The call is of the tool the history names, which must be the one offered.
+        let name = asked["messages"][1]["tool_calls"][0]["function"]["name"].clone();
+        assert_eq!(name, asked["tools"][0]["function"]["name"]);
+        json!({ "id": "c", "choices": [{ "finish_reason": "tool_calls", "message": { "tool_calls": [
+                { "id": "c2", "function": { "name": name, "arguments": "{}" } }] } }],
+            "usage": { "prompt_tokens": 100, "completion_tokens": 7,
+                "prompt_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 20 } } })
+        .to_string()
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-long-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "c": { "api": "chat", "baseUrl": format!("http://{up}") } },
+            "models": { "m": { "provider": "c", "id": "x" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let ask = |body: Value| {
+        client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+    };
+    let long = "mcp__server__".repeat(6);
+    let answer = ask(json!({ "model": "m", "tools": [{ "name": long, "input_schema": {} }], "messages": [
+            { "role": "user", "content": "go" },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "c1", "name": long, "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "ok" }] }] }))
+    .await
+    .unwrap()
+    .bytes()
+    .await
+    .unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["content"][0]["name"], long.as_str(), "{answer}");
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["status"] == 200).await;
+    assert_eq!(line["cacheWriteTokens"], 20, "{line}");
+    let res = ask(json!({ "model": "m", "messages": [{ "role": "user", "content": "boom" }] }))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 502);
+    let line = line_of(&dir.join("audit.jsonl"), |l| l["error"].is_string()).await;
+    assert_eq!(line["status"], 502, "{line}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
