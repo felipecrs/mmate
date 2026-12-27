@@ -2117,11 +2117,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     } else {
         "messages"
     };
-    let mut left = crate::translate::codex::gaps(&parsed, target);
-    // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
-    if r.provider.api == Api::Chat && parsed["text"]["format"]["strict"] == true {
-        left.dropped.push("strict");
-    }
+    let left = crate::translate::codex::gaps(&parsed, target);
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)

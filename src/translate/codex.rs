@@ -28,25 +28,38 @@ fn unpack(enc: &str) -> Option<(String, String)> {
     Some((v["t"].as_str()?.to_string(), v["s"].as_str()?.to_string()))
 }
 
+/// The block for a part of a message's content; `None` for one that has none.
+fn block_of(p: &Value, assistant: bool) -> Option<Value> {
+    match p["type"].as_str()? {
+        "input_text" | "output_text" | "text" => {
+            Some(marked(json!({ "type": "text", "text": p["text"] }), p))
+        }
+        "input_image" if !assistant => {
+            let url = p["image_url"].as_str().or(p["image_url"]["url"].as_str())?;
+            if let Some(rest) = url.strip_prefix("data:") {
+                let (meta, data) = rest.split_once(',')?;
+                let media = meta.split(';').next()?;
+                Some(marked(
+                    json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } }),
+                    p,
+                ))
+            } else {
+                Some(marked(
+                    json!({ "type": "image", "source": { "type": "url", "url": url } }),
+                    p,
+                ))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn blocks_of(content: &Value, assistant: bool) -> Vec<Value> {
     match content {
         Value::String(s) => vec![json!({ "type": "text", "text": s })],
         Value::Array(parts) => parts
             .iter()
-            .filter_map(|p| match p["type"].as_str()? {
-                "input_text" | "output_text" | "text" => Some(marked(json!({ "type": "text", "text": p["text"] }), p)),
-                "input_image" if !assistant => {
-                    let url = p["image_url"].as_str().or(p["image_url"]["url"].as_str())?;
-                    if let Some(rest) = url.strip_prefix("data:") {
-                        let (meta, data) = rest.split_once(',')?;
-                        let media = meta.split(';').next()?;
-                        Some(marked(json!({ "type": "image", "source": { "type": "base64", "media_type": media, "data": data } }), p))
-                    } else {
-                        Some(marked(json!({ "type": "image", "source": { "type": "url", "url": url } }), p))
-                    }
-                }
-                _ => None,
-            })
+            .filter_map(|p| block_of(p, assistant))
             .collect(),
         _ => vec![],
     }
@@ -79,8 +92,179 @@ const SERVER_TOOLS: [&str; 5] = [
     "mcp",
 ];
 
-/// The tools of a Responses request that [`request`] leaves out (it carries `function` tools only), for a model on a
-/// `target` provider: refused when it has server tools and that leaves it no tool.
+/// Request fields that [`request`] or the reply carries; `prompt_cache_key` names the session, which the router
+/// reads. `reasoning`, `text`, `store` and `include` are looked into.
+const CARRIED: [&str; 16] = [
+    "model",
+    "instructions",
+    "input",
+    "stream",
+    "max_output_tokens",
+    "temperature",
+    "top_p",
+    "cache_control",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "prompt_cache_key",
+    "reasoning",
+    "text",
+    "store",
+    "include",
+];
+
+/// Fields left out and logged by name; any other is "unknown fields".
+const LEFT_OUT: [&str; 18] = [
+    "access_programs",
+    "background",
+    "client_metadata",
+    "context_management",
+    "conversation",
+    "max_tool_calls",
+    "metadata",
+    "previous_response_id",
+    "prompt",
+    "prompt_cache_options",
+    "prompt_cache_retention",
+    "request_country",
+    "safety_identifier",
+    "service_tier",
+    "stream_options",
+    "top_logprobs",
+    "truncation",
+    "user",
+];
+
+/// Input items [`request`] does not read, by `type`: those of Codex 0.180.0 and `item_reference`. For the models its
+/// catalog marks "lite" (gpt-5.6 and later) Codex sends every tool in `additional_tools`, and none in `tools`.
+const SKIPPED_ITEMS: [&str; 13] = [
+    "additional_tools",
+    "agent_message",
+    "compaction",
+    "compaction_trigger",
+    "configuration_update",
+    "context_compaction",
+    "custom_tool_call",
+    "image_generation_call",
+    "item_reference",
+    "local_shell_call",
+    "tool_search_call",
+    "tool_search_output",
+    "web_search_call",
+];
+
+/// The fields, input items and content parts of a Responses request that [`request`] leaves out.
+fn left_out(body: &Value, target: &str, out: &mut Gaps) {
+    for (key, value) in body.as_object().into_iter().flatten() {
+        if value.is_null() || *value == false || CARRIED.contains(&key.as_str()) {
+            continue;
+        }
+        let name = LEFT_OUT.iter().find(|k| **k == key.as_str());
+        drop_once(out, name.copied().unwrap_or("unknown fields"));
+    }
+    if body["store"] == true {
+        drop_once(out, "store");
+    }
+    // The reply's reasoning items carry `encrypted_content`, asked for or not.
+    let include = body["include"].as_array().into_iter().flatten();
+    if include
+        .into_iter()
+        .any(|v| *v != "reasoning.encrypted_content")
+    {
+        drop_once(out, "include");
+    }
+    if body["tool_choice"].is_object() && body["tool_choice"]["name"].is_null() {
+        drop_once(out, "tool_choice");
+    }
+    for (key, value) in body["reasoning"].as_object().into_iter().flatten() {
+        let what = match key.as_str() {
+            "effort" => continue,
+            // The reply carries the whole thinking as its summary, which is what these ask for.
+            "summary" | "generate_summary" if *value == "auto" || *value == "detailed" => continue,
+            "summary" | "generate_summary" => "reasoning summary",
+            "context" => "reasoning context",
+            _ => "unknown fields",
+        };
+        if !value.is_null() {
+            drop_once(out, what);
+        }
+    }
+    for (key, value) in body["text"].as_object().into_iter().flatten() {
+        match key.as_str() {
+            _ if value.is_null() => {}
+            "format" => {
+                if value["description"].is_string() {
+                    drop_once(out, "description");
+                }
+                // The Messages API has no `strict`: a chat provider is asked to follow the schema, not made to.
+                if target == "chat" && value["strict"] == true {
+                    drop_once(out, "strict");
+                }
+            }
+            "verbosity" => drop_once(out, "verbosity"),
+            _ => drop_once(out, "unknown fields"),
+        }
+    }
+    let tools = body["tools"].as_array().into_iter().flatten();
+    if tools
+        .into_iter()
+        .any(|t| t["type"] == "function" && t["strict"] == true)
+    {
+        drop_once(out, "strict");
+    }
+    for item in body["input"].as_array().into_iter().flatten() {
+        match item["type"].as_str().unwrap_or("message") {
+            "message" => {
+                let role = item["role"].as_str().unwrap_or("user");
+                let system = role == "system" || role == "developer";
+                for p in item["content"].as_array().into_iter().flatten() {
+                    // A system message keeps its text only.
+                    if block_of(p, role == "assistant")
+                        .is_some_and(|b| !system || b["type"] == "text")
+                    {
+                        continue;
+                    }
+                    let what = match p["type"].as_str() {
+                        Some("input_image") if p["file_id"].is_string() => "file images",
+                        Some("input_image") if system => "system images",
+                        Some("input_file") => "input_file",
+                        Some("input_audio") => "input_audio",
+                        _ => "unknown content parts",
+                    };
+                    drop_once(out, what);
+                }
+            }
+            // Only thinking this router packed can go back.
+            "reasoning" => {
+                if item["encrypted_content"]
+                    .as_str()
+                    .and_then(unpack)
+                    .is_none()
+                {
+                    drop_once(out, "reasoning");
+                }
+            }
+            "function_call" => {}
+            // A list goes as its JSON text: an image in it is base64 that the model cannot see.
+            "function_call_output" | "custom_tool_call_output" => {
+                for p in item["output"].as_array().into_iter().flatten() {
+                    match p["type"].as_str() {
+                        Some("input_text") => {}
+                        Some("input_image") => drop_once(out, "tool output images"),
+                        _ => drop_once(out, "unknown content parts"),
+                    }
+                }
+            }
+            kind => {
+                let name = SKIPPED_ITEMS.iter().find(|k| **k == kind);
+                drop_once(out, name.copied().unwrap_or("unknown input items"));
+            }
+        }
+    }
+}
+
+/// What [`request`] leaves out of a Responses request, for a model on a `target` provider: refused when it has server
+/// tools and that leaves it no tool (it carries `function` tools only).
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
     let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
@@ -102,12 +286,7 @@ pub fn gaps(body: &Value, target: &str) -> Gaps {
         };
         drop_once(&mut out, what);
     }
-    // For the models its catalog marks "lite" (gpt-5.6 and later) Codex sends every tool in such an input item,
-    // and none in `tools`. It is not read.
-    let input = body["input"].as_array().into_iter().flatten();
-    if input.into_iter().any(|i| i["type"] == "additional_tools") {
-        out.dropped.push("additional_tools");
-    }
+    left_out(body, target, &mut out);
     if !server.is_empty() {
         if !other.iter().any(|t| t["type"] == "function") && body["tool_choice"] != "none" {
             out.refused = Some(only_server_tools(&server, target, "responses"));
@@ -640,6 +819,66 @@ mod tests {
             "image/png"
         );
         assert_eq!(r["messages"][2]["content"][0]["tool_use_id"], "c1");
+    }
+
+    #[test]
+    fn what_the_translation_leaves_out_is_logged() {
+        // What Codex 0.180.0 sends that is carried or emulated, and the fields that ask for nothing.
+        let fine = json!({ "model": "m", "instructions": "x", "stream": true, "store": false, "tool_choice": "auto",
+            "parallel_tool_calls": true, "prompt_cache_key": "s", "include": ["reasoning.encrypted_content"],
+            "reasoning": { "effort": "low", "summary": "auto" }, "background": false,
+            "text": { "format": { "type": "json_schema", "name": "a", "schema": {} } },
+            "tools": [{ "type": "function", "name": "ls", "strict": false }],
+            "input": [
+                { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "x" }] },
+                { "role": "user", "content": "hi" },
+                { "type": "message", "role": "user", "content": [{ "type": "input_image", "image_url": "http://x/a.png" }] },
+                { "type": "reasoning", "encrypted_content": pack("t", "s") },
+                { "type": "function_call", "call_id": "1", "name": "ls", "arguments": "{}" },
+                { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_text", "text": "a" }] } ] });
+        assert_eq!(gaps(&fine, "chat").dropped, Vec::<&str>::new());
+
+        let lost = json!({ "client_metadata": {}, "previous_response_id": "r", "store": true, "new_field": 1,
+            "include": ["web_search_call.results"], "tool_choice": { "type": "allowed_tools" },
+            "reasoning": { "summary": "concise", "context": "all_turns" },
+            "text": { "verbosity": "low", "format": { "type": "json_schema", "strict": true, "description": "d" } },
+            "tools": [{ "type": "function", "name": "ls", "strict": true }],
+            "input": [
+                { "type": "message", "role": "developer", "content": [{ "type": "input_image", "image_url": "http://x/a.png" }] },
+                { "type": "message", "role": "user", "content": [{ "type": "input_file", "file_id": "f" },
+                    { "type": "input_image", "file_id": "f" }, { "type": "input_audio" }] },
+                { "type": "reasoning", "encrypted_content": "gAAAA" },
+                { "type": "custom_tool_call", "call_id": "1", "name": "apply_patch", "input": "x" },
+                { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_image", "image_url": "data:image/png;base64,AA" }] },
+                { "type": "item_reference", "id": "i" },
+                { "type": "brand_new_item" } ] });
+        let want = [
+            "previous_response_id",
+            "client_metadata",
+            "unknown fields",
+            "store",
+            "include",
+            "tool_choice",
+            "reasoning summary",
+            "reasoning context",
+            "verbosity",
+            "description",
+            "strict",
+            "system images",
+            "input_file",
+            "file images",
+            "input_audio",
+            "reasoning",
+            "custom_tool_call",
+            "tool output images",
+            "item_reference",
+            "unknown input items",
+        ];
+        let sorted = |mut v: Vec<&'static str>| {
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(sorted(gaps(&lost, "chat").dropped), sorted(want.to_vec()));
     }
 
     #[test]

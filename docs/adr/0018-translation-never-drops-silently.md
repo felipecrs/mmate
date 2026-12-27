@@ -121,3 +121,10 @@ session store of the router. A feature that needs memory gets an ADR first.
   no `tools`: they travel in an `input` item of type `additional_tools`. With `gpt-6.2-sol` every tool was there, the
   shell among them (`exec`, a `custom` tool). The item was skipped with nothing logged, and is now logged. Carrying it
   is a change of its own: without `custom` tools the model would still have no shell.
+- The Codex translation still read only what it carried, so fields, past input items and content parts went with
+  nothing logged. It now keeps a list of what it carries, as the chat completions translation does. What the reply
+  itself answers is carried: `include` of `reasoning.encrypted_content`, a `reasoning.summary` of `auto` or `detailed`
+  (the whole thinking is the summary), and `prompt_cache_key`, which names the session. An image with a `file` source
+  in an Anthropic request is logged too. Logging is all this does: an image a tool returns still goes as base64 text,
+  and the `custom_tool_call_output` of a logged call is still sent without it.
+

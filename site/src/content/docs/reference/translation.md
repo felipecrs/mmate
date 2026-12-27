@@ -14,6 +14,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Text, images, tool calls and results | Carried | Carried |
 | A JSON schema for the reply, one tool call at a time | Carried; left out and logged if the provider refuses it | Carried |
 | Images inside a tool result | Emulated: sent in a user message after the result | Same |
+| Images given by `file_id` | Left out and logged | Same |
 | Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged |
 | `top_k` | Left out and logged | Left out and logged |
@@ -50,6 +51,12 @@ Their requests are translated for a `chat` or `messages` model; a `responses` mo
 - **Codex's newest GPT model names** (`gpt-5.6-*`, `gpt-6*`) make it send every tool inside an
   `additional_tools` input item, which is not translated: the model gets no tools, and the log says
   `additional_tools`. Under a name of your own, such as `big`, Codex sends its tools as usual.
+- **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
+  with every request), `verbosity` or `previous_response_id`; past items such as `custom_tool_call`;
+  content such as `input_file` or an image given by `file_id`; and `reasoning` that another provider
+  encrypted.
+- **An image a tool returns** (Codex's `view_image`) goes as base64 text, which the model cannot see. The
+  log says `tool output images`.
 
 ## Web search
 

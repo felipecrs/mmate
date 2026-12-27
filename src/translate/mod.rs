@@ -215,6 +215,16 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
             ));
             return out;
         }
+        // A `file` source has no chat or Responses form.
+        let parts = (kind == "tool_result")
+            .then(|| b["content"].as_array())
+            .flatten();
+        let no_form = |p: &Value| {
+            p["type"] == "image" && !matches!(p["source"]["type"].as_str(), Some("base64" | "url"))
+        };
+        if parts.into_iter().flatten().chain([b]).any(no_form) {
+            drop_once(&mut out, "file images");
+        }
         if kind == "tool_addition" && b["tool"]["definition"].is_null() {
             drop_once(&mut out, "tool_addition");
         }
@@ -343,6 +353,21 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_by_file_id_is_logged() {
+        let file = json!({ "type": "image", "source": { "type": "file", "file_id": "f" } });
+        for block in [
+            file.clone(),
+            json!({ "type": "tool_result", "content": [file] }),
+        ] {
+            let body = json!({ "messages": [{ "role": "user", "content": [block] }] });
+            for api in [Api::Chat, Api::Responses] {
+                assert_eq!(gaps(&body, api, false).dropped, ["file images"], "{body}");
+            }
+            assert!(gaps(&body, Api::Messages, false).dropped.is_empty());
+        }
+    }
 
     #[test]
     fn a_marker_chat_has_no_place_for_is_logged() {
