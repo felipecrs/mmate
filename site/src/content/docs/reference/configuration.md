@@ -53,6 +53,7 @@ while the previous config keeps serving. `listen.host`, `listen.port` and `audit
 | `profiles` | Named ways to open Claude Code on one of your models, with [`mmate run`](/harnesses/claude-code/#profiles). |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. `allowedHosts` lists [more names the router answers to](/concepts/security/#what-it-listens-on), such as `["host.docker.internal"]`: bare names or addresses, on any port. Empty by default. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
+| `cooldownSeconds` | How long later requests skip a model that just failed and go to [its fallback](/guides/fallback/#a-model-that-just-failed-is-skipped). Default 60; `0` turns it off. |
 
 ## `providers.<name>`
 

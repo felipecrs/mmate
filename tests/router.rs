@@ -477,6 +477,121 @@ async fn a_thread_is_continued_on_claude_only() {
     assert_eq!((anthropic.len(), anthropic[1].path.as_str()), (2, path));
 }
 
+/// A provider that answers every request with `status` and the `retry-after` given, counting them.
+async fn counting(status: u16, wait: Option<&'static str>) -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = hits.clone();
+    let reply = move || async move {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let mut res = Response::builder().status(status);
+        if let Some(wait) = wait {
+            res = res.header("retry-after", wait);
+        }
+        res.body(Body::from(r#"{"error":{"message":"no"}}"#))
+            .unwrap()
+    };
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(reply))
+            .await
+            .unwrap()
+    });
+    (addr, hits)
+}
+
+#[tokio::test]
+async fn a_model_that_cannot_is_skipped_for_a_while() {
+    init();
+    let (good, gateway, _) = fake("gateway", false).await;
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let (dead, dead_hits) = counting(500, None).await;
+    let (limited, limited_hits) = counting(429, None).await;
+    let (back, back_hits) = counting(503, Some("0")).await;
+    let (brief, brief_hits) = counting(500, Some("1")).await;
+    let config = |cooldown: &str| {
+        Config::parse(&format!(
+            r#"{{
+          "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, {cooldown}
+          "providers": {{
+            "good": {{ "api": "messages", "baseUrl": "http://{good}" }},
+            "dead": {{ "api": "messages", "baseUrl": "http://{dead}" }},
+            "limited": {{ "api": "messages", "baseUrl": "http://{limited}" }},
+            "back": {{ "api": "messages", "baseUrl": "http://{back}" }},
+            "brief": {{ "api": "messages", "baseUrl": "http://{brief}" }}
+          }},
+          "models": {{
+            "ok": {{ "provider": "good", "id": "o" }},
+            "chained": {{ "provider": "dead", "id": "c", "fallback": ["ok"] }},
+            "back": {{ "provider": "back", "id": "b", "fallback": ["ok"] }},
+            "brief": {{ "provider": "brief", "id": "r", "fallback": ["ok"] }},
+            "both": {{ "provider": "limited", "id": "l", "fallback": ["dead"] }},
+            "dead": {{ "provider": "dead", "id": "d" }},
+            "limited": {{ "provider": "limited", "id": "m" }}
+          }},
+          "harnesses": {{ "claude": {{
+            "anthropic": "http://{an}",
+            "models": {{ "haiku": "dead", "sonnet": "limited" }},
+            "native": {{ "haiku": "claude-haiku-x", "sonnet": "claude-sonnet-x" }},
+            "fallbackToNative": true
+          }} }}
+        }}"#
+        ))
+        .unwrap()
+    };
+    let (router, _handle) = router::spawn(config("")).await.unwrap();
+    let ask = async |router: SocketAddr, model: &str| {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status();
+        res.bytes().await.unwrap();
+        status
+    };
+    let hits = |counter: &AtomicUsize| counter.swap(0, Ordering::SeqCst);
+
+    // A chain goes past it, and a `retry-after` of nothing leaves no cooldown.
+    for _ in 0..2 {
+        assert_eq!(ask(router, "chained").await, 200);
+        assert_eq!(ask(router, "back").await, 200);
+    }
+    assert_eq!((hits(&dead_hits), hits(&back_hits)), (1, 2));
+    assert_eq!(gateway.lock().unwrap().len(), 4);
+    // The provider's `retry-after` replaces `cooldownSeconds`.
+    for wait in [0, 0, 1100] {
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        assert_eq!(ask(router, "brief").await, 200);
+    }
+    assert_eq!(hits(&brief_hits), 2);
+    // The last of a chain is tried all the same, and so is a model asked for by itself.
+    for _ in 0..2 {
+        assert_eq!(ask(router, "both").await, 500);
+        assert_eq!(ask(router, "dead").await, 500);
+    }
+    assert_eq!((hits(&limited_hits), hits(&dead_hits)), (1, 4));
+
+    // An alias with `fallbackToNative` goes straight to Claude, but not over a rate limit.
+    let (router, _other) = router::spawn(config("")).await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(ask(router, "claude-haiku-9").await, 200);
+        assert_eq!(ask(router, "claude-sonnet-9").await, 429);
+    }
+    assert_eq!((hits(&dead_hits), hits(&limited_hits)), (1, 2));
+    assert_eq!(anthropic.lock().unwrap().len(), 2);
+
+    let (router, _off) = router::spawn(config(r#""cooldownSeconds": 0,"#))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(ask(router, "chained").await, 200);
+    }
+    assert_eq!(hits(&dead_hits), 2);
+}
+
 /// A provider that answers every request with `status`, asking to be left alone for 42 s.
 async fn refusing(status: u16) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

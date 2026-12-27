@@ -74,7 +74,14 @@ pub struct App {
     threads: Mutex<Threads>,
     /// The Claude usage limits reached (`harnesses.claude.onUsageLimit`).
     limits: limit::Limits,
+    /// The models requests skip for their fallback (`cooldownSeconds`): until when, and what they answered. In memory
+    /// only.
+    cooling: Mutex<std::collections::HashMap<String, (Instant, StatusCode)>>,
 }
+
+/// `cooldownSeconds` when unset, and the longest a `retry-after` is honoured.
+const COOLDOWN: u64 = 60;
+const MAX_COOLDOWN: u64 = 3600;
 
 /// The conversations kept for the claim check: the sessions and subagents at work at once.
 const KEPT_THREADS: usize = 32;
@@ -776,7 +783,34 @@ impl App {
             stuck: Default::default(),
             threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
+            cooling: Mutex::new(Default::default()),
         }
+    }
+
+    /// What `handle` answered, while requests still skip it for that.
+    fn cooling(&self, handle: &str) -> Option<StatusCode> {
+        let (until, status) = *self.cooling.lock().unwrap().get(handle)?;
+        (Instant::now() < until).then_some(status)
+    }
+
+    /// Notes an answer of `handle`, a model with something to skip to.
+    fn heard(&self, handle: &str, res: &Response<Body>) {
+        let status = res.status();
+        let default = self.cfg().cooldown_seconds.unwrap_or(COOLDOWN);
+        let mut cooling = self.cooling.lock().unwrap();
+        if status.is_success() {
+            cooling.remove(handle);
+        }
+        if default == 0 || !worth_a_fallback(status) {
+            return;
+        }
+        let asked = res.headers().get("retry-after");
+        let seconds = asked
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .unwrap_or(default)
+            .min(MAX_COOLDOWN);
+        let until = Instant::now() + Duration::from_secs(seconds);
+        cooling.insert(handle.to_string(), (until, status));
     }
 
     async fn forward(
@@ -1308,7 +1342,9 @@ async fn with_fallbacks(
         Some(Route::Tap {
             handle,
             fallback: Some(claude),
-        }) if cfg.resolve(handle).is_some() => Some((handle.clone(), claude.clone())),
+        }) => cfg
+            .resolve(handle)
+            .map(|r| (r.handle.to_string(), claude.clone())),
         _ => None,
     };
     let chain: Vec<String> = match route {
@@ -1326,7 +1362,29 @@ async fn with_fallbacks(
     };
     // A 404 stops a chain before its end, so only a model with no `fallback` list goes to Claude on one.
     let alone = chain.is_empty();
+    // Every model there is to try is cooling down, and the last one's failure is one Claude answers for.
+    if let Some((handle, model)) = &claude
+        && let Some(body) = &parsed
+        && !threadless(&cfg, parts.uri.path(), body, profile)
+    {
+        let models = if alone {
+            std::slice::from_ref(handle)
+        } else {
+            &chain
+        };
+        if models.iter().all(|m| app.cooling(m).is_some())
+            && let Some(last) = models.last()
+            && let Some(status) = app.cooling(last).filter(StatusCode::is_server_error)
+        {
+            let status = status.as_u16();
+            let why = format!("{last} is cooling down after {status}, fell back to {model}");
+            return ask_claude(app, parts, bytes, model.clone(), why).await;
+        }
+    }
     let res = along(app.clone(), parts, bytes.clone(), parsed, chain).await;
+    if alone && let Some((handle, _)) = &claude {
+        app.heard(handle, &res);
+    }
     match claude {
         // Opt-in: a delegate whose provider is gone is answered by Claude instead.
         Some((handle, model))
@@ -1341,12 +1399,23 @@ async fn with_fallbacks(
             );
             // The failed attempt is over: its audit line must not wait for Claude's answer.
             drop(res);
-            let mut request = switch::request(parts, bytes);
-            request.extensions_mut().insert(ToClaude { model, why });
-            retryable(serve(State(app), request).await).await
+            ask_claude(app, parts, bytes, model, why).await
         }
         _ => res,
     }
+}
+
+/// Sends the request to the Claude model that answers for one of the user's.
+async fn ask_claude(
+    app: Arc<App>,
+    parts: &Parts,
+    bytes: Bytes,
+    model: String,
+    why: String,
+) -> Response<Body> {
+    let mut request = switch::request(parts, bytes);
+    request.extensions_mut().insert(ToClaude { model, why });
+    retryable(serve(State(app), request).await).await
 }
 
 /// A Claude model to send this request to as it is, instead of where its route says, and why.
@@ -1370,9 +1439,14 @@ async fn along(
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
     for (i, handle) in chain.iter().enumerate() {
+        // The last is tried however it is doing: there is nothing after it.
+        if i < last && app.cooling(handle).is_some() {
+            continue;
+        }
         parsed["model"] = json!(handle);
         let request = switch::request(parts, Bytes::from(parsed.to_string()));
         let mut res = retryable(serve(State(app.clone()), request).await).await;
+        app.heard(handle, &res);
         if i < last && worth_a_fallback(res.status()) {
             continue;
         }
