@@ -18,6 +18,7 @@ pub mod textcall;
 
 use crate::config::Api;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
@@ -105,6 +106,91 @@ pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> Strin
         "`{}` cannot be carried to a `{target}` provider and would leave the model no tool, so it could only make a result up; use a model on a `{instead}` provider that takes it",
         kinds.join("`, `")
     )
+}
+
+/// Makes a conversation that other models answered acceptable to Anthropic, which refuses thinking it did not
+/// sign (none, or one of mmate's own) and call ids such as `functions.Read:0`. Claude's own blocks stay as they
+/// are. Says what was left out.
+pub fn for_anthropic(body: &mut Value) -> Vec<&'static str> {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return vec![];
+    };
+    let mut lost = false;
+    for message in messages.iter_mut() {
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = blocks.len();
+        blocks.retain(|b| b["type"] != "thinking" || anthropic_signed(&b["signature"]));
+        lost |= blocks.len() < before;
+        for block in blocks {
+            let key = match block["type"].as_str() {
+                Some("tool_use") => "id",
+                Some("tool_result") => "tool_use_id",
+                _ => continue,
+            };
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            if let Some(id) = block[key].as_str()
+                && !id.chars().all(plain)
+            {
+                block[key] = json!(id.replace(|c| !plain(c), "_"));
+            }
+        }
+    }
+    // A turn that was only thinking is gone with it: Anthropic refuses an empty one.
+    messages.retain(|m| m["content"].as_array().is_none_or(|c| !c.is_empty()));
+    if lost {
+        vec!["another model's thinking"]
+    } else {
+        vec![]
+    }
+}
+
+fn anthropic_signed(signature: &Value) -> bool {
+    signature.as_str().is_some_and(|s| {
+        !s.is_empty() && !s.starts_with(responses::SIGNED) && !s.starts_with(gemini::SIGNED)
+    })
+}
+
+/// What Chat Completions takes of a function name
+/// ([openai-python](https://github.com/openai/openai-python/blob/main/src/openai/types/shared/function_definition.py));
+/// Claude and Codex allow 128.
+pub const NAME_LIMIT: usize = 64;
+
+/// `name` within [`NAME_LIMIT`], the same every time so the reply's call can be given its own name back. A hash of
+/// the whole keeps two that start alike apart.
+pub fn short_name(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.len() <= NAME_LIMIT {
+        return name.into();
+    }
+    let hash: String = Sha256::digest(name.as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let start: String = name.chars().take(NAME_LIMIT - 1 - hash.len()).collect();
+    format!("{start}_{hash}").into()
+}
+
+/// The name among `tools` that the model was told as `name`.
+pub fn long_name<'a>(name: &'a str, tools: &'a [Value]) -> &'a str {
+    tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .find(|own| short_name(own) == name)
+        .unwrap_or(name)
+}
+
+/// Gives the calls of a whole reply their tools' own names.
+pub fn restore_names(message: &mut Value, tools: &[Value]) {
+    let content = message.get_mut("content").and_then(Value::as_array_mut);
+    for block in content.into_iter().flatten() {
+        if block["type"] == "tool_use"
+            && let Some(name) = block["name"].as_str()
+        {
+            block["name"] = json!(long_name(name, tools));
+        }
+    }
 }
 
 /// What a request asks for that its target API cannot take.

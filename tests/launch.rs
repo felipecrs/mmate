@@ -384,13 +384,18 @@ fn a_harness_from_npm_gets_every_argument_as_typed() {
     )
     .unwrap();
     let typed = ["line1\nline2", r#"{"a":"b c"}"#, "a&b", "%PATH%", ""];
-    for (harness, bypass) in [("claude", false), ("codex", true)] {
+    for (harness, bypass) in [("claude", false), ("claude", true), ("codex", true)] {
         s.run_with(harness, &typed, bypass, |c| {
             c.env(format!("MMATE_REAL_{}", harness.to_uppercase()), &cmd);
         });
         // The file itself: `run_with` takes the quotes out of what it returns.
         let seen = std::fs::read_to_string(s.dir.join("seen.txt")).unwrap();
-        let seen: Vec<String> = serde_json::from_str(&seen).unwrap();
+        let mut seen: Vec<String> = serde_json::from_str(&seen).unwrap();
+        // Claude Code also gets the `/model` rows of the config's `m1`, in a file of mmate's own.
+        if harness == "claude" && !bypass {
+            assert_eq!(seen.remove(0), "--settings");
+            assert!(seen.remove(0).ends_with(".json"));
+        }
         assert_eq!(seen, typed, "{harness}");
     }
 }

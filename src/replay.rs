@@ -136,7 +136,11 @@ pub fn load(dir: &Path, audit: Option<&Path>, session: Option<&str>) -> Result<S
             // Only the Messages API can be asked again: Claude's own requests, or what the harness asked before a
             // translation.
             let path = dump["url"].as_str()?.split('?').next()?;
-            if dump["asked"].is_null() && !path.ends_with("/v1/messages") {
+            if dump["asked"].is_null()
+                && !path
+                    .rfind("/v1/messages")
+                    .is_some_and(|i| crate::router::is_messages(&path[i..]))
+            {
                 return None;
             }
             Some((f.file_name()?.to_string_lossy().into_owned(), dump))
@@ -513,10 +517,10 @@ impl Sum {
         self.cost.output += c.output;
         self.cost.ms += c.ms;
         match crate::usage::price(model) {
-            Some((pi, po)) => {
+            Some((pi, pc, po)) => {
                 *self.dollars.get_or_insert(0.0) += ((c.input.saturating_sub(c.cached)) as f64
                     * pi
-                    + c.cached as f64 * pi * 0.1
+                    + c.cached as f64 * pc
                     + c.output as f64 * po)
                     / 1e6;
             }

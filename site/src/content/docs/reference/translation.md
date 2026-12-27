@@ -28,6 +28,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **`cache_control` markers** on a `chat` provider with `cacheControl: true` go on text, images, tool
   results, tool definitions and the request's own field. A marker on a tool call, on an empty result, or
   on a tool that is left out (a server tool, or one withdrawn) has no place there, and is logged.
+- **A tool name over 64 characters** is more than Chat Completions takes. A `chat` provider gets it shortened
+  with a hash, and its calls come back under the full name.
 - **Left out and logged** features are never all that a request asks for. The audit line has them
   under `dropped`. The exception is a JSON schema or the one-tool-call limit a `chat` provider refuses
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
@@ -40,6 +42,14 @@ translated request, and no feature is dropped silently. Each has one of four fat
   answered without it.
 - Emulation is stateless: what it needs travels in a block the client sends back, never in memory
   of the router.
+
+## Back to Claude
+
+A conversation can move to Claude after another model answered part of it, by hand or with `fallbackToNative`.
+Claude refuses thinking it did not sign, so for `api.anthropic.com`, and for a `messages` model whose id names
+Claude, mmate leaves out thinking with no signature or with one its chat, Responses and Gemini translators wrote,
+and logs `another model's thinking` under `dropped`. A call id such as `functions.Read:0`
+goes with `_` in place of the characters Anthropic refuses. Claude's own blocks go as they are.
 
 ## Gemini
 
@@ -60,6 +70,8 @@ turn.
 
 Their requests are translated for a `chat`, `messages` or `gemini` model; a `responses` model gets them as they are.
 
+- **A developer or system message after the model has answered** goes where it was said, as a user message.
+  Added to the system prompt, it would make Claude refuse its own earlier thinking.
 - **A JSON reply with no schema** (`text.format` of type `json_object`) is emulated: the system prompt asks
   for one JSON object. A `json_schema` is carried.
 - **Codex's tools** are carried wherever it puts them: in `tools`, or, under its newest GPT model names
