@@ -107,6 +107,50 @@ pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> Strin
     )
 }
 
+/// Makes a conversation that other models answered acceptable to Anthropic, which refuses thinking it did not
+/// sign (none, or one of mmate's own) and call ids such as `functions.Read:0`. Claude's own blocks stay as they
+/// are. Says what was left out.
+pub fn for_anthropic(body: &mut Value) -> Vec<&'static str> {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return vec![];
+    };
+    let mut lost = false;
+    for message in messages.iter_mut() {
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = blocks.len();
+        blocks.retain(|b| b["type"] != "thinking" || anthropic_signed(&b["signature"]));
+        lost |= blocks.len() < before;
+        for block in blocks {
+            let key = match block["type"].as_str() {
+                Some("tool_use") => "id",
+                Some("tool_result") => "tool_use_id",
+                _ => continue,
+            };
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+            if let Some(id) = block[key].as_str()
+                && !id.chars().all(plain)
+            {
+                block[key] = json!(id.replace(|c| !plain(c), "_"));
+            }
+        }
+    }
+    // A turn that was only thinking is gone with it: Anthropic refuses an empty one.
+    messages.retain(|m| m["content"].as_array().is_none_or(|c| !c.is_empty()));
+    if lost {
+        vec!["another model's thinking"]
+    } else {
+        vec![]
+    }
+}
+
+fn anthropic_signed(signature: &Value) -> bool {
+    signature.as_str().is_some_and(|s| {
+        !s.is_empty() && !s.starts_with(responses::SIGNED) && !s.starts_with(gemini::SIGNED)
+    })
+}
+
 /// What a request asks for that its target API cannot take.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gaps {

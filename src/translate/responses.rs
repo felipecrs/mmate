@@ -10,7 +10,7 @@ use super::chat;
 /// Marks a thinking block's signature as an encrypted reasoning item: `rs:<item id>:<encrypted content>`.
 /// Claude Code sends thinking blocks back unchanged, which is how the item reaches the next request
 /// (the backend keeps nothing: `store` is false).
-const SIGNED: &str = "rs:";
+pub(super) const SIGNED: &str = "rs:";
 
 fn text_of(content: &Value) -> String {
     match content {
@@ -176,12 +176,13 @@ pub fn finish(response: &Value) -> &'static str {
     let calls = response["output"]
         .as_array()
         .is_some_and(|o| o.iter().any(|i| i["type"] == "function_call"));
-    if calls {
-        "tool_calls"
-    } else if response["incomplete_details"]["reason"] == "max_output_tokens" {
+    // A cut-off reply says so even when it holds a call, whose arguments may be cut too.
+    if response["incomplete_details"]["reason"] == "max_output_tokens" {
         "length"
     } else if response["incomplete_details"]["reason"] == "content_filter" {
         "content_filter"
+    } else if calls {
+        "tool_calls"
     } else if response["status"] == "incomplete" {
         "incomplete"
     } else {
@@ -242,11 +243,13 @@ pub fn response(r: &Value, model: &str) -> Value {
 /// The `response` object of the last `response.completed` (or `.incomplete`) event of a whole SSE body.
 pub fn completed(sse: &str) -> Result<Value, Value> {
     let mut found = None;
+    let mut items = vec![];
     for data in sse.lines().filter_map(|l| l.strip_prefix("data:")) {
         let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
             continue;
         };
         match v["type"].as_str() {
+            Some("response.output_item.done") => items.push(v["item"].clone()),
             Some("response.completed" | "response.incomplete") => {
                 found = Some(v["response"].clone())
             }
@@ -254,7 +257,17 @@ pub fn completed(sse: &str) -> Result<Value, Value> {
             _ => {}
         }
     }
-    found.ok_or_else(|| json!({ "type": "error", "error": { "type": "api_error", "message": "the stream ended without a response" } }))
+    let mut response = found.ok_or_else(|| json!({ "type": "error", "error": { "type": "api_error", "message": "the stream ended without a response" } }))?;
+    // The ChatGPT backend (`codex/` models) may end with no `output`: Codex, too, reads the items one by one.
+    if let Some(fields) = response.as_object_mut()
+        && fields
+            .get("output")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    {
+        fields.insert("output".into(), json!(items));
+    }
+    Ok(response)
 }
 
 fn failure(v: &Value) -> Value {
@@ -599,6 +612,19 @@ mod tests {
         .unwrap();
         assert_eq!(completed(&body).unwrap()["id"], "resp_1");
         assert!(completed("data: {\"type\":\"error\",\"message\":\"no\"}\n").is_err());
+    }
+
+    #[test]
+    fn a_whole_reply_keeps_items_the_last_event_leaves_out_and_a_cut_call_says_so() {
+        let body = String::from_utf8(sse(&[
+            json!({ "type": "response.output_item.done", "item": { "type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{\"p\"" } }),
+            json!({ "type": "response.incomplete", "response": { "id": "resp_1", "output": [], "status": "incomplete",
+                "incomplete_details": { "reason": "max_output_tokens" } } }),
+        ]))
+        .unwrap();
+        let m = response(&completed(&body).unwrap(), "m");
+        assert_eq!(m["content"][0]["name"], "ls");
+        assert_eq!(m["stop_reason"], "max_tokens");
     }
 
     #[test]
