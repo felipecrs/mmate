@@ -37,12 +37,46 @@ pub fn find_real(name: &str) -> Option<PathBuf> {
     on_path(name).map(|path| unshim(name, path, None))
 }
 
-/// `find_real` for what mmate runs for itself, with your logins or keys within reach: answered as in the home
-/// folder, so that a project mmate was started in (the router keeps that folder) cannot put its own program there,
-/// through a `mise` pin or a relative PATH entry.
+/// `find_real` for what mmate hands your logins or keys: answered as in the home folder, so that a project mmate
+/// was started in (the router keeps that folder) cannot put its own program there, through a `mise` pin or a
+/// relative PATH entry.
 pub fn find_own(name: &str) -> Option<PathBuf> {
     let home = crate::config::home();
-    on_path_from(name, Some(&home)).map(|path| unshim(name, path, Some(&home)))
+    on_path_in(name, Some(&home), own_path(&home)).map(|path| unshim(name, path, Some(&home)))
+}
+
+/// Has `command`, a program of `find_own`'s, run from the home folder with the PATH it was found on: such a program
+/// starts others by name (npm's `codex` starts `node`).
+pub fn at_home(command: &mut std::process::Command) {
+    let home = crate::config::home();
+    if let Some(path) = own_path(&home) {
+        command.env("PATH", path);
+    }
+    command.current_dir(home);
+}
+
+/// The PATH `find_own` searches. `mise activate` puts a project's pinned tools on the PATH as plain folders, so in
+/// such a shell `mise` is asked for the home folder's PATH.
+fn own_path(home: &Path) -> Option<OsString> {
+    if std::env::var_os("__MISE_DIFF").is_none() {
+        return std::env::var_os("PATH");
+    }
+    let ask = || {
+        let mut env = std::process::Command::new(own_mise(home)?);
+        env.args(["env", "--json"]).current_dir(home);
+        let out = crate::process::hidden(env).output().ok()?;
+        let vars: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        vars["PATH"].as_str().map(OsString::from)
+    };
+    // The PATH from before the activation holds no project's tools either.
+    ask().or_else(|| std::env::var_os("__MISE_ORIG_PATH"))
+}
+
+/// The `mise` that mmate asks for itself. A project can pin a tool called `mise` too, so an activated shell's PATH
+/// is read as it was before the activation.
+fn own_mise(home: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("__MISE_ORIG_PATH").or_else(|| std::env::var_os("PATH"));
+    on_path_in("mise", Some(home), path)
 }
 
 /// `find_own` for a `command` that may also be a path, taken from the home folder. One that is not found gives a
@@ -62,6 +96,10 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 
 /// `on_path` as it would answer in the folder `from`, else in this one.
 fn on_path_from(name: &str, from: Option<&Path>) -> Option<PathBuf> {
+    on_path_in(name, from, std::env::var_os("PATH"))
+}
+
+fn on_path_in(name: &str, from: Option<&Path>, search: Option<OsString>) -> Option<PathBuf> {
     let at = |path: PathBuf| match from {
         Some(from) => from.join(path),
         None => path,
@@ -73,7 +111,7 @@ fn on_path_from(name: &str, from: Option<&Path>) -> Option<PathBuf> {
         .ok()
         .and_then(|p| p.canonicalize().ok());
     let shims = shim_dir().canonicalize().ok();
-    for dir in std::env::split_paths(&std::env::var_os("PATH")?).map(at) {
+    for dir in std::env::split_paths(&search?).map(at) {
         if shims.is_some() && dir.canonicalize().ok() == shims {
             continue;
         }
@@ -100,8 +138,8 @@ fn unshim(name: &str, path: PathBuf, from: Option<&Path>) -> PathBuf {
     if !in_shims {
         return path;
     }
-    // Found the same way: Windows searches a relative PATH entry from this folder, whatever the child's is.
-    let Some(mise) = on_path_from("mise", from) else {
+    // Looked up by hand: Windows would search a relative PATH entry from this folder, whatever the child's is.
+    let Some(mise) = from.map_or_else(|| on_path("mise"), own_mise) else {
         return path;
     };
     let mut which = std::process::Command::new(mise);

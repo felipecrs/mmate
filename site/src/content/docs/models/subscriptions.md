@@ -92,8 +92,7 @@ yourself in `auth.header`, `headers` or `systemPrefix` wins. When the token has 
 `claude -p` once so that Claude Code renews it. opencode's Claude Agent models use this credential.
 
 mmate looks up and runs `claude` and `codex` for a renewal from your home folder, so a version that
-only a project pins is not used. The exception is a shell that already put it on your `PATH`, as
-`mise activate` does.
+only a project pins is not used, also in a shell with `mise activate`.
 
 ```jsonc
 {

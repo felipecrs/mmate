@@ -328,10 +328,10 @@ fn codex_renewal(real: PathBuf) -> std::process::Command {
             ".",
         ])
         .env("MMATE_BYPASS", "1")
-        // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
-        // its MCP servers when the folder is trusted.
-        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
+    // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
+    // its MCP servers when the folder is trusted.
+    crate::launch::at_home(&mut renew);
     pin_folder(&mut renew, "CODEX_HOME", std::env::var_os("CODEX_HOME"));
     renew
 }
@@ -383,10 +383,10 @@ fn claude_renewal(real: PathBuf) -> std::process::Command {
         .env("MMATE_MODE", "off")
         // A router restarted inside a session has its `http://api.anthropic.com`: the login would go in clear text.
         .env_remove("ANTHROPIC_BASE_URL")
-        // Not the folder that started the router: `-p` asks for no trust, so that project's settings would run its
-        // hooks and could send the login elsewhere.
-        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
+    // Not the folder that started the router: `-p` asks for no trust, so that project's settings would run its
+    // hooks and could send the login elsewhere.
+    crate::launch::at_home(&mut renew);
     pin_folder(
         &mut renew,
         "CLAUDE_CONFIG_DIR",
@@ -953,11 +953,10 @@ fn open(url: &str) {
         } else {
             "xdg-open"
         };
-        // It is handed the sign-in address. `xdg-open` starts other programs, so it runs in the home folder too.
-        let _ = std::process::Command::new(crate::launch::own_program(opener))
-            .arg(url)
-            .current_dir(crate::config::home())
-            .spawn();
+        // It is handed the sign-in address, and `xdg-open` starts other programs by name.
+        let mut open = std::process::Command::new(crate::launch::own_program(opener));
+        crate::launch::at_home(&mut open);
+        let _ = open.arg(url).spawn();
     }
 }
 

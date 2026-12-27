@@ -227,8 +227,10 @@ mod os {
     const WAIT: Duration = Duration::from_secs(30);
 
     fn run(program: &str, args: &[&str], input: &str) -> Result<Output, String> {
-        // It is handed your key.
-        let mut child = Command::new(crate::launch::own_program(program))
+        let mut command = Command::new(crate::launch::own_program(program));
+        // It is handed your key, and libsecret may start `dbus-launch` by name.
+        crate::launch::at_home(&mut command);
+        let mut child = command
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

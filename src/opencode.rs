@@ -43,7 +43,7 @@ fn credential_name(integration: &str) -> String {
 /// opencode loads the plugins and MCP servers of the folder it runs in, and has your keys: it runs in the home folder.
 fn own_command(command: &str) -> Command {
     let mut c = Command::new(crate::launch::own_program(command));
-    c.current_dir(crate::config::home());
+    crate::launch::at_home(&mut c);
     c
 }
 

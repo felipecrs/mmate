@@ -137,6 +137,9 @@ impl Env {
             "MMATE_MODE",
             "MMATE_BYPASS",
             "SHELL",
+            // A shell with `mise activate` would have the lookups ask mise.
+            "__MISE_DIFF",
+            "__MISE_ORIG_PATH",
         ] {
             c.env_remove(name);
         }
@@ -951,4 +954,97 @@ fn the_keychain_tool_is_yours_not_one_of_the_folder_mmate_runs_in() {
         .unwrap());
     assert_eq!(env.seen_in("project/bin", "secret-tool"), "", "{on}");
     assert_ne!(env.seen("secret-tool"), "", "{on}");
+}
+
+#[test]
+fn under_mise_activate_a_pin_on_the_path_does_not_choose_the_program_that_renews() {
+    let env = Env::new(&format!(
+        r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
+             "providers": {{ "x": {{ "api": "chat", "baseUrl": "http://127.0.0.1:9", "auth": {{ "credential": "codex" }} }} }},
+             "models": {{ "x": {{ "provider": "x", "id": "x" }} }} }}"#,
+        free_port()
+    ));
+    let codex = stale_codex_login(&env);
+    // Your codex starts `node` by name, as npm's does.
+    env.script(
+        "bin",
+        "codex",
+        "call node\r\necho %* >> \"%~dp0%~n0.seen\"",
+        "node\necho \"$@\" >> \"$0.seen\"",
+    );
+    // The folder an activated shell puts on the PATH for the project's pins.
+    for (folder, name) in [
+        ("project/pinned", "codex"),
+        ("project/pinned", "node"),
+        ("bin", "node"),
+    ] {
+        env.script(
+            folder,
+            name,
+            "echo ran >> \"%~dp0%~n0.seen\"",
+            "echo ran >> \"$0.seen\"",
+        );
+    }
+    // A `mise` whose `env --json`, asked from home, has the PATH without that folder.
+    env.script(
+        "bin",
+        "mise",
+        "type \"%~dp0env.json\"",
+        "read -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
+    );
+    let yours = serde_json::json!({ "PATH": env.path().to_str().unwrap() });
+    std::fs::write(env.dir.join("bin/env.json"), yours.to_string()).unwrap();
+
+    let mut dirs = vec![env.dir.join("project/pinned")];
+    dirs.extend(std::env::split_paths(&env.path()));
+    let run = Run(env
+        .in_project(&["check", "x"])
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env("__MISE_DIFF", "set by mise activate")
+        .env("__MISE_ORIG_PATH", env.path())
+        .env("CODEX_HOME", &codex)
+        .output()
+        .unwrap());
+    assert_eq!(
+        env.seen_in("project/pinned", "codex"),
+        "",
+        "the pinned codex ran: {run}"
+    );
+    assert_eq!(
+        env.seen("codex").lines().count(),
+        1,
+        "your codex renews: {run}"
+    );
+    assert_eq!(
+        env.seen_in("project/pinned", "node"),
+        "",
+        "your codex ran the pinned node: {run}"
+    );
+    assert_ne!(env.seen("node"), "", "{run}");
+}
+
+/// `xdg-open` is handed the sign-in address.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sign_in_page_is_opened_by_your_xdg_open() {
+    let env = Env::new("");
+    for folder in ["bin", "project/bin"] {
+        env.script(folder, "xdg-open", "", "echo ran >> \"$0.seen\"");
+    }
+    let mut login = env
+        .in_project(&["auth", "login", "console"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let opened = || env.seen("xdg-open") + &env.seen_in("project/bin", "xdg-open");
+    let since = std::time::Instant::now();
+    while opened().is_empty() && since.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // It waits for the browser to call back.
+    let _ = login.kill();
+    let _ = login.wait();
+    assert_eq!(env.seen_in("project/bin", "xdg-open"), "");
+    assert_ne!(env.seen("xdg-open"), "");
 }
