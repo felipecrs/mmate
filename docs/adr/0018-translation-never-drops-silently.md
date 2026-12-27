@@ -128,3 +128,18 @@ session store of the router. A feature that needs memory gets an ADR first.
   in an Anthropic request is logged too. Logging is all this does: an image a tool returns still goes as base64 text,
   and the `custom_tool_call_output` of a logged call is still sent without it.
 
+- Later that day, all three were carried. Codex 0.180.0 runs what comes back, seen with `gpt-6.2-sol` and
+  `gpt-6-luna` (a shell command and an MCP call inside `exec`) and with a model name of the user's own (the MCP call by
+  its group), against stand-in `chat` and `messages` providers, and once on NanoGPT.
+  - A `namespace` member is offered as `group__tool`, the name Codex's own code mode gives it
+    ([code_mode.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tools/src/code_mode.rs)); the
+    `functions` group adds nothing. The router keeps the request's names to put `namespace` back on the call, so
+    nothing is stored between requests.
+  - A `custom` tool is a function with one string argument, `input`. The call goes back as a `custom_tool_call`,
+    whole: its input is inside the arguments' JSON, so it is not streamed in pieces. The grammar is written into the
+    description and logged as `tool grammar`, as `strict` is: the model is asked, not held to it.
+  - A tool's output can be a list of text and images. It goes as those blocks, so an image is one, and no longer
+    base64 text. Code mode's `notify` sends a second output for one call, which is added to the first: a call has one
+    result.
+  - `tool_search` is still not carried. Codex runs it itself to bring in deferred tools, under `gpt-5.5` the MCP ones,
+    and carrying it means adding to the tools list from a past output, as `tool_addition` does.

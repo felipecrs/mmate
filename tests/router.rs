@@ -1381,9 +1381,9 @@ async fn translating(name: &str) -> (Rig, std::path::PathBuf) {
     (r, audit)
 }
 
-/// JSON mode has no field on the Messages API, and a `namespace` of tools none anywhere.
+/// JSON mode has no field on the Messages API, nor has a `namespace` of tools or a `custom` one.
 #[tokio::test]
-async fn codex_json_mode_is_emulated_and_the_tools_left_out_are_logged() {
+async fn codex_json_mode_and_grouped_tools_are_emulated() {
     let (r, audit) = translating("codex-left").await;
     for (n, model) in ["chat", "claude"].into_iter().enumerate() {
         let body = json!({ "model": model, "input": "hi", "text": { "format": { "type": "json_object" } }, "tools": [
@@ -1393,16 +1393,13 @@ async fn codex_json_mode_is_emulated_and_the_tools_left_out_are_logged() {
         assert_eq!(call(&r, "/v1/responses", body).await.status(), 200);
         let sent = r.gateway.lock().unwrap()[n].body.clone().unwrap();
         assert!(sent.to_string().contains("one JSON object"), "{sent}");
-        assert_eq!(sent["tools"].as_array().unwrap().len(), 1, "{sent}");
+        assert_eq!(sent["tools"].as_array().unwrap().len(), 3, "{sent}");
+        assert!(sent.to_string().contains("goals__get_goal"), "{sent}");
         let line = line_of(&audit, |l| {
             l["model"] == format!("v/{model}") || l["handle"] == model
         })
         .await;
-        assert_eq!(
-            line["dropped"],
-            json!(["namespace tools", "custom tools"]),
-            "{line}"
-        );
+        assert_eq!(line["dropped"], Value::Null, "{line}");
     }
     let _ = std::fs::remove_file(&audit);
 }

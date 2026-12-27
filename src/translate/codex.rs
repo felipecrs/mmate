@@ -7,6 +7,7 @@ use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
 use base64::Engine;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
 /// `mm1:` + base64 of `{"t": text, "s": signature}`.
@@ -82,6 +83,211 @@ pub(super) fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     messages.push(json!({ "role": role, "content": blocks }));
 }
 
+/// The namespace Codex puts its plain tools in for the models its catalog marks "lite" (gpt-5.6 and later), where
+/// every tool is in an `additional_tools` input item. Its tools are called by their bare names.
+const DEFAULT_NAMESPACE: &str = "functions";
+
+/// Every tool the request declares: those of `tools`, and those of each `additional_tools` input item.
+fn declared(body: &Value) -> impl Iterator<Item = &Value> {
+    let items = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] == "additional_tools");
+    std::iter::once(body)
+        .chain(items)
+        .flat_map(|v| v["tools"].as_array().into_iter().flatten())
+}
+
+/// A tool the client runs, under the one name another API knows it by.
+struct Tool<'a> {
+    flat: String,
+    namespace: Option<&'a str>,
+    spec: &'a Value,
+}
+
+/// The one name of a tool in a namespace, as Codex's own code mode builds it: the default namespace adds nothing.
+fn flat(namespace: Option<&str>, name: &str) -> String {
+    match namespace {
+        None | Some(DEFAULT_NAMESPACE) => name.into(),
+        Some(ns) if ns.ends_with('_') || name.starts_with('_') => format!("{ns}{name}"),
+        Some(ns) => format!("{ns}__{name}"),
+    }
+}
+
+fn runs_here(spec: &Value) -> bool {
+    matches!(spec["type"].as_str(), Some("function" | "custom"))
+}
+
+/// The `function` and `custom` tools, those of a `namespace` included. A later one of a name replaces an earlier one.
+/// shortcut: two namespaces whose names join to one (`a` + `b__c`, `a__b` + `c`) collide; Codex's code mode does too.
+fn client_tools(body: &Value) -> Vec<Tool<'_>> {
+    let mut out: Vec<Tool> = vec![];
+    for spec in declared(body) {
+        let (namespace, members) = match spec["type"].as_str() {
+            Some("namespace") => (spec["name"].as_str(), spec["tools"].as_array()),
+            _ => (None, None),
+        };
+        for spec in members.map_or(std::slice::from_ref(spec), Vec::as_slice) {
+            let Some(name) = spec["name"].as_str().filter(|_| runs_here(spec)) else {
+                continue;
+            };
+            let tool = Tool {
+                flat: flat(namespace, name),
+                namespace: namespace.filter(|n| *n != DEFAULT_NAMESPACE),
+                spec,
+            };
+            match out.iter_mut().find(|t| t.flat == tool.flat) {
+                Some(old) => *old = tool,
+                None => out.push(tool),
+            }
+        }
+    }
+    out
+}
+
+/// What a group of tools says of itself, for the instructions: the tools lose their group on the way.
+fn group_notes(body: &Value) -> String {
+    let mut out = String::new();
+    let mut seen: Vec<&str> = vec![];
+    for spec in declared(body).filter(|s| s["type"] == "namespace") {
+        let (name, about) = (
+            spec["name"].as_str().unwrap_or(""),
+            spec["description"].as_str().unwrap_or("").trim(),
+        );
+        // Codex's stand-in for a group with no description of its own says only the name.
+        if about.is_empty()
+            || about == format!("Tools in the {name} namespace.")
+            || seen.contains(&name)
+        {
+            continue;
+        }
+        seen.push(name);
+        out.push_str(&match name {
+            DEFAULT_NAMESPACE => format!("\n\n{about}"),
+            _ => format!("\n\nTools whose names start with `{name}`: {about}"),
+        });
+    }
+    out
+}
+
+/// The Messages API's tool for a Responses one. A `custom` tool takes free text, which is carried as the one string
+/// argument of a function, its grammar written into the description.
+fn tool_of(tool: &Tool) -> Value {
+    let spec = tool.spec;
+    let (description, schema) = if spec["type"] == "custom" {
+        let format = &spec["format"];
+        let mut description = spec["description"].as_str().unwrap_or("").to_string();
+        if let Some(grammar) = format["definition"].as_str() {
+            let syntax = format["syntax"].as_str().unwrap_or("");
+            description.push_str(&format!(
+                "\n\nThe `input` must match this {syntax} grammar:\n{grammar}"
+            ));
+        }
+        (
+            json!(description),
+            json!({ "type": "object", "required": ["input"], "properties": { "input": {
+                "type": "string", "description": "The tool's whole input as plain text, not JSON and not in a code block." } } }),
+        )
+    } else if spec["parameters"].is_null() {
+        (
+            spec["description"].clone(),
+            json!({ "type": "object", "properties": {} }),
+        )
+    } else {
+        (spec["description"].clone(), spec["parameters"].clone())
+    };
+    marked(
+        json!({ "name": tool.flat, "description": description, "input_schema": schema }),
+        spec,
+    )
+}
+
+/// How to turn a call the model makes back into the client's: its namespace and name, and whether it is `custom`.
+#[derive(Debug, Default, Clone)]
+pub struct Names(HashMap<String, Called>);
+
+#[derive(Debug, Clone)]
+struct Called {
+    namespace: Option<String>,
+    name: String,
+    custom: bool,
+}
+
+impl Names {
+    /// The tools of a Responses request.
+    pub fn of(body: &Value) -> Names {
+        Names(
+            client_tools(body)
+                .into_iter()
+                .map(|t| {
+                    let called = Called {
+                        namespace: t.namespace.map(String::from),
+                        name: t.spec["name"].as_str().unwrap_or("").into(),
+                        custom: t.spec["type"] == "custom",
+                    };
+                    (t.flat, called)
+                })
+                .collect(),
+        )
+    }
+
+    fn custom(&self, flat: &str) -> bool {
+        self.0.get(flat).is_some_and(|c| c.custom)
+    }
+
+    /// The output item of a call. `arguments` is the JSON text the model wrote; a `custom` tool takes its `input`,
+    /// or all of it from a model that did not follow the schema. A tool the request does not know keeps its name.
+    fn item(&self, id: &str, call_id: &str, flat: &str, arguments: &str) -> Value {
+        let called = self.0.get(flat);
+        let name = called.map_or(flat, |c| c.name.as_str());
+        let mut item = if self.custom(flat) {
+            let input = serde_json::from_str::<Value>(arguments)
+                .ok()
+                .and_then(|v| v["input"].as_str().map(String::from))
+                .unwrap_or_else(|| arguments.into());
+            json!({ "type": "custom_tool_call", "id": id, "status": "completed", "call_id": call_id, "name": name, "input": input })
+        } else {
+            json!({ "type": "function_call", "id": id, "status": "completed", "call_id": call_id, "name": name, "arguments": arguments })
+        };
+        if let Some(namespace) = called.and_then(|c| c.namespace.as_deref()) {
+            item["namespace"] = json!(namespace);
+        }
+        item
+    }
+
+    fn prefix(&self, flat: &str) -> &'static str {
+        if self.custom(flat) { "ctc" } else { "fc" }
+    }
+}
+
+/// Adds a call's output as its `tool_result`. Codex can send more than one for a call (`notify` in its code mode),
+/// and a call may have one result only: the later ones are added to the first.
+fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
+    let id = &item["call_id"];
+    let earlier = messages
+        .last_mut()
+        .filter(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_array_mut())
+        // By type too: a block with no id would match an output that names no call.
+        .and_then(|blocks| {
+            blocks
+                .iter_mut()
+                .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == *id)
+        });
+    let Some(earlier) = earlier else {
+        let block = json!({ "type": "tool_result", "tool_use_id": id, "content": output });
+        return push(messages, "user", vec![marked(block, item)]);
+    };
+    let as_blocks = |v: Value| match v {
+        Value::Array(a) => a,
+        text => vec![json!({ "type": "text", "text": text })],
+    };
+    let mut content = as_blocks(earlier["content"].take());
+    content.extend(as_blocks(output));
+    earlier["content"] = json!(content);
+}
+
 /// Tools OpenAI runs itself, by the start of their `type` (some are dated). Codex has only `web_search`; the others
 /// are from the [Responses types](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/tool.py).
 const SERVER_TOOLS: [&str; 5] = [
@@ -135,16 +341,13 @@ const LEFT_OUT: [&str; 18] = [
     "user",
 ];
 
-/// Input items [`request`] does not read, by `type`: those of Codex 0.180.0 and `item_reference`. For the models its
-/// catalog marks "lite" (gpt-5.6 and later) Codex sends every tool in `additional_tools`, and none in `tools`.
-const SKIPPED_ITEMS: [&str; 13] = [
-    "additional_tools",
+/// Input items [`request`] does not read, by `type`: those of Codex 0.180.0 and `item_reference`.
+const SKIPPED_ITEMS: [&str; 11] = [
     "agent_message",
     "compaction",
     "compaction_trigger",
     "configuration_update",
     "context_compaction",
-    "custom_tool_call",
     "image_generation_call",
     "item_reference",
     "local_shell_call",
@@ -205,12 +408,19 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
             _ => drop_once(out, "unknown fields"),
         }
     }
-    let tools = body["tools"].as_array().into_iter().flatten();
+    let tools = client_tools(body);
     if tools
-        .into_iter()
-        .any(|t| t["type"] == "function" && t["strict"] == true)
+        .iter()
+        .any(|t| t.spec["type"] == "function" && t.spec["strict"] == true)
     {
         drop_once(out, "strict");
+    }
+    // Neither API can hold a model to a grammar.
+    if tools
+        .iter()
+        .any(|t| t.spec["format"]["definition"].is_string())
+    {
+        drop_once(out, "tool grammar");
     }
     for item in body["input"].as_array().into_iter().flatten() {
         match item["type"].as_str().unwrap_or("message") {
@@ -244,15 +454,21 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
                     drop_once(out, "reasoning");
                 }
             }
-            "function_call" => {}
-            // A list goes as its JSON text: an image in it is base64 that the model cannot see.
+            "function_call" | "custom_tool_call" | "additional_tools" => {}
             "function_call_output" | "custom_tool_call_output" => {
                 for p in item["output"].as_array().into_iter().flatten() {
-                    match p["type"].as_str() {
-                        Some("input_text") => {}
-                        Some("input_image") => drop_once(out, "tool output images"),
-                        _ => drop_once(out, "unknown content parts"),
+                    if block_of(p, false).is_some() {
+                        continue;
                     }
+                    drop_once(
+                        out,
+                        match p["type"].as_str() {
+                            Some("input_image") => "file images",
+                            Some("input_audio") => "input_audio",
+                            Some("encrypted_content") => "encrypted content",
+                            _ => "unknown content parts",
+                        },
+                    );
                 }
             }
             kind => {
@@ -264,31 +480,25 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
 }
 
 /// What [`request`] leaves out of a Responses request, for a model on a `target` provider: refused when it has server
-/// tools and that leaves it no tool (it carries `function` tools only).
+/// tools and that leaves it no tool (it carries `function` and `custom` tools only, in a namespace or not).
 pub fn gaps(body: &Value, target: &str) -> Gaps {
     let mut out = Gaps::default();
-    let (server, other): (Vec<&Value>, Vec<&Value>) = body["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .partition(|t| {
-            t["type"]
-                .as_str()
-                .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
-        });
-    for t in &other {
-        let what = match t["type"].as_str() {
-            Some("function") => continue,
-            // Codex groups tools in these (`goals`, `multi_agent_v1`).
-            Some("namespace") => "namespace tools",
-            Some("custom") => "custom tools",
-            _ => "other tools",
-        };
-        drop_once(&mut out, what);
+    let (server, other): (Vec<&Value>, Vec<&Value>) = declared(body).partition(|t| {
+        t["type"]
+            .as_str()
+            .is_some_and(|k| SERVER_TOOLS.iter().any(|s| k.starts_with(s)))
+    });
+    let grouped = other
+        .iter()
+        .filter(|t| t["type"] == "namespace")
+        .flat_map(|t| t["tools"].as_array().into_iter().flatten());
+    let plain = other.iter().copied().filter(|t| t["type"] != "namespace");
+    if plain.chain(grouped).any(|t| !runs_here(t)) {
+        drop_once(&mut out, "other tools");
     }
     left_out(body, target, &mut out);
     if !server.is_empty() {
-        if !other.iter().any(|t| t["type"] == "function") && body["tool_choice"] != "none" {
+        if client_tools(body).is_empty() && body["tool_choice"] != "none" {
             out.refused = Some(only_server_tools(&server, target, "responses"));
         } else {
             out.dropped.push("server tools");
@@ -344,37 +554,40 @@ pub fn request(body: &Value) -> Value {
                     );
                 }
             }
-            "function_call" => {
-                let input = serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                    .unwrap_or_else(|_| json!({}));
+            kind @ ("function_call" | "custom_tool_call") => {
+                let input = if kind == "custom_tool_call" {
+                    json!({ "input": item["input"] })
+                } else {
+                    serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
+                        .unwrap_or_else(|_| json!({}))
+                };
+                let name = flat(
+                    item["namespace"].as_str(),
+                    item["name"].as_str().unwrap_or(""),
+                );
                 push(
                     &mut messages,
                     "assistant",
                     vec![marked(
-                        json!({ "type": "tool_use", "id": item["call_id"], "name": item["name"], "input": input }),
+                        json!({ "type": "tool_use", "id": item["call_id"], "name": name, "input": input }),
                         item,
                     )],
                 );
             }
             "function_call_output" | "custom_tool_call_output" => {
                 let output = match &item["output"] {
-                    Value::String(s) => s.clone(),
+                    Value::String(s) => json!(s),
+                    Value::Array(_) => json!(blocks_of(&item["output"], false)),
                     other => other["content"]
                         .as_str()
-                        .map_or_else(|| other.to_string(), String::from),
+                        .map_or_else(|| json!(other.to_string()), |s| json!(s)),
                 };
-                push(
-                    &mut messages,
-                    "user",
-                    vec![marked(
-                        json!({ "type": "tool_result", "tool_use_id": item["call_id"], "content": output }),
-                        item,
-                    )],
-                );
+                push_result(&mut messages, item, output);
             }
             _ => {}
         }
     }
+    system.push_str(&group_notes(body));
     if body["text"]["format"]["type"] == "json_object" {
         system.push_str("\n\n");
         system.push_str(JSON_MODE);
@@ -409,20 +622,19 @@ pub fn request(body: &Value) -> Value {
         out["output_config"]["format"] =
             json!({ "type": "json_schema", "schema": format["schema"] });
     }
-    let tools: Vec<Value> = body["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["type"] == "function")
-        .map(|t| marked(json!({ "name": t["name"], "description": t["description"], "input_schema": if t["parameters"].is_null() { json!({ "type": "object", "properties": {} }) } else { t["parameters"].clone() } }), t))
-        .collect();
+    let declared = client_tools(body);
+    let tools: Vec<Value> = declared.iter().map(tool_of).collect();
     if !tools.is_empty() {
         out["tools"] = json!(tools);
         out["tool_choice"] = match &body["tool_choice"] {
             Value::String(s) if s == "required" => json!({ "type": "any" }),
             Value::String(s) if s == "none" => json!({ "type": "none" }),
             Value::Object(o) if o.get("name").is_some() => {
-                json!({ "type": "tool", "name": o["name"] })
+                let name = declared
+                    .iter()
+                    .find(|t| t.spec["name"] == o["name"])
+                    .map_or_else(|| o["name"].clone(), |t| json!(t.flat));
+                json!({ "type": "tool", "name": name })
             }
             _ => json!({ "type": "auto" }),
         };
@@ -443,7 +655,7 @@ fn usage(u: &Value) -> Value {
         "input_tokens_details": { "cached_tokens": cached }, "output_tokens_details": { "reasoning_tokens": 0 } })
 }
 
-fn item_of(block: &Value, n: usize) -> Option<Value> {
+fn item_of(block: &Value, n: usize, names: &Names) -> Option<Value> {
     Some(match block["type"].as_str()? {
         "thinking" => {
             json!({ "type": "reasoning", "id": format!("rs_{n}"), "summary": [{ "type": "summary_text", "text": block["thinking"] }],
@@ -454,8 +666,13 @@ fn item_of(block: &Value, n: usize) -> Option<Value> {
             "content": [{ "type": "output_text", "text": block["text"], "annotations": [] }] })
         }
         "tool_use" => {
-            json!({ "type": "function_call", "id": format!("fc_{n}"), "status": "completed", "call_id": block["id"],
-            "name": block["name"], "arguments": block["input"].to_string() })
+            let flat = block["name"].as_str().unwrap_or("");
+            names.item(
+                &format!("{}_{n}", names.prefix(flat)),
+                block["id"].as_str().unwrap_or(""),
+                flat,
+                &block["input"].to_string(),
+            )
         }
         _ => return None,
     })
@@ -466,13 +683,13 @@ fn response_object(id: &str, model: &str, status: &str, output: Vec<Value>, usag
 }
 
 /// The Responses object for a finished Anthropic message.
-pub fn message(m: &Value) -> Value {
+pub fn message(m: &Value, names: &Names) -> Value {
     let output: Vec<Value> = m["content"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
-        .filter_map(|(n, b)| item_of(b, n))
+        .filter_map(|(n, b)| item_of(b, n, names))
         .collect();
     let status = if m["stop_reason"] == "max_tokens" {
         "incomplete"
@@ -516,6 +733,7 @@ enum Kind {
 pub struct Stream {
     buffer: Vec<u8>,
     model: String,
+    names: Names,
     id: String,
     seq: u64,
     open: Vec<Open>,
@@ -526,10 +744,11 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(model: &str) -> Stream {
+    pub fn new(model: &str, names: Names) -> Stream {
         Stream {
             buffer: vec![],
             model: model.into(),
+            names,
             id: "resp_0".into(),
             seq: 0,
             open: vec![],
@@ -626,10 +845,11 @@ impl Stream {
             _ => return,
         };
         let slot = (self.output.len() + self.open.len()) as u64;
+        let name = b["name"].as_str().unwrap_or("");
         let prefix = match kind {
             Kind::Text => "msg",
             Kind::Thinking => "rs",
-            Kind::Tool => "fc",
+            Kind::Tool => self.names.prefix(name),
         };
         let block = Open {
             index: v["index"].as_u64().unwrap_or(0),
@@ -639,7 +859,7 @@ impl Stream {
             text: String::new(),
             signature: String::new(),
             call: b["id"].as_str().unwrap_or("").into(),
-            name: b["name"].as_str().unwrap_or("").into(),
+            name: name.into(),
         };
         let id = block.id.clone();
         match kind {
@@ -652,7 +872,13 @@ impl Stream {
                 self.emit(out, "response.reasoning_summary_part.added", json!({ "item_id": id, "output_index": slot, "summary_index": 0, "part": { "type": "summary_text", "text": "" } }));
             }
             Kind::Tool => {
-                self.emit(out, "response.output_item.added", json!({ "output_index": slot, "item": { "type": "function_call", "id": id, "status": "in_progress", "call_id": block.call, "name": block.name, "arguments": "" } }));
+                let mut item = self.names.item(&id, &block.call, &block.name, "");
+                item["status"] = json!("in_progress");
+                self.emit(
+                    out,
+                    "response.output_item.added",
+                    json!({ "output_index": slot, "item": item }),
+                );
             }
         }
         self.open.push(block);
@@ -699,6 +925,10 @@ impl Stream {
             "input_json_delta" if kind == Kind::Tool => {
                 let t = d["partial_json"].as_str().unwrap_or("");
                 self.open[at].text.push_str(t);
+                // A `custom` tool's input is inside the JSON: it is sent whole, when the block ends.
+                if self.names.custom(&self.open[at].name) {
+                    return;
+                }
                 self.emit(
                     out,
                     "response.function_call_arguments.delta",
@@ -722,17 +952,24 @@ impl Stream {
                 json!({ "type": "reasoning", "id": b.id, "summary": [{ "type": "summary_text", "text": b.text }], "encrypted_content": pack(&b.text, &b.signature) })
             }
             Kind::Tool => {
-                let args = if b.text.is_empty() {
-                    "{}".to_string()
+                let args = if b.text.is_empty() { "{}" } else { &b.text };
+                let item = self.names.item(&b.id, &b.call, &b.name, args);
+                if self.names.custom(&b.name) {
+                    let input = &item["input"];
+                    self.emit(out, "response.custom_tool_call_input.delta", json!({ "item_id": b.id, "output_index": b.slot, "call_id": b.call, "delta": input }));
+                    self.emit(
+                        out,
+                        "response.custom_tool_call_input.done",
+                        json!({ "item_id": b.id, "output_index": b.slot, "input": input }),
+                    );
                 } else {
-                    b.text.clone()
-                };
-                self.emit(
-                    out,
-                    "response.function_call_arguments.done",
-                    json!({ "item_id": b.id, "output_index": b.slot, "arguments": args }),
-                );
-                json!({ "type": "function_call", "id": b.id, "status": "completed", "call_id": b.call, "name": b.name, "arguments": args })
+                    self.emit(
+                        out,
+                        "response.function_call_arguments.done",
+                        json!({ "item_id": b.id, "output_index": b.slot, "arguments": args }),
+                    );
+                }
+                item
             }
         };
         self.emit(
@@ -848,8 +1085,8 @@ mod tests {
                 { "type": "message", "role": "user", "content": [{ "type": "input_file", "file_id": "f" },
                     { "type": "input_image", "file_id": "f" }, { "type": "input_audio" }] },
                 { "type": "reasoning", "encrypted_content": "gAAAA" },
-                { "type": "custom_tool_call", "call_id": "1", "name": "apply_patch", "input": "x" },
-                { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_image", "image_url": "data:image/png;base64,AA" }] },
+                { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_image", "file_id": "f" },
+                    { "type": "encrypted_content", "encrypted_content": "e" }] },
                 { "type": "item_reference", "id": "i" },
                 { "type": "brand_new_item" } ] });
         let want = [
@@ -869,8 +1106,7 @@ mod tests {
             "file images",
             "input_audio",
             "reasoning",
-            "custom_tool_call",
-            "tool output images",
+            "encrypted content",
             "item_reference",
             "unknown input items",
         ];
@@ -886,8 +1122,8 @@ mod tests {
         let search = json!({ "type": "web_search_preview_2025_03_11" });
         let mixed = json!({ "tools": [{ "type": "function", "name": "ls" }, search] });
         assert_eq!(gaps(&mixed, "chat").dropped, ["server tools"]);
-        // A `custom` tool is not carried either: the model would have none.
-        let mut alone = json!({ "tools": [{ "type": "custom", "name": "apply_patch" }, search] });
+        // Nor is a `tool_search`: the model would have none.
+        let mut alone = json!({ "tools": [{ "type": "tool_search" }, search] });
         assert!(
             gaps(&alone, "chat")
                 .refused
@@ -896,9 +1132,133 @@ mod tests {
         );
         alone["tool_choice"] = json!("none");
         assert_eq!(gaps(&alone, "chat").refused, None);
-        let lite =
-            json!({ "input": [{ "type": "additional_tools", "role": "developer", "tools": [] }] });
-        assert_eq!(gaps(&lite, "chat").dropped, ["additional_tools"]);
+        // A search that a lite model is offered, beside and without a tool of its own.
+        let lite = |tools: Value| json!({ "input": [{ "type": "additional_tools", "role": "developer", "tools": tools }] });
+        let grouped = json!([{ "type": "namespace", "name": "functions", "tools": [{ "type": "custom", "name": "exec" }] }, search]);
+        assert_eq!(gaps(&lite(grouped), "chat").dropped, ["server tools"]);
+        assert!(gaps(&lite(json!([search])), "chat").refused.is_some());
+    }
+
+    /// The tools and calls of Codex 0.180.0 for a gpt-6 model, as captured.
+    #[test]
+    fn a_lite_models_tools_and_calls_are_carried_and_named_back() {
+        let body = json!({ "model": "gpt-6", "tool_choice": { "type": "custom", "name": "exec" }, "input": [
+            { "type": "additional_tools", "role": "developer", "tools": [
+                { "type": "namespace", "name": "functions", "description": "", "tools": [
+                    { "type": "custom", "name": "exec", "description": "Run code", "format": { "type": "grammar", "syntax": "lark", "definition": "start: /x/" } },
+                    { "type": "function", "name": "wait", "parameters": { "type": "object" } } ] },
+                { "type": "namespace", "name": "clock", "description": "Time.", "tools": [{ "type": "function", "name": "sleep" }] },
+                { "type": "namespace", "name": "mcp__v", "description": "Tools in the mcp__v namespace.", "tools": [{ "type": "function", "name": "get" }] } ] },
+            { "type": "message", "role": "user", "content": "go" },
+            { "type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": "text(1)" },
+            { "type": "function_call", "call_id": "c2", "name": "sleep", "namespace": "clock", "arguments": "{}" },
+            // `notify` sends an output of its own before the call's.
+            { "type": "custom_tool_call_output", "call_id": "c1", "name": "exec", "output": "half" },
+            { "type": "function_call_output", "call_id": "c2", "output": "slept" },
+            { "type": "custom_tool_call_output", "call_id": "c1", "output": [{ "type": "input_text", "text": "done" },
+                { "type": "input_image", "image_url": "data:image/png;base64,AA" }] } ] });
+        let r = request(&body);
+        let tools = r["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["exec", "wait", "clock__sleep", "mcp__v__get"]);
+        assert_eq!(tools[0]["input_schema"]["required"], json!(["input"]));
+        assert!(
+            tools[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("start: /x/")
+        );
+        assert_eq!(r["tool_choice"], json!({ "type": "tool", "name": "exec" }));
+        // Only a description that says something is kept.
+        assert_eq!(r["system"], "Tools whose names start with `clock`: Time.");
+        let said = &r["messages"][1]["content"];
+        assert_eq!(said[0]["input"], json!({ "input": "text(1)" }));
+        assert_eq!(said[1]["name"], "clock__sleep");
+        let results = r["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(results.len(), 2, "{results:?}");
+        let exec = results[0]["content"].as_array().unwrap();
+        assert_eq!(
+            (exec[0]["text"].as_str(), exec[1]["text"].as_str()),
+            (Some("half"), Some("done"))
+        );
+        assert_eq!(exec[2]["type"], "image");
+        assert_eq!(gaps(&body, "chat").dropped, ["tool grammar"]);
+        let nameless = request(
+            &json!({ "input": [{ "type": "message", "role": "user", "content": "hi" },
+            { "type": "function_call_output", "output": "x" }] }),
+        );
+        assert_eq!(
+            nameless["messages"][0]["content"][0],
+            json!({ "type": "text", "text": "hi" })
+        );
+
+        // And back, whole and streamed: the group and the free text are the client's.
+        let names = Names::of(&body);
+        let reply = json!({ "content": [
+            { "type": "tool_use", "id": "a", "name": "exec", "input": { "input": "text(2)" } },
+            { "type": "tool_use", "id": "b", "name": "clock__sleep", "input": {} },
+            { "type": "tool_use", "id": "c", "name": "exec", "input": { "code": "text(3)" } } ] });
+        let out = message(&reply, &names)["output"].clone();
+        assert_eq!(
+            out[0],
+            json!({ "type": "custom_tool_call", "id": "ctc_0", "status": "completed", "call_id": "a", "name": "exec", "input": "text(2)" })
+        );
+        assert_eq!(
+            (&out[1]["namespace"], &out[1]["name"]),
+            (&json!("clock"), &json!("sleep"))
+        );
+        // A model that did not follow the schema: Codex gets what it wrote, and says what is wrong with it.
+        assert_eq!(out[2]["input"], "{\"code\":\"text(3)\"}");
+
+        let mut s = Stream::new("m", names);
+        let mut sse = vec![];
+        for e in [
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "a", "name": "exec" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"input\":\"text(" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "4)\"}" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "b", "name": "mcp__v__get" } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{}" } }),
+            json!({ "type": "content_block_stop", "index": 1 }),
+        ] {
+            sse.extend(s.feed(format!("data: {e}\n").as_bytes()));
+        }
+        let sse = String::from_utf8(sse).unwrap();
+        let events: Vec<Value> = sse
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|d| serde_json::from_str(d).unwrap())
+            .collect();
+        let done: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "response.output_item.done")
+            .map(|e| &e["item"])
+            .collect();
+        assert_eq!(
+            (&done[0]["type"], &done[0]["input"]),
+            (&json!("custom_tool_call"), &json!("text(4)"))
+        );
+        assert_eq!(
+            (
+                &done[1]["namespace"],
+                &done[1]["name"],
+                &done[1]["arguments"]
+            ),
+            (&json!("mcp__v"), &json!("get"), &json!("{}"))
+        );
+        // The input is sent whole, and never as pieces of JSON.
+        let deltas: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"].as_str().unwrap().ends_with(".delta"))
+            .collect();
+        assert_eq!(
+            (&deltas[0]["type"], &deltas[0]["delta"]),
+            (
+                &json!("response.custom_tool_call_input.delta"),
+                &json!("text(4)")
+            )
+        );
+        assert_eq!(deltas.len(), 2);
     }
 
     #[test]
@@ -910,7 +1270,7 @@ mod tests {
                 .collect::<String>()
                 .into_bytes()
         };
-        let mut s = Stream::new("m");
+        let mut s = Stream::new("m", Names::default());
         let mut out = s.feed(&sse(&[
             json!({ "type": "message_start", "message": { "id": "msg_9", "usage": { "input_tokens": 5, "cache_read_input_tokens": 2 } } }),
             json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } }),
@@ -959,7 +1319,7 @@ mod tests {
 
     #[test]
     fn a_stream_cut_off_before_message_stop_is_a_failure_not_a_completed_response() {
-        let mut s = Stream::new("m");
+        let mut s = Stream::new("m", Names::default());
         let mut out =
             s.feed(b"data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\"}}\n\n");
         out.extend(s.feed(b"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"));
@@ -978,7 +1338,7 @@ mod tests {
     fn a_whole_message_becomes_a_response() {
         let m = json!({ "id": "msg_1", "model": "m", "stop_reason": "end_turn", "usage": { "input_tokens": 3, "output_tokens": 2 },
             "content": [{ "type": "text", "text": "ok" }, { "type": "tool_use", "id": "t", "name": "ls", "input": { "a": 1 } }] });
-        let r = message(&m);
+        let r = message(&m, &Names::default());
         assert_eq!(r["status"], "completed");
         assert_eq!(r["output"][0]["content"][0]["text"], "ok");
         assert_eq!(r["output"][1]["arguments"], "{\"a\":1}");
