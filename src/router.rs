@@ -71,6 +71,8 @@ pub struct App {
     claude_ids: Mutex<std::collections::HashSet<String>>,
     /// What `harnesses.claude.stuck` remembers of each session.
     stuck: Arc<stuck::Tracker>,
+    /// The prompts each session's agents left for later, for the Auto mode judge. In memory only.
+    scheduled: Arc<classifier::Scheduled>,
     /// For the claim check: the conversations behind the latest replies, since a message thread's next request
     /// holds only what is new. In memory only, and added to only while `claimCheck` is set.
     threads: Mutex<Threads>,
@@ -350,8 +352,13 @@ struct Guard {
 /// then carries no results and Claude Code falls back to its own classifier requests.
 /// `key` is where what the user said is remembered: [`stuck::key`], so a subagent's prompt, which the
 /// agent wrote, never joins it. The system prompt cannot tell them apart: it opens with a line that
-/// changes on every request.
-fn guard_for(app: &App, parsed: &Value, key: Option<String>) -> Option<Guard> {
+/// changes on every request. The prompts left for later are the whole `session`'s: any agent's fires in the main one.
+fn guard_for(
+    app: &App,
+    parsed: &Value,
+    key: Option<String>,
+    session: Option<&str>,
+) -> Option<Guard> {
     let entry = parsed["safeguards"]
         .as_array()?
         .iter()
@@ -370,10 +377,17 @@ fn guard_for(app: &App, parsed: &Value, key: Option<String>) -> Option<Guard> {
         Some(k) => requests.entry(k.clone()).or_default(),
         None => &mut none,
     };
+    let context = entry["classifier_context"].clone();
+    let scheduled = session.map_or_else(Vec::new, |session| {
+        if let Some(project) = context["trusted_directories"]["primary"]["path"].as_str() {
+            app.scheduled.read_file(session, project);
+        }
+        app.scheduled.calls(session)
+    });
     Some(Guard {
         classifier,
-        context: entry["classifier_context"].clone(),
-        texts: classifier::transcript(&parsed["messages"], memory),
+        context,
+        texts: classifier::transcript(&parsed["messages"], memory, &scheduled),
     })
 }
 
@@ -782,6 +796,7 @@ impl App {
             requests: Mutex::new(Default::default()),
             claude_ids: Mutex::new(Default::default()),
             stuck: Default::default(),
+            scheduled: Default::default(),
             threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
             cooling: Mutex::new(Default::default()),
@@ -1825,7 +1840,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.stuck = decided
         .is_some_and(|d| d.0.swap(false, Ordering::SeqCst))
         .then_some("stronger");
-    // Claude's replies name the threads and the commands the next requests only refer to.
+    // Every agent's requests count, judged or not: what one schedules fires in the main one.
+    let judged = record
+        .session
+        .clone()
+        .filter(|_| !counting && cfg.harnesses.claude.auto_mode.is_some());
+    if let Some(session) = &judged {
+        app.scheduled.read(session, &parsed["messages"]);
+    }
+    // Claude's replies name the threads and the calls the next requests only refer to.
     let asked = model.clone().unwrap_or_default();
     let stuck_key = cfg.harnesses.claude.stuck.as_ref().filter(|_| !counting);
     let stuck_key = stuck_key.and_then(|_| stuck::key(&parts.headers));
@@ -1844,9 +1867,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         record
             .dropped
             .extend(crate::translate::for_anthropic(parsed));
-        record.watch = stuck_key
-            .as_deref()
-            .map(|key| stuck::Watch::new(app.stuck.clone(), key, &asked));
+        record.watch = stuck::Watch::new(
+            stuck_key
+                .clone()
+                .map(|key| (app.stuck.clone(), key, asked.clone())),
+            judged.clone().map(|s| (app.scheduled.clone(), s)),
+        );
         let bytes = Bytes::from(serde_json::to_vec(parsed).expect("json value"));
         let headers = passthrough_headers(&parts.headers);
         // Claude is a provider too: `mmate debug replay` needs the requests it answered.
@@ -1965,7 +1991,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if p.api.translated() {
         // The chat path rebuilds the request, so `safeguards` never reaches the upstream:
         // the review happens here, in the reply.
-        let guard = guard_for(&app, &parsed, stuck::key(&parts.headers));
+        let session = record.session.as_deref();
+        let guard = guard_for(&app, &parsed, stuck::key(&parts.headers), session);
         return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;

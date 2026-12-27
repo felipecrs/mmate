@@ -11,6 +11,7 @@
 //! again from the conversation that comes back.
 
 use super::claims;
+use super::classifier::Scheduled;
 use super::settings::Stuck;
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -200,25 +201,29 @@ fn exited_with_an_error(content: &Value) -> bool {
     text.starts_with("Exit code ")
 }
 
-/// Reads a streamed reply for its id and the shell commands it asks for.
+/// Reads a streamed reply of Claude's for what a later request only refers to.
 pub struct Watch {
-    tracker: Arc<Tracker>,
-    session: String,
-    model: String,
+    /// For `stuck`, its tracker, the session key and the model: the reply's id and the shell commands it asks for.
+    stuck: Option<(Arc<Tracker>, String, String)>,
+    /// For the Auto mode judge, its store and the session: the prompts the reply's calls leave for later.
+    judged: Option<(Arc<Scheduled>, String)>,
     pending: Vec<u8>,
-    /// Content block index -> a tool call's id and its input so far.
-    calls: HashMap<u64, (String, String)>,
+    /// Content block index -> a tool call's id, name and input so far.
+    calls: HashMap<u64, (String, String, String)>,
 }
 
 impl Watch {
-    pub fn new(tracker: Arc<Tracker>, session: &str, model: &str) -> Watch {
-        Watch {
-            tracker,
-            session: session.into(),
-            model: model.into(),
+    /// `None` when neither reads the reply.
+    pub fn new(
+        stuck: Option<(Arc<Tracker>, String, String)>,
+        judged: Option<(Arc<Scheduled>, String)>,
+    ) -> Option<Watch> {
+        (stuck.is_some() || judged.is_some()).then(|| Watch {
+            stuck,
+            judged,
             pending: vec![],
             calls: HashMap::new(),
-        }
+        })
     }
 
     pub fn feed(&mut self, chunk: &[u8]) {
@@ -237,26 +242,39 @@ impl Watch {
         let index = event["index"].as_u64().unwrap_or(0);
         match event["type"].as_str() {
             Some("message_start") => {
-                if let Some(id) = event["message"]["id"].as_str() {
-                    self.tracker.replied(&self.session, id, &self.model);
+                if let Some((tracker, session, model)) = &self.stuck
+                    && let Some(id) = event["message"]["id"].as_str()
+                {
+                    tracker.replied(session, id, model);
                 }
             }
             Some("content_block_start") if event["content_block"]["type"] == "tool_use" => {
-                if let Some(id) = event["content_block"]["id"].as_str() {
-                    self.calls.insert(index, (id.into(), String::new()));
+                let block = &event["content_block"];
+                if let Some(id) = block["id"].as_str() {
+                    let name = block["name"].as_str().unwrap_or("?");
+                    self.calls
+                        .insert(index, (id.into(), name.into(), String::new()));
                 }
             }
             Some("content_block_delta") => {
-                if let Some((_, input)) = self.calls.get_mut(&index) {
+                if let Some((_, _, input)) = self.calls.get_mut(&index) {
                     input.push_str(event["delta"]["partial_json"].as_str().unwrap_or(""));
                 }
             }
             Some("content_block_stop") => {
-                if let Some((id, input)) = self.calls.remove(&index)
-                    && let Ok(input) = serde_json::from_str::<Value>(&input)
+                let Some((id, name, input)) = self.calls.remove(&index) else {
+                    return;
+                };
+                let Ok(input) = serde_json::from_str::<Value>(&input) else {
+                    return;
+                };
+                if let Some((tracker, session, _)) = &self.stuck
                     && let Some(command) = input["command"].as_str()
                 {
-                    self.tracker.called(&self.session, &id, command);
+                    tracker.called(session, &id, command);
+                }
+                if let Some((scheduled, session)) = &self.judged {
+                    scheduled.called(session, &id, &name, &input);
                 }
             }
             _ => {}
@@ -277,7 +295,8 @@ mod tests {
             json!({ "type": "content_block_stop", "index": 0 }),
         ];
         let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-        let mut watch = Watch::new(tracker.clone(), "s", model);
+        let stuck = (tracker.clone(), "s".to_string(), model.to_string());
+        let mut watch = Watch::new(Some(stuck), None).expect("a watch");
         // Split anywhere, as a network does.
         let (a, b) = text.as_bytes().split_at(17);
         watch.feed(a);

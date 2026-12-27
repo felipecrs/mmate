@@ -396,7 +396,8 @@ pub enum Judged {
 
 fn session_for_judge(body: &Value) -> String {
     // The Auto mode judge's view of a session, without the CLAUDE.md files: long, and they do not say what is next.
-    let mut lines = crate::harness::claude::classifier::transcript(&body["messages"], &mut vec![]);
+    let mut lines =
+        crate::harness::claude::classifier::transcript(&body["messages"], &mut vec![], &[]);
     lines.retain(|l| !l.starts_with("instructions:"));
     // The judge of calls reads them whole; this digest cuts them.
     for line in lines.iter_mut().filter(|l| l.starts_with("call: ")) {
