@@ -28,8 +28,31 @@ mmate auth add openrouter
 
 It reads the key from your terminal, or from `--key`. Then name it in a provider with
 `"auth": { "credential": "openrouter" }`. `mmate auth list` shows what is stored (names, never the
-keys), and `mmate auth remove NAME` deletes one. They live in `credentials.json` in
-[the state folder](/reference/environment/#files).
+keys) and where each key is kept, and `mmate auth remove NAME` deletes one. They live in
+`credentials.json` in [the state folder](/reference/environment/#files), unless you move them to the
+keychain.
+
+## Keep keys in the OS keychain
+
+```sh
+mmate auth keychain on
+```
+
+It moves every stored key out of `credentials.json` into Windows Credential Manager, the macOS
+Keychain or the Secret Service (GNOME Keyring, KWallet), and keys you store after that go there
+too: from `mmate auth`, the dashboard or opencode. `mmate auth keychain off` moves them back,
+and `mmate auth keychain` says which it is. `credentials.json` keeps the names, never a moved key.
+
+Restart a running router after an upgrade, before `on`: an older mmate finds no key once one has
+moved. Run `off` before going back to an older version.
+
+On Linux it needs `secret-tool` (the `libsecret-tools` package on Debian and Ubuntu, `libsecret`
+elsewhere) and a running Secret Service. A headless server or a plain WSL has no Secret Service:
+`on` says so and leaves the keys in the file. For servers and CI, `auth.env` needs neither.
+
+If the keychain cannot be read later (a locked keyring, an SSH session), requests that need the key
+fail with the reason. mmate does not fall back to the file. What the keychain does and does not
+protect is in the [security model](/concepts/security/#what-it-keeps).
 
 ## ChatGPT, through Codex
 

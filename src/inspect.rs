@@ -283,7 +283,7 @@ pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
 /// Why a provider has no key, as the router would say it. Never renews a login, so it starts no program.
 pub(super) fn missing_key(cfg: &Config, provider: &str) -> Option<String> {
     let p = cfg.providers.get(provider)?;
-    mmate::upstream::missing_key(provider, p, &auth::env, &auth::stored_key)
+    auth::missing_key(provider, p)
 }
 
 /// Everything that can silently stop the setup from working, in one pass. The harnesses are asked in

@@ -1678,9 +1678,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
     // Asked without renewing a login: the key is read (and renewed if need be) once, below.
-    if let Some(message) =
-        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
-    {
+    if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
         record.status = 401;
         record.error = Some(message.clone());
         return error_response(StatusCode::UNAUTHORIZED, &message);
@@ -2069,12 +2067,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
-        if let Some(message) = crate::upstream::missing_key(
-            r.provider_name,
-            r.provider,
-            &env,
-            &crate::auth::stored_key,
-        ) {
+        if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
             record.status = 401;
             record.error = Some(message.clone());
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
@@ -2309,9 +2302,7 @@ async fn completions_forward(
     record.session = crate::upstream::session_of(&parts.headers, Some(body));
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
-    if let Some(message) =
-        crate::upstream::missing_key(r.provider_name, r.provider, &env, &crate::auth::stored_key)
-    {
+    if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
         record.status = 401;
         record.error = Some(message.clone());
         return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));

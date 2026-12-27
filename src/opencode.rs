@@ -640,9 +640,17 @@ fn data_key<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 
 /// Keeps mmate's copy of each key current, writing only what changed.
 fn sync_keys(keys: Vec<(String, String)>) -> Result<(), String> {
+    sync_keys_at(&auth::path(), keys)
+}
+
+fn sync_keys_at(path: &std::path::Path, keys: Vec<(String, String)>) -> Result<(), String> {
+    let stored = auth::load_at(path).unwrap_or_default();
     for (name, secret) in keys {
-        if auth::stored_key(&name).as_deref() != Some(secret.as_str()) {
-            auth::save(&name, auth::from_key(&secret))?;
+        match stored.get(&name).map(auth::secret) {
+            Some(Ok(current)) if current == secret => {}
+            // Writing would fail too, and the other providers' models must still be listed.
+            Some(Err(e)) => eprintln!("mmate: cannot read the key \"{name}\": {e}"),
+            _ => auth::save_at(path, &name, auth::from_key(&secret))?,
         }
     }
     Ok(())
@@ -826,6 +834,21 @@ pub fn command(config: &Config) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_the_keychain_cannot_read_does_not_stop_the_sync() {
+        let dir = std::env::temp_dir().join(format!("mmate-sync-{}", std::process::id()));
+        let path = dir.join("credentials.json");
+        let mut locked = auth::from_key("");
+        locked.keychain = Some("locked-a".into());
+        auth::save_at(&path, "a", locked).unwrap();
+        let keys = [("a", "sk-a"), ("b", "sk-b")].map(|(n, k)| (n.into(), k.into()));
+        sync_keys_at(&path, keys.to_vec()).unwrap();
+        let stored = auth::load_at(&path).unwrap();
+        assert_eq!(stored["a"].keychain.as_deref(), Some("locked-a"));
+        assert_eq!(stored["b"].api_key, "sk-b");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn config(text: &str) -> Config {
         Config::parse(text).unwrap()
