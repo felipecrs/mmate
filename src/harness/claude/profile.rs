@@ -113,9 +113,10 @@ pub fn with_header(
 ) -> Result<Named, String> {
     let sub = crate::launch::first_only(&args);
     let remote = matches!(sub, Some("remote-control" | "rc"));
-    // Anywhere before `--`: it is still read as the subcommand behind the profile's `args` or a flag of yours.
-    let mut before = args.iter().take_while(|a| *a != "--");
-    if before.any(|a| a == "ultrareview") {
+    // Anywhere before `--`: it is still read as the subcommand behind the profile's `args` or a flag of yours. With
+    // `-p` it is a prompt.
+    let before = || args.iter().take_while(|a| *a != "--");
+    if before().any(|a| a == "ultrareview") && !before().any(|a| a == "-p" || a == "--print") {
         return Err("`claude ultrareview` runs in Anthropic's cloud, which no profile reaches: run `mmate claude ultrareview`".into());
     }
     match sub {
@@ -408,6 +409,7 @@ mod tests {
         }
         // As `mmate run` passes it for a profile with `args`.
         assert!(plain(&["--yolo", "ultrareview"]).is_err());
+        assert!(run(&dir, &["-p", "ultrareview"], &[]).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
