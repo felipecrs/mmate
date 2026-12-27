@@ -434,10 +434,12 @@ async fn a_client_that_marks_no_cache_gets_one() {
         client
             .post(format!("http://{router}/v1/messages"))
             .header("user-agent", "mmate-vscode")
-            .body(json!({ "model": "smart", "stream": stream, "max_tokens": 9,
+            .body(
+                json!({ "model": "smart", "stream": stream, "max_tokens": 9,
                 "tools": [{ "name": "a", "input_schema": { "type": "object" } }],
                 "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }] }] })
-                .to_string())
+                .to_string(),
+            )
             .send()
             .await
             .unwrap()
