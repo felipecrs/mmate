@@ -31,7 +31,22 @@ export class InlineCompletionItem {
 
 export const install = () =>
   mock.module("vscode", () => ({
-    workspace: { getConfiguration: (section: string) => ({ get: (key: string) => settings[`${section}.${key}`] }) },
+    workspace: {
+      getConfiguration: (section: string) => ({ get: (key: string) => settings[`${section}.${key}`] }),
+      textDocuments: [],
+      onDidOpenTextDocument: () => ({ dispose() {} }),
+      onDidCloseTextDocument: () => ({ dispose() {} }),
+      onDidChangeTextDocument: () => ({ dispose() {} }),
+      onDidChangeConfiguration: () => ({ dispose() {} }),
+    },
+    // As VS Code for an extension that is not allowed the proposed API: the enum is there, registering throws.
+    InlineCompletionDisplayLocationKind: {},
+    languages: {
+      registerInlineCompletionItemProvider: () => {
+        throw new Error("CANNOT use API proposal: inlineCompletionsAdditions")
+      },
+    },
+    Disposable: { from: () => ({ dispose() {} }) },
     EventEmitter: class {
       event = () => ({ dispose() {} })
       fire() {}

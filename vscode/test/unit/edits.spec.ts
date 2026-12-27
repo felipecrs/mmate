@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { install, Position, type Range } from "./vscode-stub.ts"
 
 install()
-const { toItem } = await import("../../src/edits.ts")
+const { NextEditProvider, register, toItem } = await import("../../src/edits.ts")
 
 /** A document as the editor holds it: the lines of its text, the last one without a line end. */
 function document(lines: string[]) {
@@ -60,4 +60,10 @@ test("an edit that changes nothing is no suggestion", () => {
   const doc = document(["a", "b", "c"])
   expect(toItem(doc as never, { startLine: 1, endLine: 2, lines: ["b"] })).toBeUndefined()
   expect(toItem(doc as never, { startLine: 3, endLine: 3, lines: [] })).toBeUndefined()
+})
+
+test("next edits the editor refuses to register do not stop the extension", () => {
+  const provider = new NextEditProvider({} as never, {} as never)
+  register(provider)
+  expect(provider.refused).toContain("API proposal")
 })

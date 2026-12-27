@@ -26,7 +26,13 @@ pub struct Request {
 #[serde(rename_all = "camelCase")]
 pub struct Window {
     pub start_line: usize,
+    /// With LF line ends, whatever the file has: a model writes LF, and the lines are compared.
+    #[serde(deserialize_with = "lf")]
     pub text: String,
+}
+
+fn lf<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.replace("\r\n", "\n"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +143,7 @@ pub fn body(r: &Request, model: &str) -> Value {
 
 /// The edit the model's reply asks for, or none.
 pub fn edits(reply: &str, r: &Request) -> Vec<Edit> {
+    let reply = reply.replace("\r\n", "\n");
     // The model may repeat the opening tag with its attributes (`<window path="..." ...>`), as the prompt shows it.
     let Some(start) = reply.find("<window") else {
         return vec![];
@@ -345,5 +352,28 @@ mod tests {
             }
         }
         assert!(edited > 1000, "only {edited} edits were produced");
+    }
+
+    #[test]
+    fn a_crlf_window_gives_the_same_edit_as_an_lf_one() {
+        // A file with CRLF line ends, as VS Code sends it, and a reply with LF, as models write.
+        let r = request("const a = 1\r\nlet b = 2\r\nlet c = 3", (11, 0));
+        let e = edits(
+            "<window>\nconst a = 1\nconst b = 2\nlet c = 3\n</window>",
+            &r,
+        );
+        assert_eq!(
+            e,
+            vec![Edit {
+                start_line: 11,
+                end_line: 12,
+                lines: vec!["const b = 2".into()]
+            }]
+        );
+        let crlf = edits(
+            "<window>\r\nconst a = 1\r\nconst b = 2\r\nlet c = 3\r\n</window>",
+            &r,
+        );
+        assert_eq!(crlf, e);
     }
 }
