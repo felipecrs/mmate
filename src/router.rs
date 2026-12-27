@@ -67,6 +67,8 @@ pub struct App {
     /// What the user asked for in each session, for the Auto mode judge: compaction drops the early
     /// messages from the conversation, not from here. In memory only, never written anywhere.
     requests: Mutex<std::collections::HashMap<String, Vec<String>>>,
+    /// The sessions a model of the user's with `claude` in its id has answered. In memory only.
+    claude_ids: Mutex<std::collections::HashSet<String>>,
     /// What `harnesses.claude.stuck` remembers of each session.
     stuck: Arc<stuck::Tracker>,
     /// For the claim check: the conversations behind the latest replies, since a message thread's next request
@@ -773,6 +775,7 @@ impl App {
             completions: crate::complete::Cache::new(),
             no_temperature: Mutex::new(Default::default()),
             requests: Mutex::new(Default::default()),
+            claude_ids: Mutex::new(Default::default()),
             stuck: Default::default(),
             threads: Mutex::new(Threads::new(KEPT_THREADS)),
             limits: Default::default(),
@@ -1425,21 +1428,32 @@ fn threadless(cfg: &Config, path: &str, body: &Value, profile: Option<&Profile>)
 }
 
 /// Whether a body posted beside the model calls is about a model of the user's. Its `model` is what the reply named,
-/// for one of theirs mostly its upstream id. A body that cannot be read counts: it cannot be told whose it is.
-fn of_a_users_model(cfg: &Config, body: &[u8], profile: Option<&Profile>) -> bool {
-    let Ok(body) = serde_json::from_slice::<Value>(body) else {
+/// for one of theirs mostly its upstream id. A body that cannot be read, or holds a conversation and names no model,
+/// counts: it cannot be told whose it is.
+fn of_a_users_model(
+    app: &App,
+    body: Option<&Value>,
+    session: Option<&str>,
+    profile: Option<&Profile>,
+) -> bool {
+    let Some(body) = body else {
         return true;
     };
     let Some(model) = body["model"].as_str() else {
-        return false;
+        return !body["messages"].is_null();
     };
-    cfg.models.values().any(|m| m.id == model)
-        || match route(cfg, &body, profile) {
-            Route::Native(_) => false,
-            Route::Tap { handle, .. } => {
-                cfg.resolve(&handle).is_some() || !handle.starts_with("claude-")
-            }
-        }
+    let cfg = app.cfg();
+    // A Claude id says nothing of who answered, in a session that also had it from a provider.
+    session.is_some_and(|s| app.claude_ids.lock().unwrap().contains(s))
+        || matches!(route(&cfg, body, profile), Route::Tap { handle, .. }
+            if cfg.resolve(&handle).is_some() || !model.starts_with("claude-"))
+}
+
+fn claude_session(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-claude-code-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 /// Whether a request asks a model for a reply, or to count its tokens.
@@ -1648,8 +1662,15 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 Ok(bytes) => bytes,
                 Err(response) => return response,
             };
-            if !bytes.is_empty() && of_a_users_model(&cfg, &bytes, parts.extensions.get()) {
-                let message = "Anthropic does not review a model of yours";
+            record.harness = harness_of(&parts.headers, false);
+            record.session = claude_session(&parts.headers);
+            let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+            let session = record.session.as_deref();
+            if !bytes.is_empty()
+                && of_a_users_model(&app, parsed.as_ref(), session, parts.extensions.get())
+            {
+                let message = "not a Claude model's, so not sent to Anthropic";
+                record.model = parsed.and_then(|b| b["model"].as_str().map(str::to_string));
                 record.target = "-".into(); // nothing was sent anywhere
                 record.status = 404;
                 record.error = Some(message.into());
@@ -1693,11 +1714,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
     record.moves = parts.extensions.get::<limit::Moves>().is_some();
-    record.session = parts
-        .headers
-        .get("x-claude-code-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    record.session = claude_session(&parts.headers);
     record.effort = parsed["output_config"]["effort"]
         .as_str()
         .map(str::to_string);
@@ -1790,6 +1807,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     record.upstream_model = Some(r.model.id.clone());
     record.timeout = r.model.timeout_seconds;
     record.handle = Some(handle.clone());
+    if r.model.id.contains("claude")
+        && let Some(session) = &record.session
+    {
+        app.claude_ids.lock().unwrap().insert(session.clone());
+    }
     let env = |n: &str| crate::auth::env(n);
     let credential = |n: &str| crate::auth::api_key(n);
     // Asked without renewing a login: the key is read (and renewed if need be) once, below.

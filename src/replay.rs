@@ -138,7 +138,7 @@ pub fn load(dir: &Path, audit: Option<&Path>, session: Option<&str>) -> Result<S
             let path = dump["url"].as_str()?.split('?').next()?;
             if dump["asked"].is_null()
                 && !path
-                    .find("/v1/messages")
+                    .rfind("/v1/messages")
                     .is_some_and(|i| crate::router::is_messages(&path[i..]))
             {
                 return None;

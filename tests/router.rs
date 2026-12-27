@@ -497,7 +497,18 @@ async fn anthropic_does_not_review_a_model_of_the_users() {
     }
     assert!(r.anthropic.lock().unwrap().is_empty());
     assert!(r.gateway.lock().unwrap().is_empty());
-    // A Claude model's goes on unchanged, as does what names no model.
+    // Nor one whose owner cannot be told: no model, or a body that cannot be read.
+    let unnamed = json!({ "messages": [] });
+    assert_eq!(call(&r, path, unnamed).await.status(), 404);
+    let unread = client()
+        .post(format!("http://{}{path}", r.router))
+        .body("not JSON")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unread.status(), 404);
+    assert!(r.anthropic.lock().unwrap().is_empty());
+    // A Claude model's goes on unchanged, as does what holds no conversation.
     for (path, body) in [
         (path, of("claude-opus-5-5")),
         ("/v1/messages/batches", json!({ "requests": [] })),
@@ -510,6 +521,40 @@ async fn anthropic_does_not_review_a_model_of_the_users() {
             (path, Some(&body))
         );
     }
+}
+
+/// A reply of a provider's Claude model names a Claude id too: its session tells the two apart.
+#[tokio::test]
+async fn a_providers_claude_model_holds_back_its_own_sessions_reviews() {
+    init();
+    let (gw, _, _) = fake("gateway", false).await;
+    let (an, anthropic, _) = fake("anthropic", false).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "sources": {{ "codex": false }},
+          "providers": {{ "g": {{ "api": "messages", "baseUrl": "http://{gw}" }} }},
+          "models": {{ "big": {{ "provider": "g", "id": "claude-opus-x" }} }},
+          "harnesses": {{ "claude": {{ "anthropic": "http://{an}" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let send = async |session: &str, path: &str, model: &str| {
+        client()
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .header("x-claude-code-session-id", session)
+            .body(json!({ "model": model, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let review = "/v1/messages/evaluate_safeguards";
+    send("mine", "/v1/messages", "big").await;
+    assert_eq!(send("mine", review, "claude-opus-x").await, 404);
+    assert!(anthropic.lock().unwrap().is_empty());
+    // The same id in a session that never had it from the provider is Claude's.
+    assert_eq!(send("other", review, "claude-opus-x").await, 200);
+    assert_eq!(anthropic.lock().unwrap().len(), 1);
 }
 
 /// A provider that answers every request with `status`, asking to be left alone for 42 s.
