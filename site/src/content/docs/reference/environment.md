@@ -42,7 +42,7 @@ program.
 | `MMATE_KEYCHAIN` | `off` leaves stored keys in the file unless you ran `mmate auth keychain on`: for a test or a script that must not touch your [keychain](/models/subscriptions/#keep-keys-in-the-os-keychain). The router takes it from whatever started it. |
 | `MMATE_MODE` | The mode for sessions started here: `on`, `native` or `off`. It wins over `mmate mode`. `off` makes every shim run its harness without mmate. |
 | `MMATE_BYPASS` | Any value but empty or `0` runs the real `claude`, `codex` or `copilot` without mmate. |
-| `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real harness, when it is not on the `PATH` or the first one there is the wrong one. |
+| `MMATE_REAL_CLAUDE`, `MMATE_REAL_CODEX`, `MMATE_REAL_COPILOT` | The path of the real harness, when it is not on the `PATH` or the first one there is the wrong one. Where mmate runs one for itself ([`setup`, `doctor` and the like](/reference/cli/#set-up), login renewals), a relative path starts at your home folder. |
 | `MMATE_URL` | Where the router sends its own [auto mode](/guides/auto-mode/) classifier requests; without it, the `listen` address. A shim sets it (below). |
 | `MMATE_VSIX` | The `mmate.vsix` that `mmate install vscode` installs, instead of the release's. Same as `--vsix`. |
 | `CODEX_HOME` | Codex's folder (default `~/.codex`): mmate reads the ChatGPT login from `auth.json` and the model list from `models_cache.json` there. |

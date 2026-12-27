@@ -165,7 +165,8 @@ fn download(url: &str) -> Result<PathBuf, String> {
 
 /// Runs your own editor, from the home folder: the extension is installed for you, not for the folder mmate runs in.
 fn editor(name: &str, args: &[&str]) -> Result<String, String> {
-    let real = launch::find_own(name).ok_or_else(|| format!("{name} is not on the PATH"))?;
+    let real = launch::find_own(name)
+        .ok_or_else(|| format!("{name} is not on your home folder's PATH"))?;
     let mut command = Command::new(real);
     command.args(args);
     launch::at_home(&mut command);
@@ -199,7 +200,7 @@ impl Harness for VsCode {
         if present.is_empty() {
             return vec![Outcome {
                 target: "VS Code".into(),
-                result: Err("`code` is not on the PATH".into()),
+                result: Err("`code` is not on your home folder's PATH".into()),
             }];
         }
         // A file named with `--vsix`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
@@ -258,7 +259,7 @@ impl Harness for VsCode {
         let found = extension_in();
         if found.is_empty() {
             return vec![Check::info(
-                "VS Code is not on the PATH, so there is no extension to check",
+                "VS Code is not on your home folder's PATH, so there is no extension to check",
             )];
         }
         let mut out: Vec<Check> = found

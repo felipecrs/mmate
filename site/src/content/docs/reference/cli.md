@@ -29,8 +29,9 @@ script it prints this list.
 `setup`, `install`, `uninstall`, `doctor` and the dashboard look up and run `claude` and `code` from
 your home folder, so a version that only a project pins with [mise](https://mise.jdx.dev) or names with
 a relative `PATH` entry is not used. A relative `--from`, `--vsix` or `MMATE_VSIX` still starts at the
-folder you are in. `mmate claude`, `codex` and `copilot` still start the one your folder finds, so the
-shim checks and the `codex` and `copilot` lines of `doctor` look there too.
+folder you are in. `mmate claude`, `codex` and `copilot`, and the shims, still start the one your folder
+finds. So which shims get written, the shim checks and the `codex` and `copilot` lines of `doctor` go by
+that folder too.
 
 ## Run
 
