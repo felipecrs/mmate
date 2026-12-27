@@ -311,7 +311,7 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
     if !renew || expires > now_ms() + 120_000 {
         return Some((token, account));
     }
-    let renew = codex_renewal(crate::launch::find_real("codex")?);
+    let renew = codex_renewal(crate::launch::find_own("codex")?);
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, a, _)| (t, a))
 }
@@ -328,10 +328,10 @@ fn codex_renewal(real: PathBuf) -> std::process::Command {
             ".",
         ])
         .env("MMATE_BYPASS", "1")
-        // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
-        // its MCP servers when the folder is trusted.
-        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
+    // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
+    // its MCP servers when the folder is trusted.
+    crate::launch::at_home(&mut renew);
     pin_folder(&mut renew, "CODEX_HOME", std::env::var_os("CODEX_HOME"));
     renew
 }
@@ -370,7 +370,7 @@ fn claude_code_token(renew: bool) -> Option<String> {
     }
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
     // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
-    let renew = claude_renewal(crate::launch::find_real("claude")?);
+    let renew = claude_renewal(crate::launch::find_own("claude")?);
     let _ = crate::process::hidden(renew).output();
     read().map(|(t, _)| t)
 }
@@ -383,10 +383,10 @@ fn claude_renewal(real: PathBuf) -> std::process::Command {
         .env("MMATE_MODE", "off")
         // A router restarted inside a session has its `http://api.anthropic.com`: the login would go in clear text.
         .env_remove("ANTHROPIC_BASE_URL")
-        // Not the folder that started the router: `-p` asks for no trust, so that project's settings would run its
-        // hooks and could send the login elsewhere.
-        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
+    // Not the folder that started the router: `-p` asks for no trust, so that project's settings would run its
+    // hooks and could send the login elsewhere.
+    crate::launch::at_home(&mut renew);
     pin_folder(
         &mut renew,
         "CLAUDE_CONFIG_DIR",
@@ -946,10 +946,18 @@ fn open(url: &str) {
     let _ = std::process::Command::new("rundll32.exe")
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    #[cfg(unix)]
+    {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        // It is handed the sign-in address, and `xdg-open` starts other programs by name.
+        let mut open = std::process::Command::new(crate::launch::own_program(opener));
+        crate::launch::at_home(&mut open);
+        let _ = open.arg(url).spawn();
+    }
 }
 
 fn now_ms() -> u64 {

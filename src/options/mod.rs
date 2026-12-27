@@ -30,6 +30,6 @@ pub struct CopilotSettings {
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Opencode {
-    /// The opencode executable, when it is not `opencode` on the PATH.
+    /// The opencode executable, when it is not `opencode` on the PATH. A relative path starts at your home folder.
     pub command: Option<String>,
 }
