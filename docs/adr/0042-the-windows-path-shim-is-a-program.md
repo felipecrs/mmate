@@ -52,6 +52,13 @@ invalid`), so mmate could not start the harness.
 - `install shims` removes the `.cmd` an older mmate wrote, and `doctor` fails while only that one is there.
 - A shim that is running cannot be written over or removed, so it is moved aside to `.old` (ADR 0006).
 - A program that force-ends the shim it started (Node's `child.kill()`) ends the shim only: the mmate and
-  the harness it started go on, as when `mmate claude` itself is force-ended. A job object that ends them
-  too would also end the router that session started, which other sessions share.
-- A harness installed by pnpm or yarn is still a `.cmd`, and still takes no line break.
+  the harness it started go on, as when `mmate claude` itself is force-ended. Ending them with it takes
+  kill-on-close job objects in the shim and in mmate that still let the router and the harness's own
+  children leave. That is a change of its own.
+- The shim hands its caller's pipes on to the harness and keeps them from the router the session starts,
+  which would otherwise hold them open after the harness is gone.
+- A shim started by a program with no console starts mmate in a hidden one, or a window would open.
+- A PATH shim of another state folder (`MMATE_STATE`) is not taken for the real harness: each would start
+  the other without end. The `sh` shim on Unix is not told apart this way.
+- A harness installed by pnpm or yarn is still a `.cmd`, and still takes no line break. So does one from
+  npm that is run without mmate (`MMATE_BYPASS=1`, `mmate mode off`).

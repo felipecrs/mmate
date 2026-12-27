@@ -47,7 +47,9 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
         }
         for file in candidates(name) {
             let path = dir.join(file);
-            if path.is_file() && path.canonicalize().ok() != me {
+            // Nor is the PATH shim of another state folder: each would start the other without end.
+            if path.is_file() && path.canonicalize().ok() != me && shim_forwards_to(&path).is_none()
+            {
                 return Some(path);
             }
         }
@@ -167,15 +169,17 @@ fn add_shim(harness: &str) -> Result<PathBuf, String> {
 
 /// Removes a launcher and the file beside it.
 fn remove_shim(path: &Path) -> std::io::Result<()> {
+    use crate::harness::claude::shim;
     // Windows lets a running program be renamed, not removed (ADR 0006).
     std::fs::remove_file(path).or_else(|e| {
         if cfg!(windows) {
-            std::fs::rename(path, format!("{}.old", path.display()))
+            std::fs::rename(path, shim::aside(path))
         } else {
             Err(e)
         }
     })?;
-    let _ = std::fs::remove_file(crate::harness::claude::shim::original_of(path));
+    shim::sweep_asides(path);
+    let _ = std::fs::remove_file(shim::original_of(path));
     Ok(())
 }
 
@@ -448,8 +452,13 @@ fn behind_npm_cmd(cmd: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     if !run.ends_with("\"%_prog%\"") || !text.contains("SET \"_prog=node\"") {
         return None;
     }
-    let node = dir.join("node.exe");
-    let node = if node.is_file() { node } else { "node".into() };
+    let beside = dir.join("node.exe");
+    let node = if beside.is_file() {
+        beside
+    } else {
+        // cmd.exe may find a `node.cmd` first, which only it can run.
+        on_path("node").filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))?
+    };
     Some((node, Some(target)))
 }
 
@@ -503,8 +512,8 @@ mod tests {
     fn what_an_npm_cmd_runs_is_found() {
         let dir = std::env::temp_dir().join(format!("mmate-npm-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        for file in ["x.js", "x.exe"] {
-            std::fs::write(dir.join("bin").join(file), "").unwrap();
+        for file in [r"bin\x.js", r"bin\x.exe", "node.exe"] {
+            std::fs::write(dir.join(file), "").unwrap();
         }
         let behind = |name: &str, body: &str| {
             let head = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
@@ -519,7 +528,7 @@ mod tests {
         };
         assert_eq!(
             behind("x.cmd", &script("node", "")),
-            Some(("node".into(), Some(dir.join(r"bin\x.js"))))
+            Some((dir.join("node.exe"), Some(dir.join(r"bin\x.js"))))
         );
         assert_eq!(
             behind("x.cmd", "\"%dp0%\\bin\\x.exe\"   %*"),
