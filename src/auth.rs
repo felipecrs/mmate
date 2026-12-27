@@ -311,14 +311,21 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
     if !renew || expires > now_ms() + 120_000 {
         return Some((token, account));
     }
-    let real = crate::launch::find_real("codex")?;
+    let renew = codex_renewal(crate::launch::find_real("codex")?);
+    let _ = crate::process::hidden(renew).output();
+    read().map(|(t, a, _)| (t, a))
+}
+
+fn codex_renewal(real: PathBuf) -> std::process::Command {
     let mut renew = std::process::Command::new(real);
     renew
         .args(["exec", "--skip-git-repo-check", "."])
         .env("MMATE_BYPASS", "1")
+        // Not the folder that started the router: `exec` sends that project's `AGENTS.md` to the model, and runs
+        // its MCP servers when the folder is trusted.
+        .current_dir(crate::config::home())
         .stdin(std::process::Stdio::null());
-    let _ = crate::process::hidden(renew).output();
-    read().map(|(t, a, _)| (t, a))
+    renew
 }
 
 /// The API key in Codex's login file, when it was signed in with one.
@@ -1000,6 +1007,14 @@ mod tests {
         );
         assert_eq!(
             renew.get_current_dir(),
+            Some(crate::config::home().as_path())
+        );
+    }
+
+    #[test]
+    fn the_codex_renewal_runs_from_the_home_folder() {
+        assert_eq!(
+            codex_renewal("codex".into()).get_current_dir(),
             Some(crate::config::home().as_path())
         );
     }
