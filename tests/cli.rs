@@ -188,13 +188,49 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// The port of a stand-in router that is up before the harness is launched and says it is this version. It keeps its
+/// port for as long as the tests run, so no other program can take it.
+fn router_already_running() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // A thread each: a session's registration stays open.
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let asked = lines.next().unwrap_or_default();
+                lines.take_while(|l| !l.is_empty()).for_each(drop);
+                if asked.starts_with("GET /__healthz ") {
+                    let body = serde_json::json!({
+                        "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "profiles": true
+                    })
+                    .to_string();
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                } else {
+                    let _ = std::io::copy(&mut &stream, &mut std::io::sink());
+                }
+            });
+        }
+    });
+    port
+}
+
 /// A config with one model whose provider needs no key, on a private port.
 fn with_model() -> String {
+    with_model_on(free_port())
+}
+
+fn with_model_on(port: u16) -> String {
     format!(
         r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
              "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
              "models": {{ "big": {{ "provider": "p", "id": "glm-5" }} }} }}"#,
-        free_port()
+        port
     )
 }
 
@@ -208,7 +244,8 @@ fn empty() -> String {
 
 #[test]
 fn every_argument_after_the_tool_reaches_it_untouched() {
-    let env = Env::new(&with_model());
+    // The router's start is not what this tests, and it has a time limit that a busy machine can pass.
+    let env = Env::new(&with_model_on(router_already_running()));
     env.tool("codex");
     let run = env.run(&["codex", "--config", "x=\"y\"", "--version"]);
     assert_eq!(run.code(), Some(0), "{run}");

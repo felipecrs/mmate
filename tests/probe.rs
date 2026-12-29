@@ -59,7 +59,7 @@ struct Quirks {
 
 struct State {
     q: Quirks,
-    gate: tokio::sync::Mutex<()>,
+    gate: Arc<tokio::sync::Mutex<()>>,
     seen: Mutex<Vec<Value>>,
     prompts: Mutex<std::collections::HashSet<String>>,
 }
@@ -242,8 +242,10 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
             .body(Body::empty())
             .unwrap();
     }
-    let _gate = match q.serial_ms {
-        Some(_) => Some(state.gate.lock().await),
+    // Held until the last chunk is sent, not only until the reply starts: the next request must not begin before that,
+    // however long a busy machine takes over the chunks.
+    let gate = match q.serial_ms {
+        Some(_) => Some(state.gate.clone().lock_owned().await),
         None => None,
     };
     if let Some(ms) = q.serial_ms {
@@ -467,8 +469,8 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
         )];
     }
     let body = futures_util::stream::unfold(
-        (chunks.into_iter(), buffered),
-        |(mut it, buffered)| async move {
+        (chunks.into_iter(), buffered, gate),
+        |(mut it, buffered, gate)| async move {
             let (wait, text) = it.next()?;
             let wait = match buffered {
                 Some(ms) if text.contains("\"role\":\"assistant\"") => ms,
@@ -476,7 +478,10 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
                 None => wait,
             };
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            Some((Ok::<_, std::io::Error>(Bytes::from(text)), (it, buffered)))
+            Some((
+                Ok::<_, std::io::Error>(Bytes::from(text)),
+                (it, buffered, gate),
+            ))
         },
     );
     Response::builder()
@@ -488,7 +493,7 @@ async fn handle(state: Arc<State>, req: Request<Body>) -> Response<Body> {
 async fn serve(q: Quirks) -> (String, Arc<State>) {
     let state = Arc::new(State {
         q,
-        gate: tokio::sync::Mutex::new(()),
+        gate: Arc::default(),
         seen: Mutex::new(vec![]),
         prompts: Mutex::new(Default::default()),
     });
