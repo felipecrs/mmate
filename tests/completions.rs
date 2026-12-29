@@ -546,3 +546,127 @@ async fn a_client_that_marks_no_cache_gets_one() {
     let lines = std::fs::read_to_string(&audit).unwrap_or_default();
     assert!(!lines.contains("cache_control"), "{lines}");
 }
+
+/// Codex asks for a reasoning summary with each request to a model of yours, and Claude 4.7 and later think unseen
+/// unless told to show it.
+#[tokio::test]
+async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-summary-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let off = json!({ "param": "thinking", "value": { "type": "disabled" } });
+    let model = |id: &str| json!({ "provider": "claude", "id": id });
+    let with = |id: &str, key: &str, value: Value| {
+        let mut m = model(id);
+        m[key] = value;
+        m
+    };
+    let cfg = json!({
+        "listen": { "port": 0 }, "auditLog": audit, "sources": { "codex": false, "opencode": false },
+        "providers": {
+            "claude": { "api": "messages", "baseUrl": format!("{base}/anthropic"), "discover": false },
+            "local": { "api": "chat", "baseUrl": format!("{base}/chat/v1"), "discover": false },
+            "limited": { "api": "chat", "baseUrl": format!("{base}/limited/v1"), "discover": false },
+        },
+        "models": {
+            "opus": model("claude-opus-5-5"),
+            "gateway": model("anthropic/claude-sonnet-5.5"),
+            "opus-4-8": model("claude-opus-4-8"),
+            "sonnet-4-6": model("claude-sonnet-4-6"),
+            "haiku-4-5": model("claude-haiku-4-5-20251001"),
+            "glm": model("glm-5.3"),
+            "switched-off": with("claude-sonnet-5", "reasoning", json!({ "effort": "off", "off": off })),
+            "own": with("claude-opus-5", "body", json!({ "thinking": { "type": "disabled" } })),
+            "dropped": with("claude-opus-5-6", "drop", json!(["thinking"])),
+            "small": { "provider": "local", "id": "vendor/small" },
+            "busy": { "provider": "limited", "id": "vendor/busy", "fallback": ["opus"] },
+        },
+    });
+    let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = async |model: &str, more: Value| {
+        let mut body = json!({ "model": model, "input": "hi" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let res = client
+            .post(format!("http://{router}/v1/responses"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200, "{model}");
+        res.text().await.unwrap();
+        let sent = log.lock().unwrap().last().cloned().unwrap().2;
+        sent.get("thinking").cloned()
+    };
+
+    let auto = json!({ "reasoning": { "summary": "auto" } });
+    let summarized = Some(json!({ "type": "adaptive", "display": "summarized" }));
+    let disabled = Some(json!({ "type": "disabled" }));
+    for (model, expected) in [
+        ("opus", &summarized),
+        ("gateway", &summarized),
+        ("opus-4-8", &summarized),
+        ("sonnet-4-6", &summarized),
+        // A fallback is asked as the model it is.
+        ("busy", &summarized),
+        // Refuses `adaptive`.
+        ("haiku-4-5", &None),
+        // Not known to take the field.
+        ("glm", &None),
+        ("small", &None),
+        // `display` beside `disabled` is refused.
+        ("switched-off", &disabled),
+        ("own", &disabled),
+        ("dropped", &None),
+    ] {
+        assert_eq!(ask(model, auto.clone()).await, *expected, "{model}");
+    }
+
+    // 4.6 takes no other temperature while it thinks.
+    let warm = json!({ "temperature": 0.2, "reasoning": { "summary": "auto" } });
+    assert_eq!(ask("sonnet-4-6", warm).await, None);
+
+    // The log names the summaries a Claude could not be asked for, and no other. A line can follow its reply.
+    let requests = log.lock().unwrap().len();
+    let mut lines = String::new();
+    for _ in 0..100 {
+        lines = std::fs::read_to_string(&audit).unwrap_or_default();
+        if lines.lines().count() >= requests {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mut left_out: Vec<String> = lines
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["dropped"].to_string().contains("reasoning summary"))
+        .map(|l| l["upstreamModel"].as_str().unwrap_or("?").to_string())
+        .collect();
+    left_out.sort();
+    left_out.dedup();
+    assert_eq!(left_out, ["claude-haiku-4-5-20251001", "claude-sonnet-4-6"]);
+
+    let detailed = json!({ "reasoning": { "summary": "detailed", "effort": "high" } });
+    assert_eq!(ask("opus", detailed).await, summarized);
+    for asked in [
+        json!({}),
+        json!({ "reasoning": { "effort": "high" } }),
+        json!({ "reasoning": { "effort": "high", "summary": "none" } }),
+    ] {
+        assert_eq!(ask("opus", asked.clone()).await, None, "{asked}");
+    }
+    // `none` keeps thinking off where it is off by default. A later Claude thinks all the same, so it shows it.
+    let none = json!({ "reasoning": { "effort": "none", "summary": "auto" } });
+    assert_eq!(ask("opus-4-8", none.clone()).await, None);
+    assert_eq!(ask("opus", none).await, summarized);
+    std::fs::remove_file(&audit).unwrap();
+}

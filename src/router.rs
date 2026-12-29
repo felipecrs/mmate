@@ -1968,6 +1968,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .dropped
             .extend(crate::translate::for_anthropic(&mut parsed));
     }
+    if parts.extensions.get::<Summarized>().is_some()
+        && !crate::upstream::show_thinking(&r, &mut parsed)
+        && !counting
+    {
+        record.dropped.push("reasoning summary");
+    }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
     // would pay to write a cache that the next keystroke does not read.
@@ -2359,9 +2365,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
-        .extension(Unmarked)
-        .body(Body::from(anthropic.to_string()))
-        .expect("request");
+        .extension(Unmarked);
+    let inner = match crate::translate::codex::wants_summary(&parsed) {
+        true => inner.extension(Summarized),
+        false => inner,
+    }
+    .body(Body::from(anthropic.to_string()))
+    .expect("request");
     let res = Box::pin(handle(State(app), inner)).await;
     let (head, body) = res.into_parts();
     if !head.status.is_success() {
@@ -2408,6 +2418,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
 /// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
 #[derive(Clone)]
 struct Unmarked;
+
+/// A request whose client asked for a summary of the model's reasoning, which a Claude gives only when told to.
+#[derive(Clone)]
+struct Summarized;
 
 /// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
 /// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).
