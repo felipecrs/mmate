@@ -82,7 +82,8 @@ code block would run it too ([ADR 0018](https://github.com/felipecrs/mmate/blob/
 
 If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason instead
 of starting Claude Code on your subscription behind your back. `harnesses.claude.fallbackToNative` is
-off by default for the same reason: answering from Claude spends the subscription. `mmate mode off`
+off by default for the same reason: answering from Claude spends the subscription. So is
+`harnesses.codex.fallbackToNative`, which spends the ChatGPT plan. `mmate mode off`
 is the one deliberate bypass.
 
 ## The shim in Claude Desktop

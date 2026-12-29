@@ -84,7 +84,29 @@ models. A new `mmate codex` in this mode adds no `model=`, so Codex starts on th
 have chosen alone. `mmate mode off` skips the router altogether. It takes effect from the next
 request, so a running session can switch.
 
-Not built yet: `fallbackToNative` for Codex (answering a failed model of yours from the ChatGPT plan).
+## When your model fails
+
+A failing model is an error in Codex, unless you let Codex's own login answer instead:
+
+```jsonc partial
+{ "harnesses": { "codex": { "models": { "gpt-5.5": "big" }, "fallbackToNative": true } } }
+```
+
+`gpt-5.5` then goes to `big`, and to your ChatGPT plan (or the OpenAI API key of `codex login --with-api-key`) when
+`big` cannot answer. It is off by default because it spends that plan or key unasked.
+
+- It is only for the names in `models`, since another name has no model of Codex's behind it. Start on one with
+  `mmate codex -m gpt-5.5`, or pick it with `/model`: a session on `codex.model` or `defaultModel` gets none.
+- It steps in when the model, or the last of its `fallback` list, answers a 5xx, cannot be reached or does not
+  start to answer in time, and on a 404 from a model with no list. A 429 stays an error, and so does a reply that
+  fails after it started.
+- After a failure, requests go straight to Codex's login for
+  [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
+- With no `codex login`, or a login without that model, the error stays.
+- The conversation goes along without your model's reasoning, which OpenAI cannot read. Your model gets none of
+  OpenAI's when it answers again.
+
+`mmate logs` shows the failed request and the one that answered in its place.
 
 ## Your ChatGPT plan
 

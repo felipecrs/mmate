@@ -29,6 +29,42 @@ fn unpack(enc: &str) -> Option<(String, String)> {
     Some((v["t"].as_str()?.to_string(), v["s"].as_str()?.to_string()))
 }
 
+fn packed(item: &Value) -> bool {
+    let enc = item["encrypted_content"].as_str();
+    enc.is_some_and(|e| e.starts_with(PREFIX))
+}
+
+/// Whether the conversation holds reasoning that a provider encrypted, not this router ([`PREFIX`]).
+pub fn has_encrypted_reasoning(body: &Value) -> bool {
+    let mut input = body["input"].as_array().into_iter().flatten();
+    input.any(|i| i["type"] == "reasoning" && !packed(i))
+}
+
+/// Whether this router made up an item's id: a kind and a place in the reply (`msg_1`), the same in every reply.
+fn numbered(id: &str) -> bool {
+    let made = id
+        .split_once('_')
+        .filter(|(kind, _)| ["msg", "rs", "fc", "ctc"].contains(kind));
+    made.is_some_and(|(_, n)| n.len() < 6 && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Takes what another model left in the conversation out of a request that goes to a Responses provider as it is: the
+/// thinking this router packed, or `all` reasoning, over which OpenAI refuses the request (400
+/// `invalid_encrypted_content`), and the ids this router gave, which repeat. `true` when thinking was left out.
+pub fn only_its_own(body: &mut Value, all: bool) -> bool {
+    let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let before = input.len();
+    input.retain(|i| i["type"] != "reasoning" || !(all || packed(i)));
+    for item in input.iter_mut().filter_map(Value::as_object_mut) {
+        if item.get("id").and_then(Value::as_str).is_some_and(numbered) {
+            item.remove("id");
+        }
+    }
+    input.len() < before
+}
+
 /// The block for a part of a message's content; `None` for one that has none.
 fn block_of(p: &Value, assistant: bool) -> Option<Value> {
     match p["type"].as_str()? {
@@ -1150,6 +1186,32 @@ mod tests {
             "image/png"
         );
         assert_eq!(r["messages"][2]["content"][0]["tool_use_id"], "c1");
+    }
+
+    #[test]
+    fn a_request_sent_as_it_is_keeps_only_what_its_provider_made() {
+        let of = |id: &str, enc: &str| json!({ "type": "reasoning", "id": id, "encrypted_content": enc });
+        let said = |id: &str| json!({ "type": "message", "role": "assistant", "id": id });
+        let history = json!({ "input": [of("rs_0", &pack("t", "s")), said("msg_1"), of("rs_68a1f0", "ENC"),
+            said("msg_68a1f0c2d4"), { "type": "function_call", "id": "fc_2", "call_id": "c" }] });
+        let mut sent = history.clone();
+        assert!(only_its_own(&mut sent, false));
+        let ids: Vec<&Value> = sent["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| &i["id"])
+            .collect();
+        assert_eq!(
+            json!(ids),
+            json!([null, "rs_68a1f0", "msg_68a1f0c2d4", null])
+        );
+        assert!(has_encrypted_reasoning(&history));
+        assert!(only_its_own(&mut sent, true));
+        assert!(!has_encrypted_reasoning(&sent));
+        // Nothing of another model's, and an input that is only text.
+        assert!(!only_its_own(&mut sent, true));
+        assert!(!only_its_own(&mut json!({ "input": "hi" }), true));
     }
 
     #[test]

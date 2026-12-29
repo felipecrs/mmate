@@ -54,12 +54,13 @@ trying it first, so an outage costs its `timeoutSeconds` once rather than on eve
   itself, with no `fallback`.
 - With [`fallbackToNative`](/harnesses/claude-code/#safeguards), an alias whose models are all being skipped goes
   straight to Claude, unless the last one was rate limited or out of quota: those still do not spend your
-  subscription.
+  subscription. [Codex](/harnesses/codex/#when-your-model-fails) has the same, with its own login.
 - A skipped model leaves no line in `mmate logs`: the answer shows under the model that gave it.
 - It is kept in memory: a restarted router, or a changed config, tries every model again.
 
 `fallback` works for every harness, since it happens in the router. The one exception is Codex on a
 model whose provider speaks the Responses API: that request is forwarded as it is, with no chain. For the Claude Code aliases mapped
 in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
-falls back to your Claude login and so spends your subscription. For your Claude plan's own limit, see
+falls back to your Claude login and so spends your subscription. Codex has
+[one of its own](/harnesses/codex/#when-your-model-fails), also on a Responses API model. For your Claude plan's own limit, see
 [Carry on at Claude's usage limit](/guides/usage-limit/).

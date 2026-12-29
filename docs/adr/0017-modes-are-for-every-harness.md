@@ -29,6 +29,34 @@ switches to its own vendor with no relaunch, and the router still records it.
 ## Consequences
 
 - No migration before 1.0: `mmate mode claude` is `mmate mode native`, `mmate` is `on`.
-- `fallbackToNative` exists for Claude Code only. Codex answers a failed mapped model with an
-  error; answering it from the ChatGPT plan is not built.
+- `fallbackToNative` exists for Claude Code and, since 2026-12-29 (addendum below), Codex.
 - Codex in `native` mode starts on the model Codex itself picks: the launcher adds no `model=`.
+
+## Addendum, 2026-12-29: `fallbackToNative` for Codex
+
+`harnesses.codex.fallbackToNative` ([#84](https://github.com/felipecrs/mmate/issues/84)) answers from Codex's own
+login when the model behind a name in `harnesses.codex.models` fails, where `native` mode sends that name. It is off
+by default, because it spends the ChatGPT plan or the OpenAI API key.
+
+- The rules are Claude's: a 5xx, no connection, a timeout, or a 404 from a model with no `fallback` list. A 429 and
+  a reply that had started stay errors. The cooldown of [ADR 0046](0046-a-failed-model-is-skipped-for-a-while.md)
+  applies, also to a model on a Responses provider, whose requests follow no `fallback` list.
+- Only mapped names: `codex/<name>` is the model that a mapped name stands for. A name of the user's own stands for
+  none, and choosing one would be a guess.
+- With no login that can answer, the model's own error is the answer.
+
+What another model left in the conversation has to go first, in `native` mode too, which a session can switch to:
+
+- **Reasoning this router packed** (`mm1:`, a thinking block and its signature). OpenAI answers a 400
+  `invalid_encrypted_content` to a request with reasoning it cannot verify
+  ([openai/codex#17541](https://github.com/openai/codex/issues/17541)), so forwarding it would fail each request of
+  the session. The items are left out and logged as `another model's thinking`. The same turns without them
+  [were accepted](https://github.com/BerriAI/litellm/pull/43781) in LiteLLM's tests.
+- **Reasoning of another Responses provider** looks like OpenAI's own. A request that is refused with a 400 is sent
+  once more without any reasoning, in both directions, and only with `fallbackToNative` on. A 400 costs one round trip.
+- **The ids this router gives items** are numbered from the start in each reply (`msg_1`, `fc_1`), and Codex 0.180.0
+  sends them back. OpenAI has refused an id that comes twice
+  ([Duplicate item found with id](https://community.openai.com/t/duplicate-item-found-with-id-msg-when-submitting-tool-output-400-invalid-request-error/1373703),
+  reported with its Conversations API). Whether it does here too is not known. They are left out all the same.
+
+All of it was tried with Codex 0.180.0 against a stand-in that refuses the same things, not against ChatGPT.

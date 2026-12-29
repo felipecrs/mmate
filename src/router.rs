@@ -810,6 +810,18 @@ impl App {
         (Instant::now() < until).then_some(status)
     }
 
+    /// Why the harness's own vendor answers at once for `models`: requests skip every one of them, and the last one's
+    /// failure is one the vendor answers for. A rate limit is not, so it never spends the user's plan.
+    fn all_cooling(&self, cfg: &Config, models: &[String], body: &Value) -> Option<String> {
+        let cooling = |m: &String| self.cooling(&answering(cfg, m, body));
+        let last = models.last()?;
+        let status = cooling(last).filter(StatusCode::is_server_error)?;
+        models
+            .iter()
+            .all(|m| cooling(m).is_some())
+            .then(|| format!("{last} is cooling down after {}", status.as_u16()))
+    }
+
     /// Notes an answer of `handle`, a model with something to skip to.
     fn heard(&self, handle: &str, res: &Response<Body>) {
         let status = res.status();
@@ -1388,13 +1400,8 @@ async fn with_fallbacks(
         } else {
             &chain
         };
-        let cooling = |m: &String| app.cooling(&answering(&cfg, m, body));
-        if models.iter().all(|m| cooling(m).is_some())
-            && let Some(last) = models.last()
-            && let Some(status) = cooling(last).filter(StatusCode::is_server_error)
-        {
-            let status = status.as_u16();
-            let why = format!("{last} is cooling down after {status}, fell back to {model}");
+        if let Some(why) = app.all_cooling(&cfg, models, body) {
+            let why = format!("{why}, fell back to {model}");
             return ask_claude(app, parts, bytes, model.clone(), why).await;
         }
     }
@@ -2251,7 +2258,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             );
         }
     };
-    let Ok(mut parsed) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
         return openai_error(StatusCode::BAD_REQUEST, "request body is not JSON");
     };
     let cfg = app.cfg();
@@ -2265,43 +2272,127 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         "codex",
         crate::upstream::session_of(&parts.headers, Some(&parsed)).as_deref(),
     ) == crate::mode::Mode::Native;
-    let model = if native {
-        format!("codex/{asked}")
-    } else {
-        cfg.harnesses
-            .codex
-            .models
-            .get(&asked)
-            .cloned()
-            .unwrap_or_else(|| asked.clone())
-    };
-    parsed["model"] = json!(model);
+    let codexs = format!("codex/{asked}");
     let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
-    let resolved = cfg.resolve(&model).or_else(|| {
-        let provider = cfg.providers.get("codex-api").filter(|_| native)?;
-        Some(crate::config::Resolved {
-            handle: &model,
-            provider_name: "codex-api",
-            provider,
-            model: &api_key_model,
+    let own = || {
+        cfg.resolve(&codexs).or_else(|| {
+            Some(Resolved {
+                handle: &codexs,
+                provider_name: "codex-api",
+                provider: cfg.providers.get("codex-api")?,
+                model: &api_key_model,
+            })
         })
-    });
-    let Some(r) = resolved else {
-        let why = if native {
-            "Codex is in native mode, which needs the login of 'codex login'".to_string()
-        } else {
-            cfg.no_model(&model)
-        };
-        return openai_error(StatusCode::NOT_FOUND, &format!("mmate: {why}"));
     };
+    if native {
+        let Some(own) = own() else {
+            return openai_error(
+                StatusCode::NOT_FOUND,
+                "mmate: Codex is in native mode, which needs the login of 'codex login'",
+            );
+        };
+        return responses_answer(&app, &parts, parsed, &asked, &own, None, false).await;
+    }
+    let mapped = cfg.harnesses.codex.models.get(&asked);
+    let model = mapped.unwrap_or(&asked);
+    let Some(r) = cfg.resolve(model) else {
+        let why = format!("mmate: {}", cfg.no_model(model));
+        return openai_error(StatusCode::NOT_FOUND, &why);
+    };
+    // Opt-in (`fallbackToNative`): Codex's own model answers for the one that stands in for it, by the rules of
+    // `with_fallbacks`. With no login that can, or when it is the model that failed, the failure is the answer.
+    let own = own().filter(|own| {
+        mapped.is_some()
+            && cfg.harnesses.codex.fallback_to_native
+            && own.handle != r.handle
+            && crate::auth::missing_key(own.provider_name, own.provider).is_none()
+    });
+    let Some(own) = own else {
+        return responses_answer(&app, &parts, parsed, &asked, &r, None, false).await;
+    };
+    // A request to a Responses provider follows no `fallback` list.
+    let as_it_is = r.provider.api == Api::Responses;
+    let alone = r.model.fallback.is_empty();
+    let mut models = vec![r.handle.to_string()];
+    if !as_it_is {
+        models.extend(r.model.fallback.iter().cloned());
+    }
+    // Read for its images, which decide what model answers (`imageModel`), but not where the request goes as it is.
+    let pivot = match as_it_is {
+        true => Value::Null,
+        false => crate::translate::codex::request(&parsed),
+    };
+    let why = match app.all_cooling(&cfg, &models, &pivot) {
+        Some(why) => why,
+        None => {
+            let res = responses_answer_either(&app, &parts, &parsed, &asked, &r, None).await;
+            let res = retryable(res).await;
+            // `along` notes the models of a list.
+            if models.len() == 1 {
+                app.heard(&answering(&cfg, r.handle, &pivot), &res);
+            }
+            let status = res.status();
+            if !status.is_server_error() && !(alone && status == StatusCode::NOT_FOUND) {
+                return res;
+            }
+            let who = res.headers().get("x-mmate-model");
+            let who = who.and_then(|v| v.to_str().ok()).unwrap_or(r.handle);
+            format!("{who} answered {}", status.as_u16())
+        }
+    };
+    let why = format!("{why}, fell back to {}", own.handle);
+    let mut res = responses_answer_either(&app, &parts, &parsed, &asked, &own, Some(why)).await;
+    switch::say(&mut res, own.handle);
+    res
+}
+
+/// [`responses_answer`] in a conversation that Codex's model and one of the user's both answer. Neither can read the
+/// other's encrypted reasoning, a request that holds it is a 400, and no item says whose it is: a refused request is
+/// sent once more without any.
+async fn responses_answer_either(
+    app: &Arc<App>,
+    parts: &Parts,
+    parsed: &Value,
+    asked: &str,
+    r: &Resolved<'_>,
+    why: Option<String>,
+) -> Response<Body> {
+    let send = |bare| responses_answer(app, parts, parsed.clone(), asked, r, why.clone(), bare);
+    let res = send(false).await;
+    let refused = r.provider.api == Api::Responses && res.status() == StatusCode::BAD_REQUEST;
+    if refused && crate::translate::codex::has_encrypted_reasoning(parsed) {
+        // The refused attempt is over: its audit line comes first.
+        drop(res);
+        return send(true).await;
+    }
+    res
+}
+
+/// The answer of one model to a Responses request for `asked`. `why` says what sent the request here instead of to
+/// the model that stands for it, and `bare` leaves out all reasoning a Responses provider would get.
+async fn responses_answer(
+    app: &Arc<App>,
+    parts: &Parts,
+    mut parsed: Value,
+    asked: &str,
+    r: &Resolved<'_>,
+    why: Option<String>,
+    bare: bool,
+) -> Response<Body> {
+    let model = r.handle;
+    parsed["model"] = json!(model);
     let streaming = parsed["stream"] == true;
     if r.provider.api == Api::Responses {
-        let mut record = Record::new(&app, &parts.method, "/v1/responses", Some(asked));
+        let mut record = Record::new(app, &parts.method, "/v1/responses", Some(asked.into()));
         record.harness = harness_of(&parts.headers, true);
         record.target = r.provider_name.to_string();
         record.upstream_model = Some(r.model.id.clone());
         record.timeout = r.model.timeout_seconds;
-        record.handle = Some(model.clone());
+        record.handle = Some(model.into());
+        record.error = why;
+        if crate::translate::codex::only_its_own(&mut parsed, bare) {
+            record.dropped.push("another model's thinking");
+        }
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
@@ -2362,7 +2453,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .extension(Unmarked)
         .body(Body::from(anthropic.to_string()))
         .expect("request");
-    let res = Box::pin(handle(State(app), inner)).await;
+    let res = Box::pin(handle(State(app.clone()), inner)).await;
     let (head, body) = res.into_parts();
     if !head.status.is_success() {
         let bytes = axum::body::to_bytes(body, MAX_BODY)
@@ -2373,8 +2464,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             head.status,
             v["error"]["message"].as_str().unwrap_or("the model failed"),
         );
-        if let Some(wait) = head.headers.get("retry-after") {
-            res.headers_mut().insert("retry-after", wait.clone());
+        for name in ["retry-after", "x-mmate-model"] {
+            if let Some(v) = head.headers.get(name) {
+                res.headers_mut().insert(name, v.clone());
+            }
+        }
+        if head.extensions.get::<Slip>().is_some() {
+            res.extensions_mut().insert(Slip);
         }
         return res;
     }
@@ -2393,7 +2489,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     use futures_util::StreamExt;
     let translator = Arc::new(Mutex::new(crate::translate::codex::Stream::new(
-        &model, names,
+        model, names,
     )));
     let last = translator.clone();
     let chunks = body
