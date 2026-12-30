@@ -5,10 +5,17 @@ use axum::{Json, Router, http::StatusCode};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Requests answered 403, which only one model here asks for.
+static FORBIDDEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Answers with the status the upstream id names.
 async fn upstream(Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
     let status: u16 = body["model"].as_str().unwrap().parse().unwrap();
+    if status == 403 {
+        FORBIDDEN.fetch_add(1, Ordering::SeqCst);
+    }
     let reply = if status == 200 {
         json!({ "id": "m", "type": "message", "role": "assistant", "model": "m", "stop_reason": "end_turn",
             "content": [{ "type": "text", "text": "ok" }], "usage": { "input_tokens": 1, "output_tokens": 1 } })
@@ -144,11 +151,12 @@ async fn a_fallback_neither_hides_a_broken_model_nor_lends_it_its_reason() {
         "covered": model("429", &["fine"]),
         "spared": model("500", &["fine"]),
         "stranded": model("429", &["down"]),
+        "refused": model("403", &["fine"]),
         "busy": model("429", &[]), "broke": model("402", &[]), "fine": model("200", &[]), "down": model("500", &[]) });
     let env = Env::new("chains", models, json!({})).await;
 
     let names = [
-        "crashed", "dead", "doubled", "covered", "spared", "stranded",
+        "crashed", "dead", "doubled", "covered", "spared", "stranded", "refused",
     ];
     let (code, out, err) = env.run(&[&["check", "--json"], &names[..]].concat());
     assert_eq!(code, Some(1), "{out}{err}");
@@ -161,6 +169,7 @@ async fn a_fallback_neither_hides_a_broken_model_nor_lends_it_its_reason() {
         (true, "200", ""),
         (true, "200", ""),
         (false, "500", "its fallback: 500 Internal Server Error"),
+        (false, "403", "403 Forbidden: stand-in says 403"),
     ];
     for (i, (ok, status, error)) in expected.into_iter().enumerate() {
         let result = &results[i];
@@ -170,4 +179,6 @@ async fn a_fallback_neither_hides_a_broken_model_nor_lends_it_its_reason() {
         assert!(said.starts_with(error), "{result}");
         assert_eq!(said.is_empty(), error.is_empty(), "{result}");
     }
+    // A chain stops at a 403, so the reply is the model's own and it is not asked twice.
+    assert_eq!(FORBIDDEN.load(Ordering::SeqCst), 1);
 }

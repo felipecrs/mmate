@@ -190,7 +190,7 @@ export const register: Register = on => {
       // Exit code 1 means "not ok" and still prints the JSON.
       let out: CheckRow[]
       try {
-        const ran = await run($, ['check', '--json'], 30_000)
+        const ran = await run($, ['check', '--json'], 120_000)
         out = (JSON.parse(ran.stdout) as CheckRow[]).map(c => ({ handle: String(c.handle), ok: c.ok === true, status: c.status, ms: c.ms, error: c.error ?? null }))
       } catch (err) {
         out = [{ handle: 'check', ok: false, status: String(err).slice(0, 60), ms: 0 }]
