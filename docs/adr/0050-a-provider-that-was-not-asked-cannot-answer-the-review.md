@@ -50,22 +50,32 @@ Seen against stand-ins:
 | verdicts that leave a call out | refuses that call |
 | a stream that ends in an error after a tool call, before its verdict | refuses that call |
 | a `content_block_*` event with no `event:` line, or under another name | ignores the event |
+| an event whose data has no `type`, whatever its `event:` name | ignores it: the name fills nothing in |
+| data that is not JSON under `ping`, a name of the provider's own or none | ignores it |
+| data that is not JSON under `content_block_delta` or `completion`, or any `error` event | fails the request |
 | a JSON body for a streamed request | asks again without streaming |
 | a byte order mark before a line | drops it, so a line of only that is blank |
 | U+2028 or U+0085 for line breaks | does not split on them |
 
-So the judge is given only events that carry their own name, and the others are passed on to nobody: else a
-provider could pad a call's input with deltas the client skips, until the judge reads another command.
+So with a judge, an event of a message or a block whose name and data `type` differ, or lack one of the two, goes
+to nobody: the judge and the client read the same events. Else a provider could pad a call's input with deltas the
+client skips, until the judge reads another command.
 
 ### What is an error
 
 What cannot be read is not passed on ([ADR 0021](0021-a-broken-reply-is-an-error-not-a-short-answer.md)): a
-compressed reply (the provider is asked for `accept-encoding: identity`), a redirect, data that is not JSON, an
-event name with control characters, a reply that is not streamed (or, with a judge, streamed) larger than the
+compressed reply (the provider is asked for `accept-encoding: identity`), a redirect, data that is not JSON in an
+event Claude Code parses (`message_*`, `content_block_*`, `completion`), an event name with control characters, a reply that is not streamed (or, with a judge, streamed) larger than the
 router's request limit, a tool call with no `message_delta` to carry its verdict, input for a block that has
-stopped, content after the verdicts went out. A call whose input is not JSON is `unavailable` without asking the
-judge, on every API, and of two calls with one id the refusal stands. A 4xx or 5xx reply passes as it came: a
-client reads no reply from an error.
+stopped, content after the verdicts went out. A 4xx or 5xx reply passes as it came: a client reads no reply from
+an error.
+
+Data that is not JSON in any other event is one Claude Code never reads, and it is left out. Under `error` it says
+why the reply ends, so it goes on as the message of an `error` event.
+
+A call whose streamed input is not JSON is `unavailable` without asking the judge. A Chat or Responses reply that is
+not streamed still gives such a call `{}`, which is what the judge reads and what the client runs. Of two calls with
+one id the refusal stands.
 
 ## Consequences
 
@@ -75,14 +85,15 @@ The bytes a client gets from such a provider are no longer the provider's:
   lone surrogate (a gateway can cut an emoji in two across deltas).
 - Their spelling may not be: JSON is compact, an escape such as `\u00e9` is written as the character, a repeated
   key keeps its last value, a number beyond 64 bits or a double's precision is rounded, lines end with LF.
-- Comments and events without data become a bare `:`, which keeps a quiet connection open. `data: [DONE]` and the
-  `id:` and `retry:` fields are left out.
+- Comments, bare newlines and events that give nothing to write are replaced by a bare `:`, one for each piece of
+  the reply that gives nothing else, so a quiet connection stays open. `data: [DONE]` and the `id:` and `retry:`
+  fields are left out.
 - An event goes on as soon as its blank line is in, and a client acts on none before that, so nothing is delayed.
   With a judge, the `message_delta` and what follows it wait for the verdicts.
 - A reply that is not streamed is passed on once the whole of it is in. A client cannot use half a JSON body, but a
   provider that sends whitespace to keep such a request open no longer reaches the client with it.
-- A provider that compresses although asked not to, or sends data that is not JSON, now fails every request, not
-  only reviewed ones.
+- A provider that compresses although asked not to, or sends a message or block event that is not JSON, now fails
+  every request, not only reviewed ones.
 - A Claude model behind a provider of yours is judged by `autoMode`'s model, not reviewed by Anthropic, unless
   that provider is asked.
 

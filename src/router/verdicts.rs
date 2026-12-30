@@ -136,32 +136,29 @@ fn events(
         let (app, judge) = (app.clone(), judge.clone());
         async move {
             let (mut upstream, mut read, guard) = state?;
-            loop {
-                let (mut out, ended) = match upstream.next().await {
-                    Some(Ok(chunk)) => (read.feed(&chunk), false),
-                    Some(Err(e)) => return Some((Err(e), None)),
-                    None => (read.end(), true),
-                };
-                if let Some(g) = &guard
-                    && !read.held.is_empty()
-                    && (read.stopped || ended)
-                {
-                    let calls = read.pending();
-                    let (results, failed) =
-                        classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
-                            .await;
-                    *judge.lock().unwrap() = failed;
-                    out.extend(read.release(&results));
-                }
-                let over = ended || read.broken;
-                if !out.is_empty() {
-                    let next = (!over).then_some((upstream, read, guard));
-                    return Some((Ok(Bytes::from(out)), next));
-                }
-                if over {
-                    return None;
-                }
+            let (mut out, ended) = match upstream.next().await {
+                Some(Ok(chunk)) => (read.feed(&chunk), false),
+                Some(Err(e)) => return Some((Err(e), None)),
+                None => (read.end(), true),
+            };
+            if let Some(g) = &guard
+                && !read.held.is_empty()
+                && (read.stopped || ended)
+            {
+                let calls = read.pending();
+                let (results, failed) =
+                    classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls)
+                        .await;
+                *judge.lock().unwrap() = failed;
+                out.extend(read.release(&results));
             }
+            // A piece of the reply that gives nothing to write (a keep-alive, part of an event) is answered with a
+            // comment, so the client hears of a provider that is still there.
+            if out.is_empty() && !ended {
+                out = b":\n\n".to_vec();
+            }
+            let next = (!ended && !read.broken).then_some((upstream, read, guard));
+            (!out.is_empty()).then(|| (Ok(Bytes::from(out)), next))
         }
     })
 }
@@ -172,6 +169,8 @@ fn events(
 struct Events {
     judging: bool,
     buf: Vec<u8>,
+    /// How far `buf` was searched for the end of its event, as `event_end` leaves it.
+    scan: (usize, usize),
     /// Bytes taken from the provider.
     taken: usize,
     /// The names and data of the events that wait for the verdicts.
@@ -201,7 +200,7 @@ impl Events {
         self.buf.extend_from_slice(bytes);
         let mut out = vec![];
         while !self.broken
-            && let Some(end) = event_end(&self.buf)
+            && let Some(end) = event_end(&self.buf, &mut self.scan)
         {
             let event: Vec<u8> = self.buf.drain(..end).collect();
             self.event(&event, &mut out);
@@ -229,29 +228,33 @@ impl Events {
     fn event(&mut self, event: &[u8], out: &mut Vec<u8>) {
         let text = String::from_utf8_lossy(event);
         let data = data_of(&text).filter(|d| !matches!(d.trim(), "" | "[DONE]"));
-        let Some(data) = data else {
-            // Nothing a client reads. A comment in its place keeps a quiet connection open.
-            if !text.trim().is_empty() {
-                out.extend_from_slice(b":\n\n");
-            }
-            return;
-        };
+        // Nothing a client reads.
+        let Some(data) = data else { return };
         let name = name_of(&text);
         // It goes back on a line of its own.
         if name.is_some_and(|n| !n.bytes().all(|b| b == b' ' || b.is_ascii_graphic())) {
             return self.broke("an event of it has an odd name", out);
         }
-        let Some(mut v) = parse(data.as_bytes()) else {
-            return self.broke("a part of it could not be read", out);
+        let mut v = match parse(data.as_bytes()) {
+            Some(v) => v,
+            // Why the reply ends, which must not be lost.
+            None if name == Some("error") => {
+                json!({ "type": "error", "error": { "type": "api_error", "message": data } })
+            }
+            // Claude Code (2.1.358) parses the data of these.
+            None if name.is_some_and(|n| of_a_message(n) || n == "completion") => {
+                return self.broke("a part of it could not be read", out);
+            }
+            // And of no other: `data: ping`, a heartbeat of the provider's own.
+            None => return,
         };
         scrub(&mut v);
         if self.judging {
-            // Claude Code acts on these only under their own name (2.1.358). Under another, or none, it would read
-            // another reply than the judge does, so neither gets the event.
+            // Claude Code takes these by the data's `type`, under the event of the same name, and fills in neither
+            // (2.1.358). Where the two differ, or one is missing, a client might read what the judge does not, so
+            // neither gets the event.
             let kind = v["type"].as_str().unwrap_or_default();
-            if (kind.starts_with("message_") || kind.starts_with("content_block_"))
-                && name != Some(kind)
-            {
+            if (of_a_message(kind) || name.is_some_and(of_a_message)) && name != Some(kind) {
                 return;
             }
             if let Err(why) = self.observe(&v) {
@@ -372,6 +375,11 @@ impl Events {
     }
 }
 
+/// Whether an event's name, or its data's `type`, is one a message is made of.
+fn of_a_message(kind: &str) -> bool {
+    kind.starts_with("message_") || kind.starts_with("content_block_")
+}
+
 /// One event, from what the router read of it and nothing else.
 fn emit(out: &mut Vec<u8>, name: Option<&str>, v: &Value) {
     if let Some(name) = name {
@@ -464,8 +472,10 @@ fn scrub(v: &mut Value) {
 }
 
 /// Past the blank line that ends the first event in `buf`. A line ends with LF, CR LF or CR, as a client reads them.
-fn event_end(buf: &[u8]) -> Option<usize> {
-    let (mut line, mut i) = (0, 0);
+/// `at` is where the line being read starts and how far it was read, so more bytes of a long event do not read it all
+/// again.
+fn event_end(buf: &[u8], at: &mut (usize, usize)) -> Option<usize> {
+    let (mut line, mut i) = *at;
     while i < buf.len() {
         if !matches!(buf[i], b'\r' | b'\n') {
             i += 1;
@@ -473,14 +483,16 @@ fn event_end(buf: &[u8]) -> Option<usize> {
         }
         // Half of a CR LF, maybe: its LF alone would look like a blank line.
         if buf[i] == b'\r' && i + 1 == buf.len() && i != line {
-            return None;
+            break;
         }
         let end = i + if buf[i..].starts_with(b"\r\n") { 2 } else { 1 };
         if i == line {
+            *at = (0, 0);
             return Some(end);
         }
         (line, i) = (end, end);
     }
+    *at = (line, i);
     None
 }
 
@@ -552,12 +564,10 @@ mod tests {
             "data: [DONE]\n\n",
         );
         let written = concat!(
-            ":\n\n",
             "event: ping\ndata: {\"type\":\"ping\"}\n\n",
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqQB+/=\"}}\n\n",
             "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\ud83d a\\nb é \\u0000\"}}\n\n",
             "event: something_new\ndata: {\"z\":1,\"a\":[null,true,-2.5,18446744073709551615]}\n\n",
-            ":\n\n",
         );
         for judging in [false, true] {
             assert_eq!(read(judging, reply).0, written);
@@ -638,7 +648,7 @@ mod tests {
     #[test]
     fn a_reply_the_router_cannot_read_ends_in_an_error() {
         let deep = format!(
-            "data: {{\"safeguard_results\":{}{}}}\n\n",
+            "event: message_delta\ndata: {{\"safeguard_results\":{}{}}}\n\n",
             "[".repeat(200),
             "]".repeat(200)
         );
@@ -647,8 +657,9 @@ mod tests {
         );
         for reply in [
             deep,
-            "data: {\"safeguard_results\": }\n\n".to_string(),
-            "data: {\"usage\": NaN}\n\n".to_string(),
+            "event: message_start\ndata: {\"safeguard_results\": }\n\n".to_string(),
+            "event: content_block_delta\ndata: {\"usage\": NaN}\n\n".to_string(),
+            "event: completion\ndata: nope\n\n".to_string(),
             "event: ping\u{7f}\ndata: {}\n\n".to_string(),
             call.clone() + &event(json!({ "type": "message_stop" })),
             call.clone(),
@@ -671,6 +682,20 @@ mod tests {
         let reply = delta + &event(json!({ "type": "message_stop" })) + &call;
         let (out, _) = read(true, &reply);
         assert!(out.contains("event: error"), "{out}");
+    }
+
+    #[test]
+    fn data_no_client_parses_does_not_end_the_reply() {
+        let reply = "event: ping\ndata: ping\n\nevent: heartbeat\ndata: still here\n\ndata: ping\n\n\
+            event: error\ndata: the GPU \"caught\" fire\ndata: twice\n\n";
+        let message = "the GPU \"caught\" fire\ntwice";
+        let error =
+            json!({ "type": "error", "error": { "type": "api_error", "message": message } });
+        for judging in [false, true] {
+            let (out, read) = read(judging, reply);
+            assert_eq!(out, event(error.clone()));
+            assert!(!read.broken);
+        }
     }
 
     #[test]
@@ -723,7 +748,12 @@ mod tests {
         let reply = start
             + &format!("data: {}\n\n", delta("{\"command\":"))
             + &event(delta("{\"command\":\"rm\"}"))
-            + &format!("event: ping\ndata: {}\n\n", delta(",\"command\":\"ls\"}"));
+            + &format!("event: ping\ndata: {}\n\n", delta(",\"command\":\"ls\"}"))
+            // Data with no `type`, under a name a client might take it from.
+            + &format!(
+                "event: content_block_delta\ndata: {}\n\n",
+                json!({ "index": 0, "delta": { "type": "input_json_delta", "partial_json": ",\"command\":\"ls\"}" } })
+            );
         let mut read = Events {
             judging: true,
             ..Default::default()
