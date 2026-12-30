@@ -843,7 +843,7 @@ pub fn install(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
     {
         // Desktop only launches a Mach-O whose header it checks, and the system only runs one
         // that is signed: so the shim is this binary, signed again now that it is copied.
-        let signed = Command::new("codesign")
+        let signed = Command::new("/usr/bin/codesign")
             .args(["--force", "-s", "-"])
             .arg(&staged)
             .output();
@@ -932,7 +932,7 @@ fn seal_bundle(binary: &Path) -> Result<(), String> {
 /// Runs `codesign` on `app` and returns what it said (it reports `-d` on stderr).
 #[cfg(target_os = "macos")]
 fn codesign(args: &[&str], app: &Path) -> Result<String, String> {
-    let out = Command::new("codesign")
+    let out = Command::new("/usr/bin/codesign")
         .args(args)
         .arg(app)
         .output()

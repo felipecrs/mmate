@@ -26,6 +26,13 @@ script it prints this list.
 | `opencode on\|off\|status` | Use the models and keys of your installed opencode, stop, or say whether it is on. |
 | `vscode settings [--json \| --apply [--file PATH]]` | The VS Code settings that point it at your models: print them, or write them into `settings.json`, keeping its comments ([VS Code](/harnesses/vscode/#for-a-dotfiles-repository)). |
 
+`setup`, `install`, `uninstall`, `doctor` and the dashboard look up and run `claude` and `code` from
+your home folder, so a version that only a project pins with [mise](https://mise.jdx.dev) or names with
+a relative `PATH` entry is not used. A relative `--from`, `--vsix` or `MMATE_VSIX` still starts at the
+folder you are in. `mmate claude`, `codex` and `copilot`, and the shims, still start the one your folder
+finds. So which shims get written, the shim checks and the `codex` and `copilot` lines of `doctor` go by
+that folder too.
+
 ## Run
 
 | Command | What it does |

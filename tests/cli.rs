@@ -41,13 +41,9 @@ impl Env {
         self.dir.join("config.jsonc")
     }
 
-    /// The stand-ins and nothing else, except `/usr/bin` on macOS: installing the shim runs `codesign`.
+    /// The stand-ins and nothing else.
     fn path(&self) -> std::ffi::OsString {
-        let mut dirs = vec![self.dir.join("bin")];
-        if cfg!(target_os = "macos") {
-            dirs.push("/usr/bin".into());
-        }
-        std::env::join_paths(dirs).unwrap()
+        self.dir.join("bin").into()
     }
 
     /// A stand-in harness on this PATH that appends its arguments to `<name>.seen` beside it.
@@ -192,13 +188,49 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// The port of a stand-in router that is up before the harness is launched and says it is this version. It keeps its
+/// port for as long as the tests run, so no other program can take it.
+fn router_already_running() -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // A thread each: a session's registration stays open.
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let asked = lines.next().unwrap_or_default();
+                lines.take_while(|l| !l.is_empty()).for_each(drop);
+                if asked.starts_with("GET /__healthz ") {
+                    let body = serde_json::json!({
+                        "ok": true, "pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "profiles": true
+                    })
+                    .to_string();
+                    let _ = write!(
+                        &stream,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                } else {
+                    let _ = std::io::copy(&mut &stream, &mut std::io::sink());
+                }
+            });
+        }
+    });
+    port
+}
+
 /// A config with one model whose provider needs no key, on a private port.
 fn with_model() -> String {
+    with_model_on(free_port())
+}
+
+fn with_model_on(port: u16) -> String {
     format!(
         r#"{{ "listen": {{ "port": {} }}, "auditLog": "", "sources": {{ "codex": false }},
              "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
              "models": {{ "big": {{ "provider": "p", "id": "glm-5" }} }} }}"#,
-        free_port()
+        port
     )
 }
 
@@ -212,7 +244,8 @@ fn empty() -> String {
 
 #[test]
 fn every_argument_after_the_tool_reaches_it_untouched() {
-    let env = Env::new(&with_model());
+    // The router's start is not what this tests, and it has a time limit that a busy machine can pass.
+    let env = Env::new(&with_model_on(router_already_running()));
     env.tool("codex");
     let run = env.run(&["codex", "--config", "x=\"y\"", "--version"]);
     assert_eq!(run.code(), Some(0), "{run}");
@@ -1040,6 +1073,126 @@ fn under_mise_activate_a_pin_on_the_path_does_not_choose_the_program_that_renews
             "mise in {folder}: your codex ran the pinned node: {run}"
         );
         assert_ne!(env.seen_in("installed", "node"), "", "{run}");
+    }
+}
+
+/// `doctor`, `setup` and `install` are about your own setup, whatever folder you run them in.
+#[test]
+fn doctor_setup_and_install_run_your_claude_and_code_not_the_folders() {
+    // The project's programs are on the PATH by a relative entry, then as `mise activate` puts its pins there.
+    for pinned in [false, true] {
+        let env = Env::new(&empty());
+        // Yours start `node` by name, as npm's do, and note the Claude folder they are given.
+        for name in ["claude", "code"] {
+            env.script(
+                "bin",
+                name,
+                "call node\r\necho \"%CLAUDE_CONFIG_DIR%\" %* >> \"%~dp0%~n0.seen\"",
+                "node\necho \"$CLAUDE_CONFIG_DIR $@\" >> \"$0.seen\"",
+            );
+        }
+        for (folder, name) in [
+            ("bin", "node"),
+            ("project/bin", "node"),
+            ("project/bin", "claude"),
+            ("project/bin", "code"),
+        ] {
+            env.script(
+                folder,
+                name,
+                "echo ran >> \"%~dp0%~n0.seen\"",
+                "echo ran >> \"$0.seen\"",
+            );
+        }
+        env.script(
+            "bin",
+            "mise",
+            "echo %* >> \"%~dp0%~n0.seen\"\r\ntype \"%~dp0env.json\"",
+            "echo \"$@\" >> \"$0.seen\"\nread -r json < \"${0%/*}/env.json\"; printf %s \"$json\"",
+        );
+        let json = serde_json::json!({ "PATH": env.path().to_str().unwrap() });
+        std::fs::write(env.dir.join("bin/env.json"), json.to_string()).unwrap();
+        std::fs::create_dir_all(env.dir.join("project/checkout")).unwrap();
+        std::fs::write(env.dir.join("project/mmate.vsix"), "").unwrap();
+
+        let in_project = |args: &[&str]| {
+            let mut command = env.in_project(args);
+            // `setup` takes no `--vsix`, and must not download one here.
+            command
+                .env("MMATE_VSIX", "mmate.vsix")
+                .env("CLAUDE_CONFIG_DIR", "scratch");
+            if pinned {
+                let mut dirs = vec![env.dir.join("project/bin")];
+                dirs.extend(std::env::split_paths(&env.path()));
+                command
+                    .env("PATH", std::env::join_paths(dirs).unwrap())
+                    .env("__MISE_DIFF", "set by mise")
+                    .env("__MISE_ORIG_PATH", env.path());
+            }
+            command
+        };
+        let projects_ran = || {
+            ["claude", "code", "node"]
+                .map(|name| env.seen_in("project/bin", name))
+                .concat()
+        };
+
+        for args in [
+            &["doctor"][..],
+            &["setup", "--yes"],
+            &[
+                "install",
+                "plugin",
+                "vscode",
+                "--from",
+                "checkout",
+                "--vsix",
+                "mmate.vsix",
+            ],
+            &["uninstall", "plugin", "vscode"],
+        ] {
+            let before = ["claude", "code"].map(|name| env.seen(name).len());
+            let asked = env.seen("mise").lines().count();
+            let run = Run(in_project(args).output().unwrap());
+            // With no models, `doctor` finds a problem.
+            let code = i32::from(args == ["doctor"]);
+            assert_eq!(run.code(), Some(code), "{args:?}: {run}");
+            assert_eq!(projects_ran(), "", "pinned {pinned}: {args:?}: {run}");
+            for (name, before) in ["claude", "code"].into_iter().zip(before) {
+                assert!(
+                    env.seen(name).len() > before,
+                    "pinned {pinned}: {args:?} did not run your {name}: {run}"
+                );
+            }
+            // Its answer is kept: a command looks programs up several times.
+            let asked = env.seen("mise").lines().count() - asked;
+            assert!(asked <= 2, "{args:?} asked mise {asked} times");
+        }
+        // They run from the home folder, and a relative path is still the folder you are in.
+        let project = Path::new("project");
+        let claude = env.seen("claude");
+        let from = plain(&format!(
+            "{} --scope user",
+            project.join("checkout").display()
+        ));
+        assert!(claude.contains(&from), "{claude}");
+        let config = plain(&project.join("scratch").display().to_string());
+        assert!(claude.contains(&config), "{claude}");
+        let code = env.seen("code");
+        let vsix = plain(&format!("{} --force", project.join("mmate.vsix").display()));
+        assert_eq!(code.matches(&vsix).count(), 2, "{code}");
+        assert_ne!(env.seen("node"), "");
+
+        // With none of your own there is nothing to check, however many the folder has.
+        for name in ["claude", "code"] {
+            let file = if cfg!(windows) { ".cmd" } else { "" };
+            std::fs::remove_file(env.dir.join(format!("bin/{name}{file}"))).unwrap();
+        }
+        let run = Run(in_project(&["doctor"]).output().unwrap());
+        assert_eq!(projects_ran(), "", "pinned {pinned}: {run}");
+        for missing in ["Claude Code is not", "VS Code is not"] {
+            assert!(run.out().contains(missing), "pinned {pinned}: {run}");
+        }
     }
 }
 

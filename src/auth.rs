@@ -400,10 +400,15 @@ fn claude_renewal(real: PathBuf) -> std::process::Command {
     renew
 }
 
-/// mmate reads the login from where the router started, so a relative folder must not move with the renewal.
-fn pin_folder(renew: &mut std::process::Command, var: &str, dir: Option<std::ffi::OsString>) {
+/// A relative folder of yours is from where mmate runs, where it reads the login too: it must not move with a program
+/// that runs in the home folder.
+pub(crate) fn pin_folder(
+    command: &mut std::process::Command,
+    var: &str,
+    dir: Option<std::ffi::OsString>,
+) {
     if let Some(Ok(dir)) = dir.map(std::path::absolute) {
-        renew.env(var, dir);
+        command.env(var, dir);
     }
 }
 
