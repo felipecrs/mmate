@@ -1609,14 +1609,41 @@ fn is_model_call(method: &Method, path: &str) -> bool {
     *method == Method::POST && (is_messages(path) || path == "/v1/messages/count_tokens")
 }
 
-/// Whether a request is from a client of Anthropic's API, or is Codex asking for its own catalog.
+/// Whether a request is from a client of Anthropic's API.
 fn from_anthropics_client(req: &Request<Body>) -> bool {
-    req.uri().host() == Some("api.anthropic.com")
-        || req.headers().contains_key("anthropic-version")
-        || req
-            .uri()
-            .query()
-            .is_some_and(|q| q.contains("client_version"))
+    req.uri().host() == Some("api.anthropic.com") || req.headers().contains_key("anthropic-version")
+}
+
+/// Codex's own model list, from the backend of its ChatGPT sign-in: only that one speaks this shape.
+async fn codex_models(app: &Arc<App>, query: &str, client: &HeaderMap) -> Response<Body> {
+    let cfg = app.cfg();
+    let Some(plan) = cfg
+        .providers
+        .get("codex")
+        .filter(|p| p.api == Api::Responses)
+    else {
+        return openai_error(
+            StatusCode::NOT_FOUND,
+            "mmate: Codex has no ChatGPT sign-in to list models from",
+        );
+    };
+    if let Some(message) = crate::auth::missing_key("codex", plan) {
+        return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
+    }
+    let env = |n: &str| crate::auth::env(n);
+    let credential = |n: &str| crate::auth::api_key(n);
+    let headers = crate::upstream::headers(client, None, plan, &env, &credential);
+    let mut record = Record::new(app, &Method::GET, "/v1/models", None);
+    record.harness = Some("codex");
+    record.target = "codex".into();
+    app.forward(
+        record,
+        plan.url(&format!("/models?{query}")),
+        Method::GET,
+        headers,
+        reqwest::Body::default(),
+    )
+    .await
 }
 
 /// The models as OpenAI lists them, or the one asked for.
@@ -1681,6 +1708,16 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 "mmate: not served here; POST /v1/chat/completions or /v1/responses",
             );
         }
+    }
+    // Codex asks its provider for its own model list when mmate gave it none, as in `native` mode. That is its ChatGPT
+    // sign-in's to answer: passed on to Anthropic, it failed, and took any key Codex sent with it.
+    if req.method() == Method::GET
+        && req.uri().host() != Some("api.anthropic.com")
+        && matches!(path.as_str(), "/v1/models" | "/models")
+        && let Some(query) = req.uri().query()
+        && query.contains("client_version")
+    {
+        return codex_models(&app, query, req.headers()).await;
     }
     // A chat client lists and reads the models. One that speaks to Anthropic (through the proxy, or with its
     // version header) gets Anthropic's, and Codex, which names its own version, its own catalog.

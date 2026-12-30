@@ -19,7 +19,7 @@ request a browser sends for a web page ([why](/concepts/security/#what-it-listen
 | `POST /v1/messages/evaluate_safeguards` | Claude Code's [review of a subagent's work](/guides/auto-mode/#what-goes-to-anthropic), with the subagent's whole conversation. Passed on to Anthropic for a Claude model. For yours it gets a 404. So does any other request under `/v1/messages/` that names a model of yours. |
 | `POST /v1/responses` | OpenAI Responses: Codex. |
 | `POST /v1/chat/completions` | OpenAI Chat Completions: [anything else](/harnesses/chat-completions/). |
-| `GET /v1/models`, `/v1/models/{id}` | Your models, for those programs. A request that names an `anthropic-version` or Codex's `client_version` goes to Anthropic, as before. |
+| `GET /v1/models`, `/v1/models/{id}` | Your models, for those programs. A request that names an `anthropic-version` goes to Anthropic, as before. Codex's own (`?client_version=`) gets the model list of its ChatGPT sign-in. |
 
 A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
 model (`claude-…`) goes to Anthropic with the harness's own login; any other unknown model gets a 404

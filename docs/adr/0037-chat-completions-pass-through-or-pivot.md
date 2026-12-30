@@ -35,6 +35,10 @@ Anthropic, so it keeps doing so for a request through the proxy to `api.anthropi
 `anthropic-version` header (Claude Code and Anthropic's SDKs send it), and for Codex's catalog fetch,
 which adds `?client_version=`.
 
+Since 2026-12-30 Codex's catalog fetch goes to the backend of its ChatGPT sign-in instead, or gets a 404 without one.
+Anthropic answered it 401, which Codex logged on every `native` session, and a Codex pointed here by hand with an
+OpenAI key would have sent that key along.
+
 ## Every route checks the `Host` header
 
 This route's `application/json` rule does not stop a page that rebinds its own domain name to

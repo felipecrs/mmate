@@ -84,6 +84,17 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
     assert_eq!(ask("gpt-moved").await, (200, at(&["/plan/responses"])));
     mmate::mode::set(None, None, None).unwrap();
+    // Codex's own model list is its plan's to give, not Anthropic's.
+    let listed = reqwest::Client::new()
+        .get(format!("http://{router}/v1/models?client_version=0.180.0"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    assert_eq!(
+        asked.lock().unwrap().drain(..).collect::<Vec<_>>(),
+        at(&["/plan/models"])
+    );
     // Signed in with an API key, that key is Codex's own login, and it answers.
     auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-test" }));
     let both = at(&["/own/responses", "/key/responses"]);
