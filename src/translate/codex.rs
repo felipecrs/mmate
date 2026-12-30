@@ -1654,15 +1654,15 @@ mod tests {
             }
             feed(json!({ "type": "content_block_stop", "index": index }));
         }
-        feed(json!({ "type": "message_stop" }));
-        let last = String::from_utf8(out).unwrap();
-        let last = last
+        // Codex keeps the items of these events, not the output of the last one.
+        let items: Vec<Value> = String::from_utf8(out)
+            .unwrap()
             .lines()
-            .rev()
-            .find_map(|l| l.strip_prefix("data: "))
-            .unwrap();
-        let last: Value = serde_json::from_str(last).unwrap();
-        assert_eq!(back(&last["response"]["output"]), json!(content));
+            .filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data: ")?).ok())
+            .filter(|e| e["type"] == "response.output_item.done")
+            .map(|e| e["item"].clone())
+            .collect();
+        assert_eq!(back(&json!(items)), json!(content));
     }
 
     #[test]
