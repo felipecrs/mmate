@@ -129,8 +129,9 @@ A failing model is an error in Codex, unless you let Codex's own login answer in
   fails after it started.
 - After a 5xx, no connection or a timeout, requests go straight to Codex's login for
   [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
-- With no `codex login`, or a ChatGPT login whose model list lacks the name, your model's error stays. An API-key
-  login has no list: the name goes to the OpenAI API, and Codex gets its answer, error or not.
+- With no `codex login`, or a ChatGPT login whose model list lacks the name, your model's error stays, and
+  `mmate doctor` says which names have nothing to fall back to. An API-key login has no list: the name goes to the
+  OpenAI API, and Codex gets its answer, error or not.
 - The conversation goes along without the reasoning of a model on a `messages`, `chat` or `gemini` API, which OpenAI
   cannot read, and such a model gets none of OpenAI's when it answers again.
 - Between OpenAI and a Responses provider, reasoning goes as it is, since one's cannot be told from the other's. When

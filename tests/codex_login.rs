@@ -75,6 +75,10 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     };
     let at = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     assert_eq!(ask("gpt-5.5").await, (500, at(&["/own/responses"])));
+    // `doctor` says so, since the router answers with your model's error and nothing more.
+    let gaps = mmate::chatgpt::fallback_gaps(&Config::parse(&cfg.to_string()).unwrap());
+    assert_eq!(gaps.len(), 1);
+    assert!(gaps[0].contains("no fallback for \"gpt-5.5\""), "{gaps:?}");
     // Nor does `native` mode: a name the plan has no model for is refused, and a moved one goes to the plan.
     mmate::mode::set(Some(mmate::mode::Mode::Native), None, None).unwrap();
     assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
@@ -84,5 +88,8 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-test" }));
     let both = at(&["/own/responses", "/key/responses"]);
     assert_eq!(ask("gpt-5.5").await, (200, both));
+    // An API key has no model list, so nothing is missing.
+    let cfg = Config::parse(&cfg.to_string()).unwrap();
+    assert!(mmate::chatgpt::fallback_gaps(&cfg).is_empty());
     std::fs::remove_dir_all(&home).unwrap();
 }

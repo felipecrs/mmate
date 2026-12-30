@@ -2324,28 +2324,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         "codex",
         crate::upstream::session_of(&parts.headers, Some(&parsed)).as_deref(),
     ) == crate::mode::Mode::Native;
-    let codexs = format!("codex/{asked}");
-    let plan_model = crate::config::Model::from_input("codex", &asked, &Default::default());
-    let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
-    // Only the login's own provider: `resolve` also finds a model by its upstream id, and a handle can be overridden.
-    let own = || {
-        let found = cfg.resolve(&codexs);
-        if found.as_ref().is_some_and(|r| r.provider_name == "codex") {
-            return found;
-        }
-        // A ChatGPT sign-in saves an API key beside its tokens and never uses it. Its plan still has a name whose
-        // handle a `models` entry moved elsewhere.
-        let (provider_name, model) = match crate::chatgpt::signed_in() {
-            true => ("codex", found.map(|_| &plan_model)?),
-            false => ("codex-api", &api_key_model),
-        };
-        Some(Resolved {
-            handle: &codexs,
-            provider_name,
-            provider: cfg.providers.get(provider_name)?,
-            model,
-        })
-    };
+    let login = crate::chatgpt::Own::new(&asked);
+    let own = || login.resolve(&cfg);
     if native {
         let Some(own) = own() else {
             let why = format!(

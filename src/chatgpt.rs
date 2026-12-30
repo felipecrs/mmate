@@ -2,7 +2,7 @@
 //! for the account (`~/.codex/models_cache.json`), sent to the Codex backend with the token of
 //! `~/.codex/auth.json` (see `auth::CODEX`). Nothing to configure after `codex login`.
 
-use crate::config::{Config, Model, Provider, home};
+use crate::config::{Config, Model, Provider, Resolved, home};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -18,6 +18,73 @@ pub fn signed_in() -> bool {
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .is_some_and(|v| v["tokens"]["access_token"].is_string())
+}
+
+/// Codex's own model for the name it asks for: the ChatGPT plan's `codex/<name>`, or the OpenAI API with the key it
+/// signed in with. `native` mode and `fallbackToNative` answer from it.
+pub struct Own {
+    handle: String,
+    plan: Model,
+    key: Model,
+}
+
+impl Own {
+    pub fn new(asked: &str) -> Own {
+        Own {
+            handle: format!("codex/{asked}"),
+            plan: Model::from_input("codex", asked, &Default::default()),
+            key: Model::from_input("codex-api", asked, &Default::default()),
+        }
+    }
+
+    pub fn resolve<'a>(&'a self, config: &'a Config) -> Option<Resolved<'a>> {
+        // Only the login's own provider: `resolve` also finds a model by its upstream id, and a handle can be
+        // overridden.
+        let found = config.resolve(&self.handle);
+        if found.as_ref().is_some_and(|r| r.provider_name == "codex") {
+            return found;
+        }
+        // A ChatGPT sign-in saves an API key beside its tokens and never uses it. Its plan still has a name whose
+        // handle a `models` entry moved elsewhere.
+        let (provider_name, model) = match signed_in() {
+            true => ("codex", found.map(|_| &self.plan)?),
+            false => ("codex-api", &self.key),
+        };
+        Some(Resolved {
+            handle: &self.handle,
+            provider_name,
+            provider: config.providers.get(provider_name)?,
+            model,
+        })
+    }
+}
+
+/// The names in `codex.models` that `fallbackToNative` cannot answer for, each with why, as `doctor` says it.
+pub fn fallback_gaps(config: &Config) -> Vec<String> {
+    let codex = &config.harnesses.codex;
+    if !codex.fallback_to_native {
+        return Vec::new();
+    }
+    let gap = |(asked, model): (&String, &String)| {
+        let login = Own::new(asked);
+        let why = match login.resolve(config) {
+            // The name already goes to Codex's own model.
+            Some(own)
+                if config
+                    .resolve(model)
+                    .is_some_and(|r| r.handle == own.handle) =>
+            {
+                return None;
+            }
+            Some(own) => crate::auth::missing_key(own.provider_name, own.provider)?,
+            None if !config.sources.codex => "\"sources.codex\" is off".into(),
+            None => "Codex's login does not list it (`mmate models` shows what it does)".into(),
+        };
+        Some(format!(
+            "harnesses.codex.fallbackToNative: no fallback for \"{asked}\": {why}"
+        ))
+    };
+    codex.models.iter().filter_map(gap).collect()
 }
 
 /// Adds the provider and models of the Codex login to the config, unless it opts out
