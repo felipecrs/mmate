@@ -96,7 +96,8 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 - The router learns the profile from two headers, `x-mmate-profile` and `x-mmate-profile-since` (when the session
   started), which `mmate run` adds to `ANTHROPIC_CUSTOM_HEADERS` beside the headers you set yourself. The router takes
   both off, so no provider sees them. A request naming a profile the router does not know fails instead of going to
-  Claude. A session started from inside one inherits the headers, unless a settings file sets `ANTHROPIC_CUSTOM_HEADERS`
+  Claude. A session started from inside one inherits the headers, unless a settings file or `~/.claude.json` sets
+  `ANTHROPIC_CUSTOM_HEADERS`
   ([ADR 0038](https://github.com/felipecrs/mmate/blob/master/docs/adr/0038-profiles-are-a-header-not-alias-variables.md)).
 
 With a Claude Code subcommand after the name:
@@ -109,7 +110,9 @@ With a Claude Code subcommand after the name:
 - `attach`, `respawn`, `daemon`, `self-hosted-runner`, `self-hosted-agent-proxy` and `ultrareview` are refused: the
   profile cannot apply to them, so run them with `mmate claude`.
 
-`mmate run` refuses to start, with the reason, when the profile would not hold:
+`mmate run` refuses to start, with the reason, when the profile would not hold. In this list, a settings file includes
+Claude Code's global config, `~/.claude.json` (`.claude.json` in `CLAUDE_CONFIG_DIR` when that is set), whose `env`
+Claude Code applies too, below the other settings files.
 
 - A settings file or your `--settings` sets `ANTHROPIC_BASE_URL`, or a setting or your shell switches Claude Code to a
   cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like).
@@ -237,9 +240,9 @@ it as a tunnel the router does not read, so Claude Code still checks Anthropic's
   in that session. Kerberos and NTLM proxies are not supported, as Claude Code does not support them. The router is
   shared, so it uses the variables of whatever started it first.
 - A proxy in the `env` block of one of Claude Code's settings files (yours, the project's, `--settings`, or the managed
-  file) is applied by Claude Code over everything mmate sets, so Claude Code would send the request around the router,
-  login token included, in clear text to port 80 of Anthropic, which refuses it. mmate looks for those files before it
-  starts Claude Code. If one has `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, it keeps the router as the base URL, as
+  file), or of its global config `~/.claude.json`, is applied by Claude Code over everything mmate sets, so Claude Code
+  would send the request around the router, login token included, in clear text to port 80 of Anthropic, which refuses
+  it. mmate looks for those files before it starts Claude Code. If one has `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, it keeps the router as the base URL, as
   before, says so on stderr, and Remote Control is not available in that session. Set the proxy in the environment
   instead to have both. This is checked when Claude Code starts, not when a file is saved into a running session or a
   folder is entered with `/cd`. Managed settings that come from the Windows registry, a macOS configuration profile,

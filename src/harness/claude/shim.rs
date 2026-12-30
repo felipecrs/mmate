@@ -484,7 +484,8 @@ fn proxy_that_keeps_the_router_out(
     managed: &Path,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    if let Some(file) = settings_with_proxy(cwd, args, user, managed) {
+    let config_dir = env("CLAUDE_CONFIG_DIR").is_some();
+    if let Some(file) = settings_with_proxy(cwd, args, user, managed, config_dir) {
         return Some(format!(
             "{file} sets a proxy in its `env`, which Claude Code applies over the environment"
         ));
@@ -504,15 +505,16 @@ fn proxy_that_keeps_the_router_out(
 
 /// The settings file of Claude Code whose `env` block sets a proxy (`HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`, in any
 /// case), looked for where Claude Code reads settings from: its user folder, the project's two files (the local one
-/// also at the root of the repository), `--settings`, and the managed file and folder. Claude Code applies an `env`
-/// block over the environment after it has started, so a proxy there takes the request, the login token with it, to
-/// that proxy in clear text, around the router. Not seen: managed settings from the registry, a configuration profile
-/// or the claude.ai console.
+/// also at the root of the repository), the global config, `--settings`, and the managed file and folder. Claude Code
+/// applies an `env` block over the environment after it has started, so a proxy there takes the request, the login
+/// token with it, to that proxy in clear text, around the router. Not seen: managed settings from the registry, a
+/// configuration profile or the claude.ai console.
 fn settings_with_proxy(
     cwd: &Path,
     args: &[OsString],
     user: &Path,
     managed: &Path,
+    config_dir: bool,
 ) -> Option<String> {
     let sets_a_proxy = |text: &str| {
         env_of(text).is_some_and(|env| {
@@ -523,7 +525,7 @@ fn settings_with_proxy(
             })
         })
     };
-    let mut files = settings_files(cwd, user);
+    let mut files = settings_files(cwd, user, config_dir);
     files.extend(managed_files(managed));
     // `--settings <file-or-json>`, or `--settings=<file-or-json>`.
     let mut args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
@@ -563,8 +565,11 @@ pub(super) fn env_of(text: &str) -> Option<serde_json::Map<String, serde_json::V
 }
 
 /// The settings files of the project in `cwd` and of the user, highest precedence first: the local one (also at the
-/// root of the repository and, in a worktree, of the main checkout), the project's shared one, the user's.
-pub(super) fn settings_files(cwd: &Path, user: &Path) -> Vec<PathBuf> {
+/// root of the repository and, in a worktree, of the main checkout), the project's shared one, the user's, and the
+/// global config, whose `env` Claude Code applies over the environment too. It reads one global config: the older
+/// `.config.json` of its folder when there is one, else `.claude.json`, in `CLAUDE_CONFIG_DIR` when that is set
+/// (`config_dir`) and beside `~/.claude` otherwise (2.1.358).
+pub(super) fn settings_files(cwd: &Path, user: &Path, config_dir: bool) -> Vec<PathBuf> {
     let local = |dir: &Path| dir.join(".claude").join("settings.local.json");
     let mut files = vec![local(cwd)];
     if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
@@ -579,6 +584,14 @@ pub(super) fn settings_files(cwd: &Path, user: &Path) -> Vec<PathBuf> {
     }
     files.push(cwd.join(".claude").join("settings.json"));
     files.push(user.join("settings.json"));
+    let older = user.join(".config.json");
+    files.push(if older.exists() {
+        older
+    } else if config_dir {
+        user.join(".claude.json")
+    } else {
+        user.with_file_name(".claude.json")
+    });
     files
 }
 
@@ -1295,7 +1308,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let found = |args: &[&str]| {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            settings_with_proxy(&cwd, &args, &user, &managed)
+            settings_with_proxy(&cwd, &args, &user, &managed, false)
         };
         assert_eq!(found(&[]), None);
 
@@ -1323,6 +1336,9 @@ mod tests {
             (&cwd, ".claude/settings.json"),
             (&cwd, ".claude/settings.local.json"),
             (&repo, ".claude/settings.local.json"),
+            // The global config, beside the user folder, and the older one inside it.
+            (&root, ".claude.json"),
+            (&user, ".config.json"),
         ] {
             write(dir, file, proxy);
             let at = found(&[]).unwrap_or_else(|| panic!("{file} was not found"));
@@ -1330,6 +1346,11 @@ mod tests {
             std::fs::remove_file(dir.join(file)).unwrap();
             assert_eq!(found(&[]), None, "{file}");
         }
+        // With `CLAUDE_CONFIG_DIR` set, the global config is inside that folder.
+        write(&user, ".claude.json", proxy);
+        assert_eq!(found(&[]), None);
+        assert!(settings_with_proxy(&cwd, &[], &user, &managed, true).is_some());
+        std::fs::remove_file(user.join(".claude.json")).unwrap();
         // The shared file in the root of the repository is not read from a folder under it.
         write(&repo, ".claude/settings.json", proxy);
         assert_eq!(found(&[]), None);
@@ -1359,7 +1380,7 @@ mod tests {
             &format!("gitdir: {}\n", main.join(".git/worktrees/tree").display()),
         );
         write(&main, ".claude/settings.local.json", proxy);
-        let from_tree = settings_with_proxy(&tree, &[], &user, &managed);
+        let from_tree = settings_with_proxy(&tree, &[], &user, &managed, false);
         assert!(from_tree.is_some_and(|at| at.contains("main")));
         assert_eq!(
             main_checkout("gitdir: /a/b/.git/worktrees/c\n"),
