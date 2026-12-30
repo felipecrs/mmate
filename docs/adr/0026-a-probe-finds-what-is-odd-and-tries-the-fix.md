@@ -66,7 +66,8 @@ Cline and opencode, and over the providers' own docs, listed 39 recurring odditi
 
 - **Tool calls written as text are not parsed into calls.** The right fix is the server's parser. A fallback for known tag
   formats (`<tool_call>`, `<function=`) would hide a server that is set up wrong, and a wrong parse runs a command the model
-  did not mean.
+  did not mean. The router has since made a few formats into calls, under strict rules
+  ([ADR 0018](0018-translation-never-drops-silently.md)).
 - **No emulation for a missing system role, tool schema sanitizing, tool id remapping or name shortening.** Each is a request
   rewrite with its own failure cases; the probe reports the oddity, and a setting can follow when a user needs one.
 - **No automatic write to the config.** See above.

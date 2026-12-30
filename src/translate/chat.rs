@@ -527,7 +527,7 @@ impl Stream {
         if self.calls.is_empty() {
             // Cut off or filtered: what is there may not be what the model meant to run.
             let whole = super::textcall::ran_to_its_end(self.finish.as_deref());
-            let calls = whole.then(|| super::textcall::parse(&self.text[at..], &self.offered));
+            let calls = whole.then(|| super::textcall::calls_at(&self.text, at, &self.offered));
             if let Some(calls) = calls.flatten() {
                 self.held = None;
                 for (n, (name, input)) in calls.into_iter().enumerate() {
