@@ -520,9 +520,13 @@ pub const BACKGROUND: [&str; 4] = ["stop", "kill", "logs", "rm"];
 pub fn asks_no_model(args: &[OsString]) -> bool {
     const AUTH: &str = " --help -h help logout status ";
     const MCP: &str = " --help -h add add-from-claude-desktop add-json get help list login logout remove reset-project-choices ";
-    const PLUGIN: &str = " --help -h autoremove configure details disable enable help i init install list marketplace new prune remove restore-set-aside tag uninstall update validate ";
+    const PLUGIN: &str = " --help -h autoremove configure disable enable help i init install list marketplace new prune remove restore-set-aside tag uninstall update validate ";
     let word = |i: usize| args.get(i).and_then(|a| a.to_str()).unwrap_or_default();
     let listed = |list: &str| word(1).is_empty() || list.split(' ').any(|w| w == word(1));
+    // `--bg` starts a session in the background, whatever stands in front of it.
+    if args.iter().any(|a| a == "--bg" || a == "--background") {
+        return false;
+    }
     // A flag that only prints, also behind the `--model` that `mmate claude` puts first.
     let flag = word(if word(0) == "--model" { 2 } else { 0 });
     matches!(flag, "--version" | "-v" | "--help" | "-h")
@@ -797,6 +801,9 @@ mod tests {
             "remote-control",
             "agents",
             "-p --version",
+            "plugin details p@m",
+            "--version --bg hi",
+            "mcp list --background",
         ] {
             assert!(!asks_no_model(&args(a)), "{a}");
         }

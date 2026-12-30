@@ -526,9 +526,8 @@ fn stays_on_the_router(
         }
         None => None,
     };
-    let mut project = settings_files(cwd, user, env("CLAUDE_CONFIG_DIR").is_some());
-    // The last two are the user's own: their settings and the global config.
-    let own = project.split_off(project.len() - 2);
+    let project = project_files(cwd, args);
+    let own = own_files(user, env("CLAUDE_CONFIG_DIR").is_some(), args);
     // What Claude Code takes of blocks that are not managed, which depends on what started it.
     let env = &env;
     let taken = |blocks: Vec<profile::Block>, project: bool| {
@@ -612,7 +611,7 @@ fn settings_with_proxy(
             })
         })
     };
-    let mut files = settings_files(cwd, user, config_dir);
+    let mut files = settings_files(cwd, user, config_dir, args);
     files.extend(managed_files(managed));
     // `--settings <file-or-json>`, or `--settings=<file-or-json>`.
     let mut args = args.iter().map(|arg| arg.to_string_lossy().into_owned());
@@ -680,26 +679,68 @@ pub(super) fn env_of(text: &str) -> Result<Option<serde_json::Map<String, serde_
     })
 }
 
-/// The settings files of the project in `cwd` and of the user, highest precedence first: the local one (also at the
-/// root of the repository and, in a worktree, of the main checkout), the project's shared one, the user's, and the
-/// global config, whose `env` Claude Code applies over the environment too. It reads one global config: the older
-/// `.config.json` of its folder when there is one, else `.claude.json`, in `CLAUDE_CONFIG_DIR` when that is set
-/// (`config_dir`) and beside `~/.claude` otherwise (2.1.358).
-pub(super) fn settings_files(cwd: &Path, user: &Path, config_dir: bool) -> Vec<PathBuf> {
-    let local = |dir: &Path| dir.join(".claude").join("settings.local.json");
-    let mut files = vec![local(cwd)];
-    if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
-        files.push(local(root));
-        // In a worktree `.git` is a file that points into the main checkout, where Claude Code keeps the local file.
-        if let Some(main) = std::fs::read_to_string(root.join(".git"))
-            .ok()
-            .and_then(|link| main_checkout(&link))
-        {
-            files.push(local(&main));
+/// The settings files of the project in `cwd` and of the user that Claude Code reads with `args`, highest precedence
+/// first.
+pub(super) fn settings_files(
+    cwd: &Path,
+    user: &Path,
+    config_dir: bool,
+    args: &[OsString],
+) -> Vec<PathBuf> {
+    let mut files = project_files(cwd, args);
+    files.extend(own_files(user, config_dir, args));
+    files
+}
+
+/// Whether Claude Code reads the settings of `source` (`user`, `project` or `local`): all of them without
+/// `--setting-sources`, else what the last one lists. The global config, `--settings` and managed settings apply
+/// whatever it says (2.1.358, ADR 0031).
+fn reads(args: &[OsString], source: &str) -> bool {
+    let mut listed = None;
+    let words = args.iter().map(|arg| arg.to_str().unwrap_or_default());
+    let mut words = words.take_while(|word| *word != "--");
+    while let Some(word) = words.next() {
+        if word == "--setting-sources" {
+            listed = words.next();
+        } else if let Some(list) = word.strip_prefix("--setting-sources=") {
+            listed = Some(list);
         }
     }
-    files.push(cwd.join(".claude").join("settings.json"));
-    files.push(user.join("settings.json"));
+    listed.is_none_or(|list| list.split(',').any(|name| name.trim() == source))
+}
+
+/// The project's two settings files: the local one (also at the root of the repository and, in a worktree, of the main
+/// checkout) and the shared one.
+fn project_files(cwd: &Path, args: &[OsString]) -> Vec<PathBuf> {
+    let local = |dir: &Path| dir.join(".claude").join("settings.local.json");
+    let mut files = vec![];
+    if reads(args, "local") {
+        files.push(local(cwd));
+        if let Some(root) = cwd.ancestors().find(|dir| dir.join(".git").exists()) {
+            files.push(local(root));
+            // In a worktree `.git` is a file that points into the main checkout, where Claude Code keeps the local file.
+            if let Some(main) = std::fs::read_to_string(root.join(".git"))
+                .ok()
+                .and_then(|link| main_checkout(&link))
+            {
+                files.push(local(&main));
+            }
+        }
+    }
+    if reads(args, "project") {
+        files.push(cwd.join(".claude").join("settings.json"));
+    }
+    files
+}
+
+/// The user's settings file and the global config, whose `env` Claude Code applies over the environment too. It reads
+/// one global config: the older `.config.json` of its folder when there is one, else `.claude.json`, in
+/// `CLAUDE_CONFIG_DIR` when that is set (`config_dir`) and beside `~/.claude` otherwise (2.1.358).
+fn own_files(user: &Path, config_dir: bool, args: &[OsString]) -> Vec<PathBuf> {
+    let mut files = vec![];
+    if reads(args, "user") {
+        files.push(user.join("settings.json"));
+    }
     let older = user.join(".config.json");
     files.push(if older.exists() {
         older
@@ -1697,6 +1738,42 @@ mod tests {
                 "{value:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `--setting-sources` drops the user's and the project's files it does not list, never the global config (2.1.358).
+    #[test]
+    fn a_settings_file_claude_code_skips_does_not_stop_the_launch() {
+        let root = folder("sources");
+        let (user, managed) = (root.join("user"), root.join("managed"));
+        let found = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            stays_on_the_router(&root, &args, &user, &managed, |_| None, |_| false).is_err()
+        };
+        let bedrock = r#"{ "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } }"#;
+        for (folder, file, source) in [
+            (&user, "settings.json", "user"),
+            (&root, ".claude/settings.json", "project"),
+            (&root, ".claude/settings.local.json", "local"),
+        ] {
+            write(folder, file, bedrock);
+            assert!(
+                found(&[]) && found(&["--setting-sources", source]),
+                "{source}"
+            );
+            assert!(found(&[
+                "--setting-sources=",
+                "--setting-sources",
+                &format!("x, {source}")
+            ]));
+            assert!(found(&["--", "--setting-sources", ""]));
+            assert!(!found(&["--setting-sources", ""]), "{source}");
+            assert!(!found(&["--setting-sources="]), "{source}");
+            std::fs::remove_file(folder.join(file)).unwrap();
+        }
+        // The global config, beside the folder without `CLAUDE_CONFIG_DIR`.
+        write(&root, ".claude.json", bedrock);
+        assert!(found(&["--setting-sources", ""]));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -330,6 +330,15 @@ fn a_setting_that_would_take_a_plain_launch_around_mmate_stops_it() {
     );
     assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
 
+    // A flag that only prints is told apart before the `/model` rows go in front of it.
+    let (seen, _) = s.run_with("claude", &["--version"], false, |c| {
+        c.env("CLAUDE_CODE_USE_BEDROCK", "1");
+    });
+    assert!(
+        seen.contains("ARGS --settings ") && seen.contains("--version"),
+        "{seen}"
+    );
+
     // A command that asks no model runs all the same.
     let (seen, _) = s.run_with("claude", &["mcp", "list"], false, |c| {
         c.env("CLAUDE_CODE_USE_BEDROCK", "1");

@@ -249,6 +249,7 @@ pub fn with_header(
         cwd,
         user,
         env("CLAUDE_CONFIG_DIR").is_some(),
+        &args,
     ))?;
     let yours_block = yours_env.map(|env| ("your `--settings`".to_string(), env));
     let set_by =
