@@ -402,6 +402,18 @@ const SKIPPED_ITEMS: [&str; 10] = [
     "web_search_call",
 ];
 
+/// Whether a `reasoning.summary` is one that a provider's thinking answers.
+fn summarized(summary: &Value) -> bool {
+    *summary == "auto" || *summary == "detailed"
+}
+
+/// Whether the client asked to read the model's reasoning, which some models return only when told to
+/// ([`crate::upstream::show_thinking`]).
+pub fn wants_summary(body: &Value) -> bool {
+    let reasoning = &body["reasoning"];
+    summarized(&reasoning["summary"]) || summarized(&reasoning["generate_summary"])
+}
+
 /// The fields, input items and content parts of a Responses request that [`request`] leaves out.
 fn left_out(body: &Value, target: &str, out: &mut Gaps) {
     for (key, value) in body.as_object().into_iter().flatten() {
@@ -433,9 +445,8 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
         let what = match key.as_str() {
             "effort" if value.is_string() => continue,
             "effort" => "reasoning effort",
-            // The thinking a provider returns is the summary these ask for.
-            // shortcut: Claude 4.7 and later return none unless asked for it (`display`), which is not done.
-            "summary" | "generate_summary" if *value == "auto" || *value == "detailed" => continue,
+            // The thinking a provider returns is the summary these ask for ([`wants_summary`]).
+            "summary" | "generate_summary" if summarized(value) => continue,
             "summary" | "generate_summary" => "reasoning summary",
             // Every reasoning item this router packed goes back.
             "context" if *value == "all_turns" => continue,

@@ -1997,6 +1997,19 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;
+    // `none` goes to a Claude as `off`: with none to send, it runs at its default effort.
+    if parsed["output_config"]["effort"] == "none"
+        && crate::upstream::claude_version(&r.model.id).is_some()
+        && r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none())
+    {
+        record.dropped.push("reasoning_effort");
+    }
+    // Asked of the body as it goes, after the config's `body` and `drop`.
+    if parts.extensions.get::<Summarized>().is_some()
+        && !crate::upstream::show_thinking(&r, &parsed, &mut p.body)
+    {
+        record.dropped.push("reasoning summary");
+    }
     let plain = serde_json::to_vec(&p.body).expect("json value");
     dump_request(
         &app,
@@ -2359,9 +2372,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let inner = inner
         .header("content-type", "application/json")
         .extension(left)
-        .extension(Unmarked)
-        .body(Body::from(anthropic.to_string()))
-        .expect("request");
+        .extension(Unmarked);
+    let inner = match crate::translate::codex::wants_summary(&parsed) {
+        true => inner.extension(Summarized),
+        false => inner,
+    }
+    .body(Body::from(anthropic.to_string()))
+    .expect("request");
     let res = Box::pin(handle(State(app), inner)).await;
     let (head, body) = res.into_parts();
     if !head.status.is_success() {
@@ -2408,6 +2425,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
 /// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
 #[derive(Clone)]
 struct Unmarked;
+
+/// A request whose client asked for a summary of the model's reasoning, which a Claude gives only when told to.
+#[derive(Clone)]
+struct Summarized;
 
 /// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
 /// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).

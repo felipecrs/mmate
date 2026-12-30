@@ -24,6 +24,31 @@ Codex marks nothing for [Anthropic's prompt cache](https://platform.claude.com/d
 provider, or to a `chat` provider with `cacheControl: true`. On a Claude model that caches the instructions
 and the end of the conversation for five minutes.
 
+Codex shows a Claude model's reasoning too. It asks for a summary of it with each request to a model under a name of
+yours, so the router asks Claude for its thinking, summarized
+([`display: "summarized"`](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration)),
+on any `messages` provider:
+
+| Claude | What asking changes |
+|---|---|
+| 5 and later | It thinks anyway, and now the summary shows. The cost is the same. |
+| 4.6, 4.7 and 4.8 | It thinks only when asked, so this turns thinking on, which costs more. |
+| 4.5 and earlier | Nothing: they refuse the request, so there is no summary. |
+
+To turn it off, set `model_reasoning_summary = "none"` in Codex's `config.toml`, or add `thinking` to the model's
+[`drop`](/models/custom/), which takes it out for every harness. A `drop` of your own replaces the default, so keep
+the default's fields in it, which carry your working directory and account ids:
+`"drop": ["safeguards", "metadata", "thinking"]`. The same line is the cure when a gateway refuses `thinking` or
+`display` for a Claude id.
+
+On 4.6 to 4.8 an effort of `none` keeps thinking off too, so there is no summary. You set it with
+`model_reasoning_effort`, and Codex's `/model` sets it for a model that lists no `reasoning.levels`. A pinned
+`reasoning.effort` wins over Codex's: with a level pinned, `none` does not keep thinking off.
+
+A `thinking` in the `body` of the model or its provider keeps what you wrote: the router only adds the `display`, if
+you set none and the type takes one. Under a name of Codex's own (`harnesses.codex.models`), Codex asks for a summary
+only when you set `model_reasoning_summary`.
+
 `codex exec --output-schema` reaches your model too. Claude takes a
 [subset of JSON Schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules#unsupported-features),
 so there a schema with `minimum`, `oneOf` and the like is a 400 that says so. A `chat` provider that refuses a
