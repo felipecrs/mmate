@@ -44,6 +44,9 @@ by default, because it spends the ChatGPT plan or the OpenAI API key.
 - Only mapped names: `codex/<name>` is the model that a mapped name stands for. A name of the user's own stands for
   none, and choosing one would be a guess.
 - With no login that can answer, the model's own error is the answer.
+- A ChatGPT sign-in [saves an API key beside its tokens](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/login/src/server.rs#L980-L983),
+  and Codex [uses that key only for an API-key login](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/login/src/auth/manager.rs#L401-L406).
+  So neither this nor `native` mode sends a plan's conversation to it.
 
 What another model left in the conversation has to go first, in `native` mode too, which a session can switch to:
 
@@ -56,7 +59,8 @@ What another model left in the conversation has to go first, in `native` mode to
   without any reasoning, whatever the mode or setting. Only that refusal is: `error.code`
   [`invalid_encrypted_content`](https://github.com/openai/codex/issues/8134), or a
   [null code](https://github.com/openai/codex/issues/3942) with the same message about encrypted content. Any other
-  400, such as a full context window, is the answer.
+  400, such as a full context window, is the answer. Codex keeps the reasoning in its history and the router
+  remembers nothing about it, so every later turn of that conversation is refused and sent again the same way.
 - **The ids this router gives items** are numbered from the start in each reply (`msg_1`, `fc_1`), and Codex 0.180.0
   [sends them back](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/client.rs#L1552-L1565).
   OpenAI's API answers `Duplicate item found with id` to an id that comes twice in a request with `store: false`

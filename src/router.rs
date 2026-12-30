@@ -650,10 +650,14 @@ impl Stream for Tracked {
                 if self.record.ttfb_ms.is_none() && carries_token(chunk) {
                     self.record.ttfb_ms = Some(self.record.started.elapsed().as_millis());
                 }
-                // A refusal carries its reason in the first chunk; the audit keeps it.
-                if first && self.record.status >= 400 && self.record.error.is_none() {
+                // A refusal carries its reason in the first chunk; the audit keeps it, after why it was sent there.
+                if first && self.record.status >= 400 && !self.record.plan_limit {
                     let text = String::from_utf8_lossy(chunk);
-                    self.record.error = Some(text.chars().take(400).collect());
+                    let text: String = text.chars().take(400).collect();
+                    self.record.error = Some(match self.record.error.take() {
+                        Some(why) => format!("{why}: {text}"),
+                        None => text,
+                    });
                 }
             }
             Poll::Ready(Some(Err(e))) => self.record.error = Some(crate::upstream::why(e)),
@@ -2273,25 +2277,33 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         crate::upstream::session_of(&parts.headers, Some(&parsed)).as_deref(),
     ) == crate::mode::Mode::Native;
     let codexs = format!("codex/{asked}");
+    let plan_model = crate::config::Model::from_input("codex", &asked, &Default::default());
     let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
     // Only the login's own provider: `resolve` also finds a model by its upstream id, and a handle can be overridden.
     let own = || {
-        let listed = cfg.resolve(&codexs).filter(|r| r.provider_name == "codex");
-        listed.or_else(|| {
-            Some(Resolved {
-                handle: &codexs,
-                provider_name: "codex-api",
-                provider: cfg.providers.get("codex-api")?,
-                model: &api_key_model,
-            })
+        let found = cfg.resolve(&codexs);
+        if found.as_ref().is_some_and(|r| r.provider_name == "codex") {
+            return found;
+        }
+        // A ChatGPT sign-in saves an API key beside its tokens and never uses it. Its plan still has a name whose
+        // handle a `models` entry moved elsewhere.
+        let (provider_name, model) = match crate::chatgpt::signed_in() {
+            true => ("codex", found.map(|_| &plan_model)?),
+            false => ("codex-api", &api_key_model),
+        };
+        Some(Resolved {
+            handle: &codexs,
+            provider_name,
+            provider: cfg.providers.get(provider_name)?,
+            model,
         })
     };
     if native {
         let Some(own) = own() else {
-            return openai_error(
-                StatusCode::NOT_FOUND,
-                "mmate: Codex is in native mode, which needs the login of 'codex login'",
+            let why = format!(
+                "mmate: Codex is in native mode, which needs a 'codex login' that has '{asked}'"
             );
+            return openai_error(StatusCode::NOT_FOUND, &why);
         };
         return responses_answer_either(&app, &parts, &parsed, &asked, &own, None).await;
     }
@@ -2303,12 +2315,13 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     };
     // Opt-in (`fallbackToNative`): Codex's own model answers for the one that stands in for it, by the rules of
     // `with_fallbacks`. With no login that can, or when it is the model that failed, the failure is the answer.
-    let own = own().filter(|own| {
-        mapped.is_some()
-            && cfg.harnesses.codex.fallback_to_native
-            && own.handle != r.handle
-            && crate::auth::missing_key(own.provider_name, own.provider).is_none()
-    });
+    let own = (mapped.is_some() && cfg.harnesses.codex.fallback_to_native)
+        .then(own)
+        .flatten()
+        .filter(|own| {
+            own.handle != r.handle
+                && crate::auth::missing_key(own.provider_name, own.provider).is_none()
+        });
     let Some(own) = own else {
         return responses_answer_either(&app, &parts, &parsed, &asked, &r, None).await;
     };

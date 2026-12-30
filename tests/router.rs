@@ -1430,6 +1430,12 @@ async fn codexs_own_login_is_sent_no_reasoning_it_cannot_read() {
     let first = "big answered 500, fell back to codex/gpt-5.5";
     let later = "big is cooling down after 500, fell back to codex/gpt-5.5";
     assert!(lines.contains(first) && lines.contains(later), "{lines}");
+    // And what was refused there, after why it went.
+    let said = format!("{later}: {{");
+    assert!(
+        lines.contains(&said) && lines.contains("context window"),
+        "{lines}"
+    );
     assert_eq!(lines.matches("another model's thinking").count(), 5);
     assert_eq!(lines.matches("item ids").count(), 1);
     std::fs::remove_file(&audit).unwrap();
