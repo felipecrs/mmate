@@ -823,7 +823,11 @@ impl Stream {
             .map(|c| PendingCall {
                 id: c.id.clone(),
                 name: c.name.clone(),
-                input: serde_json::from_str(&c.args).unwrap_or_else(|_| json!({})),
+                // `Null`, which is never approved, for arguments that are not JSON: the client gets them as they are.
+                input: match c.args.trim() {
+                    "" => json!({}),
+                    args => serde_json::from_str(args).unwrap_or_default(),
+                },
             })
             .collect()
     }
@@ -1508,6 +1512,15 @@ mod tests {
         out.extend(s.finish_with(&json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": {} } }])));
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("message_delta") && text.contains("message_stop"));
+    }
+
+    #[test]
+    fn arguments_that_are_not_json_are_not_judged_as_empty_ones() {
+        let mut s = Stream::new("m", false);
+        s.feed(br#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"Bash","arguments":"{\"command\":"}}]}}]}
+
+"#);
+        assert_eq!(s.pending()[0].input, Value::Null);
     }
 
     #[test]

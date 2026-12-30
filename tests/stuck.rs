@@ -41,6 +41,13 @@ async fn fake(asked: Asked) -> SocketAddr {
                     .body(Body::from("{}"))
                     .unwrap();
             }
+            // A provider answers a request that is not streamed in JSON, which the router reads.
+            if model.starts_with("vendor/") && body["stream"] != true {
+                return Response::builder()
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"type":"message","content":[]}"#))
+                    .unwrap();
+            }
             let events = [
                 json!({ "type": "message_start", "message": { "id": format!("msg_{n}") } }),
                 json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": format!("t{n}") } }),
