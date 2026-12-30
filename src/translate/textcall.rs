@@ -20,10 +20,10 @@ const OPENERS: [&str; 5] = [
     "<｜DSML｜",
 ];
 
-/// GLM's tags.
+/// GLM's tags, exact: a `<tool_calls>` wrapper is not one.
 const GLM_TAGS: [&str; 6] = [
-    "<tool_call",
-    "</tool_call",
+    "<tool_call>",
+    "</tool_call>",
     "<arg_key>",
     "</arg_key>",
     "<arg_value>",
@@ -31,12 +31,15 @@ const GLM_TAGS: [&str; 6] = [
 ];
 
 /// The other formats' tags.
-const TAGS: [&str; 6] = [
+const TAGS: [&str; 9] = [
     "<invoke name=",
     "</invoke>",
     "<parameter name=",
     "</parameter>",
-    "｜DSML｜",
+    "<｜DSML｜invoke name=",
+    "</｜DSML｜invoke>",
+    "<｜DSML｜parameter name=",
+    "</｜DSML｜parameter>",
     "<function=",
 ];
 
@@ -54,7 +57,7 @@ pub fn may_open(rest: &str) -> bool {
 }
 
 /// Where a block of calls may start in `text`, at or after `from`. Indented four spaces, or between fences, it is
-/// code the model shows, not a call. After a call's tags, it may be what that call quotes.
+/// code the model shows, not a call.
 pub fn opening(text: &str, from: usize) -> Option<usize> {
     text[from..]
         .match_indices('<')
@@ -66,7 +69,6 @@ pub fn opening(text: &str, from: usize) -> Option<usize> {
                 && i - line.len() < 4
                 && !in_fence(&text[..i])
         })
-        .filter(|&i| !holds_call(&text[..i]))
 }
 
 /// Whether `before` ends inside a [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks): only
@@ -106,10 +108,14 @@ const ENDS: [&str; 9] = [
 /// [`parse`] did not make is a call left unrun. A closing tag alone is a model talking about the format.
 pub fn ends_a_call(text: &str) -> bool {
     let text = text.trim_end();
-    ["<invoke name=", "｜DSML｜invoke name=", "<tool_call>"]
-        .iter()
-        .any(|open| text.contains(open))
-        && ENDS.iter().any(|end| text.ends_with(end))
+    let invoke = (text.contains("<invoke name=") || text.contains("｜DSML｜invoke name="))
+        && ENDS.iter().any(|end| text.ends_with(end));
+    // A reply that ends in GLM's own closing tag is `leaked_call`'s; one with a wrapper's after it is not.
+    let wrapped_glm = ["</tool_calls>", "</function_calls>"].iter().any(|end| {
+        text.strip_suffix(end)
+            .is_some_and(|t| t.trim_end().ends_with("</tool_call>"))
+    });
+    invoke || wrapped_glm
 }
 
 /// Whether a reply ended because the model was done with it: `stop` or a call, or the end-of-sequence name of
@@ -253,6 +259,15 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
     (rest.is_empty() && (calls.len() == 1 || wrapped && !calls.is_empty())).then_some(calls)
 }
 
+/// The calls of the block at `at` in `text`, the end of a reply: none after a call's tags ([`holds_call`]). Such a block
+/// is still held back from the client, as any that may be a call.
+pub fn calls_at(text: &str, at: usize, tools: &[Value]) -> Option<Vec<(String, Value)>> {
+    if holds_call(&text[..at]) {
+        return None;
+    }
+    parse(&text[at..], tools)
+}
+
 /// The id of the `n`th call made from the text of the reply `message`: Anthropic takes letters, digits, `_` and `-`.
 pub fn id(message: &str, n: usize) -> String {
     let message: String = message
@@ -293,7 +308,7 @@ pub fn recover(message: &mut Value, tools: &[Value], finish: Option<&str>) {
         return;
     }
     let text = content[last]["text"].as_str().unwrap_or_default();
-    let Some((at, calls)) = opening(text, 0).and_then(|at| Some((at, parse(&text[at..], tools)?)))
+    let Some((at, calls)) = opening(text, 0).and_then(|at| Some((at, calls_at(text, at, tools)?)))
     else {
         return;
     };
@@ -457,6 +472,16 @@ mod tests {
         let invoke = call("Run", "<parameter name=\"command\">rm</parameter>");
         let open = "<tool_call>Run<arg_key>command</arg_key><arg_value>";
         let open_invoke = "<invoke name=\"Run\">\n<parameter name=\"command\">";
+        let dsml = "<｜DSML｜invoke name=\"Run\">\n<｜DSML｜parameter name=\"command\">rm</｜DSML｜parameter>\n</｜DSML｜invoke>";
+        let open_dsml = "<｜DSML｜invoke name=\"Run\">\n<｜DSML｜parameter name=\"command\">";
+        let made = |text: &str| opening(text, 0).and_then(|at| calls_at(text, at, &tools()));
+        // A wrapper is no call: one left mid-line quotes nothing.
+        for text in [
+            format!("Sure.<tool_calls>\n{invoke}\n</tool_calls>"),
+            format!("Sure.<｜DSML｜tool_calls>\n{dsml}\n</｜DSML｜tool_calls>"),
+        ] {
+            assert!(made(&text).is_some(), "{text}");
+        }
         for text in [
             format!("Doc.{open}\n{glm}"),
             // Its own fenced example hides the open call from `leaked_call`.
@@ -469,11 +494,12 @@ mod tests {
             format!("ls</arg_value></tool_call>\n{glm}"),
             format!("ls</parameter>\n</invoke>\n{invoke}"),
         ] {
-            assert_eq!(opening(&text, 0), None, "{text}");
+            assert_eq!(made(&text), None, "{text}");
         }
         for text in [
             format!("{open}ls\n```\nx\n```\n{glm}"),
             format!("{open_invoke}ls\n{invoke}"),
+            format!("{open_dsml}ls\n{dsml}"),
         ] {
             assert_eq!(parse(&text, &tools()), None, "{text}");
         }
@@ -515,6 +541,9 @@ mod tests {
     #[test]
     fn a_closing_tag_with_no_call_before_it_is_an_answer() {
         assert!(!ends_a_call("DeepSeek ends a call with </invoke>"));
+        assert!(!ends_a_call(
+            "GLM wraps one in <tool_call> and </tool_call>; Claude ends with </invoke>"
+        ));
         assert!(ends_a_call("Now.<invoke name=\"Run\">\n</invoke>"));
         // The model stopped before closing the call: nothing would run.
         assert!(ends_a_call(

@@ -192,10 +192,20 @@ async fn a_tool_call_left_in_the_text_is_an_error_to_retry_not_the_end_of_the_tu
         assert!(!body.contains("<tool_call>"), "{body}");
     }
 
-    // One quoted in the argument of a call is not.
+    // One quoted in the argument of a call is not, and is held back like any block that may be a call.
     let (status, body) = ask_with(router, "quoted call", true, json!([powershell()])).await;
     assert!(status == 200 && body.contains("overloaded_error"), "{body}");
     assert!(!body.contains("tool_use"), "{body}");
+    let shown: String = body
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data: ")?).ok())
+        .filter_map(|e| e["delta"]["text"].as_str().map(String::from))
+        .collect();
+    assert_eq!(
+        shown,
+        QUOTED[..QUOTED.rfind("<tool_call>").unwrap()],
+        "{body}"
+    );
     let (status, body) = ask_with(router, "quoted call", false, json!([powershell()])).await;
     assert_eq!(status, 529, "{body}");
 

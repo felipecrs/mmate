@@ -78,8 +78,8 @@ session store of the router. A feature that needs memory gets an ADR first.
   and none it does not declare. A reply that stopped for any reason but `stop`, a call or an end-of-sequence token
   ([DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion) also has `aborted` and
   `insufficient_system_resource`) runs nothing. Several calls need their wrapper. In a request with tools, anything
-  else that holds an `<invoke>` or a `<tool_call>` and ends in a closing tag is still the error to retry. The format
-  has no escaping, so an argument written to look like the end of one call and the start of another reads as two. The
+  else that holds an `<invoke>` and ends in a closing tag is still the error to retry, as is a reply that ends in a
+  GLM call, wrapped or not. The format has no escaping, so an argument written to look like the end of one call and the start of another reads as two. The
   harness's permissions and Auto mode apply to a rebuilt call as to any other. A reply that quotes such a block,
   outside a code block, as its very last words would run it.
 - 2026-12-30 ([#91](https://github.com/felipecrs/mmate/issues/91)): a whole GLM call,
