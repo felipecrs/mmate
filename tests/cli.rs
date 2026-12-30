@@ -448,6 +448,10 @@ fn doctor_reports_what_a_launch_would_refuse() {
             .contains("FAIL your environment sets CLAUDE_CODE_USE_BEDROCK"),
         "{doctor}"
     );
+    // It is this shell's, so `status` does not carry it to other sessions.
+    let status = env.run(&["status", "--json"]);
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!status.out().contains("BEDROCK"), "{status}");
 }
 
 #[test]

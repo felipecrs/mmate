@@ -93,13 +93,6 @@ impl Harness for Claude {
                 "Claude Code route {} (set with 'mmate mode'; sessions may override)",
                 crate::mode::effective("claude", None).name()
             )));
-            if crate::mode::at_launch("claude") != crate::mode::Mode::Off
-                && let Some(why) = shim::launch_refusal(&cfg.listen)
-            {
-                out.push(Check::fail(format!(
-                    "{why}, so a launch from here stops. Fix: remove it there, or leave mmate out with `mmate mode off`"
-                )));
-            }
             if !DELEGATE_IDS
                 .iter()
                 .any(|(alias, _)| cfg.harnesses.claude.delegate(alias).is_some())

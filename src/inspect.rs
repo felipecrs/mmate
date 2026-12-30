@@ -317,6 +317,15 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
     let _ = std::fs::create_dir_all(state_dir())
         .and_then(|()| std::fs::write(cache_file(), cache.to_string()));
     checks.splice(own..own, claude::desktop_checks());
+    // What a launch from here would refuse. It holds for this folder and shell, so `status` does not read it back.
+    if let Some(cfg) = &cfg
+        && !launch::bypassed("claude")
+        && let Some(why) = claude::shim::launch_refusal(&cfg.listen)
+    {
+        checks.push(Check::fail(format!(
+            "{why}, so a launch from here stops. Fix: remove it there, or leave mmate out with `mmate mode off`"
+        )));
+    }
     let probes = match (&cfg, with_models) {
         (Some(cfg), true) => {
             let handles = pointed_at(cfg);

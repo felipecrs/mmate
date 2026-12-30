@@ -487,7 +487,7 @@ fn route_through(command: &mut Command, router: &str) {
 }
 
 /// What a plain launch from here would refuse to start with, for `doctor`.
-pub(super) fn launch_refusal(listen: &Listen) -> Option<String> {
+pub fn launch_refusal(listen: &Listen) -> Option<String> {
     let env = |k: &str| std::env::var(k).ok();
     let cwd = std::env::current_dir().unwrap_or_default();
     let (user, managed) = (claude_dir(), managed_dir());
