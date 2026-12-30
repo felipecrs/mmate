@@ -2274,8 +2274,10 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     ) == crate::mode::Mode::Native;
     let codexs = format!("codex/{asked}");
     let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
+    // Only the login's own provider: `resolve` also finds a model by its upstream id, and a handle can be overridden.
     let own = || {
-        cfg.resolve(&codexs).or_else(|| {
+        let listed = cfg.resolve(&codexs).filter(|r| r.provider_name == "codex");
+        listed.or_else(|| {
             Some(Resolved {
                 handle: &codexs,
                 provider_name: "codex-api",
@@ -2291,7 +2293,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
                 "mmate: Codex is in native mode, which needs the login of 'codex login'",
             );
         };
-        return responses_answer(&app, &parts, parsed, &asked, &own, None, false).await;
+        return responses_answer_either(&app, &parts, &parsed, &asked, &own, None).await;
     }
     let mapped = cfg.harnesses.codex.models.get(&asked);
     let model = mapped.unwrap_or(&asked);
@@ -2308,7 +2310,7 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
             && crate::auth::missing_key(own.provider_name, own.provider).is_none()
     });
     let Some(own) = own else {
-        return responses_answer(&app, &parts, parsed, &asked, &r, None, false).await;
+        return responses_answer_either(&app, &parts, &parsed, &asked, &r, None).await;
     };
     // A request to a Responses provider follows no `fallback` list.
     let as_it_is = r.provider.api == Api::Responses;
@@ -2317,10 +2319,14 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     if !as_it_is {
         models.extend(r.model.fallback.iter().cloned());
     }
-    // Read for its images, which decide what model answers (`imageModel`), but not where the request goes as it is.
-    let pivot = match as_it_is {
-        true => Value::Null,
-        false => crate::translate::codex::request(&parsed),
+    // Its images decide what model answers (`imageModel`): translated to be read only when a model here has one.
+    let sees = |m: &String| {
+        cfg.resolve(m)
+            .is_some_and(|r| r.model.image_model.is_some())
+    };
+    let pivot = match !as_it_is && models.iter().any(sees) {
+        true => crate::translate::codex::request(&parsed),
+        false => Value::Null,
     };
     let why = match app.all_cooling(&cfg, &models, &pivot) {
         Some(why) => why,
@@ -2346,8 +2352,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     res
 }
 
-/// [`responses_answer`] in a conversation that Codex's model and one of the user's both answer. Neither can read the
-/// other's encrypted reasoning, a request that holds it is a 400, and no item says whose it is: a refused request is
+/// [`responses_answer`] in a conversation that another model may have answered before. No provider reads another's
+/// encrypted reasoning, a request that holds it is a 400, and no item says whose it is: a request refused for that is
 /// sent once more without any.
 async fn responses_answer_either(
     app: &Arc<App>,
@@ -2360,12 +2366,18 @@ async fn responses_answer_either(
     let send = |bare| responses_answer(app, parts, parsed.clone(), asked, r, why.clone(), bare);
     let res = send(false).await;
     let refused = r.provider.api == Api::Responses && res.status() == StatusCode::BAD_REQUEST;
-    if refused && crate::translate::codex::has_encrypted_reasoning(parsed) {
-        // The refused attempt is over: its audit line comes first.
-        drop(res);
+    if !refused || !crate::translate::codex::has_encrypted_reasoning(parsed) {
+        return res;
+    }
+    // Reading the refusal ends it: its audit line comes before the next attempt's.
+    let (head, body) = res.into_parts();
+    let error = axum::body::to_bytes(body, MAX_BODY)
+        .await
+        .unwrap_or_default();
+    if crate::translate::codex::unreadable_reasoning(&error) {
         return send(true).await;
     }
-    res
+    Response::from_parts(head, Body::from(error))
 }
 
 /// The answer of one model to a Responses request for `asked`. `why` says what sent the request here instead of to
@@ -2390,9 +2402,7 @@ async fn responses_answer(
         record.timeout = r.model.timeout_seconds;
         record.handle = Some(model.into());
         record.error = why;
-        if crate::translate::codex::only_its_own(&mut parsed, bare) {
-            record.dropped.push("another model's thinking");
-        }
+        record.dropped = crate::translate::codex::only_its_own(&mut parsed, bare);
         parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);

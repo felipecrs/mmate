@@ -204,9 +204,9 @@ async fn a_native_codex_session_goes_to_the_codex_login_and_not_to_your_models()
     let text = format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }}, "providers": {{
               "resp": {{ "api": "responses", "baseUrl": "{0}/v1" }},
-              "login": {{ "api": "responses", "baseUrl": "{0}/v1" }} }},
+              "codex": {{ "api": "responses", "baseUrl": "{0}/v1" }} }},
               "models": {{ "r": {{ "provider": "resp", "id": "mine" }},
-                           "codex/gpt-5.5": {{ "provider": "login", "id": "gpt-5.5" }} }},
+                           "codex/gpt-5.5": {{ "provider": "codex", "id": "gpt-5.5" }} }},
               "harnesses": {{ "codex": {{ "models": {{ "gpt-5.5": "r" }} }} }} }}"#,
         server.base_url()
     );

@@ -100,11 +100,13 @@ A failing model is an error in Codex, unless you let Codex's own login answer in
 - It steps in when the model, or the last of its `fallback` list, answers a 5xx, cannot be reached or does not
   start to answer in time, and on a 404 from a model with no list. A 429 stays an error, and so does a reply that
   fails after it started.
-- After a failure, requests go straight to Codex's login for
+- After a 5xx, no connection or a timeout, requests go straight to Codex's login for
   [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
-- With no `codex login`, or a login without that model, the error stays.
-- The conversation goes along without your model's reasoning, which OpenAI cannot read. Your model gets none of
-  OpenAI's when it answers again.
+- With no `codex login`, or a ChatGPT login whose model list lacks the name, your model's error stays. An API-key
+  login has no list: the name goes to the OpenAI API, and Codex gets its answer, error or not.
+- The conversation goes along without your model's reasoning, which OpenAI cannot read. A model on a `messages`,
+  `chat` or `gemini` API gets none of OpenAI's when it answers again. One on a Responses API is sent it as it is, and
+  when it refuses it (`invalid_encrypted_content`), the request is sent once more without any.
 
 `mmate logs` shows the failed request and the one that answered in its place.
 

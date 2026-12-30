@@ -48,21 +48,37 @@ fn numbered(id: &str) -> bool {
     made.is_some_and(|(_, n)| n.len() < 6 && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether a provider's 400 says it cannot read the conversation's reasoning. OpenAI's `error.code` is
+/// `invalid_encrypted_content`; some replies have a null `code` and only the message, and a gateway can wrap either.
+pub fn unreadable_reasoning(error: &[u8]) -> bool {
+    let error = String::from_utf8_lossy(error);
+    ["invalid_encrypted_content", "encrypted content"]
+        .iter()
+        .any(|m| error.contains(m))
+}
+
 /// Takes what another model left in the conversation out of a request that goes to a Responses provider as it is: the
-/// thinking this router packed, or `all` reasoning, over which OpenAI refuses the request (400
-/// `invalid_encrypted_content`), and the ids this router gave, which repeat. `true` when thinking was left out.
-pub fn only_its_own(body: &mut Value, all: bool) -> bool {
+/// thinking this router packed, or `all` reasoning, over which OpenAI refuses the request, and the ids this router
+/// gave, which repeat. What was left out, as `dropped` in the audit log has it.
+pub fn only_its_own(body: &mut Value, all: bool) -> Vec<&'static str> {
+    let mut dropped = vec![];
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
-        return false;
+        return dropped;
     };
     let before = input.len();
     input.retain(|i| i["type"] != "reasoning" || !(all || packed(i)));
+    if input.len() < before {
+        dropped.push("another model's thinking");
+    }
     for item in input.iter_mut().filter_map(Value::as_object_mut) {
         if item.get("id").and_then(Value::as_str).is_some_and(numbered) {
             item.remove("id");
+            if !dropped.contains(&"item ids") {
+                dropped.push("item ids");
+            }
         }
     }
-    input.len() < before
+    dropped
 }
 
 /// The block for a part of a message's content; `None` for one that has none.
@@ -1195,7 +1211,10 @@ mod tests {
         let history = json!({ "input": [of("rs_0", &pack("t", "s")), said("msg_1"), of("rs_68a1f0", "ENC"),
             said("msg_68a1f0c2d4"), { "type": "function_call", "id": "fc_2", "call_id": "c" }] });
         let mut sent = history.clone();
-        assert!(only_its_own(&mut sent, false));
+        assert_eq!(
+            only_its_own(&mut sent, false),
+            ["another model's thinking", "item ids"]
+        );
         let ids: Vec<&Value> = sent["input"]
             .as_array()
             .unwrap()
@@ -1207,11 +1226,28 @@ mod tests {
             json!([null, "rs_68a1f0", "msg_68a1f0c2d4", null])
         );
         assert!(has_encrypted_reasoning(&history));
-        assert!(only_its_own(&mut sent, true));
+        assert_eq!(only_its_own(&mut sent, true), ["another model's thinking"]);
         assert!(!has_encrypted_reasoning(&sent));
         // Nothing of another model's, and an input that is only text.
-        assert!(!only_its_own(&mut sent, true));
-        assert!(!only_its_own(&mut json!({ "input": "hi" }), true));
+        assert!(only_its_own(&mut sent, true).is_empty());
+        assert!(only_its_own(&mut json!({ "input": "hi" }), true).is_empty());
+        // OpenAI's error, the older one with a null code, and a 400 that has nothing to do with reasoning.
+        let error = |message: &str, code: Value| {
+            json!({ "error": { "message": message, "type": "invalid_request_error", "code": code } })
+                .to_string()
+        };
+        let refused = "The encrypted content gAAA...aLY= could not be verified.";
+        for body in [
+            error(refused, json!("invalid_encrypted_content")),
+            error(refused, Value::Null),
+        ] {
+            assert!(unreadable_reasoning(body.as_bytes()), "{body}");
+        }
+        let full = error(
+            "Your input exceeds the context window of this model.",
+            json!("context_length_exceeded"),
+        );
+        assert!(!unreadable_reasoning(full.as_bytes()));
     }
 
     #[test]

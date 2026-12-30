@@ -52,11 +52,15 @@ What another model left in the conversation has to go first, in `native` mode to
   ([openai/codex#17541](https://github.com/openai/codex/issues/17541)), so forwarding it would fail each request of
   the session. The items are left out and logged as `another model's thinking`. The same turns without them
   [were accepted](https://github.com/BerriAI/litellm/pull/43781) in LiteLLM's tests.
-- **Reasoning of another Responses provider** looks like OpenAI's own. A request that is refused with a 400 is sent
-  once more without any reasoning, in both directions, and only with `fallbackToNative` on. A 400 costs one round trip.
+- **Reasoning of another Responses provider** looks like OpenAI's own. A request refused for it is sent once more
+  without any reasoning, whatever the mode or setting. Only that refusal is: `error.code`
+  [`invalid_encrypted_content`](https://github.com/openai/codex/issues/8134), or a
+  [null code](https://github.com/openai/codex/issues/3942) with the same message about encrypted content. Any other
+  400, such as a full context window, is the answer.
 - **The ids this router gives items** are numbered from the start in each reply (`msg_1`, `fc_1`), and Codex 0.180.0
-  sends them back. OpenAI has refused an id that comes twice
-  ([Duplicate item found with id](https://community.openai.com/t/duplicate-item-found-with-id-msg-when-submitting-tool-output-400-invalid-request-error/1373703),
-  reported with its Conversations API). Whether it does here too is not known. They are left out all the same.
+  [sends them back](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/client.rs#L1552-L1565).
+  OpenAI's API answers `Duplicate item found with id` to an id that comes twice in a request with `store: false`
+  ([TanStack/ai#1345](https://github.com/TanStack/ai/issues/1345),
+  [BerriAI/litellm#47881](https://github.com/BerriAI/litellm/issues/47881)). They are left out and logged as `item ids`.
 
-All of it was tried with Codex 0.180.0 against a stand-in that refuses the same things, not against ChatGPT.
+All of it was tried against stand-ins that refuse the same things, not against ChatGPT.
