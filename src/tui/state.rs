@@ -104,6 +104,13 @@ pub struct Probe {
     pub error: Option<String>,
 }
 
+impl Probe {
+    /// Reachable, but the provider answered with a rate limit or an empty quota.
+    pub fn throttled(&self) -> bool {
+        self.ok && self.error.is_some()
+    }
+}
+
 pub struct Toast {
     pub text: String,
     pub error: bool,
@@ -311,24 +318,27 @@ impl App {
             }
             Msg::Checked(results) => {
                 self.busy.remove("check");
-                let (mut ok, mut failed) = (0, 0);
+                let (mut ok, mut throttled, mut failed) = (0, 0, 0);
                 for r in results {
                     let handle = r["handle"].as_str().unwrap_or_default().to_string();
-                    let good = r["ok"] == true;
                     let probe = Probe {
-                        ok: good,
+                        ok: r["ok"] == true,
                         ms: r["ms"].as_u64().unwrap_or(0),
                         error: r["error"].as_str().map(str::to_string),
                     };
-                    if good {
+                    if probe.throttled() {
+                        throttled += 1;
+                    } else if probe.ok {
                         ok += 1;
                     } else {
                         failed += 1;
                     }
                     self.probes.insert(handle, probe);
                 }
-                if failed == 0 {
+                if failed == 0 && throttled == 0 {
                     self.say(format!("{ok} answered"), false);
+                } else if failed == 0 {
+                    self.say(format!("{ok} answered, {throttled} throttled"), false);
                 } else {
                     self.say(
                         format!("{failed} did not answer: see the model's details"),

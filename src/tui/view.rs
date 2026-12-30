@@ -860,6 +860,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
                     "·".into()
                 }),
                 Cell::from(match probe {
+                    Some(p) if p.throttled() => Span::styled("throttled", t.warn()),
                     Some(p) if p.ok => Span::styled(format!("✔ {}ms", p.ms), t.ok()),
                     Some(_) => Span::styled("✖", t.err()),
                     None => Span::styled("", t.faint()),
@@ -961,7 +962,10 @@ fn model_detail(f: &mut Frame, area: Rect, m: &ModelRow, app: &App, t: &Theme) {
     if let Some(p) = app.probes.get(&m.handle) {
         lines.push(Line::from(vec![
             label("checked"),
-            if p.ok {
+            if p.throttled() {
+                let why = p.error.as_deref().unwrap_or_default();
+                Span::styled(trunc(&format!("throttled: {why}"), 44), t.warn())
+            } else if p.ok {
                 Span::styled(format!("answered in {}ms", p.ms), t.ok())
             } else {
                 Span::styled(trunc(p.error.as_deref().unwrap_or("failed"), 44), t.err())

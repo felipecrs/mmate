@@ -5,7 +5,8 @@ import { effortMap, health, parseStatus, stripSvg, WIDTHS } from './format'
 // The shape `mmate check --json` prints (captured from the binary): a failure carries its reason.
 const CHECK = JSON.stringify([
   { handle: 'LARGE-1', provider: 't.ai', ok: true, status: '200', ms: 661, error: null },
-  { handle: 'FLASH-2', provider: 't.ai', ok: false, status: '429', ms: 90, error: '429 Too Many Requests: slow down' },
+  { handle: 'FLASH-2', provider: 't.ai', ok: true, status: '429', ms: 90, error: '429 Too Many Requests: slow down' },
+  { handle: 'MINI-3', provider: 't.ai', ok: false, status: '401', ms: 80, error: '401 Unauthorized: bad key' },
 ])
 
 // The full contract, with the fields a parallel session adds: effort map, context, maxOutput.
@@ -311,7 +312,8 @@ test('Check models lists each model until the next refresh', async ($: any, on: 
   for (let i = 0; i < 20; i++) await Promise.resolve()
   let t = await all(ui)
   expect(t).toContain('LARGE-1 ok 661ms')
-  expect(t).toContain('FLASH-2 FAIL 429 Too Many Requests: slow down')
+  expect(t).toContain('FLASH-2 throttled: 429 Too Many Requests: slow down')
+  expect(t).toContain('MINI-3 FAIL 401 Unauthorized: bad key')
   await ui.press({ key: 'reload' })
   t = await all(ui)
   expect(t).not.toContain('LARGE-1 ok 661ms')
