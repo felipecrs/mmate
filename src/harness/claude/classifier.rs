@@ -1131,7 +1131,13 @@ fn results_of(calls: &[PendingCall], verdicts: Vec<Result<(String, String), Fail
             }
             Err(_) => json!({ "type": "unavailable" }),
         };
-        tool_uses.insert(call.id.clone(), entry);
+        // A provider can give two calls one id: an approval never replaces the other's refusal.
+        if tool_uses
+            .get(&call.id)
+            .is_none_or(|e| e["outcome"] == "not_flagged")
+        {
+            tool_uses.insert(call.id.clone(), entry);
+        }
     }
     json!([{ "type": "dangerous_tool_use", "status": { "type": "available", "tool_uses": tool_uses } }])
 }
@@ -1163,7 +1169,11 @@ pub async fn review(
         );
         let system = system.clone();
         async move {
-            if SKIP.contains(&call.name.as_str()) {
+            if call.input.is_null() {
+                Err(Failure::from(
+                    "unparsable: the call's input is not JSON".to_string(),
+                ))
+            } else if SKIP.contains(&call.name.as_str()) {
                 Ok(("allow".into(), String::new()))
             } else {
                 verdict(cfg, c, &system, &prompt, parse_verdict).await
@@ -1249,6 +1259,20 @@ mod tests {
             id: id.into(),
             name: name.into(),
             input: json!({ "command": "ls" }),
+        }
+    }
+
+    #[test]
+    fn an_approval_never_replaces_the_refusal_of_a_call_with_the_same_id() {
+        let allow = || Ok(("allow".to_string(), String::new()));
+        let failed = || Err(Failure::from("timeout".to_string()));
+        for verdicts in [vec![allow(), failed()], vec![failed(), allow()]] {
+            let calls = [call("t", "Bash"), call("t", "Bash")];
+            let results = results_of(&calls, verdicts);
+            assert_eq!(
+                results[0]["status"]["tool_uses"]["t"]["type"],
+                "unavailable"
+            );
         }
     }
 

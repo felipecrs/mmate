@@ -92,6 +92,14 @@ async fn fake_handler(State(f): State<Fake>, req: Request<Body>) -> Response<Bod
             .body(Body::from("no"))
             .unwrap();
     }
+    // A Messages provider answers in JSON, in events only for a streamed request: the router reads what it passes on.
+    let streamed = serde_json::from_slice::<Value>(&bytes).is_ok_and(|b| b["stream"] == true);
+    if f.label == "gateway" && !streamed {
+        return Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"type":"message","content":[]}"#))
+            .unwrap();
+    }
     let guard = DropFlag(f.dropped.clone());
     let (label, slow) = (f.label, f.slow);
     let stream = futures_util::stream::iter(0..2).then(move |i| {
@@ -100,7 +108,7 @@ async fn fake_handler(State(f): State<Fake>, req: Request<Body>) -> Response<Bod
             if i == 1 {
                 tokio::time::sleep(Duration::from_millis(if slow { 5000 } else { 150 })).await;
             }
-            Ok::<_, Infallible>(Bytes::from(format!("data: {label}-{}\n\n", i + 1)))
+            Ok::<_, Infallible>(Bytes::from(format!("data: \"{label}-{}\"\n\n", i + 1)))
         }
     });
     Response::builder()
@@ -267,7 +275,7 @@ async fn responses_are_streamed_not_buffered() {
     .unwrap();
     let (router, _handle) = router::spawn(cfg).await.unwrap();
 
-    chunks.send("data: first\n\n".into()).unwrap();
+    chunks.send("data: \"first\"\n\n".into()).unwrap();
     let first = async {
         let res = client()
             .post(format!("http://{router}/v1/messages"))
@@ -282,12 +290,12 @@ async fn responses_are_streamed_not_buffered() {
     let (first, rest) = tokio::time::timeout(Duration::from_secs(30), first)
         .await
         .expect("the first chunk was held back until the reply ended");
-    assert_eq!(first, "data: first\n\n");
+    assert_eq!(first, "data: \"first\"\n\n");
 
-    chunks.send("data: second\n\n".into()).unwrap();
+    chunks.send("data: \"second\"\n\n".into()).unwrap();
     drop(chunks);
     let rest: Vec<Bytes> = rest.map(Result::unwrap).collect().await;
-    assert_eq!(rest.concat(), b"data: second\n\n");
+    assert_eq!(rest.concat(), b"data: \"second\"\n\n");
 }
 
 #[tokio::test]

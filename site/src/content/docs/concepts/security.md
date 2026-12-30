@@ -59,7 +59,8 @@ Service and the macOS `security` tool that mmate uses all answer it without a pr
   are never passed on, and `forwardHeaders` refuses them.
 - `user-agent: mmate/<version>`, unless you set one (opencode's providers get opencode's).
 - The request body without `safeguards` and `metadata`, which carry the working directory, git
-  state and account ids.
+  state and account ids, unless its `drop` keeps them. A provider that is not sent `safeguards`
+  [cannot approve its own tool calls](/guides/auto-mode/#who-reviews) in Auto mode.
 
 With [`claimCheck`](/guides/claim-check/) set, the model you name there also receives your messages, the
 agent's tool calls with their output, and its final reply, after every turn, Claude's own turns included. For a

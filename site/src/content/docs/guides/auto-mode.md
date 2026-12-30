@@ -17,7 +17,8 @@ anything. With `harnesses.claude.autoMode` set, mmate answers it from the router
 extra policy text and a time limit per check.
 
 When a request carries the `safeguards` field (the `dangerous-tool-use-2026-09-03` beta), the
-router judges every tool call of the reply with that model. It returns
+router judges every tool call of the reply with that model, whatever API your model's provider speaks
+(see [who reviews](#who-reviews)). It returns
 `safeguard_results` in the final `message_delta` (top-level for non-streaming), so Claude Code takes
 the verdicts as the server's own and stops falling back to its own classifier requests.
 
@@ -70,10 +71,27 @@ the verdicts as the server's own and stops falling back to its own classifier re
   message, and your CLAUDE.md files. What you told only the parent does not reach it, in
   Anthropic's check either; the `Agent` call itself is judged in the parent, where your messages are.
   A fork does get your messages, and what the agent tells it to do is marked as not yours.
-- The `safeguards` and `metadata` fields are never sent to an upstream. They carry the working
-  directory, git state and account ids.
-- For requests that go to Anthropic unchanged (the `claude` route, or a Claude model), Anthropic's
-  own review applies.
+## Who reviews
+
+- Requests that go to Anthropic as they came (the `claude` route: Claude's own models with your login) are
+  reviewed by Anthropic.
+- A provider of yours is not sent `safeguards` or `metadata`, which carry the working directory, git state
+  and account ids. It cannot review its own calls: any `safeguard_results` it answers is taken out of its
+  replies, whether or not the request asked for a review. With `autoMode` set, the judge above answers instead. Without it, the reply has no verdicts and
+  Claude Code falls back to its own classifier. This holds for a Claude model behind such a provider too.
+- A `messages` provider that is sent both the field and its beta header is asked for the review, and its
+  verdicts are **trusted** as Anthropic's are. The field is sent when `drop` (the provider's or the model's)
+  leaves out `safeguards`, as `"drop": ["metadata"]` does. The beta header reaches the provider through any of:
+  - `forwardHeaders` listing `anthropic-beta`;
+  - any `headers["anthropic-beta"]` written as an object, which keeps the harness's betas, such as the
+    `{ "remove": ["oauth-*"] }` example of [custom models](/models/custom/);
+  - the `claude-code` [login](/models/subscriptions/), which adds such an edit itself.
+
+  With one of those, changing `drop` alone is enough. Change it only for a provider that passes the request on to
+  Anthropic: one that answers `not_flagged` itself lets every command run.
+- mmate writes the reply of a provider that was not asked again from what it read, so the client gets nothing
+  unchecked. One it cannot read, such as a compressed reply or a redirect, is an error and runs nothing. mmate
+  asks such a provider for uncompressed replies.
 
 The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change
 it.
