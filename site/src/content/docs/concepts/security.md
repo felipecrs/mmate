@@ -85,8 +85,8 @@ of starting Claude Code on your subscription behind your back. `harnesses.claude
 off by default for the same reason: answering from Claude spends the subscription. `mmate mode off`
 is the one deliberate bypass.
 
-It does the same when a Claude Code setting would take the session around mmate: a base URL or a cloud provider switch
-in the `env` of a settings file, `~/.claude.json` or `--settings`
+It does the same when something would take the session around mmate: a cloud provider switch or a base URL in the `env`
+of a settings file, `~/.claude.json` or `--settings`, or a cloud switch in your shell
 ([Safeguards](/harnesses/claude-code/#safeguards)).
 
 ## The shim in Claude Desktop

@@ -82,9 +82,11 @@ pub(super) fn set_in<'a>(
 }
 
 /// What would send Claude Code around mmate, as where it is set and the variable: a base URL that does not reach it,
-/// else a switch to a cloud provider. `set_by` gives the value in effect for a variable.
+/// else a switch to a cloud provider. `set_by` gives a variable's value in the settings, `shell` in the environment: the
+/// launcher replaces the environment's base URL, and leaves its cloud switches.
 pub(super) fn sends_around<'a>(
     set_by: impl Fn(&str) -> Option<(&'a str, String)>,
+    shell: impl Fn(&str) -> Option<String>,
     reaches: impl Fn(&str) -> bool,
 ) -> Option<(&'a str, &'static str)> {
     if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
@@ -93,7 +95,8 @@ pub(super) fn sends_around<'a>(
         return Some((source, "ANTHROPIC_BASE_URL"));
     }
     CLOUDS.into_iter().find_map(|variable| {
-        let (source, value) = set_by(variable)?;
+        let (source, value) =
+            set_by(variable).or_else(|| Some(("your environment", shell(variable)?)))?;
         let off = matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false");
         (!off).then_some((source, variable))
     })
@@ -216,18 +219,8 @@ pub fn with_header(
             "{source} sets {variable}, which would take the session past mmate: a profile cannot run with it"
         )
     };
-    // The shell's base URL is replaced by the launcher; a settings file's is applied over it. The shell's cloud
-    // switches stay.
-    let in_effect = |variable: &str| {
-        set_by(variable).or_else(|| {
-            (variable != "ANTHROPIC_BASE_URL")
-                .then(|| env(variable))
-                .flatten()
-                .map(|value| ("your environment", value))
-        })
-    };
     // No base URL of a setting's is taken on a profile.
-    if let Some((source, variable)) = sends_around(in_effect, |_| false) {
+    if let Some((source, variable)) = sends_around(set_by, &env, |_| false) {
         return Err(refused(source, variable));
     }
     // Managed settings outrank `--settings`, so their value would replace ours.

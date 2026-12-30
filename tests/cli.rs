@@ -437,6 +437,20 @@ fn a_closed_output_pipe_ends_quietly() {
 }
 
 #[test]
+fn doctor_reports_what_a_launch_would_refuse() {
+    let env = Env::new(&with_model());
+    let mut c = env.command(&["doctor", "--quiet"]);
+    let doctor = Run(c.env("CLAUDE_CODE_USE_BEDROCK", "1").output().unwrap());
+    assert_eq!(doctor.code(), Some(1), "{doctor}");
+    assert!(
+        doctor
+            .out()
+            .contains("FAIL your environment sets CLAUDE_CODE_USE_BEDROCK"),
+        "{doctor}"
+    );
+}
+
+#[test]
 fn doctor_tells_info_from_failure_and_status_shows_what_it_found() {
     let env = Env::new(&with_model());
     // No harness is installed and the model needs no key: nothing to fix, so nothing to say.

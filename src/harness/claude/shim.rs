@@ -418,20 +418,12 @@ fn start(
             proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env);
         // `mmate run` has looked already, and takes no base URL at all.
         if profile.is_none()
-            && let Some(why) = settings_around_the_router(
-                &cwd,
-                &rest,
-                &claude_dir(),
-                &managed_dir(),
-                env("CLAUDE_CONFIG_DIR").is_some(),
-                |base| reaches_the_router(base, &cfg.listen, proxy.is_none()),
-            )
+            && let Some(why) =
+                why_around_the_router(&cwd, &rest, &claude_dir(), &managed_dir(), env, |base| {
+                    reaches_the_router(base, &cfg.listen, proxy.is_none())
+                })
         {
-            // Not `refuse`: `mmate doctor` does not look at these.
-            eprintln!(
-                "{MARKER}: {why}. Remove it there, or leave mmate out on purpose with `mmate mode off` or MMATE_MODE=off."
-            );
-            std::process::exit(78)
+            refuse(&why)
         }
         match proxy {
             Some(why) => {
@@ -494,15 +486,26 @@ fn route_through(command: &mut Command, router: &str) {
     command.env("NODE_USE_ENV_PROXY", "1");
 }
 
-/// Why Claude Code would ask somewhere else than this router: the value in effect in its settings files, its global
-/// config or `--settings`, all applied over the environment the launcher sets, is a base URL that does not reach the
-/// router or switches to a cloud provider.
-fn settings_around_the_router(
+/// What a plain launch from here would refuse to start with, for `doctor`.
+pub(super) fn launch_refusal(listen: &Listen) -> Option<String> {
+    let env = |k: &str| std::env::var(k).ok();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (user, managed) = (claude_dir(), managed_dir());
+    let proxied = proxy_that_keeps_the_router_out(&cwd, &[], &user, &managed, env).is_none();
+    why_around_the_router(&cwd, &[], &user, &managed, env, |base| {
+        reaches_the_router(base, listen, proxied)
+    })
+}
+
+/// Why Claude Code would ask somewhere else than this router: a base URL that does not reach it, or a switch to a cloud
+/// provider, in its settings files, its global config or `--settings`, all applied over the environment the launcher
+/// sets, or a switch in the environment itself.
+fn why_around_the_router(
     cwd: &Path,
     args: &[OsString],
     user: &Path,
     managed: &Path,
-    config_dir: bool,
+    env: impl Fn(&str) -> Option<String>,
     reaches: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let yours = profile::last_settings(args).and_then(|(_, _, value)| {
@@ -515,9 +518,10 @@ fn settings_around_the_router(
     });
     let mut blocks = profile::env_blocks(managed_files(managed));
     blocks.extend(yours);
+    let config_dir = env("CLAUDE_CONFIG_DIR").is_some();
     blocks.extend(profile::env_blocks(settings_files(cwd, user, config_dir)));
     let (source, variable) =
-        profile::sends_around(|variable| profile::set_in(&blocks, variable), reaches)?;
+        profile::sends_around(|variable| profile::set_in(&blocks, variable), env, reaches)?;
     Some(format!(
         "{source} sets {variable}, which would send Claude Code around mmate"
     ))
@@ -1480,12 +1484,17 @@ mod tests {
         let root = folder("around");
         let (user, managed) = (root.join("user"), root.join("managed"));
         let listen = Listen::default();
-        let found = |args: &[&str], proxied: bool| {
+        let found_with = |args: &[&str], proxied: bool, shell: &[(&str, &str)]| {
             let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-            settings_around_the_router(&root, &args, &user, &managed, false, |base| {
+            let env = |k: &str| {
+                let set = shell.iter().find(|(name, _)| *name == k);
+                set.map(|(_, value)| value.to_string())
+            };
+            why_around_the_router(&root, &args, &user, &managed, env, |base| {
                 reaches_the_router(base, &listen, proxied)
             })
         };
+        let found = |args: &[&str], proxied: bool| found_with(args, proxied, &[]);
         let base = |url: &str| format!(r#"{{ "env": {{ "ANTHROPIC_BASE_URL": "{url}" }} }}"#);
         assert_eq!(found(&[], true), None);
 
@@ -1549,6 +1558,19 @@ mod tests {
             r#"{ "env": { "CLAUDE_CODE_USE_BEDROCK": "0" } }"#,
         );
         assert_eq!(found(&[], true), None);
+
+        // The environment's cloud switches stay, unless a setting turns them off; its base URL is replaced.
+        let vertex = [("CLAUDE_CODE_USE_VERTEX", "1")];
+        let why = found_with(&[], true, &vertex).unwrap();
+        assert!(
+            why.starts_with("your environment sets CLAUDE_CODE_USE_VERTEX"),
+            "{why}"
+        );
+        let shell = [
+            ("CLAUDE_CODE_USE_BEDROCK", "1"),
+            ("ANTHROPIC_BASE_URL", "http://gateway"),
+        ];
+        assert_eq!(found_with(&[], true, &shell), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

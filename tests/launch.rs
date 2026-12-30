@@ -303,6 +303,29 @@ fn a_setting_that_would_take_a_plain_launch_around_mmate_stops_it() {
     );
     assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
 
+    // A cloud switch in the environment stops it too.
+    std::fs::remove_file(config.join(".claude.json")).unwrap();
+    let out = Command::new(MMATE)
+        .args(["claude", "-p", "hi"])
+        .current_dir(&s.dir)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("CLAUDE_CODE_USE_BEDROCK", "1")
+        .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+        .env("MMATE_STATE", s.dir.join("state"))
+        .env("MMATE_REAL_CLAUDE", s.tool())
+        .env("SEEN", s.dir.join("seen.txt"))
+        .env_remove("MMATE_MODE")
+        .env_remove("MMATE_BYPASS")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("your environment sets CLAUDE_CODE_USE_BEDROCK"),
+        "{err}"
+    );
+    assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
+
     // Without mmate on purpose, it runs.
     let (seen, _) = s.run_with("claude", &["-p", "hi"], false, |c| {
         c.env("MMATE_MODE", "off");
