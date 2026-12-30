@@ -132,6 +132,8 @@ impl Env {
             "MMATE_VSIX",
             "MMATE_MODE",
             "MMATE_BYPASS",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
             "SHELL",
             // A shell with `mise activate` would have the lookups ask mise.
             "__MISE_DIFF",

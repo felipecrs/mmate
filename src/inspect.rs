@@ -323,7 +323,7 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
         && let Some(why) = claude::shim::launch_refusal(&cfg.listen)
     {
         checks.push(Check::fail(format!(
-            "{why}, so a launch from here stops. Fix: remove it there, or leave mmate out with `mmate mode off`"
+            "{why}, so a launch from here stops. Fix it there, or leave mmate out with `mmate mode off`"
         )));
     }
     let probes = match (&cfg, with_models) {

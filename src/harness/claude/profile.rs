@@ -1,6 +1,6 @@
 //! What `mmate run` adds to Claude Code: headers on every request that name the session's profile to the router.
 
-use super::shim::{env_of, managed_files, settings_files};
+use super::shim::{env_of, managed_files, read_settings, settings_files};
 use crate::auth::write_private;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -60,15 +60,51 @@ fn value_of(env: &Map<String, Value>, variable: &str) -> Option<String> {
     )
 }
 
-/// The `env` blocks of the files that are there, each with its file's name, in the order given.
-pub(super) fn env_blocks(files: Vec<PathBuf>) -> Vec<(String, Map<String, Value>)> {
-    files
-        .iter()
-        .filter_map(|file| {
-            let env = env_of(&std::fs::read_to_string(file).ok()?)?;
-            Some((file.display().to_string(), env))
-        })
-        .collect()
+/// An `env` block and where it is set.
+pub(super) type Block = (String, Map<String, Value>);
+
+/// The `env` blocks of the files that are there, each with its file's name, in the order given. `Err` names a file
+/// Claude Code would read and mmate cannot.
+pub(super) fn env_blocks(files: Vec<PathBuf>) -> Result<Vec<Block>, String> {
+    let mut blocks = vec![];
+    for file in files {
+        let Some(text) = read_settings(&file) else {
+            continue;
+        };
+        match env_of(&text) {
+            Ok(env) => blocks.extend(env.map(|env| (file.display().to_string(), env))),
+            Err(()) => return Err(file.display().to_string()),
+        }
+    }
+    Ok(blocks)
+}
+
+/// Whether Claude Code reads a switch as on (2.1.358, each of `CLOUDS` and `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`).
+fn is_on(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Whether Claude Code, started by a host, takes no `variable` from settings that are not managed (2.1.358, ADR 0031):
+/// under Claude Desktop no base URL, and no cloud switch from a project's files; under a host that manages the provider,
+/// neither from any of them.
+pub(super) fn host_ignores(
+    variable: &str,
+    project: bool,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let base = variable.eq_ignore_ascii_case("ANTHROPIC_BASE_URL");
+    let cloud = CLOUDS.iter().any(|c| c.eq_ignore_ascii_case(variable));
+    if env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST").is_some_and(|v| is_on(&v)) {
+        return base || cloud;
+    }
+    let desktop = matches!(
+        env("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+        Some("claude-desktop" | "claude-desktop-3p" | "local-agent")
+    );
+    desktop && (base || project && cloud)
 }
 
 /// The value in effect for `variable`, and where it is set. `blocks` are the `env` blocks, the one that wins first.
@@ -97,8 +133,7 @@ pub(super) fn sends_around<'a>(
     CLOUDS.into_iter().find_map(|variable| {
         let (source, value) =
             set_by(variable).or_else(|| Some(("your environment", shell(variable)?)))?;
-        let off = matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false");
-        (!off).then_some((source, variable))
+        is_on(&value).then_some((source, variable))
     })
 }
 
@@ -164,7 +199,7 @@ pub fn with_header(
     }
     match sub {
         // No model answers these.
-        Some("stop" | "kill" | "logs" | "rm") => {
+        Some(sub) if crate::launch::BACKGROUND.contains(&sub) => {
             return Ok(Named {
                 args,
                 headers: None,
@@ -204,12 +239,17 @@ pub fn with_header(
 
     // The `env` blocks that apply, the one that wins first: managed, `--settings`, the project's files, the user's,
     // the global config's.
-    let managed = env_blocks(managed_files(managed));
-    let files = env_blocks(settings_files(
+    let read = |files| {
+        env_blocks(files).map_err(|file| {
+            format!("cannot read {file}, which Claude Code reads: a profile cannot run with it")
+        })
+    };
+    let managed = read(managed_files(managed))?;
+    let files = read(settings_files(
         cwd,
         user,
         env("CLAUDE_CONFIG_DIR").is_some(),
-    ));
+    ))?;
     let yours_block = yours_env.map(|env| ("your `--settings`".to_string(), env));
     let set_by =
         |variable: &str| set_in(managed.iter().chain(&yours_block).chain(&files), variable);

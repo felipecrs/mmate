@@ -407,6 +407,8 @@ fn start(
             }
         }
         let profile = profile.map(|(_, profile)| profile);
+        // Before the picker's `--settings` goes in front of the command.
+        let asks_a_model = !crate::launch::asks_no_model(&rest);
         // Claude Desktop's picker is a list of its own.
         if !shim
             && crate::launch::opens_session(&rest)
@@ -418,8 +420,9 @@ fn start(
             proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env);
         // `mmate run` has looked already, and takes no base URL at all.
         if profile.is_none()
-            && let Some(why) =
-                why_around_the_router(&cwd, &rest, &claude_dir(), &managed_dir(), env, |base| {
+            && asks_a_model
+            && let Err(why) =
+                stays_on_the_router(&cwd, &rest, &claude_dir(), &managed_dir(), env, |base| {
                     reaches_the_router(base, &cfg.listen, proxy.is_none())
                 })
         {
@@ -492,39 +495,58 @@ pub fn launch_refusal(listen: &Listen) -> Option<String> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let (user, managed) = (claude_dir(), managed_dir());
     let proxied = proxy_that_keeps_the_router_out(&cwd, &[], &user, &managed, env).is_none();
-    why_around_the_router(&cwd, &[], &user, &managed, env, |base| {
+    stays_on_the_router(&cwd, &[], &user, &managed, env, |base| {
         reaches_the_router(base, listen, proxied)
     })
+    .err()
 }
 
-/// Why Claude Code would ask somewhere else than this router: a base URL that does not reach it, or a switch to a cloud
-/// provider, in its settings files, its global config or `--settings`, all applied over the environment the launcher
-/// sets, or a switch in the environment itself.
-fn why_around_the_router(
+/// Why Claude Code would ask somewhere else than this router, as the error: a base URL that does not reach it, or a
+/// switch to a cloud provider, in its settings files, its global config or `--settings`, all applied over the
+/// environment the launcher sets, or a switch in the environment itself. A settings file that cannot be read is one.
+fn stays_on_the_router(
     cwd: &Path,
     args: &[OsString],
     user: &Path,
     managed: &Path,
     env: impl Fn(&str) -> Option<String>,
     reaches: impl Fn(&str) -> bool,
-) -> Option<String> {
-    let yours = profile::last_settings(args).and_then(|(_, _, value)| {
-        let text = if value.trim_start().starts_with('{') {
-            value
-        } else {
-            std::fs::read_to_string(cwd.join(value)).ok()?
-        };
-        Some(("`--settings`".to_string(), env_of(&text)?))
-    });
-    let mut blocks = profile::env_blocks(managed_files(managed));
-    blocks.extend(yours);
-    let config_dir = env("CLAUDE_CONFIG_DIR").is_some();
-    blocks.extend(profile::env_blocks(settings_files(cwd, user, config_dir)));
-    let (source, variable) =
-        profile::sends_around(|variable| profile::set_in(&blocks, variable), env, reaches)?;
-    Some(format!(
-        "{source} sets {variable}, which would send Claude Code around mmate"
-    ))
+) -> Result<(), String> {
+    let cannot = |file: String| format!("mmate cannot read {file}, which Claude Code reads");
+    let yours = match profile::last_settings(args) {
+        Some((_, _, value)) => {
+            let text = if value.trim_start().starts_with('{') {
+                Some(value)
+            } else {
+                read_settings(&cwd.join(value))
+            };
+            let env = text.map_or(Ok(None), |text| env_of(&text));
+            let env = env.map_err(|()| cannot("your `--settings`".into()))?;
+            env.map(|env| ("`--settings`".to_string(), env))
+        }
+        None => None,
+    };
+    let mut project = settings_files(cwd, user, env("CLAUDE_CONFIG_DIR").is_some());
+    // The last two are the user's own: their settings and the global config.
+    let own = project.split_off(project.len() - 2);
+    // What Claude Code takes of blocks that are not managed, which depends on what started it.
+    let env = &env;
+    let taken = |blocks: Vec<profile::Block>, project: bool| {
+        blocks.into_iter().map(move |(source, mut block)| {
+            block.retain(|variable, _| !profile::host_ignores(variable, project, env));
+            (source, block)
+        })
+    };
+    let mut blocks = profile::env_blocks(managed_files(managed)).map_err(cannot)?;
+    blocks.extend(taken(yours.into_iter().collect(), false));
+    blocks.extend(taken(profile::env_blocks(project).map_err(cannot)?, true));
+    blocks.extend(taken(profile::env_blocks(own).map_err(cannot)?, false));
+    match profile::sends_around(|variable| profile::set_in(&blocks, variable), env, reaches) {
+        Some((source, variable)) => Err(format!(
+            "{source} sets {variable}, which would send Claude Code around mmate"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Whether Claude Code's requests to `base` reach this router: its own address, or, while it is Claude Code's proxy,
@@ -582,7 +604,7 @@ fn settings_with_proxy(
     config_dir: bool,
 ) -> Option<String> {
     let sets_a_proxy = |text: &str| {
-        env_of(text).is_some_and(|env| {
+        env_of(text).ok().flatten().is_some_and(|env| {
             env.keys().any(|name| {
                 ["http_proxy", "https_proxy", "no_proxy"]
                     .iter()
@@ -612,21 +634,50 @@ fn settings_with_proxy(
     }
     files
         .into_iter()
-        .find(|file| std::fs::read_to_string(file).is_ok_and(|text| sets_a_proxy(&text)))
+        .find(|file| read_settings(file).is_some_and(|text| sets_a_proxy(&text)))
         .map(|file| file.display().to_string())
 }
 
-/// The `env` block of a settings file of Claude Code.
-pub(super) fn env_of(text: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    // Claude Code takes a file that starts with a byte order mark (PowerShell 5 and Notepad write one), JSON does not.
-    let settings = serde_json::from_str(text.trim_start_matches('\u{feff}'));
-    match settings {
-        Ok(serde_json::Value::Object(mut settings)) => match settings.remove("env")? {
-            serde_json::Value::Object(env) => Some(env),
-            _ => None,
-        },
-        _ => None,
+/// A settings file's text as Claude Code reads it (2.1.358): UTF-16 after that byte order mark, else UTF-8 with what is
+/// not replaced.
+pub(super) fn read_settings(file: &Path) -> Option<String> {
+    let bytes = std::fs::read(file).ok()?;
+    Some(match bytes.strip_prefix(&[0xff, 0xfe]) {
+        Some(wide) => {
+            let units = wide
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b));
+            String::from_utf16_lossy(&units.collect::<Vec<_>>())
+        }
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// The `env` block of a settings file of Claude Code. `Err` when the file is JSON, so Claude Code may still find a block
+/// there, and mmate cannot. Broken JSON it ignores too, or refuses to start on (2.1.358).
+pub(super) fn env_of(text: &str) -> Result<Option<serde_json::Map<String, serde_json::Value>>, ()> {
+    use serde_json::Value;
+    #[derive(serde::Deserialize)]
+    struct Settings {
+        env: Option<Value>,
     }
+    // Claude Code takes a file that starts with a byte order mark (PowerShell 5 and Notepad write one), JSON does not.
+    let text = text.trim_start_matches('\u{feff}');
+    let env = match serde_json::from_str::<Value>(text) {
+        Ok(mut settings) => settings.get_mut("env").map(Value::take),
+        // Claude Code takes a lone surrogate or `1e400` and serde does not: `env` alone is read then.
+        Err(_) => match serde_json::from_str::<Settings>(text) {
+            Ok(settings) => settings.env,
+            Err(_) if serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok() => return Err(()),
+            Err(_) => None,
+        },
+    };
+    Ok(match env {
+        Some(Value::Object(env)) => Some(env),
+        _ => None,
+    })
 }
 
 /// The settings files of the project in `cwd` and of the user, highest precedence first: the local one (also at the
@@ -1490,9 +1541,10 @@ mod tests {
                 let set = shell.iter().find(|(name, _)| *name == k);
                 set.map(|(_, value)| value.to_string())
             };
-            why_around_the_router(&root, &args, &user, &managed, env, |base| {
+            stays_on_the_router(&root, &args, &user, &managed, env, |base| {
                 reaches_the_router(base, &listen, proxied)
             })
+            .err()
         };
         let found = |args: &[&str], proxied: bool| found_with(args, proxied, &[]);
         let base = |url: &str| format!(r#"{{ "env": {{ "ANTHROPIC_BASE_URL": "{url}" }} }}"#);
@@ -1571,6 +1623,129 @@ mod tests {
             ("ANTHROPIC_BASE_URL", "http://gateway"),
         ];
         assert_eq!(found_with(&[], true, &shell), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What Claude Code takes from settings depends on what started it, and only some values turn a switch on (both
+    /// measured with 2.1.358, ADR 0031).
+    #[test]
+    fn what_claude_code_ignores_does_not_stop_the_launch() {
+        let root = folder("host");
+        let (user, managed) = (root.join("user"), root.join("managed"));
+        let found = |shell: &[(&str, &str)]| {
+            let env = |k: &str| {
+                let set = shell.iter().find(|(name, _)| *name == k);
+                set.map(|(_, value)| value.to_string())
+            };
+            stays_on_the_router(&root, &[], &user, &managed, env, |_| false).err()
+        };
+        let set =
+            |variable: &str, value: &str| format!(r#"{{ "env": {{ "{variable}": "{value}" }} }}"#);
+        let desktop = [("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")];
+        let host = [("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")];
+
+        write(
+            &user,
+            "settings.json",
+            &set("ANTHROPIC_BASE_URL", "http://gateway"),
+        );
+        assert_eq!((found(&desktop), found(&host)), (None, None));
+        assert!(found(&[]).is_some());
+        assert!(found(&[("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "0")]).is_some());
+        assert!(found(&[("CLAUDE_CODE_ENTRYPOINT", "claude-vscode")]).is_some());
+        write(
+            &managed,
+            "managed-settings.json",
+            &set("ANTHROPIC_BASE_URL", "http://gateway"),
+        );
+        assert!(found(&desktop).is_some() && found(&host).is_some());
+        std::fs::remove_file(managed.join("managed-settings.json")).unwrap();
+
+        write(&user, "settings.json", &set("CLAUDE_CODE_USE_BEDROCK", "1"));
+        assert!(found(&desktop).is_some());
+        assert_eq!(found(&host), None);
+        // A Desktop session takes no switch of a project's, not even one that would turn yours off.
+        write(
+            &root,
+            ".claude/settings.json",
+            &set("CLAUDE_CODE_USE_BEDROCK", "0"),
+        );
+        assert!(found(&desktop).is_some());
+        assert_eq!(found(&[]), None);
+        std::fs::remove_file(user.join("settings.json")).unwrap();
+        write(
+            &root,
+            ".claude/settings.json",
+            &set("CLAUDE_CODE_USE_BEDROCK", "1"),
+        );
+        assert_eq!(found(&desktop), None);
+        assert!(found(&[]).is_some());
+        // The environment's switches are the host's own.
+        assert!(found(&[host[0], ("CLAUDE_CODE_USE_VERTEX", "1")]).is_some());
+        std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
+
+        for value in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(
+                found(&[("CLAUDE_CODE_USE_BEDROCK", value)]).is_some(),
+                "{value:?}"
+            );
+        }
+        for value in ["", "0", "false", "off", "no", "2", "enabled"] {
+            assert_eq!(
+                found(&[("CLAUDE_CODE_USE_BEDROCK", value)]),
+                None,
+                "{value:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Claude Code reads JSON that serde does not, and UTF-16: none of it passes unseen (2.1.358).
+    #[test]
+    fn a_settings_file_serde_cannot_parse_does_not_pass_unseen() {
+        let root = folder("unread");
+        let (user, managed) = (root.join("user"), root.join("managed"));
+        let found = || stays_on_the_router(&root, &[], &user, &managed, |_| None, |_| false).err();
+        let bedrock = r#""env": { "CLAUDE_CODE_USE_BEDROCK": "1" }"#;
+        let named = |why: Option<String>| {
+            why.is_some_and(|why| why.contains("sets CLAUDE_CODE_USE_BEDROCK"))
+        };
+        // `env` is read by itself when the rest cannot be.
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for other in [
+            r#""x": "\ud83d""#,
+            r#""x": 1e400"#,
+            &format!(r#""x": {deep}"#),
+        ] {
+            write(&user, "settings.json", &format!("{{ {other}, {bedrock} }}"));
+            assert!(named(found()), "{other}");
+        }
+        let mut latin1 = b"{ \"x\": \"\xe9\", ".to_vec();
+        latin1.extend(format!("{bedrock} }}").bytes());
+        let mut wide = vec![0xff, 0xfe];
+        wide.extend(
+            format!("{{ {bedrock} }}")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        for bytes in [latin1, wide] {
+            std::fs::write(user.join("settings.json"), bytes).unwrap();
+            assert!(named(found()));
+        }
+        // `env` itself cannot be read.
+        write(&user, "settings.json", r#"{ "env": { "X": "\ud83d" } }"#);
+        assert!(found().unwrap().starts_with("mmate cannot read "));
+        // Broken JSON Claude Code ignores too.
+        for broken in [
+            format!("{{ {bedrock}, }}"),
+            format!("{{ {bedrock}"),
+            format!("{{ // c\n {bedrock} }}"),
+            format!("{{ \"x\": NaN, {bedrock} }}"),
+            format!("{{ \"x\": \"\t\", {bedrock} }}"),
+        ] {
+            write(&user, "settings.json", &broken);
+            assert_eq!(found(), None, "{broken}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

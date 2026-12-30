@@ -316,13 +316,21 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
   [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
 - If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
   the fix. It never runs Claude Code on your subscription behind your back.
-- So does anything that would take Claude Code around mmate: a cloud provider switch (`CLAUDE_CODE_USE_BEDROCK`,
-  `CLAUDE_CODE_USE_VERTEX` and the like) or an `ANTHROPIC_BASE_URL` in the `env` of a settings file, of
-  `~/.claude.json` or of `--settings`, which Claude Code applies over what mmate sets. A cloud switch in your shell
-  counts too; a base URL there is simply replaced. The message says where it is set, and `mmate doctor` reports it for
-  the folder and shell you run it in. The value in effect counts, and two base URLs are fine: the router's own address,
-  and `http://api.anthropic.com` unless a [proxy](#remote-control) keeps the router as the base URL. To use such a
-  setting on purpose, run without mmate: `mmate mode off`, `MMATE_MODE=off` or `MMATE_BYPASS=1`.
+- So does anything that would take Claude Code around mmate: an `ANTHROPIC_BASE_URL` or a cloud provider switch
+  (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like, set to `1`, `true`, `yes` or `on`) in the `env` of
+  a settings file, of `~/.claude.json` or of `--settings`, which Claude Code applies over what mmate sets. A cloud switch
+  in your shell counts too; a base URL there is simply replaced. The message says where it is set.
+  - `mmate claude` and the shim accept two base URLs: the router's own address, and `http://api.anthropic.com` unless a
+    [proxy](#remote-control) keeps the router as the base URL. `mmate run` accepts none.
+  - What Claude Code ignores does not count. A Claude Desktop session takes no base URL from these settings, and no
+    cloud switch from a project's files. Under a host that sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, it takes
+    neither from any of them. Managed settings always count.
+  - A command that asks no model (`--version`, `mcp list`, `plugin list`, `auth status`, `update`, `logs` and the like) runs
+    anyway.
+  - A settings file that Claude Code reads and mmate cannot stops the launch too.
+  - `mmate doctor` reports what `mmate claude` would refuse in the folder and shell you run it in, not what `mmate run`
+    or a Claude Desktop session would.
+  - To use such a setting on purpose, run without mmate: `mmate mode off`, `MMATE_MODE=off` or `MMATE_BYPASS=1`.
 - `mmate doctor --quiet` is the check to script: silent when the setup works, exit 1 when not.
 
 For Auto mode, see [Auto mode](/guides/auto-mode/).
