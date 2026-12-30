@@ -316,6 +316,12 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
   [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
 - If the config cannot be loaded or the router cannot start, the shim exits 78 with the reason and
   the fix. It never runs Claude Code on your subscription behind your back.
+- So does a setting that would take Claude Code around mmate, which Claude Code applies over what mmate sets: an
+  `ANTHROPIC_BASE_URL` or a cloud provider switch (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and the like) in
+  the `env` of a settings file, of `~/.claude.json` or of `--settings`. The message names the file. The value in effect
+  counts, and two base URLs are fine: the router's own address, and `http://api.anthropic.com` unless a
+  [proxy](#remote-control) keeps the router as the base URL. To use such a setting on purpose, run without mmate:
+  `mmate mode off`, `MMATE_MODE=off` or `MMATE_BYPASS=1`. A cloud switch in your shell is not checked here.
 - `mmate doctor --quiet` is the check to script: silent when the setup works, exit 1 when not.
 
 For Auto mode, see [Auto mode](/guides/auto-mode/).

@@ -5,7 +5,7 @@
 use super::{picker, profile, window};
 #[cfg(windows)]
 use crate::config::local_app_data;
-use crate::config::{Config, Profile, default_config_path, state_dir};
+use crate::config::{Config, Listen, Profile, default_config_path, state_dir};
 use crate::outside;
 use crate::process;
 use std::ffi::OsString;
@@ -414,7 +414,26 @@ fn start(
         {
             eprintln!("{MARKER}: your models are not in `/model`: {e}");
         }
-        match proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env) {
+        let proxy =
+            proxy_that_keeps_the_router_out(&cwd, &rest, &claude_dir(), &managed_dir(), env);
+        // `mmate run` has looked already, and takes no base URL at all.
+        if profile.is_none()
+            && let Some(why) = settings_around_the_router(
+                &cwd,
+                &rest,
+                &claude_dir(),
+                &managed_dir(),
+                env("CLAUDE_CONFIG_DIR").is_some(),
+                |base| reaches_the_router(base, &cfg.listen, proxy.is_none()),
+            )
+        {
+            // Not `refuse`: `mmate doctor` does not look at these.
+            eprintln!(
+                "{MARKER}: {why}. Remove it there, or leave mmate out on purpose with `mmate mode off` or MMATE_MODE=off."
+            );
+            std::process::exit(78)
+        }
+        match proxy {
             Some(why) => {
                 // The router as the base URL, as before Remote Control: Claude Code would send the request around it.
                 command.env("ANTHROPIC_BASE_URL", &url);
@@ -473,6 +492,48 @@ fn route_through(command: &mut Command, router: &str) {
     // A script of the session that reads `ANTHROPIC_BASE_URL` (the Anthropic SDK for Node) would send its own key in
     // clear text to port 80 of Anthropic: Node's `fetch` ignores `HTTP_PROXY` unless asked.
     command.env("NODE_USE_ENV_PROXY", "1");
+}
+
+/// Why Claude Code would ask somewhere else than this router: the value in effect in its settings files, its global
+/// config or `--settings`, all applied over the environment the launcher sets, is a base URL that does not reach the
+/// router or switches to a cloud provider.
+fn settings_around_the_router(
+    cwd: &Path,
+    args: &[OsString],
+    user: &Path,
+    managed: &Path,
+    config_dir: bool,
+    reaches: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let yours = profile::last_settings(args).and_then(|(_, _, value)| {
+        let text = if value.trim_start().starts_with('{') {
+            value
+        } else {
+            std::fs::read_to_string(cwd.join(value)).ok()?
+        };
+        Some(("`--settings`".to_string(), env_of(&text)?))
+    });
+    let mut blocks = profile::env_blocks(managed_files(managed));
+    blocks.extend(yours);
+    blocks.extend(profile::env_blocks(settings_files(cwd, user, config_dir)));
+    let (source, variable) =
+        profile::sends_around(|variable| profile::set_in(&blocks, variable), reaches)?;
+    Some(format!(
+        "{source} sets {variable}, which would send Claude Code around mmate"
+    ))
+}
+
+/// Whether Claude Code's requests to `base` reach this router: its own address, or, while it is Claude Code's proxy,
+/// `http://api.anthropic.com`. Any other host the router passes on, and HTTPS it tunnels unread (ADR 0031).
+fn reaches_the_router(base: &str, listen: &Listen, proxied: bool) -> bool {
+    base.parse::<axum::http::Uri>().is_ok_and(|uri| {
+        let host = uri.host().unwrap_or_default();
+        let own = (host.eq_ignore_ascii_case(&listen.host)
+            || host.eq_ignore_ascii_case("localhost"))
+            && uri.port_u16() == Some(listen.port);
+        uri.scheme_str() == Some("http")
+            && (own || proxied && host.eq_ignore_ascii_case("api.anthropic.com"))
+    })
 }
 
 /// Why Claude Code cannot be given the router as its HTTP proxy, which Remote Control needs: a proxy that would take
@@ -1409,6 +1470,85 @@ mod tests {
         // A flag with no value after it, and one that is only named alike.
         assert_eq!(found(&["--settings"]), None);
         assert_eq!(found(&["--settings-file", "extra.json"]), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the router's own address and, through the proxy, `http://api.anthropic.com` keep a session on mmate
+    /// (measured with 2.1.358: any other value, an empty one included, took it around the router).
+    #[test]
+    fn a_setting_that_would_take_claude_code_around_the_router_is_found() {
+        let root = folder("around");
+        let (user, managed) = (root.join("user"), root.join("managed"));
+        let listen = Listen::default();
+        let found = |args: &[&str], proxied: bool| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            settings_around_the_router(&root, &args, &user, &managed, false, |base| {
+                reaches_the_router(base, &listen, proxied)
+            })
+        };
+        let base = |url: &str| format!(r#"{{ "env": {{ "ANTHROPIC_BASE_URL": "{url}" }} }}"#);
+        assert_eq!(found(&[], true), None);
+
+        for url in ["http://127.0.0.1:8789", "http://localhost:8789/"] {
+            write(&user, "settings.json", &base(url));
+            assert_eq!((found(&[], true), found(&[], false)), (None, None), "{url}");
+        }
+        write(&user, "settings.json", &base("http://API.anthropic.com/"));
+        assert_eq!(found(&[], true), None);
+        // With the router as the base URL, that is Anthropic's own port 80.
+        assert!(found(&[], false).is_some());
+        for url in [
+            "",
+            "https://api.anthropic.com",
+            "http://gateway",
+            "http://api.anthropic.com.example",
+            "http://api.anthropic.com@example",
+            "http://127.0.0.1:1",
+        ] {
+            write(&user, "settings.json", &base(url));
+            let why = found(&[], true).unwrap_or_else(|| panic!("{url:?} was not found"));
+            assert!(
+                why.contains("settings.json sets ANTHROPIC_BASE_URL"),
+                "{why}"
+            );
+        }
+
+        // The value in effect counts: a project file outranks the user's, `--settings` both, managed settings all.
+        let ok = base("http://api.anthropic.com");
+        write(&root, ".claude/settings.json", &ok);
+        assert_eq!(found(&[], true), None);
+        let gateway = base("http://gateway");
+        let why = found(&["--settings", &ok, "--settings", &gateway], true).unwrap();
+        assert!(why.starts_with("`--settings` sets "), "{why}");
+        assert_eq!(
+            found(&["--settings", &gateway, "--settings", &ok], true),
+            None
+        );
+        write(&root, "mine.json", &gateway);
+        assert!(found(&["--settings=mine.json"], true).is_some());
+        write(&managed, "managed-settings.json", &ok);
+        assert_eq!(found(&["--settings", &gateway], true), None);
+        std::fs::remove_file(managed.join("managed-settings.json")).unwrap();
+        std::fs::remove_file(root.join(".claude/settings.json")).unwrap();
+        std::fs::remove_file(user.join("settings.json")).unwrap();
+
+        // The global config, and a cloud provider.
+        write(
+            &root,
+            ".claude.json",
+            r#"{ "env": { "CLAUDE_CODE_USE_BEDROCK": "1" } }"#,
+        );
+        let why = found(&[], true).unwrap();
+        assert!(
+            why.contains(".claude.json sets CLAUDE_CODE_USE_BEDROCK"),
+            "{why}"
+        );
+        write(
+            &user,
+            "settings.json",
+            r#"{ "env": { "CLAUDE_CODE_USE_BEDROCK": "0" } }"#,
+        );
+        assert_eq!(found(&[], true), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

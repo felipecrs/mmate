@@ -60,6 +60,45 @@ fn value_of(env: &Map<String, Value>, variable: &str) -> Option<String> {
     )
 }
 
+/// The `env` blocks of the files that are there, each with its file's name, in the order given.
+pub(super) fn env_blocks(files: Vec<PathBuf>) -> Vec<(String, Map<String, Value>)> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let env = env_of(&std::fs::read_to_string(file).ok()?)?;
+            Some((file.display().to_string(), env))
+        })
+        .collect()
+}
+
+/// The value in effect for `variable`, and where it is set. `blocks` are the `env` blocks, the one that wins first.
+pub(super) fn set_in<'a>(
+    blocks: impl IntoIterator<Item = &'a (String, Map<String, Value>)>,
+    variable: &str,
+) -> Option<(&'a str, String)> {
+    blocks
+        .into_iter()
+        .find_map(|(source, env)| Some((source.as_str(), value_of(env, variable)?)))
+}
+
+/// What would send Claude Code around mmate, as where it is set and the variable: a base URL that does not reach it,
+/// else a switch to a cloud provider. `set_by` gives the value in effect for a variable.
+pub(super) fn sends_around<'a>(
+    set_by: impl Fn(&str) -> Option<(&'a str, String)>,
+    reaches: impl Fn(&str) -> bool,
+) -> Option<(&'a str, &'static str)> {
+    if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
+        && !reaches(&url)
+    {
+        return Some((source, "ANTHROPIC_BASE_URL"));
+    }
+    CLOUDS.into_iter().find_map(|variable| {
+        let (source, value) = set_by(variable)?;
+        let off = matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false");
+        (!off).then_some((source, variable))
+    })
+}
+
 /// The `--settings` Claude Code would take, the last one before `--`: the argument that holds its value, what stands
 /// before the value in it, and the value.
 pub(super) fn last_settings(args: &[OsString]) -> Option<(usize, &'static str, String)> {
@@ -162,49 +201,34 @@ pub fn with_header(
 
     // The `env` blocks that apply, the one that wins first: managed, `--settings`, the project's files, the user's,
     // the global config's.
-    let blocks = |files: Vec<std::path::PathBuf>| -> Vec<(String, Map<String, Value>)> {
-        files
-            .iter()
-            .filter_map(|file| {
-                let env = env_of(&std::fs::read_to_string(file).ok()?)?;
-                Some((file.display().to_string(), env))
-            })
-            .collect()
-    };
-    let managed = blocks(managed_files(managed));
-    let files = blocks(settings_files(
+    let managed = env_blocks(managed_files(managed));
+    let files = env_blocks(settings_files(
         cwd,
         user,
         env("CLAUDE_CONFIG_DIR").is_some(),
     ));
     let yours_block = yours_env.map(|env| ("your `--settings`".to_string(), env));
-    let set_by = |variable: &str| {
-        managed
-            .iter()
-            .chain(&yours_block)
-            .chain(&files)
-            .find_map(|(source, env)| Some((source.as_str(), value_of(env, variable)?)))
-    };
+    let set_by =
+        |variable: &str| set_in(managed.iter().chain(&yours_block).chain(&files), variable);
 
     let refused = |source: &str, variable: &str| {
         format!(
             "{source} sets {variable}, which would take the session past mmate: a profile cannot run with it"
         )
     };
-    // The shell's base URL is replaced by the launcher; a settings file's is applied over it.
-    if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
-        && !url.is_empty()
-    {
-        return Err(refused(source, "ANTHROPIC_BASE_URL"));
-    }
-    for variable in CLOUDS {
-        let (source, value) = match set_by(variable) {
-            Some(set) => set,
-            None => ("your environment", env(variable).unwrap_or_default()),
-        };
-        if !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false") {
-            return Err(refused(source, variable));
-        }
+    // The shell's base URL is replaced by the launcher; a settings file's is applied over it. The shell's cloud
+    // switches stay.
+    let in_effect = |variable: &str| {
+        set_by(variable).or_else(|| {
+            (variable != "ANTHROPIC_BASE_URL")
+                .then(|| env(variable))
+                .flatten()
+                .map(|value| ("your environment", value))
+        })
+    };
+    // No base URL of a setting's is taken on a profile.
+    if let Some((source, variable)) = sends_around(in_effect, |_| false) {
+        return Err(refused(source, variable));
     }
     // Managed settings outrank `--settings`, so their value would replace ours.
     if let Some((source, _)) = managed
@@ -516,6 +540,9 @@ mod tests {
         let base =
             json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.anthropic.com" } }).to_string();
         assert!(error(&["--settings", &base], &[]).contains("ANTHROPIC_BASE_URL"));
+        // Empty is not unset: Claude Code then asks Anthropic over HTTPS, around mmate (2.1.358).
+        let empty = json!({ "env": { "ANTHROPIC_BASE_URL": "" } }).to_string();
+        assert!(error(&["--settings", &empty], &[]).contains("ANTHROPIC_BASE_URL"));
         set(
             &dir,
             "user/settings.json",
