@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Variables this setup relies on: `doctor` looks for them in Claude Code, so a release that drops one is noticed.
 pub const ENV_NAMES: [&str; 2] = [
@@ -24,6 +24,10 @@ pub const ENV_NAMES: [&str; 2] = [
 ];
 
 pub const MARKER: &str = "mmate claude shim";
+
+/// How long a launch waits for a router to answer: a slow disk, a first run that reads opencode, a virus scanner or a
+/// loaded machine can take a few seconds.
+const WAIT: Duration = Duration::from_secs(15);
 
 /// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
 /// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
@@ -145,27 +149,33 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let (mut refused, mut started) = (None, false);
-    // A slow disk, a first run that reads opencode, or a virus scanner can take a few seconds.
     let mut waits = 0;
     while waits < 60 {
-        match health(&host_port) {
-            Some(router) => match not_outdated(&host_port, &router, VERSION) {
-                Ok(()) => return Ok(format!("http://{host_port}")),
-                // It may have been upgraded a moment ago: an on-demand router then hands over to a successor, which
-                // it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
-                Err(why) => refused = Some(why),
+        let asked = Instant::now();
+        match ask(&host_port, "/__healthz", WAIT) {
+            Some(reply) => match router_in(&reply) {
+                Some(router) => match not_outdated(&host_port, &router, VERSION) {
+                    Ok(()) => return Ok(format!("http://{host_port}")),
+                    // It may have been upgraded a moment ago: an on-demand router then hands over to a successor, which
+                    // it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
+                    Err(why) => refused = Some(why),
+                },
+                // Silence may be a busy router: it is waited for, and one that lasts the whole wait ends it.
+                None if reply.is_empty() => {
+                    if asked.elapsed() >= WAIT {
+                        break;
+                    }
+                }
+                // Something else holds the port: the router started now could never bind it. A router that did
+                // answer can cut a reply while it hands over, so that one is waited for.
+                None if !started && refused.is_none() => return Err(port_taken(cfg.listen.port)),
+                None => {}
             },
             None if !started => {
-                if TcpStream::connect(&host_port).is_err() {
-                    spawn_router(&host_port)?;
-                    // Nothing listens any more, so an older router that answered is gone. The one started now gets the
-                    // whole wait.
-                    (refused, started, waits) = (None, true, 0);
-                } else if refused.is_none() {
-                    // Something else holds the port: the router started now could never bind it. A router that did
-                    // answer can cut a reply while it hands over, so that one is waited for.
-                    return Err(port_taken(cfg.listen.port));
-                }
+                spawn_router(&host_port)?;
+                // Nothing listens any more, so an older router that answered is gone. The one started now gets the
+                // whole wait.
+                (refused, started, waits) = (None, true, 0);
             }
             None => {}
         }
@@ -173,7 +183,11 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
-        format!("the router did not answer on {host_port} within 15 seconds of being started")
+        if started {
+            format!("the router did not answer on {host_port} within 15 seconds of being started")
+        } else {
+            port_taken(cfg.listen.port)
+        }
     }))
 }
 
@@ -246,25 +260,47 @@ pub fn port_taken(port: u16) -> String {
 /// The process id of the mmate router answering at `host_port`. `None` when nothing answers, or something that is not
 /// mmate's router.
 pub fn router_pid(host_port: &str) -> Option<u32> {
-    health(host_port)?["pid"].as_u64()?.try_into().ok()
+    health(host_port, Duration::from_secs(1))?["pid"]
+        .as_u64()?
+        .try_into()
+        .ok()
 }
 
 /// What the router at `host_port` says of itself, from one tiny blocking GET of its health endpoint.
-fn health(host_port: &str) -> Option<serde_json::Value> {
-    get(host_port, "/__healthz").filter(|body| body["ok"] == true && body["pid"].is_u64())
+fn health(host_port: &str, patience: Duration) -> Option<serde_json::Value> {
+    router_in(&ask(host_port, "/__healthz", patience)?)
 }
 
-/// The JSON a router at `host_port` answers `path` with, from one tiny blocking GET that reads only
-/// 4 KiB.
+/// What a router says of itself, when `reply` is mmate's router answering its health check.
+fn router_in(reply: &[u8]) -> Option<serde_json::Value> {
+    json(reply).filter(|body| body["ok"] == true && body["pid"].is_u64())
+}
+
+/// The JSON a router at `host_port` answers `path` with.
 pub fn get(host_port: &str, path: &str) -> Option<serde_json::Value> {
+    json(&ask(host_port, path, Duration::from_secs(1))?)
+}
+
+/// What comes back from one tiny blocking GET that reads only 4 KiB: empty when nothing is said within `patience`,
+/// `None` when nothing listens.
+fn ask(host_port: &str, path: &str, patience: Duration) -> Option<Vec<u8>> {
     let mut stream = TcpStream::connect(host_port).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_read_timeout(Some(patience));
     let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).ok()?;
-    // The reply is small and the connection closes after it; a timeout ends a silent one.
     let mut reply = Vec::new();
-    let _ = stream.take(4096).read_to_end(&mut reply);
-    let reply = String::from_utf8_lossy(&reply);
+    // Only the start of a reply is waited for that long, so that a program which says something else and keeps the
+    // connection open is known at once.
+    if stream.write_all(request.as_bytes()).is_ok() && stream.peek(&mut [0]).is_ok() {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+        // The reply is small and the connection closes after it.
+        let _ = stream.take(4096).read_to_end(&mut reply);
+    }
+    Some(reply)
+}
+
+/// The body of a successful reply.
+fn json(reply: &[u8]) -> Option<serde_json::Value> {
+    let reply = String::from_utf8_lossy(reply);
     if !reply.starts_with("HTTP/1.1 2") {
         return None;
     }
@@ -387,7 +423,9 @@ fn start(
         // A source build passes the version check whatever its age, and one that does not know profiles would
         // send Claude ids to Claude.
         let host_port = url.trim_start_matches("http://");
-        if profile.is_some() && health(host_port).is_none_or(|router| router["profiles"] != true) {
+        if profile.is_some()
+            && health(host_port, WAIT).is_none_or(|router| router["profiles"] != true)
+        {
             eprintln!(
                 "mmate: the router on {host_port} does not know profiles: run `mmate restart`"
             );
@@ -1188,6 +1226,42 @@ mod tests {
         assert!(named("0.9.0").is_err());
         // A build from source says nothing about its age.
         assert!(named("0.0.0-development").is_ok());
+    }
+
+    /// On a loaded machine a router took over a second to answer, and the launch called it another program.
+    #[test]
+    fn a_slow_or_silent_port_is_waited_for_and_another_program_is_not() {
+        // Writes `reply` after `delay` and keeps every connection open. How long the launch took, and how it ended.
+        let start = |delay: Duration, reply: String| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let mut open = Vec::new();
+                for mut s in listener.incoming().flatten() {
+                    let mut request = [0u8; 256];
+                    let _ = s.read(&mut request);
+                    std::thread::sleep(delay);
+                    let _ = s.write_all(reply.as_bytes());
+                    open.push(s);
+                }
+            });
+            let cfg = format!(r#"{{ "listen": {{ "port": {port} }} }}"#);
+            let asked = Instant::now();
+            let ended = shared_router(&Config::parse(&cfg).unwrap());
+            (asked.elapsed(), ended)
+        };
+        let router =
+            format!("HTTP/1.1 200 OK\r\n\r\n{{\"ok\":true,\"pid\":2,\"version\":\"{VERSION}\"}}");
+        let (_, ended) = start(Duration::from_millis(1500), router);
+        assert!(ended.is_ok(), "{ended:?}");
+
+        let (took, ended) = start(Duration::ZERO, "SSH-2.0-other\r\n".into());
+        assert!(took < WAIT / 2, "{took:?}");
+        assert!(ended.unwrap_err().contains("another program"));
+
+        let (took, ended) = start(Duration::ZERO, String::new());
+        assert!(took >= WAIT && took < WAIT * 2, "{took:?}");
+        assert!(ended.unwrap_err().contains("another program"));
     }
 
     /// Stands in for an older mmate: it only says `mmate 0.0`, which is below every release and below the `0.0.0` of the
