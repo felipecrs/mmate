@@ -960,34 +960,46 @@ impl Config {
 
     /// Your `models`: a key that is a model's handle changes it, any other key is a model of yours.
     fn add_user_models(&mut self) -> Result<(), String> {
-        for (handle, input) in std::mem::take(&mut self.user_models) {
-            let whole = input.provider.is_some() && input.id.is_some();
-            match self.models.get_mut(&handle) {
-                Some(m) if !whole => m.apply(&input),
-                _ => match (&input.provider, &input.id) {
-                    (Some(provider), Some(id)) => {
-                        // The same model of the same provider that discovery or opencode already lists keeps what
-                        // they found (its context window, output size, reasoning levels); yours go over it.
-                        let mut model = self
-                            .models
-                            .values()
-                            .find(|m| &m.provider == provider && is_same_model(&m.id, id))
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                Model::from_input(provider, id, &ModelInput::default())
-                            });
-                        model.apply(&input);
-                        self.models.insert(handle.clone(), model);
-                    }
-                    _ => {
-                        return Err(format!(
-                            "models.{handle}: no model has this handle, so it needs a \"provider\" and an \"id\" ({})",
-                            self.no_model(&handle)
-                        ));
-                    }
-                },
+        let mut own = std::mem::take(&mut self.user_models);
+        // First your changes to listed models, so that every model of yours starts from them.
+        own.retain(|handle, input| match self.models.get_mut(handle) {
+            // A `provider` and an `id` other than the model's replace it instead.
+            Some(m)
+                if input
+                    .provider
+                    .as_ref()
+                    .zip(input.id.as_ref())
+                    .is_none_or(|named| named == (&m.provider, &m.id)) =>
+            {
+                m.apply(input);
+                false
             }
+            _ => true,
+        });
+        // Added at the end, so that none of yours starts from another, whatever their names sort as.
+        let mut new = BTreeMap::new();
+        for (handle, input) in own {
+            let (Some(provider), Some(id)) = (&input.provider, &input.id) else {
+                return Err(format!(
+                    "models.{handle}: no model has this handle, so it needs a \"provider\" and an \"id\" ({})",
+                    self.no_model(&handle)
+                ));
+            };
+            // The same model of the same provider that discovery or opencode already lists keeps what
+            // they found (its context window, output size, reasoning levels) and your changes under
+            // its name; what this entry sets goes over them.
+            let mut model = self
+                .models
+                .values()
+                .find(|m| &m.provider == provider && is_same_model(&m.id, id))
+                .cloned()
+                .unwrap_or_else(|| Model::from_input(provider, id, &ModelInput::default()));
+            // A change to the listed model may name this one as its `fallback`.
+            model.fallback.retain(|f| *f != handle);
+            model.apply(&input);
+            new.insert(handle, model);
         }
+        self.models.extend(new);
         Ok(())
     }
 
@@ -1844,5 +1856,34 @@ mod tests {
             c.models["other"].context, None,
             "nothing known, so it is assumed"
         );
+    }
+
+    #[test]
+    fn yours_take_your_changes_to_the_listed_model_and_nothing_from_each_other() {
+        let c = Config::parse(
+            r#"{ "sources": { "codex": false, "opencode": false },
+                "providers": { "p": { "api": "messages", "baseUrl": "http://x", "models": { "claude-x": {}, "claude-z": {} } } },
+                "models": {
+                    "a-set": { "provider": "p", "id": "claude-x", "body": { "temperature": 0.2 }, "fallback": ["zzz"] },
+                    "aaa": { "provider": "p", "id": "claude-x" },
+                    "mine": { "provider": "p", "id": "claude-z" },
+                    "provider/p/claude-x": { "vision": false, "imageModel": "big", "fallback": ["aaa"] },
+                    "provider/p/claude-z": { "provider": "p", "id": "claude-z", "context": 9 },
+                    "zzz": { "provider": "p", "id": "claude-x" },
+                    "big": { "provider": "p", "id": "claude-y" } } }"#,
+        )
+        .unwrap();
+        for name in ["aaa", "zzz"] {
+            let m = &c.models[name];
+            assert_eq!(
+                (m.vision, m.image_model.as_deref()),
+                (false, Some("big")),
+                "{name}"
+            );
+            assert_eq!(m.body, None, "{name}");
+        }
+        assert!(c.models["aaa"].fallback.is_empty(), "not itself");
+        assert_eq!(c.models["zzz"].fallback, ["aaa"]);
+        assert_eq!(c.models["mine"].context, Some(9));
     }
 }
