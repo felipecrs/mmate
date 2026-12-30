@@ -589,6 +589,7 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
             "tidied": with("claude-sonnet-4-6-20260217", "drop", json!(["temperature"])),
             "preview": model("claude-mythos-preview"),
             "leveled": with("claude-opus-4-8", "reasoning", json!({ "levels": ["low", "high"] })),
+            "offable": with("claude-opus-4-8", "reasoning", json!({ "levels": ["low", "high"], "off": off })),
             "small": { "provider": "local", "id": "vendor/small" },
             "busy": { "provider": "limited", "id": "vendor/busy", "fallback": ["opus"] },
         },
@@ -654,24 +655,32 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
     assert_eq!(ask("sonnet-4-6", warm.clone()).await, None);
     assert_eq!(ask("tidied", warm).await, summarized);
 
-    // The log names the summaries a Claude could not be asked for, and no other. A line can follow its reply.
-    let requests = log.lock().unwrap().len();
-    let mut lines = String::new();
-    for _ in 0..100 {
-        lines = std::fs::read_to_string(&audit).unwrap_or_default();
-        if lines.lines().count() >= requests {
-            break;
+    // The handles the log says left `what` out. A line can follow its reply.
+    let logged = async |what: &str| {
+        let requests = log.lock().unwrap().len();
+        let mut lines = String::new();
+        for _ in 0..100 {
+            lines = std::fs::read_to_string(&audit).unwrap_or_default();
+            if lines.lines().count() >= requests {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    let mut left_out: Vec<String> = lines
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .filter(|l| l["dropped"].to_string().contains("reasoning summary"))
-        .map(|l| l["handle"].as_str().unwrap_or("?").to_string())
-        .collect();
-    left_out.sort();
-    left_out.dedup();
+        let mut handles: Vec<String> = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| {
+                l["dropped"]
+                    .as_array()
+                    .is_some_and(|d| d.contains(&json!(what)))
+            })
+            .map(|l| l["handle"].as_str().unwrap_or("?").to_string())
+            .collect();
+        handles.sort();
+        handles.dedup();
+        handles
+    };
+    // The summaries a Claude could not be asked for, and no other.
     let expected = [
         "cool",
         "dropped",
@@ -682,7 +691,7 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
         "sonnet-4-6",
         "switched-off",
     ];
-    assert_eq!(left_out, expected);
+    assert_eq!(logged("reasoning summary").await, expected);
 
     let detailed = json!({ "reasoning": { "summary": "detailed", "effort": "high" } });
     assert_eq!(ask("opus", detailed).await, summarized);
@@ -698,8 +707,14 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
     assert_eq!(ask("opus-4-8", none.clone()).await, None);
     assert_eq!(ask("opus", none.clone()).await, summarized);
     // Nor is `none` sent as an effort to a Claude with levels of its own.
-    assert_eq!(ask("leveled", none).await, None);
+    assert_eq!(ask("leveled", none.clone()).await, None);
     let sent = log.lock().unwrap().last().cloned().unwrap().2;
     assert!(sent.get("output_config").is_none(), "{sent}");
+    // With an `off` to send it is carried, and without one the log says it was not.
+    assert_eq!(ask("offable", none).await, disabled);
+    assert_eq!(
+        logged("reasoning_effort").await,
+        ["leveled", "opus", "opus-4-8"]
+    );
     std::fs::remove_file(&audit).unwrap();
 }

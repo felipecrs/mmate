@@ -1997,6 +1997,13 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;
+    // `none` goes to a Claude as `off`: with none to send, it runs at its default effort.
+    if parsed["output_config"]["effort"] == "none"
+        && crate::upstream::claude_version(&r.model.id).is_some()
+        && r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none())
+    {
+        record.dropped.push("reasoning_effort");
+    }
     // Asked of the body as it goes, after the config's `body` and `drop`.
     if parts.extensions.get::<Summarized>().is_some()
         && !crate::upstream::show_thinking(&r, &parsed, &mut p.body)

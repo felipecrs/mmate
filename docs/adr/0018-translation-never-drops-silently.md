@@ -167,8 +167,9 @@ session store of the router. A feature that needs memory gets an ADR first.
   - From 4.7 on the default is `omitted`: the model thinks (5 and later, always) and nobody sees it.
   - 4.6, 4.7 and 4.8 think only when asked, so this turns thinking on. Codex 0.180.0 sends `summary: auto` with every
     request to a model it does not know, so that is each session on one of them. It is what Claude Code asks of the same
-    models, and an effort of `none` still means no thinking there. It goes as `off`: Claude has no
-    [effort](https://platform.claude.com/docs/en/build-with-claude/effort) by that name.
+    models, and an effort of `none` still means no thinking there, unless the model pins another. It goes as `off`:
+    Claude has no [effort](https://platform.claude.com/docs/en/build-with-claude/effort) by that name, and where the
+    model has no `off` to send, the audit line says `reasoning_effort`.
   - 4.5 and earlier answer a 400 to `adaptive`. Extended thinking would need a token budget nobody chose, so the
     summary is left out and logged. So it is for a Claude whose id has no version (`claude-mythos-preview`), and for
     4.6 sent a `temperature` under 1, a `top_p` under 0.95 or a `top_k`, which it refuses while it thinks.
