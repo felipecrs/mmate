@@ -960,6 +960,8 @@ impl Config {
 
     /// Your `models`: a key that is a model's handle changes it, any other key is a model of yours.
     fn add_user_models(&mut self) -> Result<(), String> {
+        // A model of yours starts from what providers and sources list, never from another entry of yours.
+        let listed = self.models.clone();
         for (handle, input) in std::mem::take(&mut self.user_models) {
             let whole = input.provider.is_some() && input.id.is_some();
             match self.models.get_mut(&handle) {
@@ -968,8 +970,7 @@ impl Config {
                     (Some(provider), Some(id)) => {
                         // The same model of the same provider that discovery or opencode already lists keeps what
                         // they found (its context window, output size, reasoning levels); yours go over it.
-                        let mut model = self
-                            .models
+                        let mut model = listed
                             .values()
                             .find(|m| &m.provider == provider && is_same_model(&m.id, id))
                             .cloned()
@@ -1844,5 +1845,21 @@ mod tests {
             c.models["other"].context, None,
             "nothing known, so it is assumed"
         );
+    }
+
+    #[test]
+    fn a_model_of_yours_takes_nothing_from_your_other_entries() {
+        let c = Config::parse(
+            r#"{ "sources": { "codex": false, "opencode": false },
+                "providers": { "p": { "api": "messages", "baseUrl": "http://x", "models": { "claude-x": {} } } },
+                "models": {
+                    "a-set": { "provider": "p", "id": "claude-x", "body": { "temperature": 0.2 }, "fallback": ["z-plain"] },
+                    "provider/p/claude-x": { "drop": ["top_p"] },
+                    "z-plain": { "provider": "p", "id": "claude-x" } } }"#,
+        )
+        .unwrap();
+        let plain = &c.models["z-plain"];
+        assert_eq!((&plain.body, &plain.drop), (&None, &None));
+        assert!(plain.fallback.is_empty());
     }
 }

@@ -53,7 +53,8 @@ From lowest to highest, each layer overrides the one before:
    you know. For a provider with no list endpoint, set `"discover": false` and list its models here.
 3. **Your `models`.** A key that is the name of a model (`provider/ollama/qwen3:8b`) changes the
    fields it sets. A key that is not needs a `provider` and an `id`, and is a model of yours under
-   the name you chose. A key that gives both a `provider` and an `id` replaces the model it names.
+   the name you chose: it takes what 1 and 2 know of that model, and nothing from your other
+   entries. A key that gives both a `provider` and an `id` replaces the model it names.
 
 If the list cannot be read, the last one is used and `mmate check` shows the error. A provider with
 no list yet and no models says so too. A setting that names a discovered model before its first
