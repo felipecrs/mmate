@@ -104,6 +104,8 @@ echo SPROXY \"$HTTPS_PROXY\" >> \"$SEEN\"
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
             .env_remove("MMATE_MODE")
+            .env_remove("CLAUDE_CODE_ENTRYPOINT")
+            .env_remove("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
             .args(args)
             // Not the settings of whoever runs the tests: Claude Code's are looked at for a proxy (ADR 0031).
             .env("CLAUDE_CONFIG_DIR", self.dir.join("claude-config"))
@@ -269,6 +271,85 @@ fn a_profile_starts_claude_on_its_model_with_its_header() {
     assert_eq!(code, Some(78), "{err}");
     assert!(err.contains("subscription"), "{err}");
     assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
+}
+
+/// Claude Code applies a settings file's `env` over what the launcher sets, so one that names another base URL or a
+/// cloud provider would take a plain launch around mmate: it stops instead.
+#[test]
+fn a_setting_that_would_take_a_plain_launch_around_mmate_stops_it() {
+    let s = Setup::new();
+    let config = s.dir.join("claude-config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(".claude.json"),
+        r#"{ "env": { "ANTHROPIC_BASE_URL": "http://gateway" } }"#,
+    )
+    .unwrap();
+    let out = Command::new(MMATE)
+        .args(["claude", "-p", "hi"])
+        .current_dir(&s.dir)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+        .env("MMATE_STATE", s.dir.join("state"))
+        .env("MMATE_REAL_CLAUDE", s.tool())
+        .env("SEEN", s.dir.join("seen.txt"))
+        .env_remove("MMATE_MODE")
+        .env_remove("MMATE_BYPASS")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains(".claude.json sets ANTHROPIC_BASE_URL"),
+        "{err}"
+    );
+    assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
+
+    // A cloud switch in the environment stops it too.
+    std::fs::remove_file(config.join(".claude.json")).unwrap();
+    let out = Command::new(MMATE)
+        .args(["claude", "-p", "hi"])
+        .current_dir(&s.dir)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .env("CLAUDE_CODE_USE_BEDROCK", "1")
+        .env("MMATE_CONFIG", s.dir.join("config.jsonc"))
+        .env("MMATE_STATE", s.dir.join("state"))
+        .env("MMATE_REAL_CLAUDE", s.tool())
+        .env("SEEN", s.dir.join("seen.txt"))
+        .env_remove("MMATE_MODE")
+        .env_remove("MMATE_BYPASS")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(78), "{err}");
+    assert!(
+        err.contains("your environment sets CLAUDE_CODE_USE_BEDROCK"),
+        "{err}"
+    );
+    assert!(!s.dir.join("seen.txt").exists(), "Claude Code was started");
+
+    // A flag that only prints is told apart before the `/model` rows go in front of it.
+    let (seen, _) = s.run_with("claude", &["--version"], false, |c| {
+        c.env("CLAUDE_CODE_USE_BEDROCK", "1");
+    });
+    assert!(
+        seen.contains("ARGS --settings ") && seen.contains("--version"),
+        "{seen}"
+    );
+
+    // A command that asks no model runs all the same.
+    let (seen, _) = s.run_with("claude", &["mcp", "list"], false, |c| {
+        c.env("CLAUDE_CODE_USE_BEDROCK", "1");
+    });
+    assert!(seen.contains("ARGS mcp list"), "{seen}");
+
+    // Without mmate on purpose, it runs.
+    let (seen, _) = s.run_with("claude", &["-p", "hi"], false, |c| {
+        c.env("MMATE_MODE", "off");
+    });
+    assert!(seen.contains("ARGS"), "{seen}");
 }
 
 /// A source build passes the version check whatever its age, and an old one would leave Claude ids to Claude.

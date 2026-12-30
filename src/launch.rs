@@ -512,6 +512,33 @@ const FIRST_ONLY: [&str; 11] = [
     "stop",
 ];
 
+/// The commands about background sessions, which ask no model: the only ones `mmate run` takes with no profile.
+pub const BACKGROUND: [&str; 4] = ["stop", "kill", "logs", "rm"];
+
+/// Whether Claude Code does `args` without asking a model (2.1.358, each run against a stand-in), so where it would ask
+/// one does not matter. A command not listed counts as one that does: `auth login` opens a browser and was not run.
+pub fn asks_no_model(args: &[OsString]) -> bool {
+    const AUTH: &str = " --help -h help logout status ";
+    const MCP: &str = " --help -h add add-from-claude-desktop add-json get help list login logout remove reset-project-choices ";
+    const PLUGIN: &str = " --help -h autoremove configure disable enable help i init install list marketplace new prune remove restore-set-aside tag uninstall update validate ";
+    let word = |i: usize| args.get(i).and_then(|a| a.to_str()).unwrap_or_default();
+    let listed = |list: &str| word(1).is_empty() || list.split(' ').any(|w| w == word(1));
+    // `--bg` starts a session in the background, whatever stands in front of it.
+    if args.iter().any(|a| a == "--bg" || a == "--background") {
+        return false;
+    }
+    // A flag that only prints, also behind the `--model` that `mmate claude` puts first.
+    let flag = word(if word(0) == "--model" { 2 } else { 0 });
+    matches!(flag, "--version" | "-v" | "--help" | "-h")
+        || match word(0) {
+            "update" | "upgrade" => true,
+            "auth" => listed(AUTH),
+            "mcp" => listed(MCP),
+            "plugin" | "plugins" => listed(PLUGIN),
+            first => BACKGROUND.contains(&first),
+        }
+}
+
 /// The subcommand `args` start with that nothing may be put in front of.
 pub fn first_only(args: &[OsString]) -> Option<&'static str> {
     let first = args.first()?.to_str()?;
@@ -743,6 +770,44 @@ mod tests {
                     .starts_with("powershell -NoProfile -Command \"[Environment]")
             );
         }
+    }
+
+    #[test]
+    fn a_command_that_asks_no_model_is_told_apart() {
+        let args = |a: &str| a.split(' ').map(OsString::from).collect::<Vec<_>>();
+        for a in [
+            "--version",
+            "-h",
+            "--model m --version",
+            "auth status",
+            "auth logout",
+            "mcp list",
+            "mcp",
+            "plugin marketplace list",
+            "update",
+            "stop abc",
+        ] {
+            assert!(asks_no_model(&args(a)), "{a}");
+        }
+        for a in [
+            "-p hi",
+            "--model m stop",
+            "auth login",
+            "mcp serve",
+            "mcp --debug serve",
+            "plugin eval",
+            "plugin test",
+            "doctor",
+            "remote-control",
+            "agents",
+            "-p --version",
+            "plugin details p@m",
+            "--version --bg hi",
+            "mcp list --background",
+        ] {
+            assert!(!asks_no_model(&args(a)), "{a}");
+        }
+        assert!(!asks_no_model(&[]));
     }
 
     #[test]
