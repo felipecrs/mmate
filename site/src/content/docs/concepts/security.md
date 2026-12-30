@@ -87,6 +87,10 @@ off by default for the same reason: answering from Claude spends the subscriptio
 `harnesses.codex.fallbackToNative`, which spends the ChatGPT plan or the OpenAI API key. `mmate mode off`
 is the one deliberate bypass.
 
+It does the same when something would take the session around mmate: a cloud provider switch or a base URL in the `env`
+of a settings file, `~/.claude.json` or `--settings`, or a cloud switch in your shell
+([Safeguards](/harnesses/claude-code/#safeguards)).
+
 ## The shim in Claude Desktop
 
 `mmate install desktop` replaces the Claude Code binary that Claude Desktop launches with a copy of

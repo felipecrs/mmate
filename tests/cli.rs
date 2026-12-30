@@ -132,6 +132,8 @@ impl Env {
             "MMATE_VSIX",
             "MMATE_MODE",
             "MMATE_BYPASS",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
             "SHELL",
             // A shell with `mise activate` would have the lookups ask mise.
             "__MISE_DIFF",
@@ -434,6 +436,24 @@ fn a_closed_output_pipe_ends_quietly() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("panicked"), "{err}");
     assert_eq!(out.status.code(), Some(0), "{err}");
+}
+
+#[test]
+fn doctor_reports_what_a_launch_would_refuse() {
+    let env = Env::new(&with_model());
+    let mut c = env.command(&["doctor", "--quiet"]);
+    let doctor = Run(c.env("CLAUDE_CODE_USE_BEDROCK", "1").output().unwrap());
+    assert_eq!(doctor.code(), Some(1), "{doctor}");
+    assert!(
+        doctor
+            .out()
+            .contains("FAIL your environment sets CLAUDE_CODE_USE_BEDROCK"),
+        "{doctor}"
+    );
+    // It is this shell's, so `status` does not carry it to other sessions.
+    let status = env.run(&["status", "--json"]);
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!status.out().contains("BEDROCK"), "{status}");
 }
 
 #[test]

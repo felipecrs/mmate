@@ -1,6 +1,6 @@
 //! What `mmate run` adds to Claude Code: headers on every request that name the session's profile to the router.
 
-use super::shim::{env_of, managed_files, settings_files};
+use super::shim::{env_of, managed_files, read_settings, settings_files};
 use crate::auth::write_private;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -58,6 +58,83 @@ fn value_of(env: &Map<String, Value>, variable: &str) -> Option<String> {
             .as_str()
             .map_or_else(|| value.to_string(), str::to_string),
     )
+}
+
+/// An `env` block and where it is set.
+pub(super) type Block = (String, Map<String, Value>);
+
+/// The `env` blocks of the files that are there, each with its file's name, in the order given. `Err` names a file
+/// Claude Code would read and mmate cannot.
+pub(super) fn env_blocks(files: Vec<PathBuf>) -> Result<Vec<Block>, String> {
+    let mut blocks = vec![];
+    for file in files {
+        let Some(text) = read_settings(&file) else {
+            continue;
+        };
+        match env_of(&text) {
+            Ok(env) => blocks.extend(env.map(|env| (file.display().to_string(), env))),
+            Err(()) => return Err(file.display().to_string()),
+        }
+    }
+    Ok(blocks)
+}
+
+/// Whether Claude Code reads a switch as on (2.1.358, each of `CLOUDS` and `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`).
+fn is_on(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Whether Claude Code, started by a host, takes no `variable` from settings that are not managed (2.1.358, ADR 0031):
+/// under Claude Desktop no base URL, and no cloud switch from a project's files; under a host that manages the provider,
+/// neither from any of them.
+pub(super) fn host_ignores(
+    variable: &str,
+    project: bool,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let base = variable.eq_ignore_ascii_case("ANTHROPIC_BASE_URL");
+    let cloud = CLOUDS.iter().any(|c| c.eq_ignore_ascii_case(variable));
+    if env("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST").is_some_and(|v| is_on(&v)) {
+        return base || cloud;
+    }
+    let desktop = matches!(
+        env("CLAUDE_CODE_ENTRYPOINT").as_deref(),
+        Some("claude-desktop" | "claude-desktop-3p" | "local-agent")
+    );
+    desktop && (base || project && cloud)
+}
+
+/// The value in effect for `variable`, and where it is set. `blocks` are the `env` blocks, the one that wins first.
+pub(super) fn set_in<'a>(
+    blocks: impl IntoIterator<Item = &'a (String, Map<String, Value>)>,
+    variable: &str,
+) -> Option<(&'a str, String)> {
+    blocks
+        .into_iter()
+        .find_map(|(source, env)| Some((source.as_str(), value_of(env, variable)?)))
+}
+
+/// What would send Claude Code around mmate, as where it is set and the variable: a base URL that does not reach it,
+/// else a switch to a cloud provider. `set_by` gives a variable's value in the settings, `shell` in the environment: the
+/// launcher replaces the environment's base URL, and leaves its cloud switches.
+pub(super) fn sends_around<'a>(
+    set_by: impl Fn(&str) -> Option<(&'a str, String)>,
+    shell: impl Fn(&str) -> Option<String>,
+    reaches: impl Fn(&str) -> bool,
+) -> Option<(&'a str, &'static str)> {
+    if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
+        && !reaches(&url)
+    {
+        return Some((source, "ANTHROPIC_BASE_URL"));
+    }
+    CLOUDS.into_iter().find_map(|variable| {
+        let (source, value) =
+            set_by(variable).or_else(|| Some(("your environment", shell(variable)?)))?;
+        is_on(&value).then_some((source, variable))
+    })
 }
 
 /// The `--settings` Claude Code would take, the last one before `--`: the argument that holds its value, what stands
@@ -122,7 +199,7 @@ pub fn with_header(
     }
     match sub {
         // No model answers these.
-        Some("stop" | "kill" | "logs" | "rm") => {
+        Some(sub) if crate::launch::BACKGROUND.contains(&sub) => {
             return Ok(Named {
                 args,
                 headers: None,
@@ -160,46 +237,32 @@ pub fn with_header(
         Some(_) => return Err("cannot read your `--settings`: its `env` is not an object".into()),
     };
 
-    // The `env` blocks that apply, the one that wins first: managed, `--settings`, the project's files, the user's.
-    let blocks = |files: Vec<std::path::PathBuf>| -> Vec<(String, Map<String, Value>)> {
-        files
-            .iter()
-            .filter_map(|file| {
-                let env = env_of(&std::fs::read_to_string(file).ok()?)?;
-                Some((file.display().to_string(), env))
-            })
-            .collect()
+    // The `env` blocks that apply, the one that wins first: managed, `--settings`, the project's files, the user's,
+    // the global config's.
+    let read = |files| {
+        env_blocks(files).map_err(|file| {
+            format!("cannot read {file}, which Claude Code reads: a profile cannot run with it")
+        })
     };
-    let managed = blocks(managed_files(managed));
-    let files = blocks(settings_files(cwd, user));
+    let managed = read(managed_files(managed))?;
+    let files = read(settings_files(
+        cwd,
+        user,
+        env("CLAUDE_CONFIG_DIR").is_some(),
+        &args,
+    ))?;
     let yours_block = yours_env.map(|env| ("your `--settings`".to_string(), env));
-    let set_by = |variable: &str| {
-        managed
-            .iter()
-            .chain(&yours_block)
-            .chain(&files)
-            .find_map(|(source, env)| Some((source.as_str(), value_of(env, variable)?)))
-    };
+    let set_by =
+        |variable: &str| set_in(managed.iter().chain(&yours_block).chain(&files), variable);
 
     let refused = |source: &str, variable: &str| {
         format!(
             "{source} sets {variable}, which would take the session past mmate: a profile cannot run with it"
         )
     };
-    // The shell's base URL is replaced by the launcher; a settings file's is applied over it.
-    if let Some((source, url)) = set_by("ANTHROPIC_BASE_URL")
-        && !url.is_empty()
-    {
-        return Err(refused(source, "ANTHROPIC_BASE_URL"));
-    }
-    for variable in CLOUDS {
-        let (source, value) = match set_by(variable) {
-            Some(set) => set,
-            None => ("your environment", env(variable).unwrap_or_default()),
-        };
-        if !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false") {
-            return Err(refused(source, variable));
-        }
+    // No base URL of a setting's is taken on a profile.
+    if let Some((source, variable)) = sends_around(set_by, &env, |_| false) {
+        return Err(refused(source, variable));
     }
     // Managed settings outrank `--settings`, so their value would replace ours.
     if let Some((source, _)) = managed
@@ -232,15 +295,9 @@ pub fn with_header(
 
     // Remote Control takes `--settings` only as a file, and given one it leaves out its own, which turns on auto-compact
     // for the sessions it starts from a project (ADR 0038). So the header goes in the environment they inherit, which
-    // any `env` block would replace, the global config's included.
+    // any `env` block would replace.
     if remote {
-        let global = match env("CLAUDE_CONFIG_DIR") {
-            Some(_) => user.join(".claude.json"),
-            None => user.with_file_name(".claude.json"),
-        };
-        // Claude Code reads the older `.config.json` of its folder instead when that one exists.
-        let global = blocks(vec![user.join(".config.json"), global]);
-        let mut all = yours_block.iter().chain(&files).chain(&global);
+        let mut all = yours_block.iter().chain(&files);
         return match all.find(|(_, env)| value_of(env, HEADERS).is_some()) {
             Some((source, _)) => Err(format!(
                 "{source} sets {HEADERS}, which would replace the profile's header in the sessions Remote Control starts: set those headers in your environment instead"
@@ -382,6 +439,15 @@ mod tests {
         // The shell's, and the profile of the session this one started from is replaced.
         let shell = [(HEADERS, "A: 1\nX-Mmate-Profile: other")];
         assert_eq!(headers(&shell).2, "A: 1\nx-mmate-profile: u");
+        // So does the global config's, which any settings file outranks.
+        set(&dir, ".claude.json", json!({ HEADERS: "Global: 1" }));
+        assert_eq!(
+            headers(&[(HEADERS, "A: 1")]).2,
+            "Global: 1\nx-mmate-profile: u"
+        );
+        // With a `--settings` of yours that sets none, the profile's header would be lost to it.
+        let why = run(&dir, &["--settings", "{}"], &[]).unwrap_err();
+        assert!(why.contains(".claude.json sets"), "{why}");
         // A settings file replaces the shell's variable, and the local one outranks the shared and the user's.
         set(&dir, "user/settings.json", json!({ HEADERS: "User: 1" }));
         assert_eq!(
@@ -508,6 +574,9 @@ mod tests {
         let base =
             json!({ "env": { "ANTHROPIC_BASE_URL": "https://api.anthropic.com" } }).to_string();
         assert!(error(&["--settings", &base], &[]).contains("ANTHROPIC_BASE_URL"));
+        // Empty is not unset: Claude Code then asks Anthropic over HTTPS, around mmate (2.1.358).
+        let empty = json!({ "env": { "ANTHROPIC_BASE_URL": "" } }).to_string();
+        assert!(error(&["--settings", &empty], &[]).contains("ANTHROPIC_BASE_URL"));
         set(
             &dir,
             "user/settings.json",
@@ -529,6 +598,25 @@ mod tests {
             let settings = json!({ "env": env }).to_string();
             assert!(error(&["--settings", &settings], &[]).contains("CLAUDE_CODE_USE_BEDROCK"));
         }
+        // The global config too: beside `~/.claude`, or inside `CLAUDE_CONFIG_DIR`, where a `.config.json`, even an
+        // empty one, is read instead of it.
+        set(
+            &dir,
+            ".claude.json",
+            json!({ "ANTHROPIC_BASE_URL": "http://x" }),
+        );
+        assert!(error(&[], &[]).contains(".claude.json sets ANTHROPIC_BASE_URL"));
+        let moved = [("CLAUDE_CONFIG_DIR", "user")];
+        assert!(run(&dir, &[], &moved).is_ok());
+        set(
+            &dir,
+            "user/.claude.json",
+            json!({ "ANTHROPIC_BASE_URL": "http://x" }),
+        );
+        assert!(error(&[], &moved).contains("ANTHROPIC_BASE_URL"));
+        set(&dir, "user/.config.json", json!({}));
+        assert!(run(&dir, &[], &moved).is_ok());
+        assert!(run(&dir, &[], &[]).is_ok());
         set(
             &dir,
             "managed/managed-settings.json",
