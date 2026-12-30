@@ -81,7 +81,7 @@ A base URL or a cloud switch in those settings cannot be taken over either, and 
 
 Measured with 2.1.358 on Windows against stand-ins (2026-12-30). Through mmate, from `mmate claude` and from the shim: another base URL got the request with the login token; an empty one sent Claude Code to `https://api.anthropic.com`, a tunnel the router does not read; Bedrock and Vertex switches, in settings or in the shell, went to their own endpoints. A base URL in the shell did not survive: the request reached the router.
 
-What Claude Code ignores is not refused, or Claude Desktop would be locked out by a setting with no effect (`host_ignores`). Claude Code alone, each of user, global, project, local and `--settings`:
+In a plain launch, what Claude Code ignores is not refused, or Claude Desktop would be locked out by a setting with no effect (`host_ignores`; `mmate run` counts every setting). Claude Code alone, each of user, global, project, local and `--settings`:
 
 | Started by | Base URL in settings | Cloud switch: user, global, `--settings` | Cloud switch: project, local |
 |---|---|---|---|

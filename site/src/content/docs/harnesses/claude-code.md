@@ -322,11 +322,11 @@ the shims) shows no band. It warns only when Claude Desktop's own Claude Code ru
   in your shell counts too; a base URL there is simply replaced. The message says where it is set.
   - `mmate claude` and the shim accept two base URLs: the router's own address, and `http://api.anthropic.com` unless a
     [proxy](#remote-control) keeps the router as the base URL. `mmate run` accepts none.
-  - What Claude Code ignores does not count. A Claude Desktop session takes no base URL from these settings, and no
-    cloud switch from a project's files. Under a host that sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, it takes
-    neither from any of them. Managed settings always count.
-  - A command that asks no model (`--version`, `mcp list`, `plugin list`, `auth status`, `update`, `logs` and the like) runs
-    anyway.
+  - For `mmate claude` and the shim, what Claude Code ignores does not count. A Claude Desktop session takes no base
+    URL from these settings, and no cloud switch from a project's files. Under a host that sets
+    `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST`, it takes neither from any of them. Managed settings always count.
+  - They also run a command that asks no model (`--version`, `mcp list`, `plugin list`, `auth status`, `update`, `logs`
+    and the like).
   - A settings file that Claude Code reads and mmate cannot stops the launch too.
   - `mmate doctor` reports what `mmate claude` would refuse in the folder and shell you run it in, not what `mmate run`
     or a Claude Desktop session would.
