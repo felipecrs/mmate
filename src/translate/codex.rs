@@ -16,7 +16,10 @@ const PREFIX: &str = "mm1:";
 fn pack(block: &Value) -> String {
     let doc = match block["type"] == "redacted_thinking" {
         true => json!({ "r": block["data"] }),
-        false => json!({ "t": block["thinking"], "s": block["signature"] }),
+        // Some providers send no signature: an empty one, so the thinking still comes back.
+        false => {
+            json!({ "t": block["thinking"].as_str().unwrap_or(""), "s": block["signature"].as_str().unwrap_or("") })
+        }
     };
     format!(
         "{PREFIX}{}",
@@ -1626,6 +1629,9 @@ mod tests {
             |output: &Value| request(&json!({ "input": output }))["messages"][0]["content"].clone();
         let whole = message(&json!({ "content": content }), &Names::default());
         assert_eq!(back(&whole["output"]), json!(content));
+        let unsigned = json!({ "content": [{ "type": "thinking", "thinking": "hm" }] });
+        let unsigned = message(&unsigned, &Names::default());
+        assert_eq!(back(&unsigned["output"]), json!([thought("hm", "")]));
 
         let mut s = Stream::new("m", Names::default());
         let mut out = vec![];
