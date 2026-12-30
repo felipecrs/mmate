@@ -1,7 +1,9 @@
 //! A tool call a chat model wrote into its text, made into the call. DeepSeek writes
 //! `<｜DSML｜invoke name="…"><｜DSML｜parameter name="…" string="true|false">…`
 //! ([its encoding](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/main/encoding/README.md)); when it
-//! leaves the `｜DSML｜` marker out, the server's parser sees plain text, and the turn ends with nothing to run.
+//! leaves the `｜DSML｜` marker out, the server's parser sees plain text, and the turn ends with nothing to run. GLM
+//! writes `<tool_call>name<arg_key>…</arg_key><arg_value>…</arg_value></tool_call>`
+//! ([its template](https://huggingface.co/zai-org/GLM-4.5/blob/main/chat_template.jinja)).
 //!
 //! Text becomes a command that runs, so it has to be a call and nothing else: at the start of a line, outside a code
 //! block, the last thing in a reply the model finished, naming an offered tool, giving every argument that tool
@@ -10,8 +12,9 @@
 use serde_json::{Map, Value};
 
 /// What a block of calls opens with.
-const OPENERS: [&str; 4] = [
+const OPENERS: [&str; 5] = [
     "<invoke name=",
+    "<tool_call>",
     "<function_calls>",
     "<tool_calls>",
     "<｜DSML｜",
@@ -76,7 +79,9 @@ const ENDS: [&str; 9] = [
 /// [`parse`] did not make is a call left unrun. A closing tag alone is a model talking about the format.
 pub fn ends_a_call(text: &str) -> bool {
     let text = text.trim_end();
-    (text.contains("<invoke name=") || text.contains("｜DSML｜invoke name="))
+    ["<invoke name=", "｜DSML｜invoke name=", "<tool_call>"]
+        .iter()
+        .any(|open| text.contains(open))
         && ENDS.iter().any(|end| text.ends_with(end))
 }
 
@@ -142,16 +147,38 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
     let (invoke, end_invoke) = (format!("<{m}invoke name=\""), format!("</{m}invoke>"));
     let (parameter, end_parameter) = (format!("<{m}parameter name=\""), format!("</{m}parameter>"));
     let mut calls = vec![];
-    while let Some(r) = rest.strip_prefix(&invoke) {
-        let (name, r) = r.split_once("\">")?;
+    loop {
+        // DeepSeek names the tool in an attribute, GLM in the text before its first argument.
+        let (glm, name, r, open, close, end) = if let Some(r) = rest.strip_prefix(&invoke) {
+            let (name, r) = r.split_once("\">")?;
+            (false, name, r, &*parameter, &*end_parameter, &*end_invoke)
+        } else if let Some(r) = rest.strip_prefix("<tool_call>") {
+            let (name, r) = r.split_at(r.find('<')?);
+            (
+                true,
+                name.trim_end(),
+                r,
+                "<arg_key>",
+                "</arg_value>",
+                "</tool_call>",
+            )
+        } else {
+            break;
+        };
         // A model calls the tool by the name it was told, which may be the short one.
         let name = super::long_name(name, tools);
         let schema = &tools.iter().find(|t| t["name"] == name)?["input_schema"];
         let mut input = Map::new();
         let mut r = r.trim_start();
-        while let Some(p) = r.strip_prefix(&parameter) {
-            let (head, p) = p.split_once('>')?;
-            let (key, attributes) = head.split_once('"')?;
+        while let Some(p) = r.strip_prefix(open) {
+            let (key, attributes, p) = if glm {
+                let (key, p) = p.split_once("</arg_key>")?;
+                (key, "", p.trim_start().strip_prefix("<arg_value>")?)
+            } else {
+                let (head, p) = p.split_once('>')?;
+                let (key, attributes) = head.split_once('"')?;
+                (key, attributes, p)
+            };
             // The format has no escaping: a name the tool does not take is likely part of a value cut short.
             let declared = schema["properties"].as_object();
             if declared.is_some_and(|d| !d.contains_key(key)) {
@@ -159,10 +186,9 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
             }
             // A value may hold the closing tag (a file about this format), so it ends at the one that the next
             // argument, or the end of the call, follows.
-            let (value, after) = p.match_indices(&end_parameter).find_map(|(i, _)| {
-                let after = p[i + end_parameter.len()..].trim_start();
-                (after.starts_with(&parameter) || after.starts_with(&end_invoke))
-                    .then_some((&p[..i], after))
+            let (value, after) = p.match_indices(close).find_map(|(i, _)| {
+                let after = p[i + close.len()..].trim_start();
+                (after.starts_with(open) || after.starts_with(end)).then_some((&p[..i], after))
             })?;
             let value = argument(value, attributes, &schema["properties"][key])?;
             if input.insert(key.into(), value).is_some() {
@@ -170,7 +196,7 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
             }
             r = after;
         }
-        rest = r.strip_prefix(&end_invoke)?.trim_start();
+        rest = r.strip_prefix(end)?.trim_start();
         let required = schema["required"].as_array().into_iter().flatten();
         if !required
             .filter_map(Value::as_str)
@@ -335,6 +361,47 @@ mod tests {
         ] {
             assert_eq!(parse(&block, &tools()), None, "{block}");
         }
+    }
+
+    #[test]
+    fn glms_call_is_read_in_both_its_templates() {
+        // GLM-4.5 breaks lines, GLM-4.7 and later do not; strings are raw and the rest is JSON.
+        for block in [
+            "<tool_call>Run\n<arg_key>command</arg_key>\n<arg_value>ls\n-a</arg_value>\n\
+             <arg_key>timeout</arg_key>\n<arg_value>5</arg_value>\n</tool_call>",
+            "<tool_call>Run<arg_key>command</arg_key><arg_value>ls\n-a</arg_value>\
+             <arg_key>timeout</arg_key><arg_value>5</arg_value></tool_call>",
+        ] {
+            assert_eq!(
+                parse(block, &tools()),
+                Some(vec![(
+                    "Run".into(),
+                    json!({ "command": "ls\n-a", "timeout": 5 })
+                )]),
+                "{block}"
+            );
+        }
+        let two = "<tool_call>Read</tool_call>\n<tool_call>Read\n</tool_call>";
+        assert_eq!(parse(two, &tools()), None);
+        let wrapped = format!("<tool_calls>\n{two}\n</tool_calls>");
+        assert_eq!(parse(&wrapped, &tools()).unwrap().len(), 2);
+        let ok = "<tool_call>Run<arg_key>command</arg_key><arg_value>ls</arg_value></tool_call>";
+        for block in [
+            ok.replace("Run", "Delete"),
+            ok.replace("command", "timeout"),
+            ok.replace("</tool_call>", ""),
+            ok.replace("<tool_call>Run", "<tool_call>"),
+            format!("{ok}\nThat is how you would call it."),
+            "<tool_call>Run<arg_key>command</arg_key><arg_value>ls</arg_value><arg_key>cwd</arg_key>\
+             <arg_value>/</arg_value></tool_call>"
+                .into(),
+        ] {
+            assert_eq!(parse(&block, &tools()), None, "{block}");
+        }
+        assert_eq!(opening("Now.\n<tool_call>Run", 0), Some(5));
+        assert_eq!(opening("```\n<tool_call>Run", 0), None);
+        // A wrapped one that is not made is left unrun.
+        assert!(ends_a_call(&wrapped));
     }
 
     #[test]

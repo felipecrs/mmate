@@ -21,13 +21,19 @@ const ORPHAN: &str = "Taking the screenshot.</arg_key><arg_value>(() => 1)()</ar
 const INVOKE: &str = "Let me check.\n\n<invoke name=\"PowerShell\">\n<parameter name=\"command\">$x = \"a\"\n$x</parameter>\n\
     <parameter name=\"description\">Show x</parameter>\n</invoke>";
 
+/// GLM's own format, as its template writes it since GLM-4.7.
+const GLM: &str = "Let me check.\n\n<tool_call>PowerShell<arg_key>command</arg_key><arg_value>$x = \"a\"\n$x</arg_value>\
+    <arg_key>description</arg_key><arg_value>Show x</arg_value></tool_call>";
+
 /// Answers in the chat API: the leaked text for a prompt that says "leak", a plain answer otherwise.
 async fn upstream(req: Request<Body>) -> Response<Body> {
     let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    let text = if body.to_string().contains("written call") {
+    let text = if body.to_string().contains("glm call") {
+        GLM
+    } else if body.to_string().contains("written call") {
         INVOKE
     } else if body.to_string().contains("orphan") {
         ORPHAN
@@ -172,6 +178,13 @@ async fn a_tool_call_left_in_the_text_is_an_error_to_retry_not_the_end_of_the_tu
     let reply: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(reply["stop_reason"], "tool_use", "{body}");
     assert_eq!(reply["content"][1]["input"]["description"], "Show x");
+
+    // So is GLM's.
+    for stream in [true, false] {
+        let (status, body) = ask_with(router, "glm call", stream, json!([powershell()])).await;
+        assert!(status == 200 && body.contains("tool_use"), "{body}");
+        assert!(!body.contains("<tool_call>"), "{body}");
+    }
 
     // A reply cut short may not hold all the model meant to run.
     let cut = "written call, interrupted";

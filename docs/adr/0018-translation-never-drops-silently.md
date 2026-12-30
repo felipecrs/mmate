@@ -78,10 +78,18 @@ session store of the router. A feature that needs memory gets an ADR first.
   and none it does not declare. A reply that stopped for any reason but `stop`, a call or an end-of-sequence token
   ([DeepSeek](https://api-docs.deepseek.com/api/create-chat-completion) also has `aborted` and
   `insufficient_system_resource`) runs nothing. Several calls need their wrapper. In a request with tools, anything
-  else that holds an `<invoke>` and ends in a closing tag is still the error to retry. The format has no escaping, so
-  an argument written to look like the end of one call and the start of another reads as two. The harness's permissions
-  and Auto mode apply to a rebuilt call as to any other. A reply that quotes such a block, outside a code block, as its
-  very last words would run it.
+  else that holds an `<invoke>` or a `<tool_call>` and ends in a closing tag is still the error to retry. The format
+  has no escaping, so an argument written to look like the end of one call and the start of another reads as two. The
+  harness's permissions and Auto mode apply to a rebuilt call as to any other. A reply that quotes such a block,
+  outside a code block, as its very last words would run it.
+- 2026-12-30 ([#91](https://github.com/felipecrs/mmate/issues/91)): a whole GLM call,
+  `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`, is made under the same rules, where it
+  was only retried. [GLM's template](https://huggingface.co/zai-org/GLM-4.5/blob/main/chat_template.jinja) writes a
+  string as it is and anything else as JSON, so the tool's schema says which. GLM-4.5 breaks lines between the tags and
+  [GLM-4.7](https://huggingface.co/zai-org/GLM-4.7/blob/main/chat_template.jinja) does not; both are read. GLM has no
+  wrapper of its own, so two calls are retried unless one surrounds them. Its later templates also write a call right
+  after the prose, with no line break: that one does not start a line, and is still retried. So is a call whose head
+  the server ate (#22).
 - A stream is held back only from where such a block may start, with `ping` events meanwhile. Everything else streams
   as before.
 - This is the router's. The VS Code extension, which translates in its own process, shows such a call as text, as
