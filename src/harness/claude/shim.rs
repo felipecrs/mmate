@@ -147,12 +147,13 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 /// binary takes over its listening socket, and the router it replaces gives requests and `CONNECT` tunnels in
 /// flight 30 s to end (`main`).
 pub fn shared_router(cfg: &Config) -> Result<String, String> {
-    shared_router_by(cfg, spawn_router)
+    shared_router_by(cfg, PATIENCE, spawn_router)
 }
 
-/// `shared_router`, told how to start a router: a test stands in for that.
+/// `shared_router`, told how long to be patient and how to start a router: a test stands in for both.
 fn shared_router_by(
     cfg: &Config,
+    patience: Duration,
     spawn: impl Fn(&str) -> Result<(), String>,
 ) -> Result<String, String> {
     if cfg.listen.port == 0 {
@@ -161,30 +162,40 @@ fn shared_router_by(
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let (mut refused, mut started) = (None, false);
     let mut waits = 0;
-    let mut deadline = Instant::now() + PATIENCE;
+    let mut deadline = Instant::now() + patience;
     while waits < 60 {
         match ask(&host_port, "/__healthz", WAIT) {
-            Some(reply) => match router_in(&reply) {
-                Some(router) => match not_outdated(&host_port, &router, VERSION) {
-                    Ok(()) => return Ok(format!("http://{host_port}")),
-                    // It may have been upgraded a moment ago: an on-demand router then hands over to a successor, which
-                    // it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
-                    Err(why) => refused = Some(why),
-                },
-                // Something else holds the port, whether it says something else, closes, or says nothing for the whole
-                // wait: the router started now could never bind it.
-                None if !started && refused.is_none() => return Err(port_taken(cfg.listen.port)),
-                // A router that was started, or did answer, can cut a reply or be silent for long, as while it starts
-                // or hands over.
-                None if Instant::now() >= deadline => break,
-                None => {}
-            },
+            Some(reply) => {
+                match router_in(&reply) {
+                    Some(router) => match not_outdated(&host_port, &router, VERSION) {
+                        Ok(()) => return Ok(format!("http://{host_port}")),
+                        // It may have been upgraded a moment ago: an on-demand router then hands over to a successor,
+                        // which it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
+                        Err(why) => refused = Some(why),
+                    },
+                    // Something else holds the port, whether it says something else, closes, or says nothing for the
+                    // whole wait: the router started now could never bind it. A router that exits closes its listener
+                    // before its connections, so a port that no longer accepts is free for the next round to take.
+                    None if !started
+                        && refused.is_none()
+                        && TcpStream::connect(&host_port).is_ok() =>
+                    {
+                        return Err(port_taken(cfg.listen.port));
+                    }
+                    None => {}
+                }
+                // A router that was started, or did answer, can cut a reply, be silent or still be the old one for long,
+                // as while it starts or hands over.
+                if Instant::now() >= deadline {
+                    break;
+                }
+            }
             None if !started => {
                 spawn(&host_port)?;
                 // Nothing listens any more, so an older router that answered is gone. The one started now gets the
                 // whole wait.
                 (refused, started, waits) = (None, true, 0);
-                deadline = Instant::now() + PATIENCE;
+                deadline = Instant::now() + patience;
             }
             None => {}
         }
@@ -1445,6 +1456,59 @@ mod tests {
         assert!(ended.unwrap_err().contains("another program"));
     }
 
+    /// Serves `listener` as a router whose health check says `body`, each time after `delay`.
+    fn stand_in(
+        listener: std::net::TcpListener,
+        body: String,
+        delay: impl Fn() -> Duration + Copy + Send + 'static,
+    ) {
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0u8; 256]);
+                    std::thread::sleep(delay());
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\n\r\n{body}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_router_that_exits_during_the_health_check_is_replaced() {
+        let exiting = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = exiting.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = exiting.accept().unwrap();
+            let _ = s.read(&mut [0u8; 256]);
+            drop(exiting);
+            drop(s);
+        });
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        let url = shared_router_by(&cfg, PATIENCE, |host_port| {
+            let listener = std::net::TcpListener::bind(host_port).unwrap();
+            let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
+            stand_in(listener, new, || Duration::ZERO);
+            Ok(())
+        });
+        assert!(url.is_ok(), "{url:?}");
+    }
+
+    #[test]
+    fn an_older_router_that_answers_slowly_is_refused_at_the_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        stand_in(listener, r#"{"ok":true,"pid":1}"#.into(), || {
+            Duration::from_millis(500)
+        });
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        let asked = Instant::now();
+        let e = shared_router_by(&cfg, Duration::from_secs(1), |_| Ok(())).unwrap_err();
+        assert!(e.contains("older mmate"), "{e}");
+        // Sixty rounds would take 45 s.
+        assert!(asked.elapsed() < WAIT, "{:?}", asked.elapsed());
+    }
+
     /// A router just started may be busy for long: one silent health check does not end the launch.
     #[test]
     fn a_router_started_now_may_answer_after_a_silent_health_check() {
@@ -1453,21 +1517,12 @@ mod tests {
         drop(free);
         let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
         // Stands in for the router: it listens at once and answers only once a whole health check has passed.
-        let url = shared_router_by(&cfg, |host_port| {
+        let url = shared_router_by(&cfg, PATIENCE, |host_port| {
             let listener = std::net::TcpListener::bind(host_port).unwrap();
             let ready = Instant::now() + WAIT + Duration::from_secs(2);
-            std::thread::spawn(move || {
-                for mut s in listener.incoming().flatten() {
-                    std::thread::spawn(move || {
-                        let mut request = [0u8; 256];
-                        let _ = s.read(&mut request);
-                        std::thread::sleep(ready.saturating_duration_since(Instant::now()));
-                        let _ = write!(
-                            s,
-                            "HTTP/1.1 200 OK\r\n\r\n{{\"ok\":true,\"pid\":2,\"version\":\"{VERSION}\"}}"
-                        );
-                    });
-                }
+            let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
+            stand_in(listener, new, move || {
+                ready.saturating_duration_since(Instant::now())
             });
             Ok(())
         });
