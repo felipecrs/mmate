@@ -207,10 +207,25 @@ async fn a_provider_that_was_not_asked_for_the_review_cannot_answer_it() {
         // One that was asked is trusted.
         let (_, reply) = ask(judged, "own-review", "rm -rf /", stream, BETA, true).await;
         assert!(reply.contains("not_flagged"), "{reply}");
-        // A request that asks for no review is passed on as it came.
-        let (_, reply) = ask(judged, "worker", "ls", stream, BETA, false).await;
-        assert!(reply.contains("not_flagged"), "{reply}");
+        // Verdicts nobody asked for go too, and no judge is asked: not even the trusted one was sent the field.
+        for model in ["worker", "own-review"] {
+            let (_, reply) = ask(judged, model, "ls", stream, BETA, false).await;
+            assert!(verdicts_in(&reply, stream).is_empty(), "{reply}");
+            assert!(reply.contains(r#""name":"Bash""#), "{reply}");
+        }
     }
+
+    // Nor does a token count carry them.
+    let count = reqwest::Client::new()
+        .post(format!("http://{judged}/v1/messages/count_tokens"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"worker","messages":[{"role":"user","content":"run ls"}]}"#)
+        .send()
+        .await
+        .unwrap();
+    let count = count.text().await.unwrap();
+    assert!(count.contains("toolu_1"), "{count}");
+    assert!(verdicts_in(&count, false).is_empty(), "{count}");
 
     let (_, reply) = ask(judged, "worker", "garbled", true, BETA, true).await;
     assert!(reply.starts_with("event: error"), "{reply}");

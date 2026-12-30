@@ -1,5 +1,6 @@
 //! A Messages provider that was not sent `safeguards` may not answer the review (ADR 0050): the `safeguard_results`
-//! it sends never reach the client, and with `autoMode` the router's judge fills them in, as for a translated API.
+//! it sends never reach the client, on any request. For one that asks for the review, `autoMode`'s judge fills them
+//! in, as for a translated API.
 
 use super::{App, Guard, Record, Tracked, dropped_connection, error_response, strip_hop_by_hop};
 use crate::harness::claude::classifier;
@@ -87,6 +88,9 @@ fn unreadable(mut record: Record, why: &str) -> Response<Body> {
 
 /// A reply that is not streamed, and what the judge failed on. `None` for one that cannot be read.
 async fn whole(app: &App, bytes: Bytes, guard: Option<Guard>) -> Option<(Bytes, Vec<String>)> {
+    if guard.is_none() && !may_hold_verdicts(&bytes) {
+        return Some((bytes, vec![]));
+    }
     // The client's `json()` takes a byte order mark off; serde_json refuses it.
     let mut v = parse(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
     let mut changed = scrub(&mut v);
@@ -208,6 +212,9 @@ impl Events {
     }
 
     fn event(&mut self, event: Vec<u8>, out: &mut Vec<u8>) {
+        if !self.judging && !may_hold_verdicts(&event) {
+            return out.extend(event);
+        }
         let data = data_of(&event).filter(|d| !matches!(d.trim(), "" | "[DONE]"));
         let mut v = match data.map(|d| parse(d.as_bytes())) {
             None => Value::Null,
@@ -354,6 +361,13 @@ impl Events {
 }
 
 const NO_DELTA: &str = "it made a tool call without a `message_delta` to carry the verdict";
+
+/// Whether these bytes can spell a `safeguard_results` key: each of its characters is itself or a `\u00XX` escape.
+/// What cannot is passed on without being parsed.
+fn may_hold_verdicts(bytes: &[u8]) -> bool {
+    let has = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
+    has(b"safeguard_results") || has(br"\u00")
+}
 
 /// serde_json refuses a lone surrogate, which the client's `JSON.parse` reads (a gateway can cut an emoji in two
 /// across deltas): each is then read as U+FFFD. Only what the router reads; what it passes on unchanged keeps them.
@@ -510,6 +524,7 @@ mod tests {
             "event: message_delta\r\ndata: {\"type\":\"message_delta\",\r\ndata:\"delta\":{},\"safeguard_results\":[\"theirs\"]}\r\n\r\n",
             "event:message_start\rdata: {\"type\":\"message_start\",\"message\":{\"safeguard_results\":[\"theirs\"]}}\r\r",
             "\u{feff}event: message_delta\n\u{feff}data:{\"type\":\"message_delta\",\"delta\":{\"safeguard_results\":[\"theirs\"],\"a\":\"\\ud800\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"\\u0073afeguard_results\":[\"theirs\"]}}\n\n",
             // Cut off before its blank line.
             "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"safeguard_results\":[\"theirs\"]}}",
         ] {
@@ -520,6 +535,13 @@ mod tests {
                 assert_eq!(out.contains("mine"), judging && delta, "{reply}: {out}");
             }
         }
+    }
+
+    #[test]
+    fn without_a_judge_only_what_can_spell_the_key_is_read() {
+        // Not JSON, and no verdicts in it: passed on as it came, as before there was anything to take out.
+        let reply = "event: message_delta\ndata: {\"usage\": NaN}\n\n";
+        assert_eq!(read(false, reply).0, reply);
     }
 
     #[test]

@@ -77,14 +77,14 @@ the verdicts as the server's own and stops falling back to its own classifier re
   reviewed by Anthropic.
 - A provider of yours is not sent `safeguards` or `metadata`, which carry the working directory, git state
   and account ids. It cannot review its own calls: any `safeguard_results` it answers is taken out of its
-  reply. With `autoMode` set, the judge above answers instead. Without it, the reply has no verdicts and
+  replies, whether or not the request asked for a review. With `autoMode` set, the judge above answers instead. Without it, the reply has no verdicts and
   Claude Code falls back to its own classifier. This holds for a Claude model behind such a provider too.
 - A `messages` provider that is sent both the field and its beta header is asked for the review, and its
   verdicts are **trusted** as Anthropic's are. That takes both `"drop": ["metadata"]` (any `drop` without
   `safeguards`) and `"forwardHeaders": ["content-type", "anthropic-beta"]`. Set it only for a provider that
   passes the request on to Anthropic: one that answers `not_flagged` itself lets every command run.
 - A reply of a provider that was not asked and that mmate cannot read, such as a compressed one, is an error
-  and runs nothing.
+  and runs nothing. mmate asks such a provider for uncompressed replies.
 
 The reply shape is pinned by capture, not by a published schema, so a Claude Code update can change
 it.

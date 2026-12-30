@@ -2047,8 +2047,13 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         &plain,
         (!counting).then_some((&parsed, &parts.headers)),
     );
-    // A provider that was not asked for the review may not answer it: the router does (ADR 0050).
-    let unasked = !counting && !parsed["safeguards"].is_null() && !verdicts::asked(&p);
+    // A provider that was not sent `safeguards` may not answer with verdicts, whatever it was asked (ADR 0050).
+    let unasked = !verdicts::asked(&p);
+    if unasked {
+        // What the router has to read is asked for uncompressed.
+        let identity = HeaderValue::from_static("identity");
+        p.headers.insert("accept-encoding", identity);
+    }
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -2061,6 +2066,7 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
                 record.status = 200;
                 json_response(StatusCode::OK, &estimate)
             }
+            Ok(Ok(res)) if unasked => verdicts::relay(app.clone(), res, record, None, false).await,
             Ok(Ok(res)) => relay(res, record),
             Ok(Err(e)) if auto => {
                 record.status = 200;
@@ -2087,8 +2093,6 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     if unasked {
         let session = record.session.as_deref();
         let guard = guard_for(&app, &parsed, stuck::key(&parts.headers), session);
-        // What the router has to read is asked for uncompressed.
-        p.headers.remove("accept-encoding");
         let streaming = parsed["stream"] == true;
         let to = app.clone();
         let reply = |res, record| verdicts::relay(to, res, record, guard, streaming);
