@@ -294,12 +294,14 @@ async fn a_chat_client_reaches_every_model() {
         assert_eq!(res.status().as_u16(), 404, "{path}");
     }
     assert!(log.lock().unwrap().is_empty());
-    // Anthropic's clients and Codex still get what they got before.
+    // Anthropic's clients still get what they got before.
     list("/v1/models", true).await;
     assert_eq!(sent().0, "/native/v1/models");
     log.lock().unwrap().clear();
-    list("/v1/models?client_version=1.0.0", false).await;
-    assert_eq!(sent().0, "/native/v1/models");
+    // Codex asking for its own list is not Anthropic's: with no ChatGPT sign-in, it goes nowhere.
+    let answer = list("/v1/models?client_version=1.0.0", false).await;
+    assert!(answer.contains("ChatGPT sign-in"), "{answer}");
+    assert!(log.lock().unwrap().is_empty());
     // Through the proxy, a request to api.anthropic.com is Anthropic's, whatever its path.
     let proxied = reqwest::Client::builder()
         .proxy(reqwest::Proxy::http(format!("http://{router}")).unwrap())

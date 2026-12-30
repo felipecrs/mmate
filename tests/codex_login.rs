@@ -23,9 +23,13 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     }
     let asked: Arc<Mutex<Vec<String>>> = Default::default();
     let log = asked.clone();
+    let key: Arc<Mutex<Option<String>>> = Default::default();
+    let got = key.clone();
     // `/own` is your model, down. `/key` is the OpenAI API.
     let upstream = Router::new().fallback(move |req: Request<Body>| {
-        let path = req.uri().path().to_string();
+        let path = req.uri().path_and_query().unwrap().to_string();
+        let sent = req.headers().get("authorization");
+        *got.lock().unwrap() = sent.map(|v| v.to_str().unwrap().into());
         let status = match path.starts_with("/own") {
             true => StatusCode::INTERNAL_SERVER_ERROR,
             false => StatusCode::OK,
@@ -51,12 +55,14 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     mine.as_object_mut().unwrap().remove("auth");
     let mut plan = mine.clone();
     plan["baseUrl"] = json!(format!("http://{at}/plan"));
+    plan["auth"] = json!({ "credential": "codex" });
     // `codex/gpt-moved` is the plan's handle, moved to your provider.
     let cfg = json!({
         "listen": { "port": 0 }, "auditLog": "",
         "providers": { "mine": mine, "codex": plan, "codex-api": provider("key", "codex-api-key") },
         "models": { "m": { "provider": "mine", "id": "m" }, "codex/gpt-moved": { "provider": "mine", "id": "m" } },
-        "harnesses": { "codex": { "models": { "gpt-5.5": "m" }, "fallbackToNative": true } },
+        "harnesses": { "codex": { "models": { "gpt-5.5": "m", "gpt-moved": "codex/gpt-moved" },
+            "fallbackToNative": true } },
     });
     let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
         .await
@@ -75,14 +81,47 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     };
     let at = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     assert_eq!(ask("gpt-5.5").await, (500, at(&["/own/responses"])));
+    // `doctor` says so, since the router answers with your model's error and nothing more.
+    let gaps = || mmate::chatgpt::fallback_gaps(&Config::parse(&cfg.to_string()).unwrap());
+    assert_eq!(gaps().len(), 1);
+    assert!(
+        gaps()[0].contains("lists no \"codex/gpt-5.5\""),
+        "{:?}",
+        gaps()
+    );
+    // A name whose handle you moved still falls back to the plan: one handle, two models.
+    assert_eq!(
+        ask("gpt-moved").await,
+        (200, at(&["/own/responses", "/plan/responses"]))
+    );
     // Nor does `native` mode: a name the plan has no model for is refused, and a moved one goes to the plan.
     mmate::mode::set(Some(mmate::mode::Mode::Native), None, None).unwrap();
     assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
     assert_eq!(ask("gpt-moved").await, (200, at(&["/plan/responses"])));
     mmate::mode::set(None, None, None).unwrap();
+    // Codex's own model list is its plan's to give, not Anthropic's, and with the login's token, not the client's.
+    let listed = reqwest::Client::new()
+        .get(format!("http://{router}/v1/models?client_version=0.180.0"))
+        .header("authorization", "Bearer the-clients-own")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listed.status().as_u16(), 200);
+    let paths: Vec<String> = asked.lock().unwrap().drain(..).collect();
+    assert_eq!(paths, at(&["/plan/models?client_version=0.180.0"]));
+    assert_eq!(key.lock().unwrap().as_deref(), Some("Bearer x.e30.y"));
+    // Codex has cached no list yet, and its backend is there all the same, to ask for one.
+    assert!(Config::parse("{}").unwrap().providers.contains_key("codex"));
     // Signed in with an API key, that key is Codex's own login, and it answers.
     auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-test" }));
     let both = at(&["/own/responses", "/key/responses"]);
     assert_eq!(ask("gpt-5.5").await, (200, both));
+    // An API key has no model list, so nothing is missing.
+    assert!(gaps().is_empty());
+    // Nor for a plan that lists the name.
+    auth(json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "x.e30.y" } }));
+    let list = json!({ "models": [{ "slug": "gpt-5.5", "visibility": "list" }] });
+    std::fs::write(home.join("models_cache.json"), list.to_string()).unwrap();
+    assert!(gaps().is_empty());
     std::fs::remove_dir_all(&home).unwrap();
 }

@@ -439,6 +439,21 @@ fn a_closed_output_pipe_ends_quietly() {
 }
 
 #[test]
+fn doctor_says_when_codexs_fallback_has_nothing_to_answer_with() {
+    let config = with_model().replace(
+        r#""sources": { "codex": false },"#,
+        r#""harnesses": { "codex": { "models": { "gpt-x": "big" }, "fallbackToNative": true } },"#,
+    );
+    let doctor = Env::new(&config).run(&["doctor"]);
+    assert!(
+        doctor
+            .out()
+            .contains(r#"no fallback for "gpt-x": there is no `codex login`"#),
+        "{doctor}"
+    );
+}
+
+#[test]
 fn doctor_reports_what_a_launch_would_refuse() {
     let env = Env::new(&with_model());
     let mut c = env.command(&["doctor", "--quiet"]);

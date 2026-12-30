@@ -277,6 +277,11 @@ pub(super) fn config_checks(cfg: &Result<Config, String>) -> Vec<Check> {
             out.push(Check::fail(format!("provider {name}: {why}")));
         }
     }
+    out.extend(
+        mmate::chatgpt::fallback_gaps(cfg)
+            .into_iter()
+            .map(Check::info),
+    );
     out
 }
 

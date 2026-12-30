@@ -1609,14 +1609,41 @@ fn is_model_call(method: &Method, path: &str) -> bool {
     *method == Method::POST && (is_messages(path) || path == "/v1/messages/count_tokens")
 }
 
-/// Whether a request is from a client of Anthropic's API, or is Codex asking for its own catalog.
+/// Whether a request is from a client of Anthropic's API.
 fn from_anthropics_client(req: &Request<Body>) -> bool {
-    req.uri().host() == Some("api.anthropic.com")
-        || req.headers().contains_key("anthropic-version")
-        || req
-            .uri()
-            .query()
-            .is_some_and(|q| q.contains("client_version"))
+    req.uri().host() == Some("api.anthropic.com") || req.headers().contains_key("anthropic-version")
+}
+
+/// Codex's own model list, from the backend of its ChatGPT sign-in: only that one speaks this shape.
+async fn codex_models(app: &Arc<App>, query: &str, client: &HeaderMap) -> Response<Body> {
+    let cfg = app.cfg();
+    let Some(plan) = cfg
+        .providers
+        .get("codex")
+        .filter(|p| p.api == Api::Responses)
+    else {
+        return openai_error(
+            StatusCode::NOT_FOUND,
+            "mmate: no ChatGPT sign-in of Codex's to list models from (or `sources.codex` is off)",
+        );
+    };
+    if let Some(message) = crate::auth::missing_key("codex", plan) {
+        return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
+    }
+    let env = |n: &str| crate::auth::env(n);
+    let credential = |n: &str| crate::auth::api_key(n);
+    let headers = crate::upstream::headers(client, None, plan, &env, &credential);
+    let mut record = Record::new(app, &Method::GET, "/v1/models", None);
+    record.harness = Some("codex");
+    record.target = "codex".into();
+    app.forward(
+        record,
+        plan.url(&format!("/models?{query}")),
+        Method::GET,
+        headers,
+        reqwest::Body::default(),
+    )
+    .await
 }
 
 /// The models as OpenAI lists them, or the one asked for.
@@ -1691,7 +1718,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .or_else(|| path.strip_prefix("/models"))
         && (rest.is_empty() || rest.starts_with('/'))
     {
-        return chat_models(&app.cfg(), rest.strip_prefix('/'));
+        return match req.uri().query() {
+            // Asked for when mmate gave Codex no catalog, as in `native` mode. Passed on to Anthropic it failed, and
+            // took any key Codex sent with it.
+            Some(query) if rest.is_empty() && query.contains("client_version") => {
+                codex_models(&app, query, req.headers()).await
+            }
+            _ => chat_models(&app.cfg(), rest.strip_prefix('/')),
+        };
     }
     let query = req
         .uri()
@@ -2324,28 +2358,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         "codex",
         crate::upstream::session_of(&parts.headers, Some(&parsed)).as_deref(),
     ) == crate::mode::Mode::Native;
-    let codexs = format!("codex/{asked}");
-    let plan_model = crate::config::Model::from_input("codex", &asked, &Default::default());
-    let api_key_model = crate::config::Model::from_input("codex-api", &asked, &Default::default());
-    // Only the login's own provider: `resolve` also finds a model by its upstream id, and a handle can be overridden.
-    let own = || {
-        let found = cfg.resolve(&codexs);
-        if found.as_ref().is_some_and(|r| r.provider_name == "codex") {
-            return found;
-        }
-        // A ChatGPT sign-in saves an API key beside its tokens and never uses it. Its plan still has a name whose
-        // handle a `models` entry moved elsewhere.
-        let (provider_name, model) = match crate::chatgpt::signed_in() {
-            true => ("codex", found.map(|_| &plan_model)?),
-            false => ("codex-api", &api_key_model),
-        };
-        Some(Resolved {
-            handle: &codexs,
-            provider_name,
-            provider: cfg.providers.get(provider_name)?,
-            model,
-        })
-    };
+    let login = crate::chatgpt::Own::new(&asked);
+    let own = || login.resolve(&cfg);
     if native {
         let Some(own) = own() else {
             let why = format!(
@@ -2367,7 +2381,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .then(own)
         .flatten()
         .filter(|own| {
-            own.handle != r.handle
+            // A `models` entry may move the plan's own handle: then the two share it and are not one model.
+            (own.handle, own.provider_name) != (r.handle, r.provider_name)
                 && crate::auth::missing_key(own.provider_name, own.provider).is_none()
         });
     let Some(own) = own else {
