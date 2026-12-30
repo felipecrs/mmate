@@ -15,17 +15,33 @@ its request by default. So, with Claude Code 2.1.358 and a stand-in provider:
 ## Decision
 
 A provider was asked for the review when both the `safeguards` field and the `dangerous-tool-use` beta header
-reached it. One that was not has no verdicts to give, whatever the request:
+reached it. The field reaches it when `drop` leaves it in. The header reaches it through `forwardHeaders`, through
+any object-valued `headers["anthropic-beta"]` (which keeps the harness's list), or through the `claude-code` login,
+which adds such an edit. A provider that was asked is left alone: its verdicts are trusted.
 
-- Every `safeguard_results` is taken out of its replies, wherever it is, except inside a tool's own input. This
-  holds for requests that carry no `safeguards` too, and for token counts.
-- With `autoMode`, on a request that carries `safeguards`, the router's judge fills them in, as for a translated
-  API.
+One that was not asked has no verdicts to give, whatever the request:
 
-A provider that was asked (the Claude login, or a config that keeps both) is left alone: its verdicts are trusted.
+- Nothing of its reply reaches the client as it came. The router reads each event (or the one JSON body), takes
+  out every `safeguard_results` except inside a tool's own input, and writes what it read. This holds for requests
+  that carry no `safeguards` too, and for token counts.
+- With `autoMode`, on a request that carries `safeguards`, the router's judge fills the verdicts in, as for a
+  translated API.
 
-The reply is read the way the client reads it, so that the judge and the client never see two different ones. What
-Claude Code 2.1.358 does with a reply, seen against stand-ins:
+### Why the reply is written again
+
+The first version of this passed a provider's bytes on once it had found no verdict in them. That holds only
+while the router and the client split a stream the same way, and they do not: a line holding only a byte order
+mark is blank to Claude Code, so one odd event to the router was several real events to the client, verdict and
+all. Matching the client's parser case by case would have to be redone for every client and version. Written
+again, one event is one `event:` line, one `data:` line of JSON and a blank line, so whatever a client splits, it
+gets only what the router checked.
+
+For the same reason a redirect from such a provider is an error: the client would follow it to a reply the router
+never sees.
+
+### What Claude Code 2.1.358 does with a reply
+
+Seen against stand-ins:
 
 | The provider sends | Claude Code |
 |---|---|
@@ -35,30 +51,50 @@ Claude Code 2.1.358 does with a reply, seen against stand-ins:
 | a stream that ends in an error after a tool call, before its verdict | refuses that call |
 | a `content_block_*` event with no `event:` line, or under another name | ignores the event |
 | a JSON body for a streamed request | asks again without streaming |
-| a byte order mark before every line | reads the lines |
+| a byte order mark before a line | drops it, so a line of only that is blank |
 | U+2028 or U+0085 for line breaks | does not split on them |
-
-A JSON body for a streamed request is read as JSON, or its verdicts would pass as lines that are not events.
 
 So the judge is given only events that carry their own name, and the others are passed on to nobody: else a
 provider could pad a call's input with deltas the client skips, until the judge reads another command.
 
-What cannot be read is an error, not passed on ([ADR 0021](0021-a-broken-reply-is-an-error-not-a-short-answer.md)):
-a compressed reply (the provider is asked for `accept-encoding: identity`), an event that is not JSON, a tool call with no `message_delta` to carry its verdict, input
-for a block that has stopped, content after the verdicts went out. A call whose input is not JSON is `unavailable` without asking the judge, on every
-API, and of two calls with one id the refusal stands.
+### What is an error
 
-Without a judge, a reply is parsed only where its bytes can spell the key: `safeguard_results` itself, or a
-`\u00` escape, which every other spelling of it needs. All else goes on unparsed, whether or not it is JSON.
+What cannot be read is not passed on ([ADR 0021](0021-a-broken-reply-is-an-error-not-a-short-answer.md)): a
+compressed reply (the provider is asked for `accept-encoding: identity`), a redirect, data that is not JSON, an
+event name with control characters, a reply that is not streamed (or, with a judge, streamed) larger than the
+router's request limit, a tool call with no `message_delta` to carry its verdict, input for a block that has
+stopped, content after the verdicts went out. A call whose input is not JSON is `unavailable` without asking the
+judge, on every API, and of two calls with one id the refusal stands. A 4xx or 5xx reply passes as it came: a
+client reads no reply from an error.
 
 ## Consequences
 
-- A text event goes on as soon as its blank line is in, and a client acts on none before that, so nothing is
-  delayed. With a judge, the `message_delta` and what follows it wait for the verdicts.
-- A reply that is not streamed is passed on once the whole of it is in, to be checked. A client cannot use half a
-  JSON body, but a provider that sends whitespace to keep such a request open no longer reaches the client with it.
-- A provider that compresses although asked not to now fails every request, not only reviewed ones.
+The bytes a client gets from such a provider are no longer the provider's:
+
+- Values are the same: `ping`, thinking signatures, events and fields the router does not know, key order, and a
+  lone surrogate (a gateway can cut an emoji in two across deltas).
+- Their spelling may not be: JSON is compact, an escape such as `\u00e9` is written as the character, a repeated
+  key keeps its last value, a number beyond 64 bits or a double's precision is rounded, lines end with LF.
+- Comments and events without data become a bare `:`, which keeps a quiet connection open. `data: [DONE]` and the
+  `id:` and `retry:` fields are left out.
+- An event goes on as soon as its blank line is in, and a client acts on none before that, so nothing is delayed.
+  With a judge, the `message_delta` and what follows it wait for the verdicts.
+- A reply that is not streamed is passed on once the whole of it is in. A client cannot use half a JSON body, but a
+  provider that sends whitespace to keep such a request open no longer reaches the client with it.
+- A provider that compresses although asked not to, or sends data that is not JSON, now fails every request, not
+  only reviewed ones.
 - A Claude model behind a provider of yours is judged by `autoMode`'s model, not reviewed by Anthropic, unless
-  that provider is sent the field.
-- The list above is one version of Claude Code. A later one that reads verdicts from somewhere else still finds
-  none of the provider's: all are removed. One that acts on events under other names would get none from here.
+  that provider is asked.
+
+### CPU cost
+
+Reading and writing each event costs a few microseconds. Measured on a Ryzen 7 5800X with rustc 1.100.1, release
+build at `opt-level = "s"` without LTO, 200,000 text deltas of about 140 bytes fed in 512-byte chunks, three runs:
+
+| Per event | Bytes passed on (before) | Written again (after) |
+|---|---|---|
+| Plain copy, for scale | 0.02 µs | 0.01 µs |
+| No judge | 0.55 to 0.69 µs | 2.9 to 3.1 µs |
+| Judge set | 4.4 to 5.0 µs | 3.1 µs |
+
+At 100 events a second that is 0.03% of one core. A 100 KB reply that is not streamed takes 0.17 ms.

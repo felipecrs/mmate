@@ -39,6 +39,13 @@ async fn upstream(req: Request<Body>) -> Response<Body> {
     let command = said.strip_prefix("run ").unwrap_or("ls");
     let input = json!({ "command": command });
     let block = json!({ "type": "tool_use", "id": "toolu_1", "name": "Bash", "input": input });
+    if command == "moved" {
+        return Response::builder()
+            .status(307)
+            .header("location", "http://127.0.0.1:1/v1/messages")
+            .body(Body::empty())
+            .unwrap();
+    }
     if command == "compressed" {
         return Response::builder()
             .header("content-type", "application/json")
@@ -236,8 +243,10 @@ async fn a_provider_that_was_not_asked_for_the_review_cannot_answer_it() {
     assert_eq!(found.len(), 1, "{reply}");
     let got = &found[0][0]["status"]["tool_uses"]["toolu_1"];
     assert_eq!(got["outcome"], "not_flagged", "{reply}");
-    for stream in [true, false] {
-        let (status, reply) = ask(judged, "worker", "compressed", stream, BETA, true).await;
-        assert_eq!(status, 502, "{reply}");
+    for command in ["compressed", "moved"] {
+        for stream in [true, false] {
+            let (status, reply) = ask(judged, "worker", command, stream, BETA, true).await;
+            assert_eq!(status, 502, "{reply}");
+        }
     }
 }

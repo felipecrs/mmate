@@ -1,8 +1,11 @@
-//! A Messages provider that was not sent `safeguards` may not answer the review (ADR 0050): the `safeguard_results`
-//! it sends never reach the client, on any request. For one that asks for the review, `autoMode`'s judge fills them
-//! in, as for a translated API.
+//! A Messages provider that was not sent `safeguards` may not answer the review (ADR 0050). Nothing of its reply
+//! reaches the client as it came: the router reads it and writes what it read, without `safeguard_results`. So
+//! however a client splits or decodes the bytes, it gets only what was checked here. For a request that asks for the
+//! review, `autoMode`'s judge fills the verdicts in, as for a translated API.
 
-use super::{App, Guard, Record, Tracked, dropped_connection, error_response, strip_hop_by_hop};
+use super::{
+    App, Guard, MAX_BODY, Record, Tracked, dropped_connection, error_response, strip_hop_by_hop,
+};
 use crate::harness::claude::classifier;
 use crate::translate::chat::{PendingCall, tool_uses_of};
 use crate::upstream::Prepared;
@@ -23,18 +26,23 @@ pub(super) fn asked(p: &Prepared) -> bool {
             .any(|v| v.to_str().is_ok_and(|v| v.contains("dangerous-tool-use")))
 }
 
-/// The reply of a provider that was not asked, read as the events or the one JSON body it is, and passed on without
-/// its verdicts, with the judge's when there is a `guard`.
+/// The reply of a provider that was not asked, read as the events or the one JSON body it is, and written again
+/// without its verdicts, with the judge's when there is a `guard`.
 pub(super) async fn relay(
     app: Arc<App>,
-    res: reqwest::Response,
+    mut res: reqwest::Response,
     mut record: Record,
     guard: Option<Guard>,
     streaming: bool,
 ) -> Response<Body> {
     let status = res.status();
-    if !status.is_success() {
+    // A client reads no reply from an error.
+    if status.is_client_error() || status.is_server_error() {
         return super::relay(res, record);
+    }
+    // A redirect would take the client to a reply the router never sees.
+    if !status.is_success() {
+        return unreadable(record, "it is a redirect");
     }
     // reqwest decompresses nothing and the client would: what cannot be read is not passed on.
     let mut encodings = res.headers().get_all("content-encoding").iter();
@@ -52,14 +60,21 @@ pub(super) async fn relay(
     let inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>> = if streamed {
         Box::pin(events(app, res, guard, judge.clone()))
     } else {
-        let bytes = match res.bytes().await {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                let provider = record.target.clone();
-                return dropped_connection(record, &provider, &e);
+        let mut bytes = vec![];
+        loop {
+            match res.chunk().await {
+                Ok(Some(chunk)) if bytes.len() + chunk.len() <= MAX_BODY => {
+                    bytes.extend_from_slice(&chunk)
+                }
+                Ok(Some(_)) => return unreadable(record, "it is too large"),
+                Ok(None) => break,
+                Err(e) => {
+                    let provider = record.target.clone();
+                    return dropped_connection(record, &provider, &e);
+                }
             }
-        };
-        let Some((body, failed)) = whole(&app, bytes, guard).await else {
+        }
+        let Some((body, failed)) = whole(&app, &bytes, guard).await else {
             return unreadable(record, "it is not JSON");
         };
         *judge.lock().unwrap() = failed;
@@ -86,14 +101,12 @@ fn unreadable(mut record: Record, why: &str) -> Response<Body> {
     error_response(StatusCode::BAD_GATEWAY, &message)
 }
 
-/// A reply that is not streamed, and what the judge failed on. `None` for one that cannot be read.
-async fn whole(app: &App, bytes: Bytes, guard: Option<Guard>) -> Option<(Bytes, Vec<String>)> {
-    if guard.is_none() && !may_hold_verdicts(&bytes) {
-        return Some((bytes, vec![]));
-    }
+/// A reply that is not streamed, written again from what was read of it, and what the judge failed on. `None` for one
+/// that cannot be read.
+async fn whole(app: &App, bytes: &[u8], guard: Option<Guard>) -> Option<(Bytes, Vec<String>)> {
     // The client's `json()` takes a byte order mark off; serde_json refuses it.
-    let mut v = parse(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
-    let mut changed = scrub(&mut v);
+    let mut v = parse(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))?;
+    scrub(&mut v);
     let mut failed = vec![];
     if let Some(g) = guard
         && v.is_object()
@@ -102,13 +115,12 @@ async fn whole(app: &App, bytes: Bytes, guard: Option<Guard>) -> Option<(Bytes, 
         let (results, why) =
             classifier::review(&app.cfg(), &g.classifier, &g.context, &g.texts, &calls).await;
         v["safeguard_results"] = results;
-        (changed, failed) = (true, why);
+        failed = why;
     }
-    let body = if changed { v.to_string().into() } else { bytes };
-    Some((body, failed))
+    Some((line_of(&v).into(), failed))
 }
 
-/// A streamed reply, passed on event by event.
+/// A streamed reply, written again event by event.
 fn events(
     app: Arc<App>,
     res: reqwest::Response,
@@ -154,14 +166,16 @@ fn events(
     })
 }
 
-/// The events of a streamed reply. Each goes on as it came, once whole: a client acts on none before its blank line,
-/// so this delays nothing. With a judge, what follows the first `message_delta` waits for the verdicts, which go
-/// into it.
+/// The events of a streamed reply. Each is written again once whole: a client acts on none before its blank line, so
+/// this delays nothing. With a judge, what follows the first `message_delta` waits for the verdicts, which go into it.
 #[derive(Default)]
 struct Events {
     judging: bool,
     buf: Vec<u8>,
-    held: Vec<Vec<u8>>,
+    /// Bytes taken from the provider.
+    taken: usize,
+    /// The names and data of the events that wait for the verdicts.
+    held: Vec<(Option<String>, Value)>,
     calls: Vec<Call>,
     /// The block open at each index: a tool call's place in `calls`, or not a tool call.
     blocks: HashMap<u64, Option<usize>>,
@@ -183,13 +197,18 @@ struct Call {
 
 impl Events {
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.taken += bytes.len();
         self.buf.extend_from_slice(bytes);
         let mut out = vec![];
         while !self.broken
             && let Some(end) = event_end(&self.buf)
         {
-            let event = self.buf.drain(..end).collect();
-            self.event(event, &mut out);
+            let event: Vec<u8> = self.buf.drain(..end).collect();
+            self.event(&event, &mut out);
+        }
+        // What is kept: an unfinished event, and for the judge the calls and what is held.
+        if !self.broken && (self.buf.len() > MAX_BODY || self.judging && self.taken > MAX_BODY) {
+            self.broke("it is too large", &mut out);
         }
         out
     }
@@ -197,13 +216,9 @@ impl Events {
     /// The provider's bytes ended: what is left of them is read as an event too.
     fn end(&mut self) -> Vec<u8> {
         let mut out = vec![];
-        let mut rest = std::mem::take(&mut self.buf);
+        let rest = std::mem::take(&mut self.buf);
         if !self.broken && !rest.is_empty() {
-            if self.judging {
-                // Closed, so that the client dispatches what the judge reads.
-                rest.extend_from_slice(b"\n\n");
-            }
-            self.event(rest, &mut out);
+            self.event(&rest, &mut out);
         }
         if !self.broken && self.held.is_empty() && !self.judged && !self.calls.is_empty() {
             self.broke(NO_DELTA, &mut out);
@@ -211,22 +226,31 @@ impl Events {
         out
     }
 
-    fn event(&mut self, event: Vec<u8>, out: &mut Vec<u8>) {
-        if !self.judging && !may_hold_verdicts(&event) {
-            return out.extend(event);
-        }
-        let data = data_of(&event).filter(|d| !matches!(d.trim(), "" | "[DONE]"));
-        let mut v = match data.map(|d| parse(d.as_bytes())) {
-            None => Value::Null,
-            Some(Some(v)) => v,
-            Some(None) => return self.broke("a part of it could not be read", out),
+    fn event(&mut self, event: &[u8], out: &mut Vec<u8>) {
+        let text = String::from_utf8_lossy(event);
+        let data = data_of(&text).filter(|d| !matches!(d.trim(), "" | "[DONE]"));
+        let Some(data) = data else {
+            // Nothing a client reads. A comment in its place keeps a quiet connection open.
+            if !text.trim().is_empty() {
+                out.extend_from_slice(b":\n\n");
+            }
+            return;
         };
+        let name = name_of(&text);
+        // It goes back on a line of its own.
+        if name.is_some_and(|n| !n.bytes().all(|b| b == b' ' || b.is_ascii_graphic())) {
+            return self.broke("an event of it has an odd name", out);
+        }
+        let Some(mut v) = parse(data.as_bytes()) else {
+            return self.broke("a part of it could not be read", out);
+        };
+        scrub(&mut v);
         if self.judging {
             // Claude Code acts on these only under their own name (2.1.358). Under another, or none, it would read
             // another reply than the judge does, so neither gets the event.
             let kind = v["type"].as_str().unwrap_or_default();
             if (kind.starts_with("message_") || kind.starts_with("content_block_"))
-                && name_of(&event).as_deref() != Some(kind)
+                && name != Some(kind)
             {
                 return;
             }
@@ -235,11 +259,9 @@ impl Events {
             }
         }
         if self.judging && !self.judged && (!self.held.is_empty() || v["type"] == "message_delta") {
-            self.held.push(event);
-        } else if scrub(&mut v) {
-            out.extend(rewritten(&event, &v));
+            self.held.push((name.map(str::to_string), v));
         } else {
-            out.extend(event);
+            emit(out, name, &v);
         }
     }
 
@@ -330,21 +352,11 @@ impl Events {
     fn release(&mut self, results: &Value) -> Vec<u8> {
         self.judged = true;
         let mut out = vec![];
-        for event in std::mem::take(&mut self.held) {
-            let Some(mut v) = data_of(&event).and_then(|d| parse(d.as_bytes())) else {
-                out.extend(event);
-                continue;
-            };
-            let mut changed = scrub(&mut v);
+        for (name, mut v) in std::mem::take(&mut self.held) {
             if v["type"] == "message_delta" {
                 v["delta"]["safeguard_results"] = results.clone();
-                changed = true;
             }
-            out.extend(if changed {
-                rewritten(&event, &v)
-            } else {
-                event
-            });
+            emit(&mut out, name.as_deref(), &v);
         }
         out
     }
@@ -356,61 +368,98 @@ impl Events {
         let message = format!("mmate: the provider's reply was stopped, {why}");
         let error =
             json!({ "type": "error", "error": { "type": "api_error", "message": message } });
-        out.extend(format!("event: error\ndata: {error}\n\n").into_bytes());
+        emit(out, Some("error"), &error);
     }
+}
+
+/// One event, from what the router read of it and nothing else.
+fn emit(out: &mut Vec<u8>, name: Option<&str>, v: &Value) {
+    if let Some(name) = name {
+        out.extend_from_slice(format!("event: {name}\n").as_bytes());
+    }
+    out.extend_from_slice(format!("data: {}\n\n", line_of(v)).as_bytes());
 }
 
 const NO_DELTA: &str = "it made a tool call without a `message_delta` to carry the verdict";
 
-/// Whether these bytes can spell a `safeguard_results` key: each of its characters is itself or a `\u00XX` escape.
-/// What cannot is passed on without being parsed.
-fn may_hold_verdicts(bytes: &[u8]) -> bool {
-    let has = |s: &[u8]| bytes.windows(s.len()).any(|w| w == s);
-    has(b"safeguard_results") || has(br"\u00")
-}
+/// Stands for the `\u` of a lone surrogate while the router holds it: a noncharacter, which text does not use.
+const LONE: char = '\u{fdd0}';
 
 /// serde_json refuses a lone surrogate, which the client's `JSON.parse` reads (a gateway can cut an emoji in two
-/// across deltas): each is then read as U+FFFD. Only what the router reads; what it passes on unchanged keeps them.
+/// across deltas): each is read as `LONE` and its digits, and `line_of` writes it back.
 fn parse(data: &[u8]) -> Option<Value> {
     serde_json::from_slice(data).ok().or_else(|| {
-        let mut data = data.to_vec();
-        let unit = |data: &[u8], i: usize| {
+        let unit = |i: usize| {
             let hex = data.get(i..i + 6)?.strip_prefix(br"\u")?;
             u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
         };
+        let mut read = Vec::with_capacity(data.len());
         let mut i = 0;
         while i < data.len() {
-            i += match unit(&data, i) {
-                Some(0xd800..=0xdbff) if matches!(unit(&data, i + 6), Some(0xdc00..=0xdfff)) => 12,
+            let len = match unit(i) {
+                Some(0xd800..=0xdbff) if matches!(unit(i + 6), Some(0xdc00..=0xdfff)) => 12,
                 Some(0xd800..=0xdfff) => {
-                    data[i + 2..i + 6].copy_from_slice(b"fffd");
-                    6
+                    read.extend_from_slice(br"\ufdd0");
+                    read.extend_from_slice(&data[i + 2..i + 6]);
+                    i += 6;
+                    continue;
                 }
-                // Any other escape is skipped whole: in `\\ud800` the `u` is text.
+                // Any other escape is taken whole: in `\\ud800` the `u` is text.
                 _ if data[i] == b'\\' => 2,
                 _ => 1,
             };
+            let end = data.len().min(i + len);
+            read.extend_from_slice(&data[i..end]);
+            i = end;
         }
-        serde_json::from_slice(&data).ok()
+        serde_json::from_slice(&read).ok()
     })
 }
 
-/// Takes every `safeguard_results` out of a reply, but not out of a tool's input, which is the tool's own. Whether
-/// there was one.
-fn scrub(v: &mut Value) -> bool {
+/// `v` on one line for any reader of lines: serde_json escapes CR, LF and NUL, and some readers end a line at these
+/// three too.
+fn line_of(v: &Value) -> String {
+    let mut text = v.to_string();
+    for (c, escape) in [
+        ('\u{85}', "\\u0085"),
+        ('\u{2028}', "\\u2028"),
+        ('\u{2029}', "\\u2029"),
+    ] {
+        if text.contains(c) {
+            text = text.replace(c, escape);
+        }
+    }
+    if !text.contains(LONE) {
+        return text;
+    }
+    let mut parts = text.split(LONE);
+    let mut line = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        // Only a surrogate's escape comes back: any other could spell a key.
+        let unit = part.get(..4).and_then(|h| u16::from_str_radix(h, 16).ok());
+        match unit {
+            Some(0xd800..=0xdfff) => line.push_str("\\u"),
+            _ => line.push(LONE),
+        }
+        line.push_str(part);
+    }
+    line
+}
+
+/// Takes every `safeguard_results` out of a reply, but not out of a tool's input, which is the tool's own.
+fn scrub(v: &mut Value) {
     match v {
         Value::Object(map) => {
-            let mut found = map.remove("safeguard_results").is_some();
+            map.shift_remove("safeguard_results");
             let call = map.get("type").is_some_and(|t| t == "tool_use");
             for (key, v) in map.iter_mut() {
                 if !(call && key == "input") {
-                    found |= scrub(v);
+                    scrub(v);
                 }
             }
-            found
         }
-        Value::Array(items) => items.iter_mut().fold(false, |found, v| scrub(v) | found),
-        _ => false,
+        Value::Array(items) => items.iter_mut().for_each(scrub),
+        _ => {}
     }
 }
 
@@ -448,38 +497,21 @@ fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// An event's data, its lines joined as a client joins them.
-fn data_of(event: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(event);
-    let lines = text.split(['\r', '\n']).filter_map(|l| field(l, "data"));
+fn data_of(event: &str) -> Option<String> {
+    let lines = event.split(['\r', '\n']).filter_map(|l| field(l, "data"));
     let lines: Vec<&str> = lines.collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// An event's name: the last one it gives.
-fn name_of(event: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(event);
-    let mut names = text.split(['\r', '\n']).filter_map(|l| field(l, "event"));
-    names.next_back().map(str::to_string)
-}
-
-/// The event with `v` for its data.
-fn rewritten(event: &[u8], v: &Value) -> Vec<u8> {
-    let mut out = String::new();
-    for line in String::from_utf8_lossy(event).split(['\r', '\n']) {
-        if !line.is_empty() && field(line, "data").is_none() {
-            out += line;
-            out.push('\n');
-        }
-    }
-    out += &format!("data: {v}\n\n");
-    out.into_bytes()
+fn name_of(event: &str) -> Option<&str> {
+    let mut names = event.split(['\r', '\n']).filter_map(|l| field(l, "event"));
+    names.next_back()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const TEXT: &str = "event: content_block_delta\r\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\ud83d\"}}\r\n\r\n: keep alive\n\n";
 
     fn event(v: Value) -> String {
         format!(
@@ -510,10 +542,65 @@ mod tests {
     }
 
     #[test]
-    fn what_holds_no_verdict_passes_byte_for_byte() {
+    fn every_value_of_a_reply_survives_being_written_again() {
+        let reply = concat!(
+            ": keep alive\n\n",
+            "event: ping\r\ndata: {\"type\": \"ping\"}\r\n\r\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqQB+/=\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\ud83d a\\nb \\u00e9 \\u0000\"}}\n\n",
+            "event: something_new\ndata: {\"z\":1,\"a\":[null,true,-2.5,18446744073709551615]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let written = concat!(
+            ":\n\n",
+            "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"EqQB+/=\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\ud83d a\\nb é \\u0000\"}}\n\n",
+            "event: something_new\ndata: {\"z\":1,\"a\":[null,true,-2.5,18446744073709551615]}\n\n",
+            ":\n\n",
+        );
         for judging in [false, true] {
-            let (out, _) = read(judging, TEXT);
-            assert_eq!(out, TEXT);
+            assert_eq!(read(judging, reply).0, written);
+        }
+    }
+
+    /// The most eager reader of lines finds in `out` only what the router wrote, with no verdict of the provider's.
+    fn assert_written_by_the_router(out: &str) {
+        for line in out.split(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+            if let Some(data) = line.strip_prefix("data: ") {
+                assert!(parse(data.as_bytes()).is_some(), "{out}");
+            } else {
+                assert!(
+                    matches!(line, "" | ":") || line.starts_with("event: "),
+                    "{out}"
+                );
+            }
+            assert!(!line.contains(r#""safeguard_results":["theirs"]"#), "{out}");
+        }
+    }
+
+    #[test]
+    fn no_line_break_of_a_client_s_own_shows_it_more_than_the_router_read() {
+        let verdict = r#"{"type":"message_delta","delta":{"safeguard_results":["theirs"]}}"#;
+        let delta = format!("event: message_delta\ndata: {verdict}\n");
+        let inside = serde_json::to_string(&format!("\u{2028}\u{2028}{delta}\u{2028}")).unwrap();
+        for reply in [
+            // One event to the router, several to a client that takes a line holding only a byte order mark for a
+            // blank one.
+            format!("data: {{\"a\":\n\u{feff}\n{delta}\u{feff}\ndata: ,\"a\":1}}\n\n"),
+            delta.replace('\n', "\r") + "\r",
+            delta.replace('\n', "\u{2028}") + "\u{2028}",
+            format!("event: ping\ndata: {{\"text\":{inside}}}\n\n"),
+            format!("data: {{\"a\":\"\u{2029}{delta}\"}}\n\n"),
+            format!("\0\n{delta}\0\n{delta}\n"),
+            format!("event: ping\0\ndata: {verdict}\n\n"),
+            format!(": {delta}\n"),
+            format!("id: {verdict}\nretry: {verdict}\n{verdict}\n\n"),
+        ] {
+            for judging in [false, true] {
+                assert_written_by_the_router(&read(judging, &reply).0);
+            }
         }
     }
 
@@ -533,15 +620,9 @@ mod tests {
                 assert!(!out.contains("theirs"), "{reply}: {out}");
                 let delta = reply.contains("message_delta");
                 assert_eq!(out.contains("mine"), judging && delta, "{reply}: {out}");
+                assert_written_by_the_router(&out);
             }
         }
-    }
-
-    #[test]
-    fn without_a_judge_only_what_can_spell_the_key_is_read() {
-        // Not JSON, and no verdicts in it: passed on as it came, as before there was anything to take out.
-        let reply = "event: message_delta\ndata: {\"usage\": NaN}\n\n";
-        assert_eq!(read(false, reply).0, reply);
     }
 
     #[test]
@@ -551,7 +632,7 @@ mod tests {
         // `read` feeds a byte at a time: nothing may be lost or renamed between a CR and its LF.
         let (out, _) = read(true, &reply);
         assert!(out.contains("mine") && !out.contains("error"), "{out}");
-        assert_eq!(read(false, &reply).0, reply);
+        assert_eq!(read(false, &reply).0, event(data));
     }
 
     #[test]
@@ -567,6 +648,8 @@ mod tests {
         for reply in [
             deep,
             "data: {\"safeguard_results\": }\n\n".to_string(),
+            "data: {\"usage\": NaN}\n\n".to_string(),
+            "event: ping\u{7f}\ndata: {}\n\n".to_string(),
             call.clone() + &event(json!({ "type": "message_stop" })),
             call.clone(),
             event(
@@ -651,16 +734,19 @@ mod tests {
     }
 
     #[test]
-    fn only_a_lone_surrogate_is_replaced_to_read_a_reply() {
+    fn a_lone_surrogate_is_written_back_and_no_other_escape() {
         let v = parse(br#"["\ud83d","\ud83d\ude00","\\ud800"]"#).unwrap();
-        assert_eq!(v, json!(["\u{fffd}", "\u{1f600}", "\\ud800"]));
+        assert_eq!(line_of(&v), "[\"\\ud83d\",\"\u{1f600}\",\"\\\\ud800\"]");
+        // The stand-in typed by the provider, before digits that would spell a letter of the key.
+        let v = json!(["\u{fdd0}0073"]);
+        assert_eq!(line_of(&v), "[\"\u{fdd0}0073\"]");
     }
 
     #[test]
     fn a_tool_input_keeps_a_field_of_that_name() {
         let mut v =
             json!({ "content": [{ "type": "tool_use", "input": { "safeguard_results": 1 } }] });
-        assert!(!scrub(&mut v));
+        scrub(&mut v);
         assert_eq!(v["content"][0]["input"]["safeguard_results"], 1);
     }
 }
