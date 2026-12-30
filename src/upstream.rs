@@ -530,7 +530,15 @@ pub fn prepare(
     let (p, m) = (&*provider, r.model);
     let mut src = anthropic.clone();
     strip_first_party_only(&mut src);
-    let level = src["output_config"]["effort"].as_str().map(str::to_string);
+    let level = src["output_config"]["effort"]
+        .as_str()
+        // Codex's `none` is `off`: Claude has no effort by that name.
+        .map(|l| match l {
+            "none" if p.api == Api::Messages && claude_version(&m.id).is_some() => {
+                "off".to_string()
+            }
+            l => l.to_string(),
+        });
     src["model"] = json!(m.id);
     // The router did this already, to log it: the VS Code core comes here with no router before it.
     if reads_as_claude(p, m) {
@@ -796,8 +804,8 @@ pub fn mark_cache(r: &Resolved, body: &mut Value) {
     }
 }
 
-/// The version in a Claude model's id: `(4, 7)` for `claude-opus-4-7`. `None` for another model, and for a Claude
-/// whose id has no number.
+/// The version in a Claude model's id: `(4, 7)` for `claude-opus-4-7`, and `(0, 0)` for a Claude whose id has no number
+/// (`claude-mythos-preview`), so it is sent nothing an old one would refuse. `None` for another model.
 pub fn claude_version(id: &str) -> Option<(u64, u64)> {
     // `anthropic/claude-…` and `us.anthropic.claude-…` are Claude; `qwen3-claude-4.7-distill` is not.
     let (before, version) = id.split_once("claude")?;
@@ -807,44 +815,50 @@ pub fn claude_version(id: &str) -> Option<(u64, u64)> {
     let mut numbers = version
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse::<u64>().ok());
-    let major = numbers.next()?;
+    let major = numbers.next().unwrap_or(0);
     // In `claude-sonnet-4-20250514` the second number is a date, not a minor version.
     Some((major, numbers.next().filter(|n| *n <= 99).unwrap_or(0)))
 }
 
 /// Asks a Claude to return its thinking summarized, for a client that wants to read it: from 4.7 on it returns none
 /// otherwise. On 4.6 to 4.8, which do not think unless asked, this turns thinking on; later ones think anyway.
-/// `false`: this Claude takes no such request. Any other model is sent nothing and returns what it returns.
+/// `body` is what [`prepare`] made of `request`, so the config's `body` and `drop` have had their say: a `thinking`
+/// of theirs only gets a `display`. `false`: the summary cannot be asked for. Any other model is sent nothing and
+/// returns what it returns.
 /// ([What each model accepts](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration).)
-pub fn show_thinking(r: &Resolved, body: &mut Value) -> bool {
+pub fn show_thinking(r: &Resolved, request: &Value, body: &mut Value) -> bool {
     let Some(version) = claude_version(&r.model.id).filter(|_| r.provider.api == Api::Messages)
     else {
         return true;
     };
-    let ours = |path: &str| path == "thinking" || path.starts_with("thinking.");
-    let reasoning = r.model.reasoning.as_ref();
-    let effort = reasoning
-        .and_then(|r| r.effort.as_deref())
-        .or(body["output_config"]["effort"].as_str());
+    let pinned = r.model.reasoning.as_ref().and_then(|r| r.effort.as_deref());
+    let effort = pinned.or(request["output_config"]["effort"].as_str());
     let off = matches!(effort, Some("off" | "none"));
-    // The config decides when it sets `thinking` itself: `disabled` beside a `display` is refused.
-    let set = |b: &Option<Value>| b.as_ref().is_some_and(|b| !b["thinking"].is_null());
-    let configured = set(&r.provider.body)
-        || set(&r.model.body)
-        || reasoning.is_some_and(|r| {
-            r.param.as_deref().is_some_and(ours)
-                || off && matches!(&r.off, Some(Off::Param { param, .. }) if ours(param))
-        });
-    if configured || (off && version < (5, 0)) {
-        return true;
+    match body["thinking"]["type"].as_str() {
+        Some("adaptive" | "enabled") => {}
+        // No reasoning was asked for, so none is turned on where it is off by default.
+        _ if off && version < (5, 0) => return true,
+        None if body["thinking"].is_null() => {
+            let drop = r.model.drop.as_ref().unwrap_or(&r.provider.drop);
+            // While it thinks, 4.6 takes no `temperature` but 1, no `top_p` under 0.95 and no `top_k`.
+            let under = |key: &str, min: f64| body[key].as_f64().is_some_and(|v| v < min);
+            let sampled =
+                under("temperature", 1.0) || under("top_p", 0.95) || !body["top_k"].is_null();
+            if version < (4, 6)
+                || (version == (4, 6) && sampled)
+                || drop.iter().any(|f| f == "thinking")
+            {
+                return false;
+            }
+            body["thinking"] = json!({ "type": "adaptive" });
+        }
+        // `disabled` and `between_tools` refuse a `display`.
+        _ => return false,
     }
-    // 4.6 takes no other temperature or `top_p` while it thinks.
-    let sampled = !body["temperature"].is_null() || !body["top_p"].is_null();
-    if version < (4, 6) || (version == (4, 6) && sampled) {
-        return false;
+    if body["thinking"]["display"].is_null() {
+        body["thinking"]["display"] = json!("summarized");
     }
-    body["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
-    true
+    body["thinking"]["display"] == "summarized"
 }
 
 /// Whether a Claude reads the request, at Anthropic or behind a gateway: it takes only its own thinking
@@ -1204,7 +1218,8 @@ mod tests {
             ("us.anthropic.claude-haiku-4-5-20251001-v1:0", Some((4, 5))),
             ("claude-sonnet-4-20250514", Some((4, 0))),
             ("claude-3-5-haiku-latest", Some((3, 5))),
-            ("claude-haiku-latest", None),
+            ("claude-haiku-latest", Some((0, 0))),
+            ("claude-mythos-preview", Some((0, 0))),
             ("qwen3-27b-claude-4.7-opus-distilled", None),
             ("glm-5.3", None),
         ] {

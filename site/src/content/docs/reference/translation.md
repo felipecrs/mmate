@@ -97,8 +97,9 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
   another provider encrypted.
 - **A reasoning summary** is whatever thinking the provider returns. Claude 4.6 and later are asked for it on a
-  `messages` provider ([Codex](/harnesses/codex/)). An earlier Claude cannot be asked this way, nor can 4.6 in a
-  request with a `temperature` or `top_p`, and the log says `reasoning summary`.
+  `messages` provider ([Codex](/harnesses/codex/)). The log says `reasoning summary` where one cannot be: an
+  earlier Claude or an id with no version, 4.6 sent a `temperature` under 1, a `top_p` under 0.95 or a `top_k`, and a
+  config that turns thinking off or hides it.
 - **An image a tool returns** (Codex's `view_image`) reaches the model as an image, as in the table above.
 
 ## Web search

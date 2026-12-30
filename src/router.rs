@@ -1968,12 +1968,6 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .dropped
             .extend(crate::translate::for_anthropic(&mut parsed));
     }
-    if parts.extensions.get::<Summarized>().is_some()
-        && !crate::upstream::show_thinking(&r, &mut parsed)
-        && !counting
-    {
-        record.dropped.push("reasoning summary");
-    }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
     // would pay to write a cache that the next keystroke does not read.
@@ -2003,6 +1997,12 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
     }
     let mut p = p;
+    // Asked of the body as it goes, after the config's `body` and `drop`.
+    if parts.extensions.get::<Summarized>().is_some()
+        && !crate::upstream::show_thinking(&r, &parsed, &mut p.body)
+    {
+        record.dropped.push("reasoning summary");
+    }
     let plain = serde_json::to_vec(&p.body).expect("json value");
     dump_request(
         &app,

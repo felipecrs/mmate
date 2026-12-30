@@ -581,7 +581,14 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
             "glm": model("glm-5.3"),
             "switched-off": with("claude-sonnet-5", "reasoning", json!({ "effort": "off", "off": off })),
             "own": with("claude-opus-5", "body", json!({ "thinking": { "type": "disabled" } })),
+            "adaptive": with("claude-opus-4-7", "body", json!({ "thinking": { "type": "adaptive" } })),
+            "hidden": with("claude-opus-5-1", "body", json!({ "thinking": { "type": "adaptive", "display": "omitted" } })),
             "dropped": with("claude-opus-5-6", "drop", json!(["thinking"])),
+            "cool": with("claude-opus-4-6", "body", json!({ "temperature": 0.2 })),
+            "one": with("claude-opus-4-6-20260205", "body", json!({ "temperature": 1 })),
+            "tidied": with("claude-sonnet-4-6-20260217", "drop", json!(["temperature"])),
+            "preview": model("claude-mythos-preview"),
+            "leveled": with("claude-opus-4-8", "reasoning", json!({ "levels": ["low", "high"] })),
             "small": { "provider": "local", "id": "vendor/small" },
             "busy": { "provider": "limited", "id": "vendor/busy", "fallback": ["opus"] },
         },
@@ -627,13 +634,25 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
         ("switched-off", &disabled),
         ("own", &disabled),
         ("dropped", &None),
+        // The config's `thinking` gets the `display`, unless it has one.
+        ("adaptive", &summarized),
+        (
+            "hidden",
+            &Some(json!({ "type": "adaptive", "display": "omitted" })),
+        ),
+        // The config's `temperature` is what 4.6 is sent: 1 is the only one it takes while it thinks.
+        ("cool", &None),
+        ("one", &summarized),
+        // No version in the id.
+        ("preview", &None),
     ] {
         assert_eq!(ask(model, auto.clone()).await, *expected, "{model}");
     }
 
-    // 4.6 takes no other temperature while it thinks.
+    // 4.6 takes no other temperature while it thinks, and one that `drop` takes out is not sent.
     let warm = json!({ "temperature": 0.2, "reasoning": { "summary": "auto" } });
-    assert_eq!(ask("sonnet-4-6", warm).await, None);
+    assert_eq!(ask("sonnet-4-6", warm.clone()).await, None);
+    assert_eq!(ask("tidied", warm).await, summarized);
 
     // The log names the summaries a Claude could not be asked for, and no other. A line can follow its reply.
     let requests = log.lock().unwrap().len();
@@ -649,11 +668,21 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .filter(|l| l["dropped"].to_string().contains("reasoning summary"))
-        .map(|l| l["upstreamModel"].as_str().unwrap_or("?").to_string())
+        .map(|l| l["handle"].as_str().unwrap_or("?").to_string())
         .collect();
     left_out.sort();
     left_out.dedup();
-    assert_eq!(left_out, ["claude-haiku-4-5-20251001", "claude-sonnet-4-6"]);
+    let expected = [
+        "cool",
+        "dropped",
+        "haiku-4-5",
+        "hidden",
+        "own",
+        "preview",
+        "sonnet-4-6",
+        "switched-off",
+    ];
+    assert_eq!(left_out, expected);
 
     let detailed = json!({ "reasoning": { "summary": "detailed", "effort": "high" } });
     assert_eq!(ask("opus", detailed).await, summarized);
@@ -667,6 +696,10 @@ async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
     // `none` keeps thinking off where it is off by default. A later Claude thinks all the same, so it shows it.
     let none = json!({ "reasoning": { "effort": "none", "summary": "auto" } });
     assert_eq!(ask("opus-4-8", none.clone()).await, None);
-    assert_eq!(ask("opus", none).await, summarized);
+    assert_eq!(ask("opus", none.clone()).await, summarized);
+    // Nor is `none` sent as an effort to a Claude with levels of its own.
+    assert_eq!(ask("leveled", none).await, None);
+    let sent = log.lock().unwrap().last().cloned().unwrap().2;
+    assert!(sent.get("output_config").is_none(), "{sent}");
     std::fs::remove_file(&audit).unwrap();
 }

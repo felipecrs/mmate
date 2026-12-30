@@ -36,9 +36,10 @@ on any `messages` provider:
 | 4.5 and earlier | Nothing: they refuse the request, so there is no summary. |
 
 To turn it off, set `model_reasoning_summary = "none"` in Codex's `config.toml`, or `"drop": ["thinking"]` on the
-model. On 4.6 to 4.8 an effort of `none` keeps thinking off too. A `thinking` in the `body` of the model or its
-provider is sent as you wrote it. Under a name of Codex's own (`harnesses.codex.models`), Codex asks for a summary
-only when you set `model_reasoning_summary`.
+model. On 4.6 to 4.8, `model_reasoning_effort = "none"` keeps thinking off too. A `thinking` in the `body` of the
+model or its provider keeps what you wrote: the router only adds the `display`, if you set none and the type takes
+one. Under a name of Codex's own (`harnesses.codex.models`), Codex asks for a summary only when you set
+`model_reasoning_summary`.
 
 `codex exec --output-schema` reaches your model too. Claude takes a
 [subset of JSON Schema](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules#unsupported-features),
