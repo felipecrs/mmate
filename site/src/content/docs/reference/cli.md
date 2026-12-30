@@ -56,7 +56,7 @@ that folder too.
 | Command | What it does |
 |---------|--------------|
 | `models [--json]` | Every model: its provider, upstream id, context window and whether its key is there. Then the Claude Code mappings. |
-| `check [MODEL]... [--all] [--json]` | A short request to each model the config points at, or to the models named (short names work), with the latency or the reason it failed. `--all` checks every model. |
+| `check [MODEL]... [--all] [--json]` | A short request to each model the config points at, or to the models named (short names work), with the latency or the reason it failed. A model that answers 429 (rate limited) or 402 (out of quota) is shown as `throttled`, not failed: the request reached it (with `--json`, `ok` is true and `error` says why). `--all` checks every model. |
 | `probe [MODEL]... [--quick] [--context TOKENS] [--json]` | Find what is odd about a model: a few dozen small requests shaped like Claude Code's, with the config that fixes each finding, tried before it is offered. See [An odd model](/guides/odd-model/). `--quick` leaves out the long prompts. Exit 1 when a check failed. |
 | `compare MODEL --with API=BASEURL... [--quick] [--context TOKENS] [--effort SAMPLES]` | The probe through each API a gateway serves the model with, in one table: a row per check, a column per API, how thinking is reported, how fast the stream was, and with `--effort` the tokens each reasoning level wrote. See [An odd model](/guides/odd-model/#compare-the-apis-of-a-gateway). |
 | `status [--json] [--minutes N] [--session ID] [--model ID]` | Requests per model over the last N minutes (default 60), with tokens per second, the route, and the problems the last `doctor` found. |

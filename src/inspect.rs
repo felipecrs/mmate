@@ -429,7 +429,10 @@ pub(super) fn probe(mut cfg: Config, handles: Vec<String>) -> Result<Vec<Value>,
                         let status = r.status();
                         let text = r.text().await.unwrap_or_default();
                         let error = (!status.is_success()).then(|| format!("{status}: {}", reason(&text)));
-                        (status.is_success(), status.as_u16().to_string(), error)
+                        // A rate limit (429) or an empty quota (402) says the request got there, so the model is
+                        // throttled, not broken: `ok` with an `error`.
+                        let ok = status.is_success() || matches!(status.as_u16(), 402 | 429);
+                        (ok, status.as_u16().to_string(), error)
                     }
                     Err(e) => (false, String::new(), Some(e.to_string())),
                 };
@@ -449,13 +452,13 @@ pub(super) fn print_probes(results: &[Value]) {
         .unwrap_or(0);
     for r in results {
         let handle = r["handle"].as_str().unwrap_or("");
-        if r["ok"] == true {
-            println!("ok   {handle:<width$}  {}ms", r["ms"]);
+        let error = r["error"].as_str();
+        if r["ok"] != true {
+            println!("FAIL {handle:<width$}  {}", error.unwrap_or("failed"));
+        } else if let Some(e) = error {
+            println!("--   {handle:<width$}  throttled: {e}");
         } else {
-            println!(
-                "FAIL {handle:<width$}  {}",
-                r["error"].as_str().unwrap_or("failed")
-            );
+            println!("ok   {handle:<width$}  {}ms", r["ms"]);
         }
     }
 }

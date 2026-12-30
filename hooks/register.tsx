@@ -293,7 +293,7 @@ export const register: Register = on => {
           <Box flexDirection="column">
             {Array.isArray(tested) &&
               tested.map(c => (
-                <Text key={c.handle} color={c.ok ? 'success' : 'error'}>
+                <Text key={c.handle} color={!c.ok ? 'error' : c.error ? 'warning' : 'success'}>
                   {checkLine(c)}
                 </Text>
               ))}
