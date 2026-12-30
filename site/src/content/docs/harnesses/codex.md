@@ -104,12 +104,40 @@ mmate mode native --session ID         # one session
 In `native` mode the router sends the model Codex asked for to Codex's own login, through the
 router so the audit log still sees it: to your ChatGPT plan (`codex/<model>`) when you signed in
 with `codex login`, or to the OpenAI API with the key `codex login --with-api-key` stored. Nothing is
-mapped, and a session with no Codex login is refused with a message, never answered by one of your
-models. A new `mmate codex` in this mode adds no `model=`, so Codex starts on the model it would
-have chosen alone. `mmate mode off` skips the router altogether. It takes effect from the next
-request, so a running session can switch.
+mapped, and a `models` entry that moves `codex/<name>` to another provider, which `native` mode
+followed before, is skipped too. A session with no Codex login, or a ChatGPT login whose model list
+lacks the name, is refused with a message, never answered by one of your models. A new `mmate codex`
+in this mode adds no `model=`, so Codex starts on the model it would have chosen alone.
+`mmate mode off` skips the router altogether. It takes effect from the next request, so a running
+session can switch.
 
-Not built yet: `fallbackToNative` for Codex (answering a failed model of yours from the ChatGPT plan).
+## When your model fails
+
+A failing model is an error in Codex, unless you let Codex's own login answer instead:
+
+```jsonc partial
+{ "harnesses": { "codex": { "models": { "gpt-5.5": "big" }, "fallbackToNative": true } } }
+```
+
+`gpt-5.5` then goes to `big`, and to your ChatGPT plan (or the OpenAI API key of `codex login --with-api-key`) when
+`big` cannot answer. It is off by default because it spends that plan or key unasked.
+
+- It is only for the names in `models`, since another name has no model of Codex's behind it. Start on one with
+  `mmate codex -m gpt-5.5`, or pick it with `/model`: a session on `codex.model` or `defaultModel` gets none.
+- It steps in when the model, or the last of its `fallback` list, answers a 5xx, cannot be reached or does not
+  start to answer in time, and on a 404 from a model with no list. A 429 stays an error, and so does a reply that
+  fails after it started.
+- After a 5xx, no connection or a timeout, requests go straight to Codex's login for
+  [a short while](/guides/fallback/#a-model-that-just-failed-is-skipped).
+- With no `codex login`, or a ChatGPT login whose model list lacks the name, your model's error stays. An API-key
+  login has no list: the name goes to the OpenAI API, and Codex gets its answer, error or not.
+- The conversation goes along without the reasoning of a model on a `messages`, `chat` or `gemini` API, which OpenAI
+  cannot read, and such a model gets none of OpenAI's when it answers again.
+- Between OpenAI and a Responses provider, reasoning goes as it is, since one's cannot be told from the other's. When
+  it is refused (`invalid_encrypted_content`), the request is sent again without any reasoning. Codex keeps what was
+  refused in the conversation, so every later turn is sent twice in the same way.
+
+`mmate logs` shows the failed request and the one that answered in its place.
 
 ## Your ChatGPT plan
 

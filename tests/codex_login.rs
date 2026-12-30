@@ -1,0 +1,88 @@
+//! `native` mode and `fallbackToNative` read Codex's `auth.json`. A ChatGPT sign-in keeps an API key beside its
+//! tokens, and neither spends that key. A test binary of its own: `CODEX_HOME` is set for the whole process.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use mmate::config::Config;
+use mmate::router;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+#[tokio::test]
+async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
+    let home = std::env::temp_dir().join(format!("mmate-codex-login-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    // SAFETY: the only test of this binary, before anything reads the environment.
+    unsafe {
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::remove_var("MMATE_URL");
+        std::env::set_var("CODEX_HOME", &home);
+        std::env::set_var("MMATE_STATE", &home);
+        std::env::set_var("MMATE_CONFIG", home.join("no-config.jsonc"));
+    }
+    let asked: Arc<Mutex<Vec<String>>> = Default::default();
+    let log = asked.clone();
+    // `/own` is your model, down. `/key` is the OpenAI API.
+    let upstream = Router::new().fallback(move |req: Request<Body>| {
+        let path = req.uri().path().to_string();
+        let status = match path.starts_with("/own") {
+            true => StatusCode::INTERNAL_SERVER_ERROR,
+            false => StatusCode::OK,
+        };
+        log.lock().unwrap().push(path);
+        async move { (status, "{}") }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, upstream).await });
+    let auth = |file: serde_json::Value| {
+        std::fs::write(home.join("auth.json"), file.to_string()).unwrap();
+    };
+    // What `codex login` saves. No `models_cache.json`: the plan has no model list to take the name.
+    auth(
+        json!({ "auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-test", "tokens": { "access_token": "x.e30.y" } }),
+    );
+    let provider = |path: &str, credential: &str| {
+        json!({ "api": "responses", "baseUrl": format!("http://{at}/{path}"), "discover": false,
+            "auth": { "credential": credential } })
+    };
+    let mut mine = provider("own", "");
+    mine.as_object_mut().unwrap().remove("auth");
+    let mut plan = mine.clone();
+    plan["baseUrl"] = json!(format!("http://{at}/plan"));
+    // `codex/gpt-moved` is the plan's handle, moved to your provider.
+    let cfg = json!({
+        "listen": { "port": 0 }, "auditLog": "",
+        "providers": { "mine": mine, "codex": plan, "codex-api": provider("key", "codex-api-key") },
+        "models": { "m": { "provider": "mine", "id": "m" }, "codex/gpt-moved": { "provider": "mine", "id": "m" } },
+        "harnesses": { "codex": { "models": { "gpt-5.5": "m" }, "fallbackToNative": true } },
+    });
+    let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
+        .await
+        .unwrap();
+    let ask = async |model: &str| {
+        let res = reqwest::Client::new()
+            .post(format!("http://{router}/v1/responses"))
+            .body(json!({ "model": model, "input": "hi" }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        res.text().await.unwrap();
+        let paths: Vec<String> = asked.lock().unwrap().drain(..).collect();
+        (status, paths)
+    };
+    let at = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    assert_eq!(ask("gpt-5.5").await, (500, at(&["/own/responses"])));
+    // Nor does `native` mode: a name the plan has no model for is refused, and a moved one goes to the plan.
+    mmate::mode::set(Some(mmate::mode::Mode::Native), None, None).unwrap();
+    assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
+    assert_eq!(ask("gpt-moved").await, (200, at(&["/plan/responses"])));
+    mmate::mode::set(None, None, None).unwrap();
+    // Signed in with an API key, that key is Codex's own login, and it answers.
+    auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-test" }));
+    let both = at(&["/own/responses", "/key/responses"]);
+    assert_eq!(ask("gpt-5.5").await, (200, both));
+    std::fs::remove_dir_all(&home).unwrap();
+}
