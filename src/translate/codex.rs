@@ -10,23 +10,34 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// A thinking block rides in a reasoning item's `encrypted_content`, which clients send back unchanged:
-/// `mm1:` + base64 of `{"t": text, "s": signature}`.
+/// `mm1:` + base64 of `{"t": text, "s": signature}`, or `{"r": data}` for a `redacted_thinking` block.
 const PREFIX: &str = "mm1:";
 
-fn pack(text: &str, signature: &str) -> String {
-    let doc = json!({ "t": text, "s": signature }).to_string();
+fn pack(block: &Value) -> String {
+    let doc = match block["type"] == "redacted_thinking" {
+        true => json!({ "r": block["data"] }),
+        // Some providers send no signature: an empty one, so the thinking still comes back.
+        false => {
+            json!({ "t": block["thinking"].as_str().unwrap_or(""), "s": block["signature"].as_str().unwrap_or("") })
+        }
+    };
     format!(
         "{PREFIX}{}",
-        base64::engine::general_purpose::STANDARD.encode(doc)
+        base64::engine::general_purpose::STANDARD.encode(doc.to_string())
     )
 }
 
-fn unpack(enc: &str) -> Option<(String, String)> {
+/// The block that [`pack`] put in an item.
+fn unpack(enc: &str) -> Option<Value> {
     let raw = base64::engine::general_purpose::STANDARD
         .decode(enc.strip_prefix(PREFIX)?)
         .ok()?;
     let v: Value = serde_json::from_slice(&raw).ok()?;
-    Some((v["t"].as_str()?.to_string(), v["s"].as_str()?.to_string()))
+    if v["r"].is_string() {
+        return Some(json!({ "type": "redacted_thinking", "data": v["r"] }));
+    }
+    let (text, signature) = (v["t"].as_str()?, v["s"].as_str()?);
+    Some(json!({ "type": "thinking", "thinking": text, "signature": signature }))
 }
 
 fn packed(item: &Value) -> bool {
@@ -682,15 +693,8 @@ pub fn request(body: &Value) -> Value {
                 }
             }
             "reasoning" => {
-                if let Some((text, signature)) = item["encrypted_content"].as_str().and_then(unpack)
-                {
-                    push(
-                        &mut messages,
-                        "assistant",
-                        vec![
-                            json!({ "type": "thinking", "thinking": text, "signature": signature }),
-                        ],
-                    );
+                if let Some(block) = item["encrypted_content"].as_str().and_then(unpack) {
+                    push(&mut messages, "assistant", vec![block]);
                 }
             }
             kind @ ("function_call" | "custom_tool_call") => {
@@ -810,7 +814,10 @@ fn item_of(block: &Value, n: usize, names: &Names) -> Option<Value> {
     Some(match block["type"].as_str()? {
         "thinking" => {
             json!({ "type": "reasoning", "id": format!("rs_{n}"), "summary": [{ "type": "summary_text", "text": block["thinking"] }],
-            "encrypted_content": pack(block["thinking"].as_str().unwrap_or(""), block["signature"].as_str().unwrap_or("")) })
+            "encrypted_content": pack(block) })
+        }
+        "redacted_thinking" => {
+            json!({ "type": "reasoning", "id": format!("rs_{n}"), "summary": [], "encrypted_content": pack(block) })
         }
         "text" => {
             json!({ "type": "message", "id": format!("msg_{n}"), "status": "completed", "role": "assistant",
@@ -999,6 +1006,17 @@ impl Stream {
             "text" => Kind::Text,
             "thinking" => Kind::Thinking,
             "tool_use" => Kind::Tool,
+            // It arrives whole, with no deltas: its item opens and closes here.
+            "redacted_thinking" => {
+                let slot = self.output.len() + self.open.len();
+                if let Some(item) = item_of(b, slot, &self.names) {
+                    let data = json!({ "output_index": slot, "item": item });
+                    self.emit(out, "response.output_item.added", data.clone());
+                    self.emit(out, "response.output_item.done", data);
+                    self.output.push(item);
+                }
+                return;
+            }
             _ => return,
         };
         let slot = (self.output.len() + self.open.len()) as u64;
@@ -1106,7 +1124,8 @@ impl Stream {
             Kind::Thinking => {
                 self.emit(out, "response.reasoning_summary_text.done", json!({ "item_id": b.id, "output_index": b.slot, "summary_index": 0, "text": b.text }));
                 self.emit(out, "response.reasoning_summary_part.done", json!({ "item_id": b.id, "output_index": b.slot, "summary_index": 0, "part": { "type": "summary_text", "text": b.text } }));
-                json!({ "type": "reasoning", "id": b.id, "summary": [{ "type": "summary_text", "text": b.text }], "encrypted_content": pack(&b.text, &b.signature) })
+                let block = json!({ "thinking": b.text, "signature": b.signature });
+                json!({ "type": "reasoning", "id": b.id, "summary": [{ "type": "summary_text", "text": b.text }], "encrypted_content": pack(&block) })
             }
             Kind::Tool => {
                 let args = if b.text.is_empty() { "{}" } else { &b.text };
@@ -1174,6 +1193,10 @@ impl Stream {
 mod tests {
     use super::*;
 
+    fn thought(text: &str, signature: &str) -> Value {
+        json!({ "type": "thinking", "thinking": text, "signature": signature })
+    }
+
     #[test]
     fn a_codex_conversation_becomes_an_anthropic_request() {
         let body = json!({ "model": "m", "instructions": "be brief", "stream": true, "reasoning": { "effort": "high" }, "parallel_tool_calls": false,
@@ -1183,7 +1206,7 @@ mod tests {
             "input": [
                 { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "dev note" }] },
                 { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }, { "type": "input_image", "image_url": "data:image/png;base64,AA" }] },
-                { "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": pack("hm", "sig") },
+                { "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": pack(&thought("hm", "sig")) },
                 { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "checking" }] },
                 { "type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{\"p\":\".\"}" },
                 { "type": "function_call_output", "call_id": "c1", "output": "a.txt" } ] });
@@ -1219,7 +1242,7 @@ mod tests {
     fn a_request_sent_as_it_is_keeps_only_what_its_provider_made() {
         let of = |id: &str, enc: &str| json!({ "type": "reasoning", "id": id, "encrypted_content": enc });
         let said = |id: &str| json!({ "type": "message", "role": "assistant", "id": id });
-        let history = json!({ "input": [of("rs_0", &pack("t", "s")), said("msg_1"), of("rs_68a1f0", "ENC"),
+        let history = json!({ "input": [of("rs_0", &pack(&thought("t", "s"))), said("msg_1"), of("rs_68a1f0", "ENC"),
             said("msg_68a1f0c2d4"), { "type": "function_call", "id": "fc_2", "call_id": "c" }] });
         let mut sent = history.clone();
         assert_eq!(
@@ -1273,7 +1296,7 @@ mod tests {
                 { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "x" }] },
                 { "role": "user", "content": "hi" },
                 { "type": "message", "role": "user", "content": [{ "type": "input_image", "image_url": "http://x/a.png" }] },
-                { "type": "reasoning", "encrypted_content": pack("t", "s") },
+                { "type": "reasoning", "encrypted_content": pack(&thought("t", "s")) },
                 { "type": "function_call", "call_id": "1", "name": "ls", "arguments": "{}" },
                 { "type": "function_call_output", "call_id": "1", "output": [{ "type": "input_text", "text": "a" }] } ] });
         assert_eq!(gaps(&fine, "chat").dropped, Vec::<&str>::new());
@@ -1591,8 +1614,55 @@ mod tests {
             .unwrap();
         assert_eq!(
             unpack(reasoning["item"]["encrypted_content"].as_str().unwrap()),
-            Some(("hm".into(), "SIG".into()))
+            Some(thought("hm", "SIG"))
         );
+    }
+
+    #[test]
+    fn redacted_thinking_goes_back_where_it_came() {
+        let content = [
+            thought("hm", "SIG"),
+            json!({ "type": "redacted_thinking", "data": "ENC" }),
+            json!({ "type": "tool_use", "id": "toolu_1", "name": "ls", "input": {} }),
+        ];
+        let back =
+            |output: &Value| request(&json!({ "input": output }))["messages"][0]["content"].clone();
+        let whole = message(&json!({ "content": content }), &Names::default());
+        assert_eq!(back(&whole["output"]), json!(content));
+        let unsigned = json!({ "content": [{ "type": "thinking", "thinking": "hm" }] });
+        let unsigned = message(&unsigned, &Names::default());
+        assert_eq!(back(&unsigned["output"]), json!([thought("hm", "")]));
+
+        let mut s = Stream::new("m", Names::default());
+        let mut out = vec![];
+        let mut feed = |event: Value| out.extend(s.feed(format!("data: {event}\n").as_bytes()));
+        for (index, block) in content.iter().enumerate() {
+            let thinks = block["type"] == "thinking";
+            let start = if thinks {
+                thought("", "")
+            } else {
+                block.clone()
+            };
+            feed(json!({ "type": "content_block_start", "index": index, "content_block": start }));
+            if thinks {
+                feed(
+                    json!({ "type": "content_block_delta", "index": index, "delta": { "type": "thinking_delta", "thinking": "hm" } }),
+                );
+                feed(
+                    json!({ "type": "content_block_delta", "index": index, "delta": { "type": "signature_delta", "signature": "SIG" } }),
+                );
+            }
+            feed(json!({ "type": "content_block_stop", "index": index }));
+        }
+        // Codex keeps the items of these events, not the output of the last one.
+        let items: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l.strip_prefix("data: ")?).ok())
+            .filter(|e| e["type"] == "response.output_item.done")
+            .map(|e| e["item"].clone())
+            .collect();
+        assert_eq!(back(&json!(items)), json!(content));
     }
 
     #[test]
