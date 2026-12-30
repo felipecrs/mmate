@@ -25,9 +25,12 @@ pub const ENV_NAMES: [&str; 2] = [
 
 pub const MARKER: &str = "mmate claude shim";
 
-/// How long a launch waits for a router to answer: a slow disk, a first run that reads opencode, a virus scanner or a
-/// loaded machine can take a few seconds.
+/// How long one health check of a launch waits for a reply: a slow disk, a first run that reads opencode, a virus
+/// scanner or a loaded machine can take a few seconds.
 const WAIT: Duration = Duration::from_secs(15);
+
+/// How long a router that was started, or has answered, is probed again while its replies are no use.
+const PATIENCE: Duration = Duration::from_secs(75);
 
 /// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
 /// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
@@ -144,14 +147,22 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 /// binary takes over its listening socket, and the router it replaces gives requests and `CONNECT` tunnels in
 /// flight 30 s to end (`main`).
 pub fn shared_router(cfg: &Config) -> Result<String, String> {
+    shared_router_by(cfg, spawn_router)
+}
+
+/// `shared_router`, told how to start a router: a test stands in for that.
+fn shared_router_by(
+    cfg: &Config,
+    spawn: impl Fn(&str) -> Result<(), String>,
+) -> Result<String, String> {
     if cfg.listen.port == 0 {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let (mut refused, mut started) = (None, false);
     let mut waits = 0;
+    let mut deadline = Instant::now() + PATIENCE;
     while waits < 60 {
-        let asked = Instant::now();
         match ask(&host_port, "/__healthz", WAIT) {
             Some(reply) => match router_in(&reply) {
                 Some(router) => match not_outdated(&host_port, &router, VERSION) {
@@ -160,22 +171,20 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
                     // it gives as long as this loop lasts, so it is refused only once it outlasts the loop.
                     Err(why) => refused = Some(why),
                 },
-                // Silence may be a busy router: it is waited for, and one that lasts the whole wait ends it.
-                None if reply.is_empty() => {
-                    if asked.elapsed() >= WAIT {
-                        break;
-                    }
-                }
-                // Something else holds the port: the router started now could never bind it. A router that did
-                // answer can cut a reply while it hands over, so that one is waited for.
+                // Something else holds the port, whether it says something else, closes, or says nothing for the whole
+                // wait: the router started now could never bind it.
                 None if !started && refused.is_none() => return Err(port_taken(cfg.listen.port)),
+                // A router that was started, or did answer, can cut a reply or be silent for long, as while it starts
+                // or hands over.
+                None if Instant::now() >= deadline => break,
                 None => {}
             },
             None if !started => {
-                spawn_router(&host_port)?;
+                spawn(&host_port)?;
                 // Nothing listens any more, so an older router that answered is gone. The one started now gets the
                 // whole wait.
                 (refused, started, waits) = (None, true, 0);
+                deadline = Instant::now() + PATIENCE;
             }
             None => {}
         }
@@ -183,11 +192,7 @@ pub fn shared_router(cfg: &Config) -> Result<String, String> {
         waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
-        if started {
-            format!("the router did not answer on {host_port} within 15 seconds of being started")
-        } else {
-            port_taken(cfg.listen.port)
-        }
+        format!("the router did not answer on {host_port} within 15 seconds of being started")
     }))
 }
 
@@ -1401,8 +1406,9 @@ mod tests {
     /// On a loaded machine a router took over a second to answer, and the launch called it another program.
     #[test]
     fn a_slow_or_silent_port_is_waited_for_and_another_program_is_not() {
-        // Writes `reply` after `delay` and keeps every connection open. How long the launch took, and how it ended.
-        let start = |delay: Duration, reply: String| {
+        // Writes `reply` after `delay` and, with `keep`, holds every connection open. How long the launch took, and how
+        // it ended.
+        let start = |delay: Duration, reply: String, keep: bool| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             std::thread::spawn(move || {
@@ -1412,7 +1418,9 @@ mod tests {
                     let _ = s.read(&mut request);
                     std::thread::sleep(delay);
                     let _ = s.write_all(reply.as_bytes());
-                    open.push(s);
+                    if keep {
+                        open.push(s);
+                    }
                 }
             });
             let cfg = format!(r#"{{ "listen": {{ "port": {port} }} }}"#);
@@ -1422,16 +1430,48 @@ mod tests {
         };
         let router =
             format!("HTTP/1.1 200 OK\r\n\r\n{{\"ok\":true,\"pid\":2,\"version\":\"{VERSION}\"}}");
-        let (_, ended) = start(Duration::from_millis(1500), router);
+        let (_, ended) = start(Duration::from_millis(1500), router, true);
         assert!(ended.is_ok(), "{ended:?}");
 
-        let (took, ended) = start(Duration::ZERO, "SSH-2.0-other\r\n".into());
-        assert!(took < WAIT / 2, "{took:?}");
-        assert!(ended.unwrap_err().contains("another program"));
+        // Says something else, or closes without a word.
+        for (reply, keep) in [("SSH-2.0-other\r\n", true), ("", false)] {
+            let (took, ended) = start(Duration::ZERO, reply.into(), keep);
+            assert!(took < WAIT / 2, "{reply:?} {took:?}");
+            assert!(ended.unwrap_err().contains("another program"));
+        }
 
-        let (took, ended) = start(Duration::ZERO, String::new());
+        let (took, ended) = start(Duration::ZERO, String::new(), true);
         assert!(took >= WAIT && took < WAIT * 2, "{took:?}");
         assert!(ended.unwrap_err().contains("another program"));
+    }
+
+    /// A router just started may be busy for long: one silent health check does not end the launch.
+    #[test]
+    fn a_router_started_now_may_answer_after_a_silent_health_check() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        // Stands in for the router: it listens at once and answers only once a whole health check has passed.
+        let url = shared_router_by(&cfg, |host_port| {
+            let listener = std::net::TcpListener::bind(host_port).unwrap();
+            let ready = Instant::now() + WAIT + Duration::from_secs(2);
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    std::thread::spawn(move || {
+                        let mut request = [0u8; 256];
+                        let _ = s.read(&mut request);
+                        std::thread::sleep(ready.saturating_duration_since(Instant::now()));
+                        let _ = write!(
+                            s,
+                            "HTTP/1.1 200 OK\r\n\r\n{{\"ok\":true,\"pid\":2,\"version\":\"{VERSION}\"}}"
+                        );
+                    });
+                }
+            });
+            Ok(())
+        });
+        assert!(url.is_ok(), "{url:?}");
     }
 
     /// Stands in for an older mmate: it only says `mmate 0.0`, which is below every release and below the `0.0.0` of the
