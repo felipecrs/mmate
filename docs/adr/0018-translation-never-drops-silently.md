@@ -85,11 +85,20 @@ session store of the router. A feature that needs memory gets an ADR first.
 - 2026-12-30 ([#91](https://github.com/felipecrs/mmate/issues/91)): a whole GLM call,
   `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`, is made under the same rules, where it
   was only retried. [GLM's template](https://huggingface.co/zai-org/GLM-4.5/blob/main/chat_template.jinja) writes a
-  string as it is and anything else as JSON, so the tool's schema says which. GLM-4.5 breaks lines between the tags and
+  string as it is and anything else as JSON, without saying which. Where the tool's schema takes a string, alone or
+  among other types, the text is the value (`null` for `["string","null"]` stays `"null"`); elsewhere it is read as
+  JSON when it parses (`1` in an `enum` with no `type` becomes a number). GLM-4.5 breaks lines between the tags and
   [GLM-4.7](https://huggingface.co/zai-org/GLM-4.7/blob/main/chat_template.jinja) does not; both are read. GLM has no
   wrapper of its own, so two calls are retried unless one surrounds them. Its later templates also write a call right
   after the prose, with no line break: that one does not start a line, and is still retried. So is a call whose head
   the server ate (#22).
+- 2026-12-30: a block with a call's tags anywhere before it is not run, in either format. A call that did not close
+  may be quoting that block in its argument, and running it would run what was only written. An `<invoke>` block after
+  an unclosed one ran until now. For the same reason an argument that holds GLM's tags (in a `<tool_call>`) or an
+  `<invoke` opening (in an `<invoke>`) is not whole: the next call may have been taken for part of it. The cost is a
+  retry: a model that names a tag in its prose and then writes a call is sampled again, and so is a leaked call that
+  writes a file about these formats. Asking `leaked_call` about the text before the block was not enough: a fenced
+  example inside the open argument hid the open call from it, and it does not see an open `<invoke>`.
 - A stream is held back only from where such a block may start, with `ping` events meanwhile. Everything else streams
   as before.
 - This is the router's. The VS Code extension, which translates in its own process, shows such a call as text, as

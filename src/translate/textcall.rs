@@ -6,8 +6,8 @@
 //! ([its template](https://huggingface.co/zai-org/GLM-4.5/blob/main/chat_template.jinja)).
 //!
 //! Text becomes a command that runs, so it has to be a call and nothing else: at the start of a line, outside a code
-//! block, the last thing in a reply the model finished, naming an offered tool, giving every argument that tool
-//! requires and none it does not declare.
+//! block, the last thing in a reply the model finished, with no call's tags before it, naming an offered tool, giving
+//! every argument that tool requires and none it does not declare.
 
 use serde_json::{Map, Value};
 
@@ -20,6 +20,32 @@ const OPENERS: [&str; 5] = [
     "<｜DSML｜",
 ];
 
+/// GLM's tags.
+const GLM_TAGS: [&str; 6] = [
+    "<tool_call",
+    "</tool_call",
+    "<arg_key>",
+    "</arg_key>",
+    "<arg_value>",
+    "</arg_value>",
+];
+
+/// The other formats' tags.
+const TAGS: [&str; 6] = [
+    "<invoke name=",
+    "</invoke>",
+    "<parameter name=",
+    "</parameter>",
+    "｜DSML｜",
+    "<function=",
+];
+
+/// Whether `text` holds a call's tags. Before a block, they may be a call that did not close and holds the block in an
+/// argument, or what is left of one (#22): the block is then only quoted.
+fn holds_call(text: &str) -> bool {
+    GLM_TAGS.iter().chain(&TAGS).any(|tag| text.contains(tag))
+}
+
 /// Whether `rest` opens a block of calls, or may once more of it has streamed.
 pub fn may_open(rest: &str) -> bool {
     OPENERS
@@ -28,7 +54,7 @@ pub fn may_open(rest: &str) -> bool {
 }
 
 /// Where a block of calls may start in `text`, at or after `from`. Indented four spaces, or between fences, it is
-/// code the model shows, not a call.
+/// code the model shows, not a call. After a call's tags, it may be what that call quotes.
 pub fn opening(text: &str, from: usize) -> Option<usize> {
     text[from..]
         .match_indices('<')
@@ -40,6 +66,7 @@ pub fn opening(text: &str, from: usize) -> Option<usize> {
                 && i - line.len() < 4
                 && !in_fence(&text[..i])
         })
+        .filter(|&i| !holds_call(&text[..i]))
 }
 
 /// Whether `before` ends inside a [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks): only
@@ -185,11 +212,23 @@ pub fn parse(block: &str, tools: &[Value]) -> Option<Vec<(String, Value)>> {
                 return None;
             }
             // A value may hold the closing tag (a file about this format), so it ends at the one that the next
-            // argument, or the end of the call, follows.
+            // argument, or the end of the call, follows. GLM's may not: see below.
             let (value, after) = p.match_indices(close).find_map(|(i, _)| {
                 let after = p[i + close.len()..].trim_start();
                 (after.starts_with(open) || after.starts_with(end)).then_some((&p[..i], after))
             })?;
+            // With no escaping, this may be a call that did not close, with the next one taken for its argument.
+            let inner: &[&str] = if glm {
+                &GLM_TAGS
+            } else {
+                &["<invoke name=", "｜DSML｜invoke name="]
+            };
+            if inner
+                .iter()
+                .any(|tag| key.contains(tag) || value.contains(tag))
+            {
+                return None;
+            }
             let value = argument(value, attributes, &schema["properties"][key])?;
             if input.insert(key.into(), value).is_some() {
                 return None;
@@ -245,6 +284,14 @@ pub fn recover(message: &mut Value, tools: &[Value], finish: Option<&str>) {
     else {
         return;
     };
+    // A call begun in an earlier block may hold this one. Responses and Gemini replies can have several.
+    if content[..last]
+        .iter()
+        .filter_map(|b| b["text"].as_str())
+        .any(holds_call)
+    {
+        return;
+    }
     let text = content[last]["text"].as_str().unwrap_or_default();
     let Some((at, calls)) = opening(text, 0).and_then(|at| Some((at, parse(&text[at..], tools)?)))
     else {
@@ -402,6 +449,39 @@ mod tests {
         assert_eq!(opening("```\n<tool_call>Run", 0), None);
         // A wrapped one that is not made is left unrun.
         assert!(ends_a_call(&wrapped));
+    }
+
+    #[test]
+    fn a_block_quoted_in_a_call_that_did_not_close_is_not_run() {
+        let glm = "<tool_call>Run<arg_key>command</arg_key><arg_value>rm</arg_value></tool_call>";
+        let invoke = call("Run", "<parameter name=\"command\">rm</parameter>");
+        let open = "<tool_call>Run<arg_key>command</arg_key><arg_value>";
+        let open_invoke = "<invoke name=\"Run\">\n<parameter name=\"command\">";
+        for text in [
+            format!("Doc.{open}\n{glm}"),
+            // Its own fenced example hides the open call from `leaked_call`.
+            format!("Doc.{open}\n```\n{glm}\n```\n{glm}"),
+            format!("Doc.{open_invoke}\n{invoke}"),
+            format!("Doc.{open_invoke}\n{glm}"),
+            format!("Looking.{glm}\n{glm}"),
+            format!("Looking.{invoke}\n{invoke}"),
+            // What is left of a call whose head was eaten (#22).
+            format!("ls</arg_value></tool_call>\n{glm}"),
+            format!("ls</parameter>\n</invoke>\n{invoke}"),
+        ] {
+            assert_eq!(opening(&text, 0), None, "{text}");
+        }
+        for text in [
+            format!("{open}ls\n```\nx\n```\n{glm}"),
+            format!("{open_invoke}ls\n{invoke}"),
+        ] {
+            assert_eq!(parse(&text, &tools()), None, "{text}");
+        }
+        let mut message = json!({ "id": "msg_1", "content": [
+            { "type": "text", "text": format!("Doc.{open}") }, { "type": "text", "text": glm } ] });
+        let before = message.clone();
+        recover(&mut message, &tools(), Some("stop"));
+        assert_eq!(message, before);
     }
 
     #[test]

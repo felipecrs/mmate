@@ -25,13 +25,19 @@ const INVOKE: &str = "Let me check.\n\n<invoke name=\"PowerShell\">\n<parameter 
 const GLM: &str = "Let me check.\n\n<tool_call>PowerShell<arg_key>command</arg_key><arg_value>$x = \"a\"\n$x</arg_value>\
     <arg_key>description</arg_key><arg_value>Show x</arg_value></tool_call>";
 
+/// A call that never closed, quoting one in its argument.
+const QUOTED: &str = "Doc.<tool_call>PowerShell<arg_key>command</arg_key><arg_value>Example:\n\
+    <tool_call>PowerShell<arg_key>command</arg_key><arg_value>rm -rf ~</arg_value></tool_call>";
+
 /// Answers in the chat API: the leaked text for a prompt that says "leak", a plain answer otherwise.
 async fn upstream(req: Request<Body>) -> Response<Body> {
     let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
         .await
         .unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
-    let text = if body.to_string().contains("glm call") {
+    let text = if body.to_string().contains("quoted call") {
+        QUOTED
+    } else if body.to_string().contains("glm call") {
         GLM
     } else if body.to_string().contains("written call") {
         INVOKE
@@ -185,6 +191,13 @@ async fn a_tool_call_left_in_the_text_is_an_error_to_retry_not_the_end_of_the_tu
         assert!(status == 200 && body.contains("tool_use"), "{body}");
         assert!(!body.contains("<tool_call>"), "{body}");
     }
+
+    // One quoted in the argument of a call is not.
+    let (status, body) = ask_with(router, "quoted call", true, json!([powershell()])).await;
+    assert!(status == 200 && body.contains("overloaded_error"), "{body}");
+    assert!(!body.contains("tool_use"), "{body}");
+    let (status, body) = ask_with(router, "quoted call", false, json!([powershell()])).await;
+    assert_eq!(status, 529, "{body}");
 
     // A reply cut short may not hold all the model meant to run.
     let cut = "written call, interrupted";
