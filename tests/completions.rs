@@ -546,3 +546,175 @@ async fn a_client_that_marks_no_cache_gets_one() {
     let lines = std::fs::read_to_string(&audit).unwrap_or_default();
     assert!(!lines.contains("cache_control"), "{lines}");
 }
+
+/// Codex asks for a reasoning summary with each request to a model of yours, and Claude 4.7 and later think unseen
+/// unless told to show it.
+#[tokio::test]
+async fn a_claude_is_told_to_show_its_thinking_when_codex_asks_for_a_summary() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-summary-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let off = json!({ "param": "thinking", "value": { "type": "disabled" } });
+    let model = |id: &str| json!({ "provider": "claude", "id": id });
+    let with = |id: &str, key: &str, value: Value| {
+        let mut m = model(id);
+        m[key] = value;
+        m
+    };
+    let cfg = json!({
+        "listen": { "port": 0 }, "auditLog": audit, "sources": { "codex": false, "opencode": false },
+        "providers": {
+            "claude": { "api": "messages", "baseUrl": format!("{base}/anthropic"), "discover": false },
+            "local": { "api": "chat", "baseUrl": format!("{base}/chat/v1"), "discover": false },
+            "limited": { "api": "chat", "baseUrl": format!("{base}/limited/v1"), "discover": false },
+        },
+        "models": {
+            "opus": model("claude-opus-5-5"),
+            "gateway": model("anthropic/claude-sonnet-5.5"),
+            "opus-4-8": model("claude-opus-4-8"),
+            "sonnet-4-6": model("claude-sonnet-4-6"),
+            "haiku-4-5": model("claude-haiku-4-5-20251001"),
+            "glm": model("glm-5.3"),
+            "switched-off": with("claude-sonnet-5", "reasoning", json!({ "effort": "off", "off": off })),
+            "own": with("claude-opus-5", "body", json!({ "thinking": { "type": "disabled" } })),
+            "adaptive": with("claude-opus-4-7", "body", json!({ "thinking": { "type": "adaptive" } })),
+            "hidden": with("claude-opus-5-1", "body", json!({ "thinking": { "type": "adaptive", "display": "omitted" } })),
+            "dropped": with("claude-opus-5-6", "drop", json!(["thinking"])),
+            "cool": with("claude-opus-4-6", "body", json!({ "temperature": 0.2 })),
+            "one": with("claude-opus-4-6-20260205", "body", json!({ "temperature": 1 })),
+            "tidied": with("claude-sonnet-4-6-20260217", "drop", json!(["temperature"])),
+            "preview": model("claude-mythos-preview"),
+            "leveled": with("claude-opus-4-8", "reasoning", json!({ "levels": ["low", "high"] })),
+            "offable": with("claude-opus-4-8", "reasoning", json!({ "levels": ["low", "high"], "off": off })),
+            "small": { "provider": "local", "id": "vendor/small" },
+            "busy": { "provider": "limited", "id": "vendor/busy", "fallback": ["opus"] },
+        },
+    });
+    let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let ask = async |model: &str, more: Value| {
+        let mut body = json!({ "model": model, "input": "hi" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let res = client
+            .post(format!("http://{router}/v1/responses"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200, "{model}");
+        res.text().await.unwrap();
+        let sent = log.lock().unwrap().last().cloned().unwrap().2;
+        sent.get("thinking").cloned()
+    };
+
+    let auto = json!({ "reasoning": { "summary": "auto" } });
+    let summarized = Some(json!({ "type": "adaptive", "display": "summarized" }));
+    let disabled = Some(json!({ "type": "disabled" }));
+    for (model, expected) in [
+        ("opus", &summarized),
+        ("gateway", &summarized),
+        ("opus-4-8", &summarized),
+        ("sonnet-4-6", &summarized),
+        // A fallback is asked as the model it is.
+        ("busy", &summarized),
+        // Refuses `adaptive`.
+        ("haiku-4-5", &None),
+        // Not known to take the field.
+        ("glm", &None),
+        ("small", &None),
+        // `display` beside `disabled` is refused.
+        ("switched-off", &disabled),
+        ("own", &disabled),
+        ("dropped", &None),
+        // The config's `thinking` gets the `display`, unless it has one.
+        ("adaptive", &summarized),
+        (
+            "hidden",
+            &Some(json!({ "type": "adaptive", "display": "omitted" })),
+        ),
+        // The config's `temperature` is what 4.6 is sent: 1 is the only one it takes while it thinks.
+        ("cool", &None),
+        ("one", &summarized),
+        // No version in the id.
+        ("preview", &None),
+    ] {
+        assert_eq!(ask(model, auto.clone()).await, *expected, "{model}");
+    }
+
+    // 4.6 takes no other temperature while it thinks, and one that `drop` takes out is not sent.
+    let warm = json!({ "temperature": 0.2, "reasoning": { "summary": "auto" } });
+    assert_eq!(ask("sonnet-4-6", warm.clone()).await, None);
+    assert_eq!(ask("tidied", warm).await, summarized);
+
+    // The handles the log says left `what` out. A line can follow its reply.
+    let logged = async |what: &str| {
+        let requests = log.lock().unwrap().len();
+        let mut lines = String::new();
+        for _ in 0..100 {
+            lines = std::fs::read_to_string(&audit).unwrap_or_default();
+            if lines.lines().count() >= requests {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let mut handles: Vec<String> = lines
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|l| {
+                l["dropped"]
+                    .as_array()
+                    .is_some_and(|d| d.contains(&json!(what)))
+            })
+            .map(|l| l["handle"].as_str().unwrap_or("?").to_string())
+            .collect();
+        handles.sort();
+        handles.dedup();
+        handles
+    };
+    // The summaries a Claude could not be asked for, and no other.
+    let expected = [
+        "cool",
+        "dropped",
+        "haiku-4-5",
+        "hidden",
+        "own",
+        "preview",
+        "sonnet-4-6",
+        "switched-off",
+    ];
+    assert_eq!(logged("reasoning summary").await, expected);
+
+    let detailed = json!({ "reasoning": { "summary": "detailed", "effort": "high" } });
+    assert_eq!(ask("opus", detailed).await, summarized);
+    for asked in [
+        json!({}),
+        json!({ "reasoning": { "effort": "high" } }),
+        json!({ "reasoning": { "effort": "high", "summary": "none" } }),
+    ] {
+        assert_eq!(ask("opus", asked.clone()).await, None, "{asked}");
+    }
+    // `none` keeps thinking off where it is off by default. A later Claude thinks all the same, so it shows it.
+    let none = json!({ "reasoning": { "effort": "none", "summary": "auto" } });
+    assert_eq!(ask("opus-4-8", none.clone()).await, None);
+    assert_eq!(ask("opus", none.clone()).await, summarized);
+    // Nor is `none` sent as an effort to a Claude with levels of its own.
+    assert_eq!(ask("leveled", none.clone()).await, None);
+    let sent = log.lock().unwrap().last().cloned().unwrap().2;
+    assert!(sent.get("output_config").is_none(), "{sent}");
+    // With an `off` to send it is carried, and without one the log says it was not.
+    assert_eq!(ask("offable", none).await, disabled);
+    assert_eq!(
+        logged("reasoning_effort").await,
+        ["leveled", "opus", "opus-4-8"]
+    );
+    std::fs::remove_file(&audit).unwrap();
+}
