@@ -15,6 +15,10 @@ pub struct CodexSettings {
     /// for it. Names not listed here are looked up as they are.
     #[serde(default)]
     pub models: std::collections::BTreeMap<String, String>,
+    /// A request for a name in `models` fails when the model that answers for it does. `true`: answer from Codex's
+    /// own login instead (spends the ChatGPT plan, or the OpenAI API key, unasked).
+    #[serde(default)]
+    pub fallback_to_native: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]

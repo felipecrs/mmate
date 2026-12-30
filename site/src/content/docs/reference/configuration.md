@@ -145,6 +145,7 @@ other name is a new model and needs `provider` and `id`.
 | `claude.breakaway` | Windows, Claude Desktop from the Microsoft Store: `true` (default) starts Claude Code outside the package's private copy of AppData, so it and its tools stop leaking kernel memory when they open a path through a link there (measured with a stand-in Claude Code; Desktop's own processes still leak). [Windows](/harnesses/claude-code/#windows-claude-desktop-from-the-microsoft-store). |
 | `codex.model` | The model Codex starts on when you pass no `-m`. |
 | `codex.models` | A model name Codex asks for on its own, mapped to the model that answers for it. |
+| `codex.fallbackToNative` | `true` answers from Codex's own login when the model behind a name in `codex.models` fails. Spends your ChatGPT plan, or your OpenAI API key, unasked. [When your model fails](/harnesses/codex/#when-your-model-fails). |
 | `copilot.model` | The model Copilot CLI starts on when you pass no `--model`. |
 | `copilot.family` | The family Copilot configures its agent for, for every model that sets none of its own. |
 | `vscode.roles` | `chat`, `implement`, `explore`, `search`, `execution`, `completions` and `nextEdit`: a model each. A role left out gets mmate's choice. [VS Code](/harnesses/vscode/#roles). |

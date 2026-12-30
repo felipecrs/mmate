@@ -784,6 +784,11 @@
             "type": "string"
           },
           "default": {}
+        },
+        "fallbackToNative": {
+          "description": "A request for a name in `models` fails when the model that answers for it does. `true`: answer from Codex's\nown login instead (spends the ChatGPT plan, or the OpenAI API key, unasked).",
+          "type": "boolean",
+          "default": false
         }
       },
       "additionalProperties": false
