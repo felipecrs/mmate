@@ -237,24 +237,57 @@ async fn provider_models_get_no_client_credentials() {
     assert!(r.anthropic.lock().unwrap().is_empty());
 }
 
+/// The upstream sends its second chunk only once the first has come through the router, so one that buffers the reply
+/// never gets to the end of it, however fast or slow the machine is.
 #[tokio::test]
 async fn responses_are_streamed_not_buffered() {
-    let r = rig("", false).await;
-    let started = Instant::now();
-    let res = call(
-        &r,
-        "/v1/messages",
-        json!({ "model": "vendor/glm", "messages": [] }),
-    )
-    .await;
-    let mut stream = res.bytes_stream();
-    let first = stream.next().await.unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&first).contains("gateway-1"));
-    assert!(
-        started.elapsed() < Duration::from_millis(120),
-        "first chunk took {:?}",
-        started.elapsed()
-    );
+    init();
+    let (chunks, reply) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    let reply = Arc::new(Mutex::new(Some(reply)));
+    let upstream = Router::new().fallback(move || {
+        let reply = reply.lock().unwrap().take().expect("one request");
+        let stream = futures_util::stream::unfold(reply, |mut reply| async move {
+            let chunk = reply.recv().await?;
+            Some((Ok::<_, Infallible>(chunk), reply))
+        });
+        let response = Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(stream))
+            .unwrap();
+        std::future::ready(response)
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+              "providers": {{ "gateway": {{ "api": "messages", "baseUrl": "http://{addr}" }} }},
+              "models": {{ "glm": {{ "provider": "gateway", "id": "vendor/glm" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+
+    chunks.send("data: first\n\n".into()).unwrap();
+    let first = async {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .body(json!({ "model": "glm", "stream": true, "messages": [] }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let mut stream = res.bytes_stream();
+        (stream.next().await.unwrap().unwrap(), stream)
+    };
+    // Reached only by a router that waits for the whole reply: no measure of speed.
+    let (first, rest) = tokio::time::timeout(Duration::from_secs(30), first)
+        .await
+        .expect("the first chunk was held back until the reply ended");
+    assert_eq!(first, "data: first\n\n");
+
+    chunks.send("data: second\n\n".into()).unwrap();
+    drop(chunks);
+    let rest: Vec<Bytes> = rest.map(Result::unwrap).collect().await;
+    assert_eq!(rest.concat(), b"data: second\n\n");
 }
 
 #[tokio::test]

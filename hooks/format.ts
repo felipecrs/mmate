@@ -168,7 +168,9 @@ export function claimLine(claims: Status['claims']): string {
   return `⚑ ${count}: "${newest.claim}" (${newest.why})`
 }
 
-export const checkLine = (c: CheckRow): string => (c.ok ? `${c.handle} ok ${c.ms}ms` : `${c.handle} FAIL ${c.error || String(c.status)}`)
+// `ok` with an `error` is a throttled model (429 or 402): reachable, so not a failure.
+export const checkLine = (c: CheckRow): string =>
+  !c.ok ? `${c.handle} FAIL ${c.error || String(c.status)}` : c.error ? `${c.handle} throttled: ${c.error}` : `${c.handle} ok ${c.ms}ms`
 
 export type Col = { key: string; label: string; value: string; sub: string; tone?: 'success' | 'error' }
 

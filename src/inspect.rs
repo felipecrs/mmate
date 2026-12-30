@@ -349,7 +349,8 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
         print_probes(
             &probes
                 .iter()
-                .filter(|p| !quiet || p["ok"] != true)
+                // A throttled model is `ok` but still said: a judge out of quota denies every call it judges.
+                .filter(|p| !quiet || !p["error"].is_null())
                 .cloned()
                 .collect::<Vec<_>>(),
         );
@@ -401,38 +402,68 @@ pub(super) fn reason(body: &str) -> String {
     message.trim_start_matches("mmate: ").to_string()
 }
 
+/// One short request for `handle` to the router at `addr`: whether the model is usable, the status, and why it did
+/// not answer. A rate limit (429) or an empty quota (402) says the request got there, so the model is throttled, not
+/// broken: usable, with an error. Then whether the model itself answered: a chain's reply names who did.
+async fn ask(
+    client: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    handle: &str,
+) -> ((bool, String, Option<String>), bool) {
+    let body = json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
+    let sent = client
+        .post(format!("http://{addr}/v1/messages"))
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
+        .timeout(std::time::Duration::from_secs(120))
+        .body(body.to_string())
+        .send()
+        .await;
+    match sent {
+        Ok(r) => {
+            let status = r.status();
+            let by_itself = r
+                .headers()
+                .get("x-mmate-model")
+                .is_some_and(|v| v == handle);
+            let text = r.text().await.unwrap_or_default();
+            let error = (!status.is_success()).then(|| format!("{status}: {}", reason(&text)));
+            let ok = status.is_success() || matches!(status.as_u16(), 402 | 429);
+            ((ok, status.as_u16().to_string(), error), by_itself)
+        }
+        Err(e) => ((false, String::new(), Some(e.to_string())), false),
+    }
+}
+
 /// Sends a one-token request to each model at once, through a throwaway router with this config.
 pub(super) fn probe(mut cfg: Config, handles: Vec<String>) -> Result<Vec<Value>, String> {
     cfg.listen.port = 0;
     cfg.audit_log = Some(String::new());
+    // The same config with no `fallback`, to ask a model by itself.
+    let mut alone = cfg.clone();
+    alone.models.values_mut().for_each(|m| m.fallback.clear());
     runtime().block_on(async move {
-        let (addr, _server) = router::spawn(cfg.clone())
-            .await
-            .map_err(|e| format!("cannot start a router to check with: {e}"))?;
+        let failed = |e: std::io::Error| format!("cannot start a router to check with: {e}");
+        let (addr, _server) = router::spawn(cfg.clone()).await.map_err(failed)?;
+        let (addr_alone, _server_alone) = router::spawn(alone).await.map_err(failed)?;
         let client = reqwest::Client::new();
         let asks = handles.into_iter().map(|handle| {
             let client = client.clone();
-            let provider = cfg.models[&handle].provider.clone();
+            let model = &cfg.models[&handle];
+            let (provider, chained) = (model.provider.clone(), !model.fallback.is_empty());
             async move {
-                let body = json!({ "model": handle, "max_tokens": 16, "messages": [{ "role": "user", "content": "say ok" }] });
                 let started = std::time::Instant::now();
-                let sent = client
-                    .post(format!("http://{addr}/v1/messages"))
-                    .header("anthropic-version", "2023-06-01")
-                    .header("content-type", "application/json")
-                    .timeout(std::time::Duration::from_secs(120))
-                    .body(body.to_string())
-                    .send()
-                    .await;
-                let (ok, status, error) = match sent {
-                    Ok(r) => {
-                        let status = r.status();
-                        let text = r.text().await.unwrap_or_default();
-                        let error = (!status.is_success()).then(|| format!("{status}: {}", reason(&text)));
-                        (status.is_success(), status.as_u16().to_string(), error)
+                let ((mut ok, mut status, mut error), by_itself) = ask(&client, addr, &handle).await;
+                // A chain that did not answer may leave a fallback's error, or none: neither says how this model is.
+                if chained && error.is_some() && !by_itself {
+                    let (own, _) = ask(&client, addr_alone, &handle).await;
+                    if own.0 && !ok {
+                        // The model is usable and its fallback is broken: a session would fail, so this does too.
+                        error = error.map(|e| format!("its fallback: {e}"));
+                    } else {
+                        (ok, status, error) = own;
                     }
-                    Err(e) => (false, String::new(), Some(e.to_string())),
-                };
+                }
                 let ms = started.elapsed().as_millis() as u64;
                 json!({ "handle": handle, "provider": provider, "ok": ok, "status": status, "ms": ms, "error": error })
             }
@@ -449,13 +480,13 @@ pub(super) fn print_probes(results: &[Value]) {
         .unwrap_or(0);
     for r in results {
         let handle = r["handle"].as_str().unwrap_or("");
-        if r["ok"] == true {
-            println!("ok   {handle:<width$}  {}ms", r["ms"]);
+        let error = r["error"].as_str();
+        if r["ok"] != true {
+            println!("FAIL {handle:<width$}  {}", error.unwrap_or("failed"));
+        } else if let Some(e) = error {
+            println!("--   {handle:<width$}  throttled: {e}");
         } else {
-            println!(
-                "FAIL {handle:<width$}  {}",
-                r["error"].as_str().unwrap_or("failed")
-            );
+            println!("ok   {handle:<width$}  {}ms", r["ms"]);
         }
     }
 }

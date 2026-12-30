@@ -189,7 +189,7 @@ enum Command {
         /// Also send a one-token request to each model the config uses
         #[arg(long)]
         models: bool,
-        /// Print nothing when everything is fine; exit 1 otherwise
+        /// Print only what is wrong or throttled; exit 1 when something is wrong
         #[arg(long, conflicts_with = "json")]
         quiet: bool,
         /// Print the checks as JSON

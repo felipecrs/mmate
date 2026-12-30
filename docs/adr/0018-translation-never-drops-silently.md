@@ -157,3 +157,24 @@ session store of the router. A feature that needs memory gets an ADR first.
   - A message between agents (`agent_message`) goes as user text: it is how a spawned agent gets its task. A
     `collaboration` call goes back with `encrypted_function_args: []`, or Codex takes its message for encrypted
     ([router.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/tools/router.rs)).
+
+## Addendum, 2026-12-29
+
+- A `reasoning.summary` of `auto` or `detailed` from a Responses client
+  ([#82](https://github.com/felipecrs/mmate/issues/82)) now asks Claude 4.6 and later on a `messages` provider for
+  `thinking: {"type": "adaptive", "display": "summarized"}`. What
+  [each model accepts](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration) decides:
+  - From 4.7 on the default is `omitted`: the model thinks (5 and later, always) and nobody sees it.
+  - 4.6, 4.7 and 4.8 think only when asked, so this turns thinking on. Codex 0.180.0 sends `summary: auto` with every
+    request to a model it does not know, so that is each session on one of them. It is what Claude Code asks of the same
+    models, and an effort of `none` still means no thinking there, unless the model pins another. It goes as `off`:
+    Claude has no [effort](https://platform.claude.com/docs/en/build-with-claude/effort) by that name, and where the
+    model has no `off` to send, the audit line says `reasoning_effort`.
+  - 4.5 and earlier answer a 400 to `adaptive`. Extended thinking would need a token budget nobody chose, so the
+    summary is left out and logged. So it is for a Claude whose id has no version (`claude-mythos-preview`), and for
+    4.6 sent a `temperature` under 1, a `top_p` under 0.95 or a `top_k`, which it refuses while it thinks.
+  - Only an id that reads as a Claude's gets the field, behind a gateway too: Claude Code's requests take the same
+    `adaptive` there. Another model on a `messages` provider may refuse it, and is sent nothing.
+  - It is decided on the body as it is sent, after the config's `body` and `drop`. A `thinking` of the config's, or of a
+    reasoning setup, keeps its type and gets the `display` if it has none. `disabled` and `between_tools` refuse one, so
+    the summary is logged instead, as it is with `"drop": ["thinking"]`.
