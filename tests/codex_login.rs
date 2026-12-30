@@ -23,9 +23,13 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     }
     let asked: Arc<Mutex<Vec<String>>> = Default::default();
     let log = asked.clone();
+    let key: Arc<Mutex<Option<String>>> = Default::default();
+    let got = key.clone();
     // `/own` is your model, down. `/key` is the OpenAI API.
     let upstream = Router::new().fallback(move |req: Request<Body>| {
-        let path = req.uri().path().to_string();
+        let path = req.uri().path_and_query().unwrap().to_string();
+        let sent = req.headers().get("authorization");
+        *got.lock().unwrap() = sent.map(|v| v.to_str().unwrap().into());
         let status = match path.starts_with("/own") {
             true => StatusCode::INTERNAL_SERVER_ERROR,
             false => StatusCode::OK,
@@ -51,6 +55,7 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     mine.as_object_mut().unwrap().remove("auth");
     let mut plan = mine.clone();
     plan["baseUrl"] = json!(format!("http://{at}/plan"));
+    plan["auth"] = json!({ "credential": "codex" });
     // `codex/gpt-moved` is the plan's handle, moved to your provider.
     let cfg = json!({
         "listen": { "port": 0 }, "auditLog": "",
@@ -84,17 +89,19 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
     assert_eq!(ask("gpt-moved").await, (200, at(&["/plan/responses"])));
     mmate::mode::set(None, None, None).unwrap();
-    // Codex's own model list is its plan's to give, not Anthropic's.
+    // Codex's own model list is its plan's to give, not Anthropic's, and with the login's token, not the client's.
     let listed = reqwest::Client::new()
         .get(format!("http://{router}/v1/models?client_version=0.180.0"))
+        .header("authorization", "Bearer the-clients-own")
         .send()
         .await
         .unwrap();
     assert_eq!(listed.status().as_u16(), 200);
-    assert_eq!(
-        asked.lock().unwrap().drain(..).collect::<Vec<_>>(),
-        at(&["/plan/models"])
-    );
+    let paths: Vec<String> = asked.lock().unwrap().drain(..).collect();
+    assert_eq!(paths, at(&["/plan/models?client_version=0.180.0"]));
+    assert_eq!(key.lock().unwrap().as_deref(), Some("Bearer x.e30.y"));
+    // Codex has cached no list yet, and its backend is there all the same, to ask for one.
+    assert!(Config::parse("{}").unwrap().providers.contains_key("codex"));
     // Signed in with an API key, that key is Codex's own login, and it answers.
     auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-test" }));
     let both = at(&["/own/responses", "/key/responses"]);

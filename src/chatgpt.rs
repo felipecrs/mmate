@@ -78,6 +78,7 @@ pub fn fallback_gaps(config: &Config) -> Vec<String> {
             }
             Some(own) => crate::auth::missing_key(own.provider_name, own.provider)?,
             None if !config.sources.codex => "\"sources.codex\" is off".into(),
+            None if !signed_in() => "there is no `codex login`".into(),
             None => "Codex's login does not list it (`mmate models` shows what it does)".into(),
         };
         Some(format!(
@@ -108,12 +109,11 @@ pub fn merge(config: &mut Config) {
     if !signed_in() {
         return;
     }
-    let Some(list) = std::fs::read_to_string(codex_home().join("models_cache.json"))
+    // A fresh sign-in has no list cached yet. Its backend is there all the same, to ask for one.
+    let list = std::fs::read_to_string(codex_home().join("models_cache.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-    else {
-        return;
-    };
+        .unwrap_or_default();
     merge_list(config, &list);
 }
 

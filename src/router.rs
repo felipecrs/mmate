@@ -1624,7 +1624,7 @@ async fn codex_models(app: &Arc<App>, query: &str, client: &HeaderMap) -> Respon
     else {
         return openai_error(
             StatusCode::NOT_FOUND,
-            "mmate: Codex has no ChatGPT sign-in to list models from",
+            "mmate: no ChatGPT sign-in of Codex's to list models from (or `sources.codex` is off)",
         );
     };
     if let Some(message) = crate::auth::missing_key("codex", plan) {
@@ -1709,16 +1709,6 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             );
         }
     }
-    // Codex asks its provider for its own model list when mmate gave it none, as in `native` mode. That is its ChatGPT
-    // sign-in's to answer: passed on to Anthropic, it failed, and took any key Codex sent with it.
-    if req.method() == Method::GET
-        && req.uri().host() != Some("api.anthropic.com")
-        && matches!(path.as_str(), "/v1/models" | "/models")
-        && let Some(query) = req.uri().query()
-        && query.contains("client_version")
-    {
-        return codex_models(&app, query, req.headers()).await;
-    }
     // A chat client lists and reads the models. One that speaks to Anthropic (through the proxy, or with its
     // version header) gets Anthropic's, and Codex, which names its own version, its own catalog.
     if req.method() == Method::GET
@@ -1728,7 +1718,14 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .or_else(|| path.strip_prefix("/models"))
         && (rest.is_empty() || rest.starts_with('/'))
     {
-        return chat_models(&app.cfg(), rest.strip_prefix('/'));
+        return match req.uri().query() {
+            // Asked for when mmate gave Codex no catalog, as in `native` mode. Passed on to Anthropic it failed, and
+            // took any key Codex sent with it.
+            Some(query) if rest.is_empty() && query.contains("client_version") => {
+                codex_models(&app, query, req.headers()).await
+            }
+            _ => chat_models(&app.cfg(), rest.strip_prefix('/')),
+        };
     }
     let query = req
         .uri()
