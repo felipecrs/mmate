@@ -12,6 +12,14 @@ fn codex_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".codex"))
 }
 
+/// Whether Codex's login file holds a ChatGPT sign-in. It may hold an API key beside its tokens.
+pub fn signed_in() -> bool {
+    std::fs::read_to_string(codex_home().join("auth.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["tokens"]["access_token"].is_string())
+}
+
 /// Adds the provider and models of the Codex login to the config, unless it opts out
 /// (`sources.codex: false`) or the user defined the same names.
 pub fn merge(config: &mut Config) {
@@ -30,15 +38,10 @@ pub fn merge(config: &mut Config) {
     {
         config.providers.entry("codex-api".into()).or_insert(p);
     }
-    let dir = codex_home();
-    let signed_in = std::fs::read_to_string(dir.join("auth.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v["tokens"]["access_token"].is_string());
-    if !signed_in {
+    if !signed_in() {
         return;
     }
-    let Some(list) = std::fs::read_to_string(dir.join("models_cache.json"))
+    let Some(list) = std::fs::read_to_string(codex_home().join("models_cache.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
     else {

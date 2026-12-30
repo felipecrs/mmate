@@ -1094,6 +1094,386 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
     assert_eq!(anthropic.lock().unwrap().len(), 3);
 }
 
+/// The ChatGPT plan as far as `fallbackToNative` meets it: it reads only reasoning it encrypted itself (`gpt:`), and
+/// answers a 400 to a request that holds any other, or two items of one id.
+async fn chatgpt() -> (SocketAddr, Log) {
+    let seen = Log::default();
+    let log = seen.clone();
+    let handler = move |req: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            let headers = HashMap::new();
+            let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let foreign = body["input"].as_array().is_some_and(|input| {
+                input.iter().any(|i| {
+                    i["type"] == "reasoning"
+                        && !i["encrypted_content"].as_str().unwrap().starts_with("gpt:")
+                })
+            });
+            let items = body["input"].as_array().into_iter().flatten();
+            let mut ids: Vec<&str> = items.filter_map(|i| i["id"].as_str()).collect();
+            let all = ids.len();
+            ids.sort();
+            ids.dedup();
+            let twice = ids.len() < all;
+            let long = body["input"].to_string().contains("too long");
+            log.lock().unwrap().push(Seen {
+                path,
+                headers,
+                body: Some(body),
+            });
+            let refused = |message: &str, code: &str| {
+                let error =
+                    json!({ "message": message, "type": "invalid_request_error", "code": code });
+                (400, json!({ "error": error }))
+            };
+            let (status, reply) = if twice {
+                refused("Duplicate item found with id msg_1.", "duplicate")
+            } else if foreign {
+                refused(
+                    "The encrypted content gAAA...aLY= could not be verified.",
+                    "invalid_encrypted_content",
+                )
+            } else if long {
+                refused(
+                    "Your input exceeds the context window of this model.",
+                    "context_length_exceeded",
+                )
+            } else {
+                (
+                    200,
+                    json!({ "id": "resp_1", "status": "completed", "output": [] }),
+                )
+            };
+            Response::builder()
+                .status(status)
+                .header("content-type", "application/json")
+                .body(Body::from(reply.to_string()))
+                .unwrap()
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, Router::new().fallback(handler))
+            .await
+            .unwrap()
+    });
+    (addr, seen)
+}
+
+/// `harnesses.codex.fallbackToNative`: Codex's own login answers for a mapped model that cannot, by Claude's rules.
+#[tokio::test]
+async fn a_failed_model_of_codexs_goes_to_its_own_login() {
+    init();
+    let (plan, asked_plan) = chatgpt().await;
+    let (good, _, _) = fake("good", false).await;
+    let (down, down_hits) = counting(500, None).await;
+    let (limited, gone) = (refusing(429).await, refusing(404).await);
+    let wrapped = refusing(424).await;
+    // Takes connections and never answers one.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hung = silent.local_addr().unwrap();
+    // Nothing listens here any more.
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap()
+    };
+    // Says something and then breaks.
+    let breaking = {
+        let chunk = r#"{"choices":[{"delta":{"content":"half"}}]}"#;
+        let body = format!("data: {chunk}\n\ndata: {{\"error\":{{\"message\":\"lost\"}}}}\n\n");
+        let reply = move || {
+            let body = body.clone();
+            async move {
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(reply))
+                .await
+                .unwrap()
+        });
+        addr
+    };
+    let names = [
+        "ok",
+        "down",
+        "limited",
+        "gone",
+        "gone-listed",
+        "listed",
+        "hung",
+        "closed",
+        "breaking",
+        "responses-down",
+        "responses-gateway",
+        "responses-limited",
+        "blind",
+        "no-login",
+    ];
+    let config = |on: bool| {
+        let provider = |api: &str, addr: SocketAddr| json!({ "api": api, "baseUrl": format!("http://{addr}"), "discover": false });
+        let mut models = json!({
+            "ok": { "provider": "good", "id": "o" },
+            "down": { "provider": "down", "id": "d" },
+            "limited": { "provider": "limited", "id": "l" },
+            "gone": { "provider": "gone", "id": "g" },
+            "gone-listed": { "provider": "gone", "id": "gl", "fallback": ["ok"] },
+            "listed": { "provider": "limited", "id": "ls", "fallback": ["down"] },
+            "hung": { "provider": "hung", "id": "h" },
+            "closed": { "provider": "closed", "id": "c" },
+            "breaking": { "provider": "breaking", "id": "b" },
+            "responses-down": { "provider": "r-down", "id": "rd" },
+            "responses-gateway": { "provider": "r-gateway", "id": "rg" },
+            "responses-limited": { "provider": "r-limited", "id": "rl" },
+            "blind": { "provider": "good", "id": "bl", "vision": false, "imageModel": "down" },
+            "no-login": { "provider": "down", "id": "n" },
+            // Neither is Codex's login: a model whose upstream id is the handle, and your own override of one.
+            "impostor": { "provider": "good", "id": "codex/gpt-no-login" },
+            "codex/gpt-taken": { "provider": "good", "id": "t" },
+            // A model you name like one of Codex's, with none of its own mapped to it.
+            "gpt-mine": { "provider": "down", "id": "m" },
+            "codex/gpt-mine": { "provider": "codex", "id": "gpt-mine" },
+        });
+        // Codex's login lists each name but one.
+        for name in &names[..names.len() - 1] {
+            models[format!("codex/gpt-{name}")] =
+                json!({ "provider": "codex", "id": format!("gpt-{name}") });
+        }
+        let mut mapped: serde_json::Map<String, Value> = names
+            .iter()
+            .map(|n| (format!("gpt-{n}"), json!(n)))
+            .collect();
+        mapped.insert("gpt-taken".into(), json!("down"));
+        models["hung"]["timeoutSeconds"] = json!(1);
+        Config::parse(
+            &json!({
+                "listen": { "port": 0 }, "auditLog": "", "sources": { "codex": false, "opencode": false },
+                "providers": {
+                    "codex": provider("responses", plan), "good": provider("messages", good),
+                    // The provider of an API key login, here with no key to be found.
+                    "codex-api": { "api": "responses", "baseUrl": format!("http://{plan}"), "discover": false,
+                        "auth": { "env": "MMATE_TEST_NO_KEY" } },
+                    "down": provider("messages", down), "limited": provider("chat", limited),
+                    "gone": provider("messages", gone), "hung": provider("messages", hung),
+                    "closed": provider("chat", closed), "breaking": provider("chat", breaking),
+                    "r-down": provider("responses", down), "r-gateway": provider("responses", wrapped),
+                    "r-limited": provider("responses", limited),
+                },
+                "models": models,
+                "harnesses": { "codex": { "models": mapped, "fallbackToNative": on } },
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let (router, _handle) = router::spawn(config(true)).await.unwrap();
+    let (off, _handle2) = router::spawn(config(false)).await.unwrap();
+    let send = async |router: SocketAddr, model: &str| {
+        let res = client()
+            .post(format!("http://{router}/v1/responses"))
+            .body(json!({ "model": model, "stream": true, "input": "hi" }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let named = res.headers().get("x-mmate-model").cloned();
+        res.text().await.unwrap();
+        let plan: Vec<String> = asked_plan
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|s| s.body.unwrap()["model"].as_str().unwrap().to_string())
+            .collect();
+        (status, plan, named)
+    };
+
+    for (name, status, falls) in [
+        ("ok", 200, false),
+        ("down", 200, true),
+        ("limited", 429, false),
+        ("gone", 200, true),
+        // A 404 stops a list before its end.
+        ("gone-listed", 404, false),
+        // The last of the list decides.
+        ("listed", 200, true),
+        ("hung", 200, true),
+        ("closed", 200, true),
+        // It had started to answer.
+        ("breaking", 200, false),
+        ("responses-down", 200, true),
+        ("responses-gateway", 200, true),
+        ("responses-limited", 429, false),
+        ("no-login", 500, false),
+        ("taken", 500, false),
+        ("mine", 500, false),
+    ] {
+        let asked = format!("gpt-{name}");
+        let (got, plan, named) = send(router, &asked).await;
+        assert_eq!(got, status, "{name}");
+        let expected: &[String] = if falls {
+            std::slice::from_ref(&asked)
+        } else {
+            &[]
+        };
+        assert_eq!(plan, expected, "{name}");
+        if falls {
+            assert_eq!(named.unwrap(), format!("codex/{asked}").as_str());
+        }
+    }
+    // A model you name yourself is yours alone, and nothing falls back unless you turned it on.
+    assert_eq!(send(router, "down").await.0, 500);
+    let (status, plan, _) = send(off, "gpt-down").await;
+    assert_eq!((status, plan.len()), (500, 0));
+
+    // A model that failed is skipped for a while, whatever API it speaks. A rate limit never spends the plan.
+    let (router, _handle3) = router::spawn(config(true)).await.unwrap();
+    for name in ["down", "responses-down", "listed"] {
+        send(router, &format!("gpt-{name}")).await;
+        down_hits.store(0, Ordering::SeqCst);
+        let (status, plan, _) = send(router, &format!("gpt-{name}")).await;
+        assert_eq!((status, plan.len()), (200, 1), "{name}");
+        assert_eq!(down_hits.load(Ordering::SeqCst), 0, "{name}");
+    }
+    for _ in 0..2 {
+        let (status, plan, _) = send(router, "gpt-responses-limited").await;
+        assert_eq!((status, plan.len()), (429, 0));
+    }
+
+    // A model that cannot see hands an image to its `imageModel`: the cooldown is that model's, not its own.
+    let (router, _handle4) = router::spawn(config(true)).await.unwrap();
+    let picture = json!([{ "type": "message", "role": "user",
+        "content": [{ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }] }]);
+    let res = client()
+        .post(format!("http://{router}/v1/responses"))
+        .body(json!({ "model": "gpt-blind", "stream": true, "input": picture }).to_string())
+        .send()
+        .await
+        .unwrap();
+    res.text().await.unwrap();
+    assert_eq!(asked_plan.lock().unwrap().drain(..).count(), 1);
+    let (status, plan, _) = send(router, "gpt-blind").await;
+    assert_eq!((status, plan.len()), (200, 0));
+}
+
+/// Reasoning goes back only to who encrypted it: ChatGPT refuses a whole request for one item it cannot read.
+#[tokio::test]
+async fn codexs_own_login_is_sent_no_reasoning_it_cannot_read() {
+    init();
+    let (plan, asked_plan) = chatgpt().await;
+    let down = refusing(500).await;
+    let audit = std::env::temp_dir().join(format!("mmate-own-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = json!({
+        "listen": { "port": 0 }, "auditLog": audit, "sources": { "codex": false, "opencode": false },
+        "providers": {
+            "codex": { "api": "responses", "baseUrl": format!("http://{plan}"), "discover": false },
+            "down": { "api": "messages", "baseUrl": format!("http://{down}"), "discover": false },
+        },
+        "models": { "big": { "provider": "down", "id": "b" }, "codex/gpt-5.5": { "provider": "codex", "id": "gpt-5.5" } },
+        "harnesses": { "codex": { "models": { "gpt-5.5": "big" }, "fallbackToNative": true } },
+    });
+    let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
+        .await
+        .unwrap();
+    let reasoning =
+        |enc: &str| json!({ "type": "reasoning", "summary": [], "encrypted_content": enc });
+    let ask = async |model: &str, session: &str, items: &[Value]| {
+        let mut input = vec![json!({ "role": "user", "content": "hi" })];
+        input.extend_from_slice(items);
+        let res = client()
+            .post(format!("http://{router}/v1/responses"))
+            .body(
+                json!({ "model": model, "prompt_cache_key": session, "input": input }).to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        res.text().await.unwrap();
+        // What each request to the plan held.
+        let requests: Vec<Vec<String>> = asked_plan
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|s| {
+                let input = s.body.unwrap()["input"].take();
+                let kept = input.as_array().unwrap().iter();
+                kept.filter_map(|i| i["encrypted_content"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .collect();
+        (status, requests)
+    };
+    // Packed by the router (`mm1:`) for another model, and ChatGPT's own from an earlier turn.
+    let (packed, own) = (reasoning("mm1:e30="), reasoning("gpt:1"));
+    // Two replies of the router's, whose items are numbered from the start in each.
+    let said = |id: &str| {
+        json!({ "type": "message", "role": "assistant", "id": id,
+            "content": [{ "type": "output_text", "text": "yes" }] })
+    };
+    let history = [packed.clone(), said("msg_1"), own.clone(), said("msg_1")];
+    assert_eq!(
+        ask("gpt-5.5", "s", &history).await,
+        (200, vec![vec!["gpt:1".to_string()]])
+    );
+    // Another provider's cannot be told from ChatGPT's until it is refused.
+    let elsewhere = [own.clone(), reasoning("elsewhere")];
+    let resent = (
+        200,
+        vec![vec!["gpt:1".to_string(), "elsewhere".into()], vec![]],
+    );
+    assert_eq!(ask("gpt-5.5", "s", &elsewhere).await, resent);
+    // So too for a session switched to `native`, and for a model asked for by its own handle.
+    mmate::mode::set(Some(mmate::mode::Mode::Native), None, Some("own-native")).unwrap();
+    let sent = ask(
+        "gpt-5.5",
+        "own-native",
+        &[packed, own.clone(), reasoning("elsewhere")],
+    )
+    .await;
+    mmate::mode::set(None, None, Some("own-native")).unwrap();
+    assert_eq!(sent, resent);
+    assert_eq!(ask("codex/gpt-5.5", "s", &elsewhere).await, resent);
+    // Any other 400 is the answer, and nothing is sent twice.
+    let long = json!({ "role": "user", "content": "too long" });
+    assert_eq!(
+        ask("gpt-5.5", "s", &[own, long]).await,
+        (400, vec![vec!["gpt:1".to_string()]])
+    );
+
+    let mut lines = String::new();
+    for _ in 0..100 {
+        lines = std::fs::read_to_string(&audit).unwrap_or_default();
+        if lines.lines().count() >= 9 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let first = "big answered 500, fell back to codex/gpt-5.5";
+    let later = "big is cooling down after 500, fell back to codex/gpt-5.5";
+    assert!(lines.contains(first) && lines.contains(later), "{lines}");
+    // And what was refused there, after why it went.
+    let said = format!("{later}: {{");
+    assert!(
+        lines.contains(&said) && lines.contains("context window"),
+        "{lines}"
+    );
+    assert_eq!(lines.matches("another model's thinking").count(), 5);
+    assert_eq!(lines.matches("item ids").count(), 1);
+    std::fs::remove_file(&audit).unwrap();
+}
+
 #[tokio::test]
 async fn non_model_paths_pass_through_to_anthropic() {
     let r = rig("", false).await;
