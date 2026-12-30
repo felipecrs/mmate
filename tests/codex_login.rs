@@ -61,7 +61,8 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
         "listen": { "port": 0 }, "auditLog": "",
         "providers": { "mine": mine, "codex": plan, "codex-api": provider("key", "codex-api-key") },
         "models": { "m": { "provider": "mine", "id": "m" }, "codex/gpt-moved": { "provider": "mine", "id": "m" } },
-        "harnesses": { "codex": { "models": { "gpt-5.5": "m" }, "fallbackToNative": true } },
+        "harnesses": { "codex": { "models": { "gpt-5.5": "m", "gpt-moved": "codex/gpt-moved" },
+            "fallbackToNative": true } },
     });
     let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
         .await
@@ -81,9 +82,18 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     let at = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
     assert_eq!(ask("gpt-5.5").await, (500, at(&["/own/responses"])));
     // `doctor` says so, since the router answers with your model's error and nothing more.
-    let gaps = mmate::chatgpt::fallback_gaps(&Config::parse(&cfg.to_string()).unwrap());
-    assert_eq!(gaps.len(), 1);
-    assert!(gaps[0].contains("no fallback for \"gpt-5.5\""), "{gaps:?}");
+    let gaps = || mmate::chatgpt::fallback_gaps(&Config::parse(&cfg.to_string()).unwrap());
+    assert_eq!(gaps().len(), 1);
+    assert!(
+        gaps()[0].contains("lists no \"codex/gpt-5.5\""),
+        "{:?}",
+        gaps()
+    );
+    // A name whose handle you moved still falls back to the plan: one handle, two models.
+    assert_eq!(
+        ask("gpt-moved").await,
+        (200, at(&["/own/responses", "/plan/responses"]))
+    );
     // Nor does `native` mode: a name the plan has no model for is refused, and a moved one goes to the plan.
     mmate::mode::set(Some(mmate::mode::Mode::Native), None, None).unwrap();
     assert_eq!(ask("gpt-5.5").await, (404, at(&[])));
@@ -107,7 +117,11 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     let both = at(&["/own/responses", "/key/responses"]);
     assert_eq!(ask("gpt-5.5").await, (200, both));
     // An API key has no model list, so nothing is missing.
-    let cfg = Config::parse(&cfg.to_string()).unwrap();
-    assert!(mmate::chatgpt::fallback_gaps(&cfg).is_empty());
+    assert!(gaps().is_empty());
+    // Nor for a plan that lists the name.
+    auth(json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "x.e30.y" } }));
+    let list = json!({ "models": [{ "slug": "gpt-5.5", "visibility": "list" }] });
+    std::fs::write(home.join("models_cache.json"), list.to_string()).unwrap();
+    assert!(gaps().is_empty());
     std::fs::remove_dir_all(&home).unwrap();
 }

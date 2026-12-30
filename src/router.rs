@@ -2381,7 +2381,8 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .then(own)
         .flatten()
         .filter(|own| {
-            own.handle != r.handle
+            // A `models` entry may move the plan's own handle: then the two share it and are not one model.
+            (own.handle, own.provider_name) != (r.handle, r.provider_name)
                 && crate::auth::missing_key(own.provider_name, own.provider).is_none()
         });
     let Some(own) = own else {

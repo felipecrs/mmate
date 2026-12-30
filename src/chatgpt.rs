@@ -65,27 +65,19 @@ pub fn fallback_gaps(config: &Config) -> Vec<String> {
     if !codex.fallback_to_native {
         return Vec::new();
     }
-    let gap = |(asked, model): (&String, &String)| {
+    let gap = |asked: &String| {
         let login = Own::new(asked);
         let why = match login.resolve(config) {
-            // The name already goes to Codex's own model.
-            Some(own)
-                if config
-                    .resolve(model)
-                    .is_some_and(|r| r.handle == own.handle) =>
-            {
-                return None;
-            }
             Some(own) => crate::auth::missing_key(own.provider_name, own.provider)?,
             None if !config.sources.codex => "\"sources.codex\" is off".into(),
             None if !signed_in() => "there is no `codex login`".into(),
-            None => "Codex's login does not list it (`mmate models` shows what it does)".into(),
+            None => format!("`mmate models` lists no \"codex/{asked}\""),
         };
         Some(format!(
             "harnesses.codex.fallbackToNative: no fallback for \"{asked}\": {why}"
         ))
     };
-    codex.models.iter().filter_map(gap).collect()
+    codex.models.keys().filter_map(gap).collect()
 }
 
 /// Adds the provider and models of the Codex login to the config, unless it opts out
