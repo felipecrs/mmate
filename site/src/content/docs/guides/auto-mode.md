@@ -51,10 +51,12 @@ the verdicts as the server's own and stops falling back to its own classifier re
   desktop app sends as written.
 - So a session that runs on its own, such as a scheduled task, gets denied whatever needs your words,
   such as a force push, unless your CLAUDE.md allows it or you type the approval in the session.
-- A limit you send while the agent is still working, such as "don't force-push", holds. The desktop
-  app and the VS Code extension send that message apart from your turns, where nothing shows who
-  typed it, so there it approves nothing: send an approval again once the agent has stopped. With
-  Sonnet 4.6 the desktop app puts it inside a tool result, which the judge does not read.
+- The judge also reads a limit you send while the agent is still working, such as "don't force-push".
+  The desktop app and the VS Code extension send that message apart from your turns, where nothing
+  shows who typed it, so there it approves nothing: send an approval again once the agent has
+  stopped. mmate knows such a message only by how Claude Code words it, so a new wording can lose it,
+  and text that copies the wording can crowd it out. With Sonnet 4.6 the desktop app puts it inside a
+  tool result, which the judge does not read.
 - The call being judged reaches the judge whole. If the judge's model refuses one that long, it does
   not run. In a long session the judge also reads up to about 25,000 tokens of earlier calls, so give
   it a model with room for them.

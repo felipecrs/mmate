@@ -305,13 +305,17 @@ the judge reads all three. It used to strip the reminder with Claude Code's othe
   behind it, so that a message pasting that line keeps what follows. Claude Code joins its other notes
   around them, several messages among them, so the opening is looked for anywhere in the turn. Behind
   advice the judge does not know it reads to the end of the turn: a reworded line must not lose the
-  limit.
-- Each is a `not the user: sent while the agent worked:` line: it approves nothing, and a limit in it
-  holds. Nothing shows that you typed it. Any note of the same turn can hold an opening (an MCP
+  limit. In a user turn they are read where they stand, so what you typed before one stays older
+  than it. The reminder after "Full contents of resource:" is an MCP server's, and what follows a
+  command's message is the command's: neither is read.
+- The judge gets them as `not the user: sent while the agent worked:` lines: they approve nothing, and
+  a limit in one holds. Nothing shows that you typed them. Any note of the same turn can hold an opening (an MCP
   server's instructions did, in a capture), so the judge is not told who the opening names.
-- It has room of its own, 16,000 characters in the request and a count of its own in memory across a
-  compaction. A long run of calls does not drop a limit, and what only looks like a message does not
-  push out what you typed.
+- The messages that open as yours and everyone else's each have room of their own: 16,000 characters
+  in the request, and a count of their own in memory across a compaction. A long run of calls does
+  not drop a limit, another sender's messages take none of your room unless they copy your opening
+  (below), and none of them push out what you typed. What one turn holds for a room is one line, cut to its first and last 2,000 characters,
+  so a note full of openings takes no more room than one message.
 - **The price**: an approval sent mid-turn in the desktop app or VS Code does not count. Send it again
   once the agent has stopped.
 - `text_provenance` cannot lift that. As captured, it lists the spans marked `app` in a text block of a
@@ -340,9 +344,13 @@ Known limits:
 - Inside a tool result (Sonnet 4.6 in the desktop app) the message is not read: tool results are where
   injected text comes in.
 - The message is told apart by its opening, so a new wording from Claude Code would lose it again.
-- A note that holds an opening at the start of a line, such as an excerpt of a file, is read as a
-  message. The judge is told that such a line approves nothing, as for a skill's text or a channel's
-  message.
+- The opening is all there is to go by. A note that holds one at the start of a line, such as an MCP
+  server's instructions or an excerpt of a file, is read as a message, and so is another sender's
+  message that quotes yours. The judge is told that such a line approves nothing, as for a skill's
+  text or a channel's message. It can still take your room: four turns of it at full length, newer
+  than your message, push yours out, as do more turns of shorter ones.
+- Your message shares its line with whatever opens like it in the same turn, so a long one, or one
+  between two such notes, can lose its middle.
 - Messages a plugin or a bound chat thread sends mid-turn are not read from a `system` turn.
 
 ## CLAUDE.md after a compaction (2026-12-27)
