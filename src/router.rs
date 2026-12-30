@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod limit;
 mod switch;
+mod verdicts;
 
 /// Headers that describe one connection, not the message.
 const HOP_BY_HOP: [&str; 9] = [
@@ -832,11 +833,26 @@ impl App {
 
     async fn forward(
         self: &Arc<Self>,
+        record: Record,
+        url: String,
+        method: Method,
+        headers: HeaderMap,
+        body: reqwest::Body,
+    ) -> Response<Body> {
+        let as_it_is = |res, record| std::future::ready(relay(res, record));
+        self.forward_to(record, url, method, headers, body, as_it_is)
+            .await
+    }
+
+    /// `forward`, with the provider's answer given to the client by `reply`.
+    async fn forward_to<F: Future<Output = Response<Body>>>(
+        self: &Arc<Self>,
         mut record: Record,
         url: String,
         method: Method,
         headers: HeaderMap,
         body: reqwest::Body,
+        reply: impl FnOnce(reqwest::Response, Record) -> F,
     ) -> Response<Body> {
         let limit = self.first_byte_limit(&record.target, record.timeout);
         let sent = self
@@ -846,7 +862,7 @@ impl App {
             .body(body)
             .send();
         match tokio::time::timeout(limit, sent).await {
-            Ok(Ok(res)) => relay(res, record),
+            Ok(Ok(res)) => reply(res, record).await,
             Ok(Err(e)) => {
                 let why = crate::upstream::why(&e);
                 record.status = 502;
@@ -2020,6 +2036,8 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         &plain,
         (!counting).then_some((&parsed, &parts.headers)),
     );
+    // A provider that was not asked for the review may not answer it: the router does (ADR 0050).
+    let unasked = !counting && !parsed["safeguards"].is_null() && !verdicts::asked(&p);
     let out = Bytes::from(crate::upstream::encode(r.provider, &mut p.headers, plain));
 
     if counting {
@@ -2054,6 +2072,19 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             }
             Err(_) => timed_out(record, limit),
         };
+    }
+    if unasked {
+        let session = record.session.as_deref();
+        let guard = guard_for(&app, &parsed, stuck::key(&parts.headers), session);
+        // What the router has to read is asked for uncompressed.
+        p.headers.remove("accept-encoding");
+        let streaming = parsed["stream"] == true;
+        let to = app.clone();
+        let reply = |res, record| verdicts::relay(to, res, record, guard, streaming);
+        let body = reqwest::Body::from(out);
+        return app
+            .forward_to(record, p.url, parts.method, p.headers, body, reply)
+            .await;
     }
     app.forward(
         record,
