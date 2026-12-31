@@ -101,6 +101,20 @@ fn file(part: &Value, dropped: &mut Vec<&'static str>) -> Value {
     block
 }
 
+/// An `input_audio` part as a `document` of an `audio/` type, for `unfold_documents`: Gemini and Responses have a part
+/// for it, and for Messages, which has none, it becomes a note.
+fn audio(part: &Value) -> Result<Value, String> {
+    let audio = &part["input_audio"];
+    let (Some(data), Some(format)) = (audio["data"].as_str(), audio["format"].as_str()) else {
+        return Err("an input_audio part has no data or format".into());
+    };
+    // `mp3` is no MIME type of its own.
+    let subtype = if format == "mp3" { "mpeg" } else { format };
+    Ok(
+        json!({ "type": "document", "source": { "type": "base64", "media_type": format!("audio/{subtype}"), "data": data } }),
+    )
+}
+
 /// JSON mode as an instruction: the Messages API has none without a schema.
 pub(super) const JSON_MODE: &str = "Reply with one JSON object and nothing else.";
 
@@ -112,7 +126,7 @@ pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     block
 }
 
-/// The blocks of a message's content: a string, or text, image and file parts.
+/// The blocks of a message's content: a string, or text, image, file and audio parts.
 fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>, String> {
     let text = |t: &str| json!({ "type": "text", "text": t });
     match content {
@@ -129,6 +143,7 @@ fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>
                 "refusal" => p["refusal"].as_str().map(|t| Ok(marked(text(t), p))),
                 "image_url" => Some(image(p, dropped).map(|b| marked(b, p))),
                 "file" => Some(Ok(marked(file(p, dropped), p))),
+                "input_audio" => Some(audio(p).map(|b| marked(b, p))),
                 other => Some(Err(format!(
                     "a \"{other}\" content part cannot be sent to this model"
                 ))),

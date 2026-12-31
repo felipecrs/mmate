@@ -25,7 +25,8 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// An image, or a document's file, as a content part.
+/// An image, or a document's file, as a content part. Audio goes as
+/// [`input_audio`](https://developers.openai.com/api/docs/guides/audio-understanding).
 fn media_part(block: &Value) -> Option<Value> {
     let src = &block["source"];
     let kind = src["type"].as_str()?;
@@ -40,6 +41,7 @@ fn media_part(block: &Value) -> Option<Value> {
     };
     Some(match (block["type"].as_str(), kind) {
         (Some("document"), "url") => json!({ "type": "input_file", "file_url": url }),
+        _ if super::is_audio(block) => json!({ "type": "input_audio", "audio_url": url }),
         (Some("document"), _) => {
             json!({ "type": "input_file", "filename": super::filename(block), "file_data": url })
         }

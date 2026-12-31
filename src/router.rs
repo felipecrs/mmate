@@ -2109,6 +2109,11 @@ async fn serve(
             .dropped
             .extend(crate::translate::for_anthropic(&mut parsed));
     }
+    // A chat client's audio: a translated request carries it, the Messages API gets a note.
+    if r.provider.api == Api::Messages {
+        let lost = crate::translate::unfold_documents(&mut parsed, Api::Messages, true);
+        record.dropped.extend(lost);
+    }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
     // would pay to write a cache that the next keystroke does not read.
@@ -3328,24 +3333,25 @@ async fn chat_call(
             .filter(|_| p.api == Api::Chat && !long && matches!(status.as_u16(), 400 | 422))
             .filter(|(f, _)| request.get(*f).is_some())
             .min_by_key(|(f, _)| !said.contains(f));
-        // A provider that takes no files would refuse every later turn too, since the history is sent again: the
-        // request goes without them, the model told they were there. Its refusal may not name them (Ollama: "invalid
-        // message format"), so any refusal of the request itself counts.
+        // A provider that takes no files or audio would refuse every later turn too, since the history is sent again:
+        // the request goes without them, the model told they were there. Its refusal may not name them (Ollama:
+        // "invalid message format"), so any refusal of the request itself counts.
         if matches!(status.as_u16(), 400 | 413 | 415 | 422)
             && !long
             && (optional.is_none() || said.contains("file"))
-            && !left_out.contains(&"documents")
+            && !left_out.iter().any(|l| ["documents", "audio"].contains(l))
         {
             let mut without = asked.0.clone();
-            if crate::translate::unfold_documents(&mut without, p.api, false).contains(&"documents")
-            {
+            let mut lost = crate::translate::unfold_documents(&mut without, p.api, false);
+            lost.retain(|l| ["documents", "audio"].contains(l));
+            if !lost.is_empty() {
                 let env = |n: &str| crate::auth::env(n);
                 let credential = |n: &str| crate::auth::api_key(n);
                 request =
                     crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
                 record.refusal = Some(refusal_of(status.as_u16(), &bytes));
                 // What was left out before this may have been refused over the file, so it goes back in.
-                left_out = vec!["documents"];
+                left_out = lost;
                 continue;
             }
         }

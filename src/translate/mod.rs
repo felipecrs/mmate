@@ -52,6 +52,13 @@ fn is_media(block: &Value) -> bool {
     matches!(block["type"].as_str(), Some("image" | "document"))
 }
 
+/// A chat client's audio, a `document` of an `audio/` type (`completions`).
+fn is_audio(block: &Value) -> bool {
+    block["source"]["media_type"]
+        .as_str()
+        .is_some_and(|t| t.starts_with("audio/"))
+}
+
 /// The name a file goes under: the APIs that name a file read its type off the name too.
 fn filename(document: &Value) -> String {
     match document["title"].as_str().filter(|t| !t.is_empty()) {
@@ -70,8 +77,9 @@ fn holds_document(block: &Value) -> bool {
 }
 
 /// Writes `document` and `search_result` blocks, those of tool results too, as what every API takes: text and images.
-/// What is left a `document` is a file (a PDF), which each translator has a part for. With `files` false it is a note
-/// instead, for a provider that refused it. Returns what could not be carried.
+/// What is left a `document` is a file (a PDF, or a chat client's audio), which each translator has a part for. With
+/// `files` false it is a note instead, for a provider that refused it. Returns what could not be carried. The Messages
+/// API takes these blocks as they are, all but audio, which it has no block for.
 ///
 /// Chat Completions takes no URL for a file
 /// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)), so the model gets the URL as text.
@@ -95,7 +103,9 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
             unfold(inner, api, files, lost);
         }
         let kind = block["type"].as_str().unwrap_or("").to_string();
-        if !matches!(kind.as_str(), "document" | "search_result") {
+        if !matches!(kind.as_str(), "document" | "search_result")
+            || (api == Api::Messages && !is_audio(&block))
+        {
             blocks.push(block);
             continue;
         }
@@ -144,7 +154,15 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
                         "URL documents",
                         Some(format!("[a PDF is at {url}; it could not be attached]")),
                     ),
+                    _ if api == Api::Messages => (
+                        "audio",
+                        Some("[audio was here; it cannot be sent to this model]".into()),
+                    ),
                     Some("base64" | "url") if files => ("", None),
+                    _ if is_audio(&block) => (
+                        "audio",
+                        Some("[audio was here; the provider refused the request with it, so it was left out]".into()),
+                    ),
                     Some("base64" | "url") => (
                         "documents",
                         Some("[a PDF was here; the provider refused the request with it, so it was left out]".into()),

@@ -55,6 +55,16 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
             json!({ "id": "c", "object": "chat.completion", "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 9 } })
                 .to_string(),
         )
+    } else if path.starts_with("/deaf") && body.to_string().contains("input_audio") {
+        let error = json!({ "error": { "message": "no audio" } });
+        (400, "application/json", error.to_string())
+    } else if path.ends_with("/responses") {
+        let output = json!([{ "type": "message", "content": [{ "type": "output_text", "text": "answered" }] }]);
+        let done = json!({ "type": "response.completed", "response": { "status": "completed", "output": output } });
+        (200, "text/event-stream", format!("data: {done}\n\n"))
+    } else if path.ends_with(":generateContent") {
+        let reply = json!({ "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "answered" }] } }] });
+        (200, "application/json", reply.to_string())
     } else if body["temperature"].as_f64().is_some_and(|t| t > 1.0) {
         let error = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "`temperature`: range is 0 to 1" } });
         (400, "application/json", error.to_string())
@@ -327,6 +337,94 @@ async fn a_chat_client_reaches_every_model() {
     assert!(log_text.contains("\"seed\""), "{log_text}");
     assert!(log_text.contains("\"temperature\""), "{log_text}");
     assert!(log_text.contains("\"outputTokens\":9"), "{log_text}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// The program sends a clip again with every turn, so refusing one would end its conversation.
+#[tokio::test]
+async fn audio_is_carried_or_noted_on_every_api() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-audio-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{
+                "messages": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }},
+                "responses": {{ "api": "responses", "baseUrl": "{base}/openai", "discover": false }},
+                "deaf": {{ "api": "responses", "baseUrl": "{base}/deaf", "discover": false }},
+                "gemini": {{ "api": "gemini", "baseUrl": "{base}/google", "discover": false }} }},
+              "models": {{ "messages": {{ "provider": "messages", "id": "m" }}, "responses": {{ "provider": "responses", "id": "r" }},
+                "deaf": {{ "provider": "deaf", "id": "d" }}, "gemini": {{ "provider": "gemini", "id": "g" }} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let note = |why: &str| format!("[audio was here; {why}]");
+    for (model, format, want) in [
+        (
+            "messages",
+            "wav",
+            json!({ "type": "text", "text": note("it cannot be sent to this model") }),
+        ),
+        (
+            "responses",
+            "mp3",
+            json!({ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,UklG" }),
+        ),
+        (
+            "deaf",
+            "wav",
+            json!({ "type": "input_text", "text": note("the provider refused the request with it, so it was left out") }),
+        ),
+        (
+            "gemini",
+            "wav",
+            json!({ "inlineData": { "mimeType": "audio/wav", "data": "UklG" } }),
+        ),
+    ] {
+        let clip =
+            json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": format } });
+        // A later turn, the clip still in its history.
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": [clip] },
+            { "role": "assistant", "content": "hello" }, { "role": "user", "content": "again" }] });
+        let res = client
+            .post(format!("http://{router}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200, "{model}");
+        let sent = log.lock().unwrap().last().cloned().unwrap().2;
+        let first = [
+            "/messages/0/content/0",
+            "/input/0/content/0",
+            "/contents/0/parts/0",
+        ]
+        .iter()
+        .find_map(|p| sent.pointer(p));
+        assert_eq!(first, Some(&want), "{model}");
+    }
+    let mut dropped = vec![];
+    for _ in 0..50 {
+        dropped = std::fs::read_to_string(&audit)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|l| l["dropped"].clone())
+            .collect();
+        if dropped.len() == 4 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let audio = json!(["audio"]);
+    assert_eq!(dropped, [audio.clone(), Value::Null, audio, Value::Null]);
     let _ = std::fs::remove_file(&audit);
 }
 
