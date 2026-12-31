@@ -9,7 +9,8 @@
 
 import { $ } from "bun"
 
-const days = Number(process.argv[process.argv.indexOf("--days") + 1] || 3)
+const at = process.argv.indexOf("--days")
+const days = Number((at > -1 && process.argv[at + 1]) || 3)
 const fix = process.argv.includes("--fix")
 const cutoff = Date.now() - days * 86_400_000
 const headers = { "user-agent": "mmate fresh-crates (https://github.com/felipecrs/mmate)" }
