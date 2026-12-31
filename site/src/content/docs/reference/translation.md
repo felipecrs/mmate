@@ -39,11 +39,16 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **Refused** is a 400 that names what it refuses, and nothing is sent to the provider.
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
-  refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, and logs `documents`
-  under `dropped`. Its refusal may not say why, so any refusal counts: a PDF too large for a provider is
-  left out the same way. The model knows a file was there and can say it cannot read it. The PDF is tried first
-  every time, so each turn of such a conversation is sent twice. A provider that takes the file and ignores
-  it cannot be told apart from one that reads it.
+  refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
+  under `dropped` and keeps the provider's answer under `refusal`. That answer may not say why, so any
+  refusal counts: a PDF too large for a provider is left out the same way. Nor does it say which PDF, so one
+  a provider cannot take hides every PDF in the conversation, on every turn. The model knows a file was
+  there and can say it cannot read it. The PDF is tried first every time, so each turn of such a conversation
+  is sent twice, or up to four times when it also asks for a JSON schema or one tool call at a time. A
+  provider that takes the file and ignores it cannot be told apart from one that reads it.
+- **A conversation too long for the model** keeps its PDFs: when the provider's answer says so
+  (`context_length_exceeded`, "maximum context length", "context window" and the like), it reaches the
+  harness as it is, and Claude Code compacts the conversation.
 - **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
   [no file URL](https://developers.openai.com/api/docs/guides/file-inputs), so a `chat` model gets the URL
   as text (`URL documents`). One given by `file_id` is in Anthropic's file store, out of reach:

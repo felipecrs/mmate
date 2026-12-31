@@ -129,12 +129,12 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
             None => {
                 let url = source["url"].as_str().unwrap_or_default();
                 let (what, note) = match source["type"].as_str() {
-                    Some("base64") if files => ("", None),
-                    Some("url") if files && api != Api::Chat => ("", None),
-                    Some("url") if files => (
+                    // Never a file on chat, so no refusal is for it: the URL stays when files are left out.
+                    Some("url") if api == Api::Chat => (
                         "URL documents",
                         Some(format!("[a PDF is at {url}; it could not be attached]")),
                     ),
+                    Some("base64" | "url") if files => ("", None),
                     Some("base64" | "url") => (
                         "documents",
                         Some("[a PDF was here; the provider refused the request with it, so it was left out]".into()),
@@ -560,7 +560,7 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
                     "native: inline data, left out and logged when the provider refuses it"
                 }
                 _ => {
-                    "native: a file part, left out and logged when the provider refuses it; one given by URL goes as its URL"
+                    "native: a file part, left out and logged when the provider refuses it; one given by URL goes as text, and logged"
                 }
             },
         ),
@@ -917,6 +917,20 @@ mod tests {
     }
 
     #[test]
+    fn a_documents_cache_marker_stays_at_the_end_of_what_it_became() {
+        let marker = json!({ "type": "ephemeral" });
+        let mut body = json!({ "messages": [{ "role": "user", "content": [
+            { "type": "document", "source": { "type": "text", "data": "notes" }, "cache_control": marker }] }] });
+        unfold_documents(&mut body, Api::Chat, true);
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        let marked: Vec<bool> = blocks
+            .iter()
+            .map(|b| b["cache_control"] == marker)
+            .collect();
+        assert_eq!(marked, [false, false, true], "{blocks:?}");
+    }
+
+    #[test]
     fn a_document_by_url_or_file_id() {
         let at = |source: Value| json!({ "messages": [{ "role": "user", "content": [{ "type": "document", "source": source }] }] });
         let url = at(json!({ "type": "url", "url": "http://x/y" }));
@@ -939,6 +953,12 @@ mod tests {
         assert_eq!(
             gemini::request(&sent)["contents"][0]["parts"][0]["fileData"]["mimeType"],
             "application/pdf"
+        );
+        // Chat got no file, so there is none to leave out.
+        let mut sent = url.clone();
+        assert_eq!(
+            unfold_documents(&mut sent, Api::Chat, false),
+            ["URL documents"]
         );
         let mut sent = url;
         unfold_documents(&mut sent, Api::Chat, true);

@@ -209,9 +209,13 @@ session store of the router. A feature that needs memory gets an ADR first.
   `invalid message format`, a 400 that names nothing, and Ollama lists
   [text and image parts only](https://docs.ollama.com/api/openai-compatibility). A setting like `vision` would still end
   the session until someone found it, so there is none: a request with a PDF that is refused (400, 413, 415, 422) is
-  sent again with a note in the PDF's place, and `dropped` says `documents`. Nothing is remembered, so such a
-  conversation is sent twice each turn; remember it per model if the audit log shows many. A provider that accepts
-  the part and ignores it cannot be detected.
+  sent again with a note in the PDF's place, `dropped` says `documents` and `refusal` keeps the provider's words.
+  Nothing is remembered, so such a conversation is sent twice each turn (up to four times with a JSON schema and the
+  one-call limit, which are left out first and put back); remember it per model if the audit log shows many. A
+  provider that accepts the part and ignores it cannot be detected.
+- A refusal that says the conversation is too long is not retried, or the harness would never compact it. Claude
+  Code 2.1.358 compacted on OpenAI's wording of both APIs, Gemini's and llama.cpp's, left the PDF out of the summary
+  request after it was refused too, and went on. On `invalid message format` it showed the error and stopped.
 - Codex 0.180.0 sends no file:
   [`ContentItem`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) has no
   `input_file`. One from another Responses client is still left out and logged.

@@ -450,6 +450,8 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// The provider's answer to a request that was then sent again without its files.
+    refusal: Option<String>,
     /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
     moves: bool,
     /// It was refused so, and moved: not a failure.
@@ -492,6 +494,7 @@ impl Record {
             reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
+            refusal: None,
             moves: false,
             plan_limit: false,
             judge: vec![],
@@ -575,6 +578,7 @@ impl Drop for Record {
             "bytes": self.bytes, "error": self.error.as_deref().or((self.status == 0).then_some("the client left before the reply started")),
             "session": self.session, "harness": self.harness, "effort": self.effort, "upstreamEffort": self.upstream_effort,
             "stuck": self.stuck, "dump": self.dump, "dropped": (!self.dropped.is_empty()).then_some(&self.dropped), "judge": (!self.judge.is_empty()).then_some(&self.judge),
+            "refusal": self.refusal,
             "planLimit": self.plan_limit.then_some(true),
             "inputTokens": self.usage.input, "outputTokens": self.usage.output, "cacheReadTokens": self.usage.cache_read, "cacheWriteTokens": self.usage.cache_write,
         });
@@ -3003,6 +3007,23 @@ impl Translator {
     }
 }
 
+/// Whether a refusal says the conversation is longer than the model takes. It goes to the harness as it came: Claude
+/// Code compacts on each of these wordings, leaving the files out of the summary request, and would never learn of it
+/// if they were left out here.
+fn overflowed(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    [
+        "context_length_exceeded", // OpenAI's code
+        "maximum context length",  // Chat Completions, and the servers that copy it
+        "context window",          // Responses
+        "input token count",       // Gemini
+        "available context size",  // llama.cpp
+        "prompt is too long",      // Anthropic
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 /// A model served through a translated API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
@@ -3029,7 +3050,8 @@ async fn chat_call(
     // What not every chat provider takes, the likelier refusal first. On a 400 or 422 one is left out and the request
     // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
     // there, since not every refusal says (Gemini speaks of a "response mime type").
-    // shortcut: not remembered, so each such request is sent twice; remember it per model if the audit log shows many.
+    // shortcut: not remembered, so each such request is sent twice (up to four times with a PDF the provider refuses
+    // too); remember it per model if the audit log shows many.
     const OPTIONAL: [(&str, &str); 2] = [
         ("response_format", "output_config.format"),
         ("parallel_tool_calls", "disable_parallel_tool_use"),
@@ -3064,15 +3086,18 @@ async fn chat_call(
         let wait = res.headers().get("retry-after").cloned();
         let bytes = res.bytes().await.unwrap_or_default();
         let said = String::from_utf8_lossy(&bytes);
+        // A conversation that is too long is not for mmate to mend: the harness shortens it.
+        let long = overflowed(&said);
         let optional = OPTIONAL
             .iter()
-            .filter(|_| p.api == Api::Chat && matches!(status.as_u16(), 400 | 422))
+            .filter(|_| p.api == Api::Chat && !long && matches!(status.as_u16(), 400 | 422))
             .filter(|(f, _)| request.get(*f).is_some())
             .min_by_key(|(f, _)| !said.contains(f));
         // A provider that takes no files would refuse every later turn too, since the history is sent again: the
         // request goes without them, the model told they were there. Its refusal may not name them (Ollama: "invalid
         // message format"), so any refusal of the request itself counts.
         if matches!(status.as_u16(), 400 | 413 | 415 | 422)
+            && !long
             && (optional.is_none() || said.contains("file"))
             && !left_out.contains(&"documents")
         {
@@ -3083,14 +3108,12 @@ async fn chat_call(
                 let credential = |n: &str| crate::auth::api_key(n);
                 request =
                     crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
-                if let Some(map) = request.as_object_mut() {
-                    for (field, name) in OPTIONAL {
-                        if left_out.contains(&name) {
-                            map.remove(field);
-                        }
-                    }
-                }
-                left_out.push("documents");
+                let why = crate::translate::chat::error(status.as_u16(), &bytes);
+                let why = why["error"]["message"].as_str().unwrap_or_default();
+                let why: String = why.chars().take(300).collect();
+                record.refusal = Some(format!("{} {why}", status.as_u16()));
+                // What was left out before this may have been refused over the file, so it goes back in.
+                left_out = vec!["documents"];
                 continue;
             }
         }

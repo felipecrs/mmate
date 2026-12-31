@@ -3291,7 +3291,8 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
 }
 
 /// A PDF is carried as a file part; a provider that takes none is asked again with the model told of it, so that the
-/// PDF, sent again every turn with the history, does not end the session.
+/// PDF, sent again every turn with the history, does not end the session. A conversation that is too long is the
+/// harness's to shorten, so that refusal reaches it as it came.
 #[tokio::test]
 async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
     init();
@@ -3300,19 +3301,22 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        // Ollama's words, which name no file.
-        let refuse = body.to_string().contains("JVBE") && body["model"] == "vendor/nofiles";
+        let refusal = match body["model"].as_str().unwrap() {
+            // Ollama's words, which name no file.
+            "vendor/nofiles" => Some("invalid message format"),
+            "vendor/named" => Some("this model takes no file input"),
+            "vendor/long" => Some("This model's maximum context length is 9 tokens."),
+            _ => None,
+        }
+        .filter(|_| body.to_string().contains("JVBE"));
         seen.lock().unwrap().push(Seen {
             path: String::new(),
             headers: HashMap::new(),
             body: Some(body),
         });
-        let (status, reply) = match refuse {
-            true => (
-                400,
-                json!({ "error": { "message": "invalid message format" } }),
-            ),
-            false => (
+        let (status, reply) = match refusal {
+            Some(why) => (400, json!({ "error": { "message": why } })),
+            None => (
                 200,
                 json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
             ),
@@ -3330,9 +3334,11 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
     let audit = std::env::temp_dir().join(format!("mmate-pdf-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&audit);
     let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
+    let models = ["files", "nofiles", "named", "long"]
+        .map(|m| format!(r#""{m}": {{ "provider": "g", "id": "vendor/{m}" }}"#))
+        .join(", ");
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }},
-            "models": {{ "files": {{ "provider": "g", "id": "vendor/files" }}, "nofiles": {{ "provider": "g", "id": "vendor/nofiles" }} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ {models} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -3343,36 +3349,56 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
         anthropic_dropped: Arc::default(),
     };
     let pdf = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } });
+    // With a schema, which these providers take: leaving the PDF out must not cost it.
     let ask = |model: &str| {
-        let body = json!({ "model": model, "max_tokens": 9, "messages": [{ "role": "user", "content": [pdf, { "type": "text", "text": "hi" }] }] });
+        let body = json!({ "model": model, "max_tokens": 9,
+            "output_config": { "format": { "type": "json_schema", "schema": { "type": "object" } } },
+            "messages": [{ "role": "user", "content": [pdf, { "type": "text", "text": "hi" }] }] });
         call(&r, "/v1/messages", body)
     };
-    for model in ["files", "nofiles"] {
+    // Each model with the requests its provider gets.
+    for (model, requests) in [("files", 1), ("nofiles", 3), ("named", 2)] {
+        let before = seen.lock().unwrap().len();
         let res = ask(model).await;
         assert_eq!(json(res).await["content"][0]["text"], "hi", "{model}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len() - before, requests, "{model}");
+        let last = seen.last().unwrap().body.as_ref().unwrap();
+        assert!(!last["response_format"].is_null(), "{model}: {last}");
+        let note =
+            "[a PDF was here; the provider refused the request with it, so it was left out]\nhi";
+        match model {
+            "files" => assert_eq!(
+                last["messages"][0]["content"][0]["file"]["file_data"],
+                "data:application/pdf;base64,JVBE"
+            ),
+            _ => assert_eq!(last["messages"][0]["content"], note, "{model}"),
+        }
     }
-    let sent: Vec<Value> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|s| s.body.clone().unwrap()["messages"][0]["content"].clone())
-        .collect();
-    assert_eq!(sent.len(), 3, "{sent:?}");
-    assert_eq!(
-        sent[0][0]["file"]["file_data"],
-        "data:application/pdf;base64,JVBE"
-    );
-    assert_eq!(
-        sent[2],
-        "[a PDF was here; the provider refused the request with it, so it was left out]\nhi"
-    );
+    let before = seen.lock().unwrap().len();
+    let res = ask("long").await;
+    assert_eq!(res.status(), 400);
+    assert!(res.text().await.unwrap().contains("maximum context length"));
+    assert_eq!(seen.lock().unwrap().len() - before, 1);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let dropped: Vec<Value> = std::fs::read_to_string(&audit)
+    let lines: Vec<[Value; 2]> = std::fs::read_to_string(&audit)
         .unwrap()
         .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["dropped"].clone())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .map(|l| [l["dropped"].clone(), l["refusal"].clone()])
         .collect();
-    assert_eq!(dropped, [Value::Null, json!(["documents"])]);
+    assert_eq!(
+        lines,
+        [
+            [Value::Null, Value::Null],
+            [json!(["documents"]), json!("400 invalid message format")],
+            [
+                json!(["documents"]),
+                json!("400 this model takes no file input")
+            ],
+            [Value::Null, Value::Null],
+        ]
+    );
     let _ = std::fs::remove_file(&audit);
 }
 
