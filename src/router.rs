@@ -1297,7 +1297,7 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
         );
     }
     if req.method() != Method::POST || !is_messages(req.uri().path()) {
-        return serve(State(app), req).await;
+        return serve(State(app), req, None).await;
     }
     let (mut parts, body) = req.into_parts();
     let Ok(mut bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
@@ -1368,6 +1368,7 @@ async fn handle(State(app): State<Arc<App>>, mut req: Request<Body>) -> Response
             body,
             parts.extensions.get(),
         ) {
+        let body = parsed.take().expect("matched above");
         limit::answer(app, &parts, bytes, body, &claude, instead).await
     } else {
         with_fallbacks(app, &parts, bytes, parsed).await
@@ -1467,7 +1468,7 @@ async fn ask_claude(
 ) -> Response<Body> {
     let mut request = switch::request(parts, bytes);
     request.extensions_mut().insert(ToClaude { model, why });
-    retryable(serve(State(app), request).await).await
+    retryable(serve(State(app), request, None).await).await
 }
 
 /// Marks an error that is the model's own slip (a tool call written as text, a malformed one): the router says
@@ -1514,7 +1515,7 @@ async fn along(
     chain: Vec<String>,
 ) -> Response<Body> {
     if chain.is_empty() {
-        return retryable(serve(State(app), switch::request(parts, bytes)).await).await;
+        return retryable(serve(State(app), switch::request(parts, bytes), parsed).await).await;
     }
     let mut parsed = parsed.expect("a chain comes from a parsed body");
     let last = chain.len() - 1;
@@ -1525,8 +1526,9 @@ async fn along(
             continue;
         }
         parsed["model"] = json!(handle);
-        let request = switch::request(parts, Bytes::from(parsed.to_string()));
-        let mut res = retryable(serve(State(app.clone()), request).await).await;
+        let request = switch::request(parts, Bytes::new());
+        let mut res =
+            retryable(serve(State(app.clone()), request, Some(parsed.clone())).await).await;
         app.heard(&who, &res);
         if i < last && worth_a_fallback(res.status()) {
             continue;
@@ -1723,7 +1725,13 @@ async fn read_body(body: Body) -> Result<Bytes, Response<Body>> {
     })
 }
 
-async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body> {
+/// Answers a request. `parsed` is the body of a model call that was read already, and then `req`'s own is not: parsing
+/// it again takes milliseconds on a long conversation.
+async fn serve(
+    State(app): State<Arc<App>>,
+    req: Request<Body>,
+    parsed: Option<Value>,
+) -> Response<Body> {
     let path = req.uri().path().to_string();
     // A Responses client (Codex, the ChatGPT app) asks for a configured model.
     if req.method() == Method::POST && matches!(path.as_str(), "/v1/responses" | "/responses") {
@@ -1921,13 +1929,20 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
             .await;
     }
 
-    let bytes = match read_body(body).await {
-        Ok(b) => b,
-        Err(response) => return response,
-    };
-    let mut parsed: Value = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "request body is not JSON"),
+    let mut parsed: Value = match parsed {
+        Some(parsed) => parsed,
+        None => {
+            let bytes = match read_body(body).await {
+                Ok(b) => b,
+                Err(response) => return response,
+            };
+            match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => {
+                    return error_response(StatusCode::BAD_REQUEST, "request body is not JSON");
+                }
+            }
+        }
     };
     let model = parsed
         .get("model")
@@ -2609,7 +2624,7 @@ async fn responses_answer(
     .body(Body::from(anthropic.to_string()))
     .expect("request");
     // Not `handle`, which would follow this model's own `fallback` list inside the one being followed.
-    let res = retryable(Box::pin(serve(State(app.clone()), inner)).await).await;
+    let res = retryable(Box::pin(serve(State(app.clone()), inner, None)).await).await;
     let (head, body) = res.into_parts();
     if !head.status.is_success() {
         let bytes = axum::body::to_bytes(body, MAX_BODY)
@@ -3048,7 +3063,7 @@ async fn completions_pivot(
             .body(Body::from(anthropic.to_string()))
             .expect("request");
         *inner.headers_mut() = headers.clone();
-        let res = retryable(Box::pin(serve(State(app.clone()), inner)).await).await;
+        let res = retryable(Box::pin(serve(State(app.clone()), inner, None)).await).await;
         let (head, reply) = res.into_parts();
         if head.status.is_success() {
             break reply;
@@ -3247,15 +3262,18 @@ async fn chat_call(
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
     let offered = crate::translate::callable_tools(asked.0);
-    dump_request(
-        app,
-        &mut record,
-        Some(r.provider),
-        &p.url,
-        &p.headers,
-        p.body.to_string().as_bytes(),
-        Some(asked),
-    );
+    // `dump_request` looks too, but a long conversation is not worth serializing for nothing.
+    if debug_dir_when_on(app).is_some() {
+        dump_request(
+            app,
+            &mut record,
+            Some(r.provider),
+            &p.url,
+            &p.headers,
+            p.body.to_string().as_bytes(),
+            Some(asked),
+        );
+    }
     let mut request = p.body;
     // What not every chat provider takes, the likelier refusal first. On a 400 or 422 one is left out and the request
     // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
