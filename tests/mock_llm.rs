@@ -271,7 +271,7 @@ async fn a_request_that_cannot_be_translated_is_refused_and_a_tool_result_image_
     for model in ["c", "r"] {
         let doc = user_block(
             model,
-            json!([{ "type": "document", "source": { "type": "text", "media_type": "text/plain", "data": "x" } }]),
+            json!([{ "type": "container_upload", "file_id": "f" }]),
         );
         let v: Value = serde_json::from_str(&ask(router, doc).await).unwrap();
         assert_eq!(v["type"], "error", "{model}: {v}");
@@ -279,7 +279,7 @@ async fn a_request_that_cannot_be_translated_is_refused_and_a_tool_result_image_
             v["error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("\"document\" block"),
+                .contains("\"container_upload\" block"),
             "{model}: {v}"
         );
     }

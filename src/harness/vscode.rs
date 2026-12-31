@@ -508,6 +508,15 @@ mod tests {
     }
 
     #[test]
+    fn a_model_with_an_image_model_says_it_takes_images() {
+        let mut blind = config().models["big"].clone();
+        blind.vision = false;
+        assert_eq!(describe("b", &blind)["vision"], false);
+        blind.image_model = Some("quick".into());
+        assert_eq!(describe("b", &blind)["vision"], true);
+    }
+
+    #[test]
     fn a_family_is_the_known_name_without_vendor_or_date() {
         assert_eq!(family_of("claude-haiku-4-5-20251001"), "claude-haiku-4.5");
         assert_eq!(family_of("vendor/claude-opus-4-8"), "claude-opus-4.8");
