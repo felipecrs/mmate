@@ -192,6 +192,8 @@ fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
             env: vec![
                 ("GEMINI_API_KEY", "harness".into()),
                 ("GOOGLE_GEMINI_BASE_URL", url.to_string()),
+                // Else `agy` replaces itself in your install, even from another home.
+                ("AGY_CLI_DISABLE_AUTO_UPDATE", "true".into()),
                 ("HOME", path("agy")),
                 ("USERPROFILE", path("agy")),
                 ("APPDATA", path("agy")),
