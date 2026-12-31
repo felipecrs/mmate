@@ -23,7 +23,24 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     log.lock()
         .unwrap()
         .push((path.clone(), headers, body.clone()));
-    let (status, kind, reply) = if path.starts_with("/limited") {
+    // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing. `/llama` and `/openrouter` refuse audio
+    // as those do, `/long` says the conversation is too long and `/broken` is down.
+    let holds = |what: &str| body.to_string().contains(what);
+    let audio = holds("input_audio");
+    let refusal = match path.split('/').nth(1).unwrap_or_default() {
+        "shut" => Some((400, "no")),
+        "deaf" if audio => Some((400, "no")),
+        "bare" if audio || holds("input_file") => Some((400, "no")),
+        "llama" if audio => Some((500, "audio input is not supported")),
+        "openrouter" if audio => Some((404, "No endpoints found that support input audio")),
+        "long" => Some((400, "This model's maximum context length is 8 tokens")),
+        "broken" => Some((500, "boom")),
+        _ => None,
+    };
+    let (status, kind, reply) = if let Some((status, message)) = refusal {
+        let error = json!({ "error": { "message": message } });
+        (status, "application/json", error.to_string())
+    } else if path.starts_with("/limited") {
         (
             429,
             "application/json",
@@ -55,6 +72,13 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
             json!({ "id": "c", "object": "chat.completion", "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 9 } })
                 .to_string(),
         )
+    } else if path.ends_with("/responses") {
+        let output = json!([{ "type": "message", "content": [{ "type": "output_text", "text": "answered" }] }]);
+        let done = json!({ "type": "response.completed", "response": { "status": "completed", "output": output } });
+        (200, "text/event-stream", format!("data: {done}\n\n"))
+    } else if path.ends_with(":generateContent") {
+        let reply = json!({ "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "answered" }] } }] });
+        (200, "application/json", reply.to_string())
     } else if body["temperature"].as_f64().is_some_and(|t| t > 1.0) {
         let error = json!({ "type": "error", "error": { "type": "invalid_request_error", "message": "`temperature`: range is 0 to 1" } });
         (400, "application/json", error.to_string())
@@ -327,6 +351,176 @@ async fn a_chat_client_reaches_every_model() {
     assert!(log_text.contains("\"seed\""), "{log_text}");
     assert!(log_text.contains("\"temperature\""), "{log_text}");
     assert!(log_text.contains("\"outputTokens\":9"), "{log_text}");
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// The program sends a clip again with every turn, so refusing one would end its conversation.
+#[tokio::test]
+async fn audio_is_carried_or_noted_on_every_api() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-audio-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    // Each model is its provider's name: its API and the path it is served on.
+    let apis = [
+        ("messages", "messages", "messages"),
+        ("responses", "responses", "responses"),
+        ("deaf", "responses", "deaf"),
+        ("bare", "responses", "bare"),
+        ("gemini", "gemini", "gemini"),
+        ("deafchat", "chat", "deaf"),
+        ("llamachat", "chat", "llama"),
+        ("routerchat", "chat", "openrouter"),
+        ("llama", "responses", "llama"),
+        ("broken", "chat", "broken"),
+        ("long", "chat", "long"),
+        ("shut", "responses", "shut"),
+    ];
+    let providers = apis
+        .map(|(name, api, path)| {
+            format!(
+                r#""{name}": {{ "api": "{api}", "baseUrl": "{base}/{path}", "discover": false }}"#
+            )
+        })
+        .join(", ");
+    let models = apis
+        .map(|(name, ..)| {
+            let fallback = if name == "broken" {
+                r#", "fallback": ["gemini"]"#
+            } else {
+                ""
+            };
+            format!(r#""{name}": {{ "provider": "{name}", "id": "{name}"{fallback} }}"#)
+        })
+        .join(", ");
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{ {providers} }}, "models": {{ {models} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let pdf =
+        json!({ "type": "file", "file": { "file_data": "data:application/pdf;base64,JVBE" } });
+    let ask = async |model: &str, format: &str, attached: Option<&Value>| {
+        let clip =
+            json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": format } });
+        let content: Vec<&Value> = [Some(&clip), attached].into_iter().flatten().collect();
+        // A later turn, the clip still in its history.
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content },
+            { "role": "assistant", "content": "hello" }, { "role": "user", "content": "again" }] });
+        let before = log.lock().unwrap().len();
+        let res = client
+            .post(format!("http://{router}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let reply = res.text().await.unwrap();
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap().2.clone();
+        let parts = [
+            "/messages/0/content",
+            "/input/0/content",
+            "/contents/0/parts",
+        ]
+        .iter()
+        .find_map(|p| sent.pointer(p))
+        .cloned();
+        (status, log.len() - before, parts.unwrap(), reply)
+    };
+    let note = "[audio was here; it cannot be sent to this model]";
+    let no_pdf = "[a PDF was here; the provider refused the request with it, so it was left out]";
+    let text = |kind: &str, text: &str| json!({ "type": kind, "text": text });
+    let input_file = json!({ "type": "input_file", "filename": "document.pdf", "file_data": "data:application/pdf;base64,JVBE" });
+    let inline = json!([{ "inlineData": { "mimeType": "audio/wav", "data": "UklG" } }, { "inlineData": { "mimeType": "application/pdf", "data": "JVBE" } }]);
+    // Each model, the clip's format, the requests the providers get and what the last one holds.
+    for (model, format, requests, want) in [
+        (
+            "messages",
+            "wav",
+            1,
+            json!([text("text", note), { "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } }]),
+        ),
+        (
+            "responses",
+            "mp3",
+            1,
+            json!([{ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,UklG" }, input_file]),
+        ),
+        // The audio goes alone: this one reads the PDF.
+        (
+            "deaf",
+            "wav",
+            2,
+            json!([text("input_text", note), input_file]),
+        ),
+        (
+            "bare",
+            "wav",
+            3,
+            json!([text("input_text", note), text("input_text", no_pdf)]),
+        ),
+        ("gemini", "wav", 1, inline.clone()),
+        ("deafchat", "wav", 2, json!([text("text", note), pdf])),
+        ("llamachat", "wav", 2, json!([text("text", note), pdf])),
+        ("routerchat", "wav", 2, json!([text("text", note), pdf])),
+        (
+            "llama",
+            "wav",
+            2,
+            json!([text("input_text", note), input_file]),
+        ),
+        // A 500 that is not about the audio is for the fallback, which hears it.
+        ("broken", "wav", 2, inline),
+    ] {
+        let (status, got, parts, _) = ask(model, format, Some(&pdf)).await;
+        assert_eq!((status, got, parts), (200, requests, want), "{model}");
+    }
+    // Too long a conversation is the program's to shorten, audio and all.
+    let (status, requests, parts, reply) = ask("long", "wav", None).await;
+    assert_eq!((status, requests), (400, 1));
+    assert_eq!(parts[0]["type"], "input_audio");
+    assert!(reply.contains("maximum context length"), "{reply}");
+    let audio = json!(["audio"]);
+    let want = [
+        audio.clone(),
+        Value::Null,
+        audio.clone(),
+        json!(["audio", "documents"]),
+        Value::Null,
+        audio.clone(),
+        audio.clone(),
+        audio.clone(),
+        audio,
+        // The one that was down, then its fallback, then the long one.
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    ];
+    let mut dropped = vec![];
+    for _ in 0..50 {
+        dropped = std::fs::read_to_string(&audit)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|l| l["dropped"].clone())
+            .collect();
+        if dropped.len() == want.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(dropped, want);
+    // With nothing more to leave out, the refusal is the reply.
+    let (status, requests, ..) = ask("shut", "wav", None).await;
+    assert_eq!((status, requests), (400, 2));
     let _ = std::fs::remove_file(&audit);
 }
 
