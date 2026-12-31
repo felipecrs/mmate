@@ -75,6 +75,32 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
     )
 }
 
+/// A `file` part as a `document`. Chat Completions takes PDFs only
+/// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)). Any other file, and a `file_id`,
+/// whose file only OpenAI can read, leaves a note: the program sends it again with every turn, so a refusal would end
+/// the conversation (ADR 0018).
+fn file(part: &Value, dropped: &mut Vec<&'static str>) -> Value {
+    let file = &part["file"];
+    let data = file["file_data"].as_str().unwrap_or_default();
+    let pdf = match data.strip_prefix("data:").and_then(|d| d.split_once(',')) {
+        Some((meta, data)) => (meta.split(';').next() == Some("application/pdf")).then_some(data),
+        // Bare base64: `JVBER` is how a PDF's `%PDF` starts.
+        None => data.starts_with("JVBER").then_some(data),
+    };
+    let name = file["filename"].as_str().filter(|n| !n.is_empty());
+    let Some(data) = pdf else {
+        leave_out(dropped, "files");
+        let name = name.map_or(String::new(), |n| format!(" ({n})"));
+        let note = format!("[a file was here{name}; it cannot be sent to this model]");
+        return json!({ "type": "text", "text": note });
+    };
+    let mut block = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": data } });
+    if let Some(name) = name {
+        block["title"] = json!(name);
+    }
+    block
+}
+
 /// JSON mode as an instruction: the Messages API has none without a schema.
 pub(super) const JSON_MODE: &str = "Reply with one JSON object and nothing else.";
 
@@ -86,7 +112,7 @@ pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     block
 }
 
-/// The blocks of a message's content: a string, or text and image parts.
+/// The blocks of a message's content: a string, or text, image and file parts.
 fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>, String> {
     let text = |t: &str| json!({ "type": "text", "text": t });
     match content {
@@ -102,6 +128,7 @@ fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>
                     .map(|t| Ok(marked(text(t), p))),
                 "refusal" => p["refusal"].as_str().map(|t| Ok(marked(text(t), p))),
                 "image_url" => Some(image(p, dropped).map(|b| marked(b, p))),
+                "file" => Some(Ok(marked(file(p, dropped), p))),
                 other => Some(Err(format!(
                     "a \"{other}\" content part cannot be sent to this model"
                 ))),
@@ -839,6 +866,30 @@ mod tests {
         let reply = message(&m, "m", 1);
         let call = &reply["choices"][0]["message"]["tool_calls"][0];
         assert_eq!(call["function"]["arguments"], "{\"a\"");
+    }
+
+    #[test]
+    fn a_pdf_part_is_carried_and_any_other_file_leaves_a_note() {
+        let parts = |file: Value| json!({ "messages": [{ "role": "user", "content": [{ "type": "file", "file": file }] }] });
+        for data in ["data:application/pdf;base64,JVBERi0x", "JVBERi0x"] {
+            let (r, dropped) =
+                request(&parts(json!({ "filename": "a.pdf", "file_data": data }))).unwrap();
+            assert_eq!(
+                r["messages"][0]["content"][0],
+                json!({ "type": "document", "title": "a.pdf", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0x" } })
+            );
+            assert!(dropped.is_empty());
+        }
+        for file in [
+            json!({ "file_id": "file-1" }),
+            json!({ "filename": "a.txt", "file_data": "data:text/plain;base64,aGk=" }),
+            json!({ "file_data": "aGk=" }),
+        ] {
+            let (r, dropped) = request(&parts(file)).unwrap();
+            let text = r["messages"][0]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("cannot be sent"), "{text}");
+            assert_eq!(dropped, ["files"]);
+        }
     }
 
     #[test]
