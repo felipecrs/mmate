@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { countTokens, refusedThinking, request, stream, withoutThinking, type Event } from "../../src/convert.ts"
+import { countTokens, refusedThinking, request, stream, withLessThinking, type Event } from "../../src/convert.ts"
 
 const MODEL = { id: "m", maxOutputTokens: 32_000 }
 const sse = (...events: object[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
@@ -189,15 +189,35 @@ test("data parts are sent or said to be left out, in a message and in a tool's r
   expect(lost).toEqual(["an attachment (application/zip)", "an attachment (application/zip)"])
 })
 
-test("a request refused over its thinking goes again without any", () => {
+test("a request refused over its thinking goes again with less of it", () => {
   expect(refusedThinking('mmate: 400 {"error":{"message":"Invalid `signature` in `thinking` block. The block is bound to a different conversation."}}')).toBe(true)
   expect(refusedThinking("mmate: 400 reasoning_content is not supported in input messages")).toBe(true)
   expect(refusedThinking("mmate: 529 thinking is overloaded")).toBe(false)
+  const thought = (text: string) => ({ value: text, metadata: { signature: text } })
+  const call = (callId: string) => ({ callId, name: "ls", input: {} })
+  const result = (callId: string) => ({ callId, content: [] })
   const body = request(MODEL, [
     { role: 1, content: [{ value: "hi" }] },
-    { role: 2, content: [{ value: "only thought", metadata: undefined }] },
-    { role: 2, content: [] },
+    { role: 2, content: [thought("only a thought")] },
     { role: 1, content: [{ value: "again" }] },
+    { role: 2, content: [thought("earlier"), { value: "ok" }] },
+    { role: 1, content: [{ value: "go" }] },
+    { role: 2, content: [thought("loop"), call("c1")] },
+    { role: 1, content: [result("c1"), { value: "a reminder beside the result" }] },
   ])
-  expect(withoutThinking(body).messages.map((m) => m.role)).toEqual(["user", "user"])
+  const signatures = (b: typeof body) => b.messages.flatMap((m) => m.content.flatMap((c) => (c.signature ? [c.signature] : [])))
+  expect(withLessThinking(body).map(signatures)).toEqual([["loop"], []])
+  // The turn that was only a thought is gone with it.
+  expect(withLessThinking(body)[0]!.messages.map((m) => m.role)).toEqual(["user", "user", "assistant", "user", "assistant", "user"])
+  // Nothing of an earlier turn's to leave out, and nothing at all.
+  expect(withLessThinking(request(MODEL, [{ role: 1, content: [{ value: "go" }] }, { role: 2, content: [thought("loop"), call("c1")] }, { role: 1, content: [result("c1")] }])).map(signatures)).toEqual([[]])
+  expect(withLessThinking(request(MODEL, [{ role: 1, content: [{ value: "go" }] }]))).toEqual([])
+})
+
+test("what the instructions cannot hold is said to be left out", () => {
+  const lost: string[] = []
+  const content = [{ value: "be brief" }, { mimeType: "application/pdf", data: new TextEncoder().encode("%PDF") }]
+  const body = request(MODEL, [{ role: 3, content }], {}, (what) => lost.push(what))
+  expect(body.system).toEqual([{ type: "text", text: "be brief" }])
+  expect(lost).toEqual(["the document in the instructions"])
 })

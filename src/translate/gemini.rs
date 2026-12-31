@@ -17,6 +17,41 @@ pub(super) const SIGNED: &str = "gm:";
 /// The value Google documents for a function call that no Gemini model signed (history from another model).
 const UNSIGNED: &str = "skip_thought_signature_validator";
 
+/// Whether a provider's 400 says it cannot read a thought signature: another model or account gave it ("Corrupted
+/// thought signature" from Antigravity, "Invalid thought signature" from Vertex).
+pub fn unreadable_signature(error: &str) -> bool {
+    error.to_ascii_lowercase().contains("thought signature")
+}
+
+/// Takes every thought signature out of a request, the function calls getting [`UNSIGNED`] instead. False when there
+/// was none to take out.
+pub fn unsign(request: &mut Value) -> bool {
+    let mut any = false;
+    let Some(contents) = request.get_mut("contents").and_then(Value::as_array_mut) else {
+        return any;
+    };
+    for parts in contents
+        .iter_mut()
+        .filter_map(|t| t["parts"].as_array_mut())
+    {
+        for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+            if part.get("thoughtSignature").is_none_or(|s| s == UNSIGNED) {
+                continue;
+            }
+            any = true;
+            if part.contains_key("functionCall") {
+                part.insert("thoughtSignature".into(), UNSIGNED.into());
+            } else {
+                part.remove("thoughtSignature");
+            }
+        }
+        // The empty part that only carried a signature.
+        parts.retain(|p| *p != json!({ "text": "" }));
+    }
+    contents.retain(|t| t["parts"].as_array().is_none_or(|p| !p.is_empty()));
+    any
+}
+
 /// The `generateContent` request for an Anthropic one. The model is in the URL, and the effort is the caller's to set
 /// (`generationConfig.thinkingConfig.thinkingLevel`).
 pub fn request(body: &Value) -> Value {

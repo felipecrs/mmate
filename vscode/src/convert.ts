@@ -118,7 +118,11 @@ export function request(model: { id: string; maxOutputTokens: number }, messages
   const system: Block[] = []
   for (const m of messages) {
     if (m.role === SYSTEM) {
-      system.push(...blocksOf(m.content, lost).filter((b) => b.type === "text"))
+      // Instructions take text only.
+      for (const b of blocksOf(m.content, lost)) {
+        if (b.type === "text") system.push(b)
+        else lost(`the ${b.type} in the instructions`)
+      }
       continue
     }
     const role = m.role === USER ? "user" : "assistant"
@@ -150,10 +154,21 @@ export function request(model: { id: string; maxOutputTokens: number }, messages
  *  https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks */
 export const refusedThinking = (error: string) => /^mmate: (400|422) [\s\S]*(thinking|reasoning)/.test(error)
 
-/** The request with no thinking at all, which every provider of Claude takes. */
-export function withoutThinking(body: ReturnType<typeof request>): ReturnType<typeof request> {
-  const messages = body.messages.map((m) => ({ ...m, content: m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking") }))
-  return { ...body, messages: messages.filter((m) => m.content.length) }
+const isThought = (b: Block) => b.type === "thinking" || b.type === "redacted_thinking"
+const thoughts = (body: ReturnType<typeof request>) => body.messages.reduce((n, m) => n + m.content.filter(isThought).length, 0)
+
+/** What to send in turn to a provider that refused a request over its thinking: without that of earlier turns (the
+ *  current tool loop's is newer than what changed, unless it changed inside the loop), then without any. Empty when the
+ *  request holds none. */
+export function withLessThinking(body: ReturnType<typeof request>): ReturnType<typeof request>[] {
+  // The tool loop begins after the last thing the user said that is not a tool's result.
+  const loop = body.messages.findLastIndex((m) => m.role === "user" && !m.content.some((b) => b.type === "tool_result"))
+  const without = (end: number) => {
+    const messages = body.messages.map((m, i) => (i < end ? { ...m, content: m.content.filter((b) => !isThought(b)) } : m))
+    return { ...body, messages: messages.filter((m) => m.content.length) }
+  }
+  const tries = [body, without(loop), without(body.messages.length)]
+  return tries.filter((b, i) => i > 0 && thoughts(b) < thoughts(tries[i - 1]!))
 }
 
 export type Event =

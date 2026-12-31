@@ -2515,6 +2515,80 @@ async fn a_chat_provider_gets_short_tool_names_and_gives_long_ones_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A conversation that moved to another provider or account holds reasoning it cannot read, and sends it every turn.
+#[tokio::test]
+async fn reasoning_a_provider_cannot_read_is_left_out_and_logged() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // Both refuse what another signed (`theirs`), in the words each was seen to use.
+    let app = Router::new().fallback(|uri: axum::http::Uri, asked: String| async move {
+        let gemini = uri.path().contains("generateContent") || uri.path().contains("GenerateContent");
+        if asked.contains("theirs") {
+            let message = if gemini {
+                "Corrupted thought signature."
+            } else {
+                "The encrypted content gAAA...aLY= could not be verified."
+            };
+            let error = json!({ "error": { "code": 400, "message": message } });
+            return (axum::http::StatusCode::BAD_REQUEST, error.to_string());
+        }
+        let reply = if gemini {
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "hi" }] }, "finishReason": "STOP" }] })
+                .to_string()
+        } else {
+            let done = json!({ "id": "r", "status": "completed",
+                "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }] });
+            format!(
+                "data: {}\n\n",
+                json!({ "type": "response.completed", "response": done })
+            )
+        };
+        (axum::http::StatusCode::OK, reply)
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let provider =
+        |api: &str| json!({ "api": api, "baseUrl": format!("http://{up}"), "discover": false });
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "r": provider("responses"), "g": provider("gemini") },
+            "models": { "responses": { "provider": "r", "id": "gpt-x" }, "gemini": { "provider": "g", "id": "gem" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    for (model, signature) in [("responses", "rs:rs_1:theirs"), ("gemini", "gm:theirs")] {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": model, "messages": [
+                    { "role": "user", "content": "go" },
+                    { "role": "assistant", "content": [
+                        { "type": "thinking", "thinking": "", "signature": signature },
+                        { "type": "tool_use", "id": "c1", "name": "ls", "input": {} }] },
+                    { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "ok" }] }] })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{model}: {}", res.text().await.unwrap());
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == model).await;
+        assert_eq!(
+            line["dropped"],
+            json!(["another model's thinking"]),
+            "{line}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A tool turn on a `gemini` provider: the model is in the URL, the thought signature comes back with the result.
 #[tokio::test]
 async fn a_gemini_tool_turn_carries_its_thought_signature_back() {

@@ -502,6 +502,15 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         out.dropped.push("top_k");
     }
     if api == Api::Responses {
+        // Only reasoning this API encrypted goes back (`rs:`).
+        let text = |b: &Value, key: &str| b[key].as_str().unwrap_or("").to_string();
+        if blocks_of(body).any(|b| {
+            b["type"] == "thinking"
+                && !text(b, "signature").starts_with(responses::SIGNED)
+                && !(text(b, "thinking") + &text(b, "signature")).is_empty()
+        }) {
+            out.dropped.push("thinking history");
+        }
         for field in ["temperature", "top_p", "stop_sequences"] {
             if !body[field].is_null() {
                 out.dropped.push(match field {
@@ -538,7 +547,9 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
         (
             "thinking history",
             match api {
-                Api::Responses => "native: carried in the thinking block's signature",
+                Api::Responses => {
+                    "native: carried in the thinking block's signature; another model's thinking is left out, and logged"
+                }
                 Api::Gemini => {
                     "native: Gemini's thought signature rides in the thinking block's signature; another model's thinking is left out, and logged"
                 }
@@ -789,6 +800,24 @@ mod tests {
             change("tool_addition", defined(json!({ "type": "web_search_20250305", "name": "web_search" })))] });
         assert_eq!(definitions(&body).len(), 2);
         assert_eq!(gaps(&body, Api::Chat, false).dropped, ["server tools"]);
+    }
+
+    #[test]
+    fn only_a_responses_providers_own_thinking_goes_back_to_it() {
+        let turn = |signature: &str, thinking: &str| {
+            json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "thinking", "thinking": thinking, "signature": signature }] }] })
+        };
+        for (signature, thinking) in [("", "hm"), ("claude", ""), ("gm:s", "hm")] {
+            let left = gaps(&turn(signature, thinking), Api::Responses, false).dropped;
+            assert_eq!(left, ["thinking history"], "{signature} {thinking}");
+        }
+        for (signature, thinking) in [("rs:rs_1:enc", "hm"), ("", "")] {
+            assert_eq!(
+                gaps(&turn(signature, thinking), Api::Responses, false),
+                Gaps::default()
+            );
+        }
     }
 
     /// Claude Code's `WebSearch`: a request whose only tool is Anthropic's. Without it the model makes the results up.
