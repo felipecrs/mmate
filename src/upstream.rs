@@ -544,6 +544,10 @@ pub fn prepare(
     if reads_as_claude(p, m) {
         crate::translate::for_anthropic(&mut src);
     }
+    // What could not be carried is in `translate::gaps`, which the router logs.
+    if p.api.translated() {
+        crate::translate::unfold_documents(&mut src, p.api, true);
+    }
     if !m.vision {
         strip_images(&mut src);
     }

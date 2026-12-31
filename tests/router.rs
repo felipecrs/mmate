@@ -3290,6 +3290,164 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
     let _ = std::fs::remove_file(&audit);
 }
 
+/// A PDF is carried as a file part; a provider that takes none is asked again with the model told of it, so that the
+/// PDF, sent again every turn with the history, does not end the session. A conversation that is too long is the
+/// harness's to shorten, so that refusal reaches it as it came.
+#[tokio::test]
+async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
+    init();
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let path = req.uri().path().to_string();
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        // The Gemini API names the model in the path.
+        let asked = format!("{path} {}", body["model"]);
+        let refusal = [
+            // Ollama's words, which name no file.
+            ("chat-nofiles", 400, "invalid message format"),
+            ("responses-nofiles", 422, "invalid message format"),
+            ("gemini-nofiles", 413, "request entity too large"),
+            ("gemini-other", 415, "unsupported media type"),
+            ("chat-named", 400, "this model takes no file input"),
+            (
+                "chat-long",
+                400,
+                "This model's maximum context length is 9 tokens.",
+            ),
+        ]
+        .into_iter()
+        .find(|(model, ..)| asked.contains(model))
+        .filter(|_| body.to_string().contains("JVBE"));
+        seen.lock().unwrap().push(Seen {
+            path: path.clone(),
+            headers: HashMap::new(),
+            body: Some(body),
+        });
+        let (status, reply) = match refusal {
+            Some((_, status, why)) => (
+                status,
+                json!({ "error": { "message": why, "type": "invalid_request_error", "code": "nope" } })
+                    .to_string(),
+            ),
+            None if path.starts_with("/responses/") => {
+                let item = json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "hi" }] });
+                let events = [
+                    json!({ "type": "response.output_item.done", "item": item }),
+                    json!({ "type": "response.completed", "response": { "id": "r", "status": "completed" } }),
+                ];
+                (200, events.map(|e| format!("data: {e}\n\n")).concat())
+            }
+            None if path.starts_with("/gemini/") => (
+                200,
+                json!({ "candidates": [{ "finishReason": "STOP", "content": { "role": "model", "parts": [{ "text": "hi" }] } }] })
+                    .to_string(),
+            ),
+            None => (
+                200,
+                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] })
+                    .to_string(),
+            ),
+        };
+        Response::builder()
+            .status(status)
+            .body(Body::from(reply))
+            .unwrap()
+    }
+    let seen = Log::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handler).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-pdf-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
+    // Each model, the requests its provider gets and what the audit log keeps of the refusal.
+    let cases = [
+        ("chat-files", 1, None),
+        ("chat-nofiles", 3, Some(400)),
+        ("chat-named", 2, Some(400)),
+        ("responses-nofiles", 2, Some(422)),
+        ("gemini-nofiles", 2, Some(413)),
+        ("gemini-other", 2, Some(415)),
+    ];
+    let providers = ["chat", "responses", "gemini"]
+        .map(|api| format!(r#""{api}": {{ "api": "{api}", "baseUrl": "http://{gw}/{api}" }}"#))
+        .join(", ");
+    let models = cases
+        .map(|c| c.0)
+        .into_iter()
+        .chain(["chat-long"])
+        .map(|m| {
+            let api = m.split('-').next().unwrap();
+            format!(r#""{m}": {{ "provider": "{api}", "id": "{m}" }}"#)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ {providers} }}, "models": {{ {models} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let pdf = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } });
+    // With a schema, which these providers take: leaving the PDF out must not cost it.
+    let ask = |model: &str| {
+        let body = json!({ "model": model, "max_tokens": 9,
+            "output_config": { "format": { "type": "json_schema", "schema": { "type": "object" } } },
+            "messages": [{ "role": "user", "content": [pdf, { "type": "text", "text": "hi" }] }] });
+        call(&r, "/v1/messages", body)
+    };
+    for (model, requests, refused) in cases {
+        let before = seen.lock().unwrap().len();
+        let res = ask(model).await;
+        assert_eq!(json(res).await["content"][0]["text"], "hi", "{model}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len() - before, requests, "{model}");
+        let last = seen.last().unwrap().body.as_ref().unwrap();
+        if model.starts_with("chat-") {
+            assert!(!last["response_format"].is_null(), "{model}: {last}");
+        }
+        let sent = last.to_string();
+        assert_eq!(sent.contains("JVBE"), refused.is_none(), "{model}: {sent}");
+        assert_eq!(
+            sent.contains("it was left out"),
+            refused.is_some(),
+            "{model}: {sent}"
+        );
+    }
+    let before = seen.lock().unwrap().len();
+    let res = ask("chat-long").await;
+    assert_eq!(res.status(), 400);
+    assert!(res.text().await.unwrap().contains("maximum context length"));
+    assert_eq!(seen.lock().unwrap().len() - before, 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let lines: Vec<[Value; 2]> = std::fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .map(|l| [l["dropped"].clone(), l["refusal"].clone()])
+        .collect();
+    let mut kept: Vec<[Value; 2]> = cases
+        .map(|(_, _, refused)| match refused {
+            Some(status) => [
+                json!(["documents"]),
+                json!(format!("{status} type=invalid_request_error code=nope")),
+            ],
+            None => [Value::Null, Value::Null],
+        })
+        .into();
+    kept.push([Value::Null, Value::Null]);
+    assert_eq!(lines, kept);
+    let _ = std::fs::remove_file(&audit);
+}
+
 /// A web search on its own, as Claude Code's `WebSearch` sends it, or a Responses client: the model could only make the
 /// results up, so nothing is sent.
 #[tokio::test]
@@ -3565,7 +3723,7 @@ async fn replay_refuses_and_names_what_the_router_would() {
         cost: None,
     };
     let steps = [
-        step(json!([{ "type": "document", "source": {} }])),
+        step(json!([{ "type": "container_upload", "file_id": "f" }])),
         step(json!("go")),
     ];
     let mut out = String::new();
@@ -3574,7 +3732,10 @@ async fn replay_refuses_and_names_what_the_router_would() {
         out.push('\n');
     })
     .await;
-    assert!(out.contains("a \"document\" block cannot be sent"), "{out}");
+    assert!(
+        out.contains("a \"container_upload\" block cannot be sent"),
+        "{out}"
+    );
     assert!(out.contains("chat: words"), "{out}");
     assert!(out.contains("chat was asked without: top_k."), "{out}");
     // Nothing is known of what the steps took, so no total is made up.
