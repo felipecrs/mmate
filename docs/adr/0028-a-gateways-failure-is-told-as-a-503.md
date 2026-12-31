@@ -42,3 +42,10 @@ is what the failure is to every harness.
   gateway's wrapper with a refusal in it is retried until Claude Code gives up (about five minutes).
 - The list is the statuses seen or documented as "the dependency failed". A status it lacks is passed on as before; add it
   to `GATEWAY_FAILURES` with a probe like the one above.
+
+## Addendum, 2026-12-31: Codex's passed-through requests
+
+Codex's request to a model on a Responses provider is passed through, and its reply had skipped `retryable`. It goes
+through it now, so a 421, 423, 424, 425 or 499 reaches Codex as a 503 and the model's `fallback` takes over. This holds
+in `native` mode and for a model with no `fallback` list too. The rule for a vendor's refusal is the same, and the audit
+log keeps the gateway's status. How Codex itself retries these statuses was not measured.

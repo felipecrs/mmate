@@ -40,7 +40,8 @@ by default, because it spends the ChatGPT plan or the OpenAI API key.
 
 - The rules are Claude's: a 5xx, no connection, a timeout, or a 404 from a model with no `fallback` list. A 429 and
   a reply that had started stay errors. The cooldown of [ADR 0046](0046-a-failed-model-is-skipped-for-a-while.md)
-  applies, also to a model on a Responses provider, whose requests follow no `fallback` list.
+  applies, also to a model on a Responses provider. Such a model follows its `fallback` list too (since 2026-12-31),
+  and Codex's login is not asked again when it is a model of that list.
 - Only mapped names: `codex/<name>` is the model that a mapped name stands for. A name of the user's own stands for
   none, and choosing one would be a guess.
 - With no login that can answer, the model's own error is the answer.

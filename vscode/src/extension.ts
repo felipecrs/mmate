@@ -39,6 +39,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
   })
   const core = new CoreBackend({
     web,
+    warn: (m) => log.warn(m),
     wasm: async () => vscode.workspace.fs.readFile(vscode.Uri.joinPath(context.extensionUri, "wasm", "mmate_wasm_bg.wasm")),
     config: async () => {
       const inline = config().get<string>("config")
@@ -71,7 +72,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     (m) => log.error(m),
     () => showStatus(),
   )
-  const models = new ModelProvider(backend)
+  const models = new ModelProvider(backend, (m) => log.warn(m))
   const completions = new CompletionProvider(backend, health)
   const nextEdits = new NextEditProvider(backend, health)
 

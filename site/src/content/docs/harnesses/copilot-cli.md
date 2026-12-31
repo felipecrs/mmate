@@ -25,6 +25,22 @@ and you never edit it.
   GitHub hosts is left alone and goes to GitHub as usual. The router has no pass-through: a model
   it does not have gets a 404.
 - A model's `context`, `maxOutput` and `vision` become Copilot's token limits and image support.
+- A model's [`reasoning.levels`](/guides/reasoning-effort/) become the efforts Copilot offers for it, in `/model`
+  and `--reasoning-effort`. Only `low`, `medium`, `high`, `xhigh` and `max` are listed: Copilot would send
+  `minimal` as `high`, and `none` turns thinking off without naming an effort. A model with a pinned `effort`
+  offers no choice.
+- Neither does a Claude before 4.6, which has
+  [no adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration),
+  or one with no version number, whether its id or its `family` says so. On a `messages` provider only a Claude 4.6
+  or later offers one, so give an id that does not read as one, such as `databricks-claude-opus-4-8`, a `family`
+  (`claude-opus-4.8`).
+- With nothing chosen, Copilot picks a level itself for a model it knows, and sends it: `medium` for `gpt-5.4`,
+  `gpt-5.5` and `claude-opus-4.6`, and `low` for `gemini-3-pro` with levels `low` and `high`, although
+  [Gemini's own default is `high`](https://ai.google.dev/gemini-api/docs/thinking). Choose a level, or pin one
+  with `reasoning.effort`.
+- Claude 4.6 to 4.8 with `levels`, on a `messages` provider under an id Copilot does not know
+  (`us.anthropic.claude-sonnet-4-6`), are asked for adaptive thinking on every request, which turns their thinking
+  on.
 
 ## Choose a model
 

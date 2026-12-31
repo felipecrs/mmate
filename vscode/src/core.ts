@@ -13,6 +13,8 @@ export interface CoreDeps {
   /** In a browser: providers are reached from a page, which Anthropic only allows with an extra header. */
   web?: boolean
   fetch?: typeof fetch
+  /** Told what a chat's provider could not be sent. */
+  warn?: (message: string) => void
 }
 
 let initialized = false
@@ -76,10 +78,11 @@ export class CoreBackend implements Backend {
   }
 
   /** Sends one request to the provider of `handle`; an error status is the message the provider gave. */
-  async #send(core: Core, handle: string, body: unknown, signal: AbortSignal): Promise<Response> {
+  async #send(core: Core, handle: string, body: unknown, signal: AbortSignal, lost?: (message: string) => void): Promise<Response> {
     const missing = core.missingKey(handle)
     if (missing) throw new Error(`mmate: ${missing}`)
-    const sent = JSON.parse(core.prepare(handle, JSON.stringify(body), false)) as { url: string; headers: Record<string, string>; body: string; api: string }
+    const sent = JSON.parse(core.prepare(handle, JSON.stringify(body), false)) as { url: string; headers: Record<string, string>; body: string; api: string; dropped: string[] }
+    if (sent.dropped.length) lost?.(`Left out of the request to ${handle}: ${sent.dropped.join(", ")}`)
     const headers = { ...sent.headers }
     // A page may not set these; the platform does.
     for (const name of ["user-agent", "content-length", "host"]) delete headers[name]
@@ -95,7 +98,7 @@ export class CoreBackend implements Backend {
   async messages(body: unknown, signal: AbortSignal): Promise<Response> {
     const core = await this.core()
     const handle = (body as { model: string }).model
-    const res = await this.#send(core, handle, body, signal)
+    const res = await this.#send(core, handle, body, signal, this.deps.warn)
     const headers = { "content-type": "text/event-stream" }
     if (!(body as { stream?: boolean }).stream) return new Response(core.reply(handle, 200, await res.text()), { headers: { "content-type": "application/json" } })
     const stream = core.stream(handle)

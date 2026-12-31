@@ -8,7 +8,6 @@ use crate::config::{Config, state_dir};
 use crate::launch;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub struct ClaudePlugin;
 
@@ -68,28 +67,9 @@ fn unpack() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Runs your own `claude`, from the home folder: the band is installed for you, not for the folder mmate runs in.
+/// Runs your own `claude`: the band is installed for you, not for the folder mmate runs in.
 fn claude(args: &[&str]) -> Result<String, String> {
-    let real = launch::find_own("claude").ok_or("claude is not on your home folder's PATH")?;
-    let mut command = Command::new(real);
-    command.args(args).env("MMATE_BYPASS", "1");
-    launch::at_home(&mut command);
-    let var = "CLAUDE_CONFIG_DIR";
-    crate::auth::pin_folder(&mut command, var, std::env::var_os(var));
-    // Never a console window: this runs from places that have none.
-    let out = crate::process::hidden(command)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() {
-        Ok(text)
-    } else {
-        Err(
-            format!("{text} {}", String::from_utf8_lossy(&out.stderr).trim())
-                .trim()
-                .to_string(),
-        )
-    }
+    super::cli("claude", "CLAUDE_CONFIG_DIR", args)
 }
 
 /// Whether the band is installed (and turned on): `None` when you have no Claude Code (`launch::find_own`). Runs

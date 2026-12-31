@@ -17,7 +17,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Images inside a tool result | Emulated: sent in a user message after the result | Same | Carried, which Gemini 3 and later take |
 | Images given by `file_id` | Left out and logged | Same | Same |
 | Images given by URL | Carried | Carried | Carried when the URL ends in `.png`, `.jpg`, `.jpeg` or `.webp`, else left out and logged |
-| Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature | Carried as [thought signatures](#gemini); another model's thinking is left out and logged |
+| Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature; another model's thinking is left out and logged | Carried as [thought signatures](#gemini); another model's thinking is left out and logged |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged | Same |
 | `top_k` | Left out and logged | Left out and logged | Carried |
 | Server tools (web search and the like) | Left out and logged; refused when that leaves no tool | Same | Same |
@@ -37,6 +37,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
   use than the error.
 - **Refused** is a 400 that names what it refuses, and nothing is sent to the provider.
+- **Reasoning another provider or account signed** (you switched in the middle of a conversation) gets a 400 from a
+  `responses` provider (`encrypted content`) or a `gemini` one (`thought signature`). mmate sends the request again
+  without it and logs `another model's thinking` under `dropped`.
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
   refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
@@ -47,6 +50,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   time, so each turn of such a conversation is sent twice, or up to six times when it also asks for a JSON
   schema and one tool call at a time. A provider that takes the file and ignores it cannot be told apart
   from one that reads it.
+- **The VS Code extension** sends a refused PDF again as a note too, for a `messages` provider and without a router,
+  and leaves out earlier thinking a provider refuses. Both are logged in its output channel.
 - **A conversation too long for the model** keeps its PDFs when the refusal is worded as
   OpenAI, Gemini, llama.cpp, xAI, Moonshot,
   Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the
@@ -111,10 +116,16 @@ through, [with your config applied](/harnesses/codex/).
 - **An output that does not follow its call** goes as user text marked as a tool's (`<tool_output>`): context Codex
   files as a tool's output, what a script reports later (`notify`), or the output of a `local_shell_call`.
   No translated API takes a result without its call.
-- **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
-  only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
-  such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what
-  Codex sends.
+- **`tool_search` is not carried**, and is logged as `other tools`. Codex puts MCP tools behind it. Its models
+  from `gpt-5.6` on run in code mode and reach them through `exec` as well, but under `gpt-5.5` a model reaches
+  them no other way. So [`mmate codex`](/harnesses/codex/#the-model-picker) turns `tool_search` off for each name
+  in its catalog that runs outside code mode and that a `messages`, `chat` or `gemini` provider answers. Codex
+  then declares your MCP tools and its other deferred tools to the model, all of them with every request. With a
+  ChatGPT sign-in those include the tools of your app connectors, so that provider is sent them too.
+- **A translated model can still have no MCP tools under `gpt-5.5`** in three cases: Codex reaches the router
+  without `mmate codex`; the session started in `native` mode, which gets no catalog, and was switched to `on`;
+  or you picked the model by an upstream id that Codex reads as `gpt-5.5`, such as `-m openai/gpt-5.5`, which is
+  not in the catalog (pick it by its name in your config instead).
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
@@ -152,10 +163,10 @@ included.
 
 Anthropic and OpenAI run web search on their own servers, and a translated request cannot carry it.
 
-- **Claude Code's `WebSearch` fails** on a `chat`, `responses` or `gemini` model, with the reason in the tool
-  result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
+- **Claude Code's `WebSearch` fails** when its search reaches a `chat`, `responses` or `gemini` model, with the reason
+  in the tool result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
   Without that tool the model answers from memory and Claude Code takes the answer for search results.
-  To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
+  To search, [name the model that searches](/harnesses/claude-code/#web-search), or use a search tool of your own
   (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
   fallback on another API refuses the search in place of the first model's error.
 - **Codex's `web_search`** goes with its own tools, so it is left out and logged. A request with no

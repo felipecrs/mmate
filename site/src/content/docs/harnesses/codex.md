@@ -87,6 +87,13 @@ A name of Codex's own that one of yours answers (through `models`, or by its ups
 and levels, but never more than Codex gives it: in `native` mode Codex's own model answers it. A `codex/<model>` of
 your ChatGPT plan that the plain name already picks is listed once, under that name.
 
+A name in this list that a `messages`, `chat` or `gemini` provider answers has Codex's `tool_search` turned off,
+so the model is given your MCP tools directly, and with a ChatGPT sign-in your app connectors' tools too. Without
+that, under `gpt-5.5` it would have none. Codex's models from `gpt-5.6` on run in code mode, reach those tools
+through `exec` and are left as they are. A session started in `native` mode and switched to `on`, and a model
+picked by an upstream id such as `-m openai/gpt-5.5`, can still have none under `gpt-5.5`
+([translation](/reference/translation/)).
+
 `mmate codex` writes the list to `codex-models.json` in its state folder and names it with
 [`-c model_catalog_json`](https://learn.chatgpt.com/codex/model-catalogs), with Codex's own models taken from
 `codex debug models --bundled`. It is read when Codex starts, so a model you add shows in the next session. It
@@ -116,7 +123,8 @@ session can switch.
 
 ## When your model fails
 
-A failing model is an error in Codex, unless you let Codex's own login answer instead:
+A model that fails goes to its [`fallback`](/guides/fallback/) list. With nothing left there it is an error in Codex,
+unless you let Codex's own login answer instead:
 
 ```jsonc partial
 { "harnesses": { "codex": { "models": { "gpt-5.5": "big" }, "fallbackToNative": true } } }

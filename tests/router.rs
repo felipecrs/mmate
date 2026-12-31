@@ -1103,7 +1103,7 @@ async fn a_failed_alias_goes_to_claude_whatever_its_api_chain_or_silence() {
 }
 
 /// The ChatGPT plan as far as `fallbackToNative` meets it: it reads only reasoning it encrypted itself (`gpt:`), and
-/// answers a 400 to a request that holds any other, or two items of one id.
+/// answers a 400 to a request that holds any other, or two items of one id. A model named `…overloaded` is a 503.
 async fn chatgpt() -> (SocketAddr, Log) {
     let seen = Log::default();
     let log = seen.clone();
@@ -1129,6 +1129,7 @@ async fn chatgpt() -> (SocketAddr, Log) {
             ids.dedup();
             let twice = ids.len() < all;
             let long = body["input"].to_string().contains("too long");
+            let overloaded = body["model"].as_str().unwrap().ends_with("overloaded");
             log.lock().unwrap().push(Seen {
                 path,
                 headers,
@@ -1139,7 +1140,9 @@ async fn chatgpt() -> (SocketAddr, Log) {
                     json!({ "message": message, "type": "invalid_request_error", "code": code });
                 (400, json!({ "error": error }))
             };
-            let (status, reply) = if twice {
+            let (status, reply) = if overloaded {
+                (503, json!({ "error": { "message": "overloaded" } }))
+            } else if twice {
                 refused("Duplicate item found with id msg_1.", "duplicate")
             } else if foreign {
                 refused(
@@ -1226,6 +1229,9 @@ async fn a_failed_model_of_codexs_goes_to_its_own_login() {
         "responses-down",
         "responses-gateway",
         "responses-limited",
+        "responses-listed",
+        "responses-named",
+        "responses-overloaded",
         "blind",
         "no-login",
     ];
@@ -1244,6 +1250,11 @@ async fn a_failed_model_of_codexs_goes_to_its_own_login() {
             "responses-down": { "provider": "r-down", "id": "rd" },
             "responses-gateway": { "provider": "r-gateway", "id": "rg" },
             "responses-limited": { "provider": "r-limited", "id": "rl" },
+            "responses-listed": { "provider": "r-limited", "id": "rls", "fallback": ["down"] },
+            // Codex's login is in the list itself: it answers, or fails, as a model of the list.
+            "responses-named": { "provider": "r-down", "id": "rn", "fallback": ["codex/gpt-responses-named"] },
+            "responses-overloaded": { "provider": "r-down", "id": "ro",
+                "fallback": ["codex/gpt-responses-overloaded"] },
             "blind": { "provider": "good", "id": "bl", "vision": false, "imageModel": "down" },
             "no-login": { "provider": "down", "id": "n" },
             // Neither is Codex's login: a model whose upstream id is the handle, and your own override of one.
@@ -1322,6 +1333,10 @@ async fn a_failed_model_of_codexs_goes_to_its_own_login() {
         ("responses-down", 200, true),
         ("responses-gateway", 200, true),
         ("responses-limited", 429, false),
+        ("responses-listed", 200, true),
+        ("responses-named", 200, true),
+        // Asked once: it is not asked again after the list.
+        ("responses-overloaded", 503, true),
         ("no-login", 500, false),
         ("taken", 500, false),
         ("mine", 500, false),
@@ -1346,7 +1361,7 @@ async fn a_failed_model_of_codexs_goes_to_its_own_login() {
 
     // A model that failed is skipped for a while, whatever API it speaks. A rate limit never spends the plan.
     let (router, _handle3) = router::spawn(config(true)).await.unwrap();
-    for name in ["down", "responses-down", "listed"] {
+    for name in ["down", "responses-down", "listed", "responses-listed"] {
         send(router, &format!("gpt-{name}")).await;
         down_hits.store(0, Ordering::SeqCst);
         let (status, plan, _) = send(router, &format!("gpt-{name}")).await;
@@ -2512,6 +2527,80 @@ async fn a_chat_provider_gets_short_tool_names_and_gives_long_ones_back() {
     assert_eq!(res.status(), 502);
     let line = line_of(&dir.join("audit.jsonl"), |l| l["error"].is_string()).await;
     assert_eq!(line["status"], 502, "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A conversation that moved to another provider or account holds reasoning it cannot read, and sends it every turn.
+#[tokio::test]
+async fn reasoning_a_provider_cannot_read_is_left_out_and_logged() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // Both refuse what another signed (`theirs`), in the words each was seen to use.
+    let app = Router::new().fallback(|uri: axum::http::Uri, asked: String| async move {
+        let gemini = uri.path().contains("generateContent") || uri.path().contains("GenerateContent");
+        if asked.contains("theirs") {
+            let message = if gemini {
+                "Corrupted thought signature."
+            } else {
+                "The encrypted content gAAA...aLY= could not be verified."
+            };
+            let error = json!({ "error": { "code": 400, "message": message } });
+            return (axum::http::StatusCode::BAD_REQUEST, error.to_string());
+        }
+        let reply = if gemini {
+            json!({ "candidates": [{ "content": { "parts": [{ "text": "hi" }] }, "finishReason": "STOP" }] })
+                .to_string()
+        } else {
+            let done = json!({ "id": "r", "status": "completed",
+                "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "hi" }] }] });
+            format!(
+                "data: {}\n\n",
+                json!({ "type": "response.completed", "response": done })
+            )
+        };
+        (axum::http::StatusCode::OK, reply)
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = std::env::temp_dir().join(format!("mmate-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let provider =
+        |api: &str| json!({ "api": api, "baseUrl": format!("http://{up}"), "discover": false });
+    let cfg = Config::parse(
+        &json!({
+            "listen": { "port": 0 }, "auditLog": dir.join("audit.jsonl"), "sources": { "codex": false },
+            "providers": { "r": provider("responses"), "g": provider("gemini") },
+            "models": { "responses": { "provider": "r", "id": "gpt-x" }, "gemini": { "provider": "g", "id": "gem" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    for (model, signature) in [("responses", "rs:rs_1:theirs"), ("gemini", "gm:theirs")] {
+        let res = client()
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(
+                json!({ "model": model, "messages": [
+                    { "role": "user", "content": "go" },
+                    { "role": "assistant", "content": [
+                        { "type": "thinking", "thinking": "", "signature": signature },
+                        { "type": "tool_use", "id": "c1", "name": "ls", "input": {} }] },
+                    { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "ok" }] }] })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 200, "{model}: {}", res.text().await.unwrap());
+        let line = line_of(&dir.join("audit.jsonl"), |l| l["model"] == model).await;
+        assert_eq!(
+            line["dropped"],
+            json!(["another model's thinking"]),
+            "{line}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4556,4 +4645,69 @@ async fn a_responses_passthrough_takes_the_configs_settings() {
             (model == "named").then_some("root-session")
         );
     }
+}
+
+/// Codex on a model of a Responses provider follows its `fallback` list, as the other paths do.
+#[tokio::test]
+async fn a_codex_model_on_a_responses_provider_falls_back() {
+    init();
+    let (plan, asked_plan) = chatgpt().await;
+    let (limited, limited_hits) = counting(429, None).await;
+    let (refused, refused_hits) = counting(400, None).await;
+    let (nested, nested_hits) = counting(500, None).await;
+    let provider = |api: &str, addr: SocketAddr| json!({ "api": api, "baseUrl": format!("http://{addr}"), "discover": false });
+    let cfg = json!({
+        "listen": { "port": 0 }, "auditLog": "", "sources": { "codex": false, "opencode": false },
+        "cooldownSeconds": 0,
+        "providers": {
+            "limited": provider("responses", limited), "ok": provider("responses", plan),
+            "refused": provider("responses", refused), "down": provider("chat", limited),
+            "nested": provider("chat", nested),
+        },
+        "models": {
+            "primary": { "provider": "limited", "id": "p", "fallback": ["second"] },
+            "second": { "provider": "ok", "id": "s" },
+            "wrong": { "provider": "refused", "id": "w", "fallback": ["second"] },
+            // A list's model follows no list of its own.
+            "one": { "provider": "limited", "id": "o", "fallback": ["two", "second"] },
+            "two": { "provider": "down", "id": "t", "fallback": ["three"] },
+            "three": { "provider": "nested", "id": "n" },
+        },
+    });
+    let (router, _handle) = router::spawn(Config::parse(&cfg.to_string()).unwrap())
+        .await
+        .unwrap();
+    let ask = async |model: &str| {
+        let res = client()
+            .post(format!("http://{router}/v1/responses"))
+            .body(
+                json!({ "model": model, "stream": true, "input": [
+                    { "role": "user", "content": "hi" },
+                    { "type": "reasoning", "summary": [], "encrypted_content": "elsewhere" },
+                ] })
+                .to_string(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let named = res.headers().get("x-mmate-model").cloned();
+        res.text().await.unwrap();
+        (status, named.map(|v| v.to_str().unwrap().to_string()))
+    };
+    // Rate limited, then refused for the reasoning another provider encrypted, then sent again without it.
+    assert_eq!(ask("primary").await, (200, Some("second".into())));
+    let sent: Vec<usize> = asked_plan
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|s| s.body.unwrap()["input"].as_array().unwrap().len())
+        .collect();
+    assert_eq!((sent, limited_hits.load(Ordering::SeqCst)), (vec![2, 1], 1));
+    // A 400 of the request's own is the answer.
+    assert_eq!(ask("wrong").await.0, 400);
+    assert_eq!(asked_plan.lock().unwrap().len(), 0);
+    assert_eq!(refused_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(ask("one").await, (200, Some("second".into())));
+    assert_eq!(nested_hits.load(Ordering::SeqCst), 0);
 }
