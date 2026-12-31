@@ -25,8 +25,8 @@ are mmate's.
 
 - `/model` lists every mmate model next to Antigravity's own Gemini ones. One whose name has `?`, `#`, `\` or `%`
   is left out, with a warning, since `agy` cannot ask for it.
-- A model's `context` and `vision` become its token limit and image support. A PDF is carried to a `messages` model
-  only.
+- A model's `context` and `vision` become its token limit and image support. A PDF goes to a model of any API, as
+  [any other request's does](/reference/translation/).
 - `--effort` sets the [reasoning level](/guides/reasoning-effort/), mapped to the model's own.
 - `agy` runs with `--no-server`, so it never joins a shared `agy` server, which has its own settings and may be signed
   in to Google. `mmate agy --server` is refused.

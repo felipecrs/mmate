@@ -369,6 +369,26 @@ async fn agys_own_names_limits_efforts_and_errors() {
     assert_eq!(sent["max_tokens"], 32000, "{sent}");
     assert!(sent["reasoning_effort"].is_null(), "{sent}");
 
+    // A PDF reaches a chat model as a file.
+    let pdf = json!({ "contents": [{ "role": "user", "parts": [
+        { "inlineData": { "mimeType": "application/pdf", "data": "JVBERi0=" } }, { "text": "sum it up" }] }] });
+    let res = client
+        .post(format!(
+            "http://{router}/v1beta/models/c:streamGenerateContent?alt=sse"
+        ))
+        .header("content-type", "application/json")
+        .body(pdf.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    res.text().await.unwrap();
+    let sent = log.lock().unwrap().last().unwrap().1.to_string();
+    assert!(
+        sent.contains(r#""type":"file""#) && sent.contains("JVBERi0="),
+        "{sent}"
+    );
+
     // A provider's error comes back as Google's, where 529 is 503.
     let (status, headers, body, ..) = ask("c", "OVERLOAD", json!({})).await;
     let body: Value = serde_json::from_str(&body).unwrap();
