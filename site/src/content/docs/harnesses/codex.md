@@ -16,7 +16,7 @@ Everything after `mmate codex` goes to Codex untouched. After `mmate install shi
 
 Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets Codex's
 request with only your config applied: its id, `body`, `drop`, `replace`, `maxOutput`, `vision: false`,
-`imageModel` and a pinned `effort` (not `instructions`). Any other model's request is translated, and the
+`imageModel` and a pinned `effort` (not `instructions`). Codex's `prompt_cache_key` stays its own. Any other model's request is translated, and the
 reply comes back as Responses events, thinking included. In `on` mode Codex only reaches the router for mmate's models: a model the
 router does not have gets a 404, never a pass-through to OpenAI. [Native](#native-codex-on-its-own-login)
 is the way to use Codex's own models.

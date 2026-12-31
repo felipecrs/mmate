@@ -210,10 +210,16 @@ fn set_header(headers: &mut HeaderMap, name: &str, value: &str) {
 }
 
 /// Whether the request's last message is the agent's own loop (a tool result) and not the user's words. In a
-/// Responses request a tool's output is an item of `input` with no role.
+/// Responses request a tool's output is an item of `input` with no role, and Codex adds a hook's context as a
+/// `developer` message after it or after the prompt.
 fn last_message_is_tool_result(request: &Value) -> bool {
-    let last = |key: &str| request[key].as_array().and_then(|m| m.last());
-    let Some(last) = last("messages").or_else(|| last("input")) else {
+    let last = request["messages"].as_array().and_then(|m| m.last());
+    let Some(last) = last.or_else(|| {
+        let input = request["input"].as_array()?;
+        input
+            .iter()
+            .rfind(|i| i["role"] != "developer" && i["role"] != "system")
+    }) else {
         return false;
     };
     last["role"] != "user"
@@ -753,6 +759,9 @@ pub fn prepare_responses(
         }
         apply_reasoning(&mut body, rs, Api::Responses, Some(level));
     }
+    // Codex chooses its `prompt_cache_key`, or none, apart from its `session-id` header (a reviewer's, a fork's).
+    let own_key = p.session_body.as_deref() == Some("prompt_cache_key");
+    let session = session.filter(|_| !own_key);
     configure(p, m, &mut body, session.as_deref());
     Prepared {
         url: p.url("/responses"),

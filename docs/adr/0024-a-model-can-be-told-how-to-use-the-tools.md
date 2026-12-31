@@ -79,5 +79,7 @@ prompt with `replace` gave 44, 44 and 11.0 for DeepSeek V4.1 Flash. A temperatur
 What Codex sends a `responses` provider had gone through with none of the config applied, so a `body` such as
 OpenRouter's `data_collection: deny`, a `replace` rule that redacts, `drop`, `vision: false`, `maxOutput` and a pinned
 `effort` did nothing, and a provider that asks which turn is the agent's (`initiatorHeader`) or carries an image
-(`visionHeader`) was not told. All of them apply now. `instructions` is still not added: Codex's prompt was never
+(`visionHeader`) was not told. All of them apply now, except that a `sessionBody` of `prompt_cache_key` leaves Codex's
+own key, or its absence: Codex 0.180.0 picks it apart from the `session-id` header (a guardian's review, an ephemeral
+fork, a host's own policy). `instructions` is still not added: Codex's prompt was never
 measured with it.

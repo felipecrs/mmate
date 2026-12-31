@@ -2331,8 +2331,8 @@ async fn complete_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
 }
 
 /// A request in the OpenAI Responses format, as Codex and the ChatGPT app send it. A provider that speaks
-/// Responses gets it as is; any other gets it through the Anthropic path, and the reply comes back as
-/// Responses events.
+/// Responses gets it passed through with the config applied; any other gets it through the Anthropic path, and
+/// the reply comes back as Responses events.
 async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     let (parts, body) = req.into_parts();
     let bytes = match axum::body::to_bytes(body, MAX_BODY).await {

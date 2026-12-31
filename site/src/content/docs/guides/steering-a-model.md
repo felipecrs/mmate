@@ -32,7 +32,7 @@ until you set it, on a provider or on one model:
 
 - A model's `instructions` replaces its provider's. An empty string turns the provider's off for that model.
 - A request without tools (a title, a summary and a completion usually carry none), or with `tool_choice` set
-  to `none`, is sent as it came. Nor is anything added to what Codex sends a provider that speaks `responses`.
+  to `none`, gets no `instructions`. Nor does what Codex sends a provider that speaks `responses`.
 - Only Claude Code's request was measured. VS Code sends no system prompt, so there the text is all of it.
 - A lower temperature is a plain `"body": { "temperature": 0.2 }` on the model or provider.
 

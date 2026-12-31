@@ -24,7 +24,7 @@ makes it write less. Anything that does is a trade you choose ([below](#what-cha
   token ends the request at once. All are error statuses, so a [`fallback`](/guides/fallback/) takes over.
   OpenRouter answers a stream at once, so the limit never fired on it before. It stays at 300 seconds. A model
   that thinks for more than that without streaming its reasoning needs a larger `timeoutSeconds`. A Messages
-  provider, and what Codex sends a Responses provider, go through as they are, and only their headers are timed.
+  provider, and what Codex sends a Responses provider, are not translated, and only their headers are timed.
 
 ## Pick the host
 

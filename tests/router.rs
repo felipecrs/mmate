@@ -4285,12 +4285,16 @@ async fn a_responses_passthrough_takes_the_configs_settings() {
           "providers": {{ "g": {{ "api": "responses", "baseUrl": "http://{gw}/v1",
             "initiatorHeader": "x-initiator", "visionHeader": "x-vision",
             "body": {{ "provider": {{ "data_collection": "deny" }} }}, "drop": ["client_metadata"],
-            "replace": [{{ "find": "SECRET", "with": "[redacted]" }}] }} }},
+            "replace": [{{ "find": "SECRET", "with": "[redacted]" }}] }},
+            "k": {{ "api": "responses", "baseUrl": "http://{gw}/v1", "sessionBody": "prompt_cache_key" }},
+            "n": {{ "api": "responses", "baseUrl": "http://{gw}/v1", "sessionBody": "user" }} }},
           "models": {{
             "blind": {{ "provider": "g", "id": "vendor/blind", "vision": false, "maxOutput": 100,
               "reasoning": {{ "levels": ["low", "high"], "effort": "low" }} }},
             "routed": {{ "provider": "g", "id": "vendor/routed", "vision": false, "imageModel": "eyes" }},
-            "eyes": {{ "provider": "g", "id": "vendor/eyes" }} }} }}"#
+            "eyes": {{ "provider": "g", "id": "vendor/eyes" }},
+            "keyed": {{ "provider": "k", "id": "vendor/keyed" }},
+            "named": {{ "provider": "n", "id": "vendor/named" }} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -4340,6 +4344,21 @@ async fn a_responses_passthrough_takes_the_configs_settings() {
         Some("agent")
     );
 
+    // Codex records a hook's context as a `developer` message, after the prompt or after a tool's result.
+    let hook = json!({ "type": "message", "role": "developer", "content": "a hook's note" });
+    for (input, who) in [
+        (json!([user(json!("look")), hook]), "user"),
+        (json!([user(json!("look")), looked, seen_it, hook]), "agent"),
+    ] {
+        call(
+            &r,
+            "/v1/responses",
+            json!({ "model": "blind", "input": input }),
+        )
+        .await;
+        assert_eq!(last().1.get("x-initiator").map(String::as_str), Some(who));
+    }
+
     call(
         &r,
         "/v1/responses",
@@ -4349,4 +4368,31 @@ async fn a_responses_passthrough_takes_the_configs_settings() {
     let (body, _) = last();
     assert_eq!(body["model"], "vendor/eyes");
     assert_eq!(body["input"][0]["content"], json!([image]));
+
+    // Codex chooses its cache key apart from its session header, and may send none: a `sessionBody` of that field
+    // leaves it so, and any other field still gets the conversation's id.
+    for (model, key) in [
+        ("keyed", Some("guardian:parent")),
+        ("keyed", None),
+        ("named", None),
+    ] {
+        let mut body = json!({ "model": model, "input": "hi" });
+        if let Some(key) = key {
+            body["prompt_cache_key"] = json!(key);
+        }
+        client()
+            .post(format!("http://{}/v1/responses", r.router))
+            .header("content-type", "application/json")
+            .header("session-id", "root-session")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let (sent, _) = last();
+        assert_eq!(sent["prompt_cache_key"].as_str(), key);
+        assert_eq!(
+            sent["user"].as_str(),
+            (model == "named").then_some("root-session")
+        );
+    }
 }
