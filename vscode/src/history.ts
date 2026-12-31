@@ -45,6 +45,10 @@ export class History {
     return this.#changes.slice(-count).map((c) => ({ ...c }))
   }
 
+  clear() {
+    this.#changes.length = 0
+  }
+
   get size() {
     return this.#changes.length
   }

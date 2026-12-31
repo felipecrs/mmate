@@ -34,6 +34,16 @@ A model with [reasoning](/guides/reasoning-effort/) levels gets an effort menu i
 entry: its own levels, and `off` when its `reasoning.off` says how to stop thinking. What you pick
 reaches the provider through the router, mapped like Claude Code's effort levels.
 
+An answer can be as long as the model allows: the extension asks for its
+[`maxOutput`](/models/custom/#limits-and-vision) (16,000 tokens where the config sets none, and never
+more than half the context window). A model that reaches it ends the turn with an error, and a tool
+call it was writing then does not run. An extension that asks the model through VS Code can set its
+own limit with `max_tokens` in `modelOptions`.
+
+An image a tool returns, such as a screenshot, reaches a model that sees images. For one with
+`vision: false` the router puts a note in its place, or hands the request to the model's
+[`imageModel`](/models/custom/#limits-and-vision).
+
 VS Code marks nothing for [Anthropic's prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
 so chats are marked for it, with the router or without: on a `messages` provider, or a `chat` provider with
 [`cacheControl`](/models/custom/#prompt-caching-and-sessions). Writing the cache costs a quarter more than plain input
@@ -61,6 +71,28 @@ down, or update a use of what you renamed. They show as VS Code's inline edits
 `POST /__edit` has a model rewrite the window and works out the lines that changed. The model is the
 `nextEdit` role; **Choose Next Edit Model** sets `mmate.nextEdit.model`, which wins over it. Next edit
 suggestions need mmate in `argv.json` (see the top of this page).
+
+## Files left out
+
+Inline completions and next edit suggestions leave out files that hold secrets: `.env` files, private
+keys and certificates, credential files such as `.npmrc` or `credentials.json`, VS Code's settings and
+`mcp.json`, and `.code-workspace` files. They get no suggestions, and neither their text nor your edits
+to them go to a model with a request for another file.
+
+The setting `mmate.exclude` lists the globs, matched against a file's full path. Your entries add to
+the defaults, and `false` turns a default off:
+
+```jsonc partial
+{
+  "mmate.exclude": {
+    "**/*.tfvars": true,
+    "**/{.env*,*.env}": false
+  }
+}
+```
+
+It comes from the user settings of your default profile, so a repository cannot turn a default off.
+Chat is not covered: a file you attach to it, or that an agent reads, is sent.
 
 ## Roles
 

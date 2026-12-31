@@ -1,4 +1,5 @@
 import * as vscode from "vscode"
+import { excluded } from "./exclude.ts"
 import { History, lineChange } from "./history.ts"
 import type { Health } from "./health.ts"
 import type { Backend, ModelInfo, PredictedEdit } from "./mmate.ts"
@@ -66,11 +67,19 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
 
   /** Follows the user's edits. Documents we do not know the earlier text of (just opened) are only remembered. */
   track(): vscode.Disposable {
-    const remember = (d: vscode.TextDocument) => !NOISE.has(d.uri.scheme) && d.getText().length < 300_000 && this.#snapshots.set(d.uri.toString(), d.getText())
+    // Only a remembered document's changes are recorded.
+    const remember = (d: vscode.TextDocument) => !NOISE.has(d.uri.scheme) && !excluded(d) && d.getText().length < 300_000 && this.#snapshots.set(d.uri.toString(), d.getText())
     vscode.workspace.textDocuments.forEach(remember)
     return vscode.Disposable.from(
       vscode.workspace.onDidOpenTextDocument(remember),
       vscode.workspace.onDidCloseTextDocument((d) => this.#snapshots.delete(d.uri.toString())),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (!e.affectsConfiguration("mmate.exclude")) return
+        // What was recorded or remembered may be of a file that is left out now.
+        this.history.clear()
+        this.#snapshots.clear()
+        vscode.workspace.textDocuments.forEach(remember)
+      }),
       vscode.workspace.onDidChangeTextDocument((e) => {
         const key = e.document.uri.toString()
         const prev = this.#snapshots.get(key)
@@ -96,7 +105,7 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
     token: vscode.CancellationToken,
   ): Promise<vscode.InlineCompletionItem[]> {
     // Only after the user changed something: a suggestion with nothing to go on is a guess that costs a request.
-    if (this.history.size === 0 || context.selectedCompletionInfo || NOISE.has(document.uri.scheme)) return []
+    if (this.history.size === 0 || context.selectedCompletionInfo || NOISE.has(document.uri.scheme) || excluded(document)) return []
     // Wait for a pause in typing.
     await sleep(250, token)
     if (token.isCancellationRequested) return []

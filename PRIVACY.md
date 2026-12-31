@@ -9,7 +9,8 @@ Only what you would send to the model yourself, to the provider you configured f
 
 - the conversation or the editor text a harness sends, to the provider of the model you chose;
 - for VS Code inline completions and next edit suggestions, the text around your cursor, the
-  open files most like it and your recent edits, to the model you chose for them;
+  open files most like it and your recent edits, to the model you chose for them, except from
+  [files that hold secrets](https://mmate.felipecrs.com/harnesses/vscode/#files-left-out);
 - a short request per model when you run `mmate check` or `mmate doctor --models`, or press the
   band's Check button.
 

@@ -33,7 +33,9 @@ function blocksOf(content: Part[]): Block[] {
   const blocks: Block[] = []
   for (const p of content) {
     if (isToolResult(p)) {
-      const inner = (p.content ?? []).filter(isText).map((c) => ({ type: "text", text: c.value }))
+      // Text and images, as the tool returned them. The router puts a note in place of an image for a model that cannot
+      // see it, or hands the request to the model's `imageModel`.
+      const inner = blocksOf(p.content ?? [])
       blocks.push({ type: "tool_result", tool_use_id: p.callId, content: inner.length ? inner : [{ type: "text", text: "" }] })
     } else if (isToolCall(p)) {
       blocks.push({ type: "tool_use", id: p.callId, name: p.name, input: p.input ?? {} })
@@ -47,7 +49,7 @@ function blocksOf(content: Part[]): Block[] {
 }
 
 /** The request body for `/v1/messages`. */
-export function request(model: string, messages: readonly ChatMessage[], options?: ChatOptions) {
+export function request(model: { id: string; maxOutputTokens: number }, messages: readonly ChatMessage[], options?: ChatOptions) {
   const out: { role: string; content: Block[] }[] = []
   const system: Block[] = []
   for (const m of messages) {
@@ -66,8 +68,10 @@ export function request(model: string, messages: readonly ChatMessage[], options
   // The effort the user picked: the router maps it onto the model's own levels (`reasoning.levels`).
   const effort = options?.modelConfiguration?.reasoningEffort
   return {
-    model,
-    max_tokens: Number(options?.modelOptions?.max_tokens ?? 8192),
+    model: model.id,
+    // Copilot Chat passes only its own `_...` keys in `modelOptions`; `max_tokens` is what an extension calling
+    // `vscode.lm` sets, as it does for Copilot's models.
+    max_tokens: Number(options?.modelOptions?.max_tokens ?? model.maxOutputTokens),
     stream: true,
     ...(system.length ? { system } : {}),
     messages: out,
@@ -82,12 +86,35 @@ export type Event =
   | { thinking: string; done?: boolean }
   | { call: { id: string; name: string; input: object } }
 
-/** Turns SSE text into events. Returns the function to feed chunks into; it throws on an error event. */
-export function stream(emit: (e: Event) => void): (chunk: string) => void {
+/** Why the model stopped before its answer ended. VS Code has no stop reason to hand on, so the user hears it as an error. */
+const CUT: Record<string, string> = {
+  max_tokens: "the model reached its output limit (`maxOutput` in mmate's config), so the answer is incomplete",
+  model_context_window_exceeded: "the conversation filled the model's context window, so the answer is incomplete",
+}
+
+/** Turns SSE text into events. Returns the function to feed chunks into, and to call with nothing once the stream has
+ *  ended. It throws on an error event, when the model was cut off, and on a tool call that is not JSON. */
+export function stream(emit: (e: Event) => void): (chunk?: string) => void {
   let buffer = ""
   const tools = new Map<number, { id: string; name: string; json: string }>()
   const thinking = new Set<number>()
+  // A finished tool call waits for what follows it: the call a model was writing when it reached its limit shows as cut
+  // only at the end of the message, even when what arrived of it reads as JSON.
+  let held: { id: string; name: string; json: string } | undefined
+  const release = () => {
+    if (!held) return
+    const { id, name, json } = held
+    held = undefined
+    let input: object
+    try {
+      input = json ? JSON.parse(json) : {}
+    } catch {
+      throw new Error(`mmate: the model's call of ${name} is not valid JSON, so it did not run`)
+    }
+    emit({ call: { id, name, input } })
+  }
   return (chunk) => {
+    if (chunk === undefined) return release()
     buffer += chunk
     let at: number
     while ((at = buffer.indexOf("\n")) >= 0) {
@@ -101,6 +128,7 @@ export function stream(emit: (e: Event) => void): (chunk: string) => void {
         continue
       }
       if (e.type === "content_block_start") {
+        release()
         if (e.content_block?.type === "tool_use") tools.set(e.index, { id: e.content_block.id, name: e.content_block.name, json: "" })
         else if (e.content_block?.type === "thinking") thinking.add(e.index)
       } else if (e.type === "content_block_delta") {
@@ -115,14 +143,13 @@ export function stream(emit: (e: Event) => void): (chunk: string) => void {
         const t = tools.get(e.index)
         if (t) {
           tools.delete(e.index)
-          let input: object = {}
-          try {
-            input = t.json ? JSON.parse(t.json) : {}
-          } catch {
-            // a call the model cut short
-          }
-          emit({ call: { id: t.id, name: t.name, input } })
+          release()
+          held = t
         } else if (thinking.delete(e.index)) emit({ thinking: "", done: true })
+      } else if (e.type === "message_delta") {
+        const cut = CUT[e.delta?.stop_reason]
+        if (cut) throw new Error(`mmate: ${cut}`)
+        release()
       } else if (e.type === "error") {
         throw new Error(e.error?.message ?? "the model failed")
       }

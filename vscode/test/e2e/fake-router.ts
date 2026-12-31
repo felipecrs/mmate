@@ -42,7 +42,15 @@ export async function fakeRouter() {
     if (path === "/__complete") return json({ text: "completed()", model: body.model ?? "quick", cached: false })
     if (path === "/v1/messages") {
       res.writeHead(200, { "content-type": "text/event-stream" })
-      const events = JSON.stringify(body).includes("use a tool")
+      // A call the model was writing when it reached its output limit.
+      const events = JSON.stringify(body).includes("cut me")
+        ? [
+            { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t2", name: "lookup" } },
+            { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"q":"unfin' } },
+            { type: "content_block_stop", index: 0 },
+            { type: "message_delta", delta: { stop_reason: "max_tokens" } },
+          ]
+        : JSON.stringify(body).includes("use a tool")
         ? [
             { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "lookup" } },
             { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"q":"x"}' } },

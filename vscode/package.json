@@ -146,6 +146,29 @@
           "default": "",
           "markdownDescription": "The model that predicts next edits, such as `quick`. Empty: the router's `nextEdit` role, so a later change to the role reaches it. `mmate: Choose Next Edit Model` sets it."
         },
+        "mmate.exclude": {
+          "type": "object",
+          "scope": "application",
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {
+            "**/{.env*,*.env}": true,
+            "**/*.{pem,key,p12,pfx,ppk,jks,keystore}": true,
+            "**/id_{rsa,dsa,ecdsa,ed25519}*": true,
+            "**/.ssh/*": true,
+            "**/{credentials,secrets}": true,
+            "**/*{credentials,secrets}.{json,yaml,yml,toml,ini}": true,
+            "**/{.netrc,_netrc,.npmrc,.pypirc,.git-credentials}": true,
+            "**/.kube/config": true,
+            "**/.docker/config.json": true,
+            "**/.vscode/{settings,mcp}.json": true,
+            "**/{User,Machine}/{settings,mcp}.json": true,
+            "**/User/profiles/*/{settings,mcp}.json": true,
+            "**/*.code-workspace": true
+          },
+          "markdownDescription": "Files that inline completions and next edit suggestions leave out, as globs against the full path: no suggestions in them, and neither their text nor your edits to them go to a model with a request for another file. By default, files that hold secrets and VS Code's settings. Your entries add to the defaults; set a default to `false` to turn it off. Chat is not covered: it sends what you attach and what an agent reads."
+        },
         "mmate.mode": {
           "type": "string",
           "enum": [
