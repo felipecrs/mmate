@@ -1,5 +1,5 @@
 import * as vscode from "vscode"
-import { request, stream } from "./convert.ts"
+import { countTokens, request, stream } from "./convert.ts"
 import type { Backend, ModelInfo } from "./mmate.ts"
 
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
@@ -72,16 +72,17 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
   ): Promise<void> {
     const abort = new AbortController()
     token.onCancellationRequested(() => abort.abort())
-    const res = await this.router.messages(request(model.id, messages as never, options as never), abort.signal)
+    const res = await this.router.messages(request(model, messages as never, options as never), abort.signal)
     const feed = stream((e) => {
       if ("text" in e) progress.report(new vscode.LanguageModelTextPart(e.text))
       else if ("call" in e) progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input))
       else if (ThinkingPart) progress.report(e.done ? new ThinkingPart("", "", { vscode_reasoning_done: true }) : new ThinkingPart(e.thinking))
     })
     for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) feed(chunk)
+    feed()
   }
 
   async provideTokenCount(_model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage): Promise<number> {
-    return Math.ceil((typeof text === "string" ? text : JSON.stringify(text.content)).length / 4)
+    return countTokens(typeof text === "string" ? text : (text.content as never))
   }
 }
