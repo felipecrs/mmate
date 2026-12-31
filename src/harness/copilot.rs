@@ -52,8 +52,15 @@ fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
     if let Some(o) = m.max_output {
         entry["maxOutputTokens"] = o.into();
     }
+    // Before 4.6 a Claude has no adaptive thinking, and Copilot's choice for one is a thinking budget, the same for
+    // every level under an id it knows. Declaring the keys would send adaptive thinking under one it does not.
+    let budget_only = crate::upstream::claude_version(&m.id).is_some_and(|v| v < (4, 6));
     // A pinned effort is sent whatever Copilot asks for, so there is nothing to choose.
-    if let Some(r) = m.reasoning.as_ref().filter(|r| r.effort.is_none()) {
+    if let Some(r) = m
+        .reasoning
+        .as_ref()
+        .filter(|r| r.effort.is_none() && !budget_only)
+    {
         let levels: Vec<&str> = r
             .levels
             .iter()
@@ -198,7 +205,9 @@ mod tests {
                 "a": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["none", "minimal", "low", "high", "max", "ultra"] } },
                 "b": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["low", "high"], "effort": "high" } },
                 "c": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["minimal"] } },
-                "d": { "provider": "p", "id": "glm-5" } } }"#,
+                "d": { "provider": "p", "id": "glm-5" },
+                "e": { "provider": "p", "id": "us.anthropic.claude-opus-4-5-20251101-v1:0", "reasoning": { "levels": ["low", "high"] } },
+                "f": { "provider": "p", "id": "claude-sonnet-4-6", "reasoning": { "levels": ["low", "high"] } } } }"#,
         )
         .unwrap();
         let file = providers("http://r", &cfg);
@@ -208,8 +217,9 @@ mod tests {
             json!(["low", "high", "max"])
         );
         assert_eq!(supports(0)["adaptive_thinking"], "optional");
-        // A pinned effort, no level Copilot can send, and none listed.
-        for i in 1..4 {
+        assert_eq!(supports(5)["reasoning_effort"], json!(["low", "high"]));
+        // A pinned effort, no level Copilot can send, none listed, and a Claude with no adaptive thinking.
+        for i in 1..5 {
             assert!(supports(i)["reasoning_effort"].is_null(), "{i}");
             assert!(supports(i)["adaptive_thinking"].is_null(), "{i}");
         }

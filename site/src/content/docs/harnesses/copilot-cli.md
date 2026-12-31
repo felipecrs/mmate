@@ -28,7 +28,12 @@ and you never edit it.
 - A model's [`reasoning.levels`](/guides/reasoning-effort/) become the efforts Copilot offers for it, in `/model`
   and `--reasoning-effort`. Only `low`, `medium`, `high`, `xhigh` and `max` are listed: Copilot would send
   `minimal` as `high`, and `none` turns thinking off without naming an effort. A model with a pinned `effort`
-  offers no choice.
+  offers no choice, and neither does a Claude before 4.6, which has
+  [no adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration).
+- With nothing chosen, Copilot picks a level itself for a model it knows, and sends it: `medium` for `gpt-5.4`,
+  `gpt-5.5` and `claude-opus-4.6`, and `low` for `gemini-3-pro` with levels `low` and `high`, although
+  [Gemini's own default is `high`](https://ai.google.dev/gemini-api/docs/thinking). Choose a level, or pin one
+  with `reasoning.effort`.
 
 ## Choose a model
 
