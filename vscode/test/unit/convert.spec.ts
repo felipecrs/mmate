@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { countTokens, refusedThinking, request, stream, withLessThinking, type Event } from "../../src/convert.ts"
+import { countTokens, refusedThinking, request, resend, stream, withLessThinking, type Event } from "../../src/convert.ts"
 
 const MODEL = { id: "m", maxOutputTokens: 32_000 }
 const sse = (...events: object[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
@@ -220,4 +220,25 @@ test("what the instructions cannot hold is said to be left out", () => {
   const body = request(MODEL, [{ role: 3, content }], {}, (what) => lost.push(what))
   expect(body.system).toEqual([{ type: "text", text: "be brief" }])
   expect(lost).toEqual(["the document in the instructions"])
+})
+
+test("a request refused without a router goes again without the thinking or the PDFs", () => {
+  expect(refusedThinking("mmate: 400 The encrypted content gAAA...aLY= could not be verified.")).toBe(true)
+  expect(refusedThinking("mmate: 400 Corrupted thought signature.")).toBe(true)
+  expect(refusedThinking('mmate: 400 {"error":{"code":"invalid_encrypted_content"}}')).toBe(true)
+  const pdf = { mimeType: "application/pdf", data: new TextEncoder().encode("%PDF") }
+  const body = request(MODEL, [
+    { role: 1, content: [pdf, { value: "read it" }] },
+    { role: 2, content: [{ callId: "c1", name: "open", input: {} }] },
+    { role: 1, content: [{ callId: "c1", content: [pdf] }] },
+  ])
+  const [bare, how] = resend(body, "mmate: 400 The PDF specified was password protected.")!
+  expect(how).toBe("with a note in place of each PDF")
+  expect(JSON.stringify(bare.messages)).not.toContain('"document"')
+  expect(JSON.stringify(bare.messages).match(/a PDF was here/g)).toHaveLength(2)
+  // Once: nothing is left to take out. A conversation too long, and a failure that is not a refusal, are VS Code's.
+  expect(resend(bare, "mmate: 400 The PDF specified was password protected.")).toBeUndefined()
+  expect(resend(body, "mmate: 400 prompt is too long: 210000 tokens > 200000 maximum")).toBeUndefined()
+  expect(resend(body, "mmate: 400 This model's maximum context length is 128000 tokens.")).toBeUndefined()
+  expect(resend(body, "mmate: 500 overloaded")).toBeUndefined()
 })

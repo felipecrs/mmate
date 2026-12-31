@@ -151,8 +151,10 @@ export function request(model: { id: string; maxOutputTokens: number }, messages
 
 /** Whether a provider refused the request over the thinking of earlier turns. A Claude from 5 on does once anything
  *  before that thinking changed (a tool added, the history summarized), which would end the chat for good:
- *  https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks */
-export const refusedThinking = (error: string) => /^mmate: (400|422) [\s\S]*(thinking|reasoning)/.test(error)
+ *  https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+ *  A `responses` or `gemini` provider does once the model moved to another account, which without a router is mended
+ *  only here. */
+export const refusedThinking = (error: string) => /^mmate: (400|422) [\s\S]*(thinking|reasoning|encrypted content|invalid_encrypted_content|thought signature)/i.test(error)
 
 const isThought = (b: Block) => b.type === "thinking" || b.type === "redacted_thinking"
 const thoughts = (body: ReturnType<typeof request>) => body.messages.reduce((n, m) => n + m.content.filter(isThought).length, 0)
@@ -169,6 +171,34 @@ export function withLessThinking(body: ReturnType<typeof request>): ReturnType<t
   }
   const tries = [body, without(loop), without(body.messages.length)]
   return tries.filter((b, i) => i > 0 && thoughts(b) < thoughts(tries[i - 1]!))
+}
+
+/** A conversation that is too long is VS Code's to shorten: the phrases of `overflowed` in src/router.rs, and Claude's. */
+const TOO_LONG =
+  /maximum context length|context_length_exceeded|exceeds the context window|input token count|available context size|maximum prompt length|exceeded model token limit|range of input length|reduce the length of the messages|input is too long|prompt is too long|exceed context limit/i
+
+/** The request with a note in place of each PDF, in a tool's result too. Undefined when it holds none. */
+function withoutDocuments(body: ReturnType<typeof request>): ReturnType<typeof request> | undefined {
+  let found = false
+  const swap = (blocks: Block[]): Block[] =>
+    blocks.map((b) => {
+      if (b.type === "tool_result") return { ...b, content: swap(b.content as Block[]) }
+      if (b.type !== "document") return b
+      found = true
+      return { type: "text", text: "[a PDF was here; it was left out after the provider refused the request]" }
+    })
+  const messages = body.messages.map((m) => ({ ...m, content: swap(m.content) }))
+  return found ? { ...body, messages } : undefined
+}
+
+/** What to send after a refusal, and how it differs. Undefined: the error is VS Code's to show. A PDF a provider cannot
+ *  take (broken, locked, too large, no files at all) does not always say so, and is in every later turn. */
+// shortcut: nothing is remembered, so each later turn is refused first; keep the refusal per chat if that costs too much.
+export function resend(body: ReturnType<typeof request>, error: string): [ReturnType<typeof request>, string] | undefined {
+  const less = refusedThinking(error) ? withLessThinking(body)[0] : undefined
+  if (less) return [less, "with less of the earlier thinking"]
+  const bare = /^mmate: (400|413|415|422) /.test(error) && !TOO_LONG.test(error) ? withoutDocuments(body) : undefined
+  return bare && [bare, "with a note in place of each PDF"]
 }
 
 export type Event =

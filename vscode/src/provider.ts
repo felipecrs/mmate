@@ -1,5 +1,5 @@
 import * as vscode from "vscode"
-import { countTokens, refusedThinking, request, stream, withLessThinking } from "./convert.ts"
+import { countTokens, request, resend, stream } from "./convert.ts"
 import type { Backend, ModelInfo } from "./mmate.ts"
 
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
@@ -76,14 +76,14 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
     const abort = new AbortController()
     token.onCancellationRequested(() => abort.abort())
     const body = request(model, messages as never, options as never, (what) => this.warn(`Left out of the request to ${model.id}: ${what}`))
-    const tries = [body, ...withLessThinking(body)]
-    const send = (i: number): Promise<Response> =>
-      this.router.messages(tries[i], abort.signal).catch((e: Error) => {
-        if (i + 1 === tries.length || !refusedThinking(e.message)) throw e
-        this.warn(`Sending again to ${model.id} with less of the earlier thinking, after: ${e.message}`)
-        return send(i + 1)
+    const send = (sent: typeof body): Promise<Response> =>
+      this.router.messages(sent, abort.signal).catch((e: Error) => {
+        const again = resend(sent, e.message)
+        if (!again) throw e
+        this.warn(`Sending again to ${model.id} ${again[1]}, after: ${e.message}`)
+        return send(again[0])
       })
-    const res = await send(0)
+    const res = await send(body)
     const feed = stream((e) => {
       if ("text" in e) progress.report(new vscode.LanguageModelTextPart(e.text))
       else if ("call" in e) progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input))

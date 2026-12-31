@@ -115,3 +115,17 @@ test("auto takes the router when it answers and the core when it does not, and l
   // No router at all (a browser): the core.
   expect((await new Auto(undefined, core, () => "auto").models())[0]!.handle).toBe("core")
 })
+
+test("what a chat's provider cannot be sent is said to be left out", async () => {
+  const warned: string[] = []
+  const b = new CoreBackend({
+    wasm: async () => readFileSync(new URL("../../wasm/mmate_wasm_bg.wasm", import.meta.url)),
+    config: async () => '{ "providers": { "an": { "api": "messages", "baseUrl": "https://provider.test" } }, "models": { "c": { "provider": "an", "id": "claude-sonnet-5-6" } } }',
+    secret: async () => undefined,
+    warn: (m) => warned.push(m),
+    fetch: (async () => new Response("{}")) as unknown as typeof fetch,
+  })
+  const unsigned = [{ role: "assistant", content: [{ type: "thinking", thinking: "hm", signature: "" }, { type: "text", text: "ok" }] }]
+  await b.messages({ model: "c", max_tokens: 1, messages: unsigned }, new AbortController().signal)
+  expect(warned).toEqual(["Left out of the request to c: another model's thinking"])
+})

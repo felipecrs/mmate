@@ -50,6 +50,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   time, so each turn of such a conversation is sent twice, or up to six times when it also asks for a JSON
   schema and one tool call at a time. A provider that takes the file and ignores it cannot be told apart
   from one that reads it.
+- **The VS Code extension** sends a refused PDF again as a note too, for a `messages` provider and without a router,
+  and leaves out earlier thinking a provider refuses. Both are logged in its output channel.
 - **A conversation too long for the model** keeps its PDFs when the refusal is worded as
   OpenAI, Gemini, llama.cpp, xAI, Moonshot,
   Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the

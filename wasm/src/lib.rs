@@ -11,7 +11,7 @@
 //! ```
 
 use mmate::config::{Api, Config};
-use mmate::translate::{chat, gemini, responses};
+use mmate::translate::{self, chat, gemini, responses};
 use mmate::upstream;
 use mmate::vscode_plan;
 use serde_json::{Value, json};
@@ -91,13 +91,19 @@ impl Core {
     }
 
     /// What to send for an Anthropic Messages request to this model:
-    /// `{ url, headers, body, api }`, `body` a string, `api` one of `messages`, `chat`, `responses`, `gemini`.
+    /// `{ url, headers, body, api, dropped }`, `body` a string, `api` one of `messages`, `chat`, `responses`, `gemini`,
+    /// `dropped` what this provider cannot be sent, as the router's audit line has it.
     pub fn prepare(&self, handle: &str, request: &str, count: bool) -> Result<String, JsError> {
         let r = self
             .config
             .resolve(handle)
             .ok_or_else(|| err(format!("no model \"{handle}\"")))?;
         let mut body: Value = serde_json::from_str(request).map_err(err)?;
+        // Before the cache is marked, which is not the caller's.
+        let mut dropped = translate::gaps(&body, r.provider.api, r.provider.cache_control).dropped;
+        if upstream::reads_as_claude(r.provider, r.model) {
+            dropped.extend(translate::for_anthropic(&mut body));
+        }
         // A chat (streamed) marks no prompt cache of its own, and Claude caches only what is marked.
         if body["stream"] == true {
             upstream::mark_cache(&r, &mut body);
@@ -117,7 +123,7 @@ impl Core {
             }
         }
         Ok(json!({
-            "url": p.url, "headers": headers, "body": p.body.to_string(), "api": api_name(p.api),
+            "url": p.url, "headers": headers, "body": p.body.to_string(), "api": api_name(p.api), "dropped": dropped,
         })
         .to_string())
     }
