@@ -186,6 +186,24 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
 }
 
 #[test]
+fn codex_is_asked_for_its_own_models_once_for_a_file() {
+    let s = Setup::new();
+    let read = |name: &str| std::fs::read_to_string(s.dir.join("state").join(name)).unwrap();
+    s.run("codex", &["exec", "hi"], false);
+    let mut kept: serde_json::Value = serde_json::from_str(&read("codex-bundled.json")).unwrap();
+    let mut launch_with = |change: fn(&mut serde_json::Value)| {
+        change(&mut kept);
+        let path = s.dir.join("state").join("codex-bundled.json");
+        std::fs::write(path, kept.to_string()).unwrap();
+        s.run("codex", &["exec", "hi"], false);
+        read("codex-models.json").contains(r#""kept":true"#)
+    };
+    assert!(launch_with(|kept| kept["models"][0]["kept"] = true.into()));
+    // Another size means another Codex: it is asked again.
+    assert!(!launch_with(|kept| kept["of"][1] = 0.into()));
+}
+
+#[test]
 fn claude_starts_with_its_requests_going_to_the_router() {
     let s = Setup::new();
     let seen = s.run("claude", &["-p", "hi"], false);

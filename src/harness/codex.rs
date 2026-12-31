@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::UNIX_EPOCH;
 
 pub use crate::options::CodexSettings;
 
@@ -205,9 +206,26 @@ fn catalog(cfg: &Config, own: &[Value]) -> Value {
     json!({ "models": models })
 }
 
-/// Writes the catalog for this launch and returns where it is. Codex's own models come from the Codex that runs, so
-/// their metadata is that version's: a `model_catalog_json` replaces the whole list.
-fn write_catalog(real: &Path, cfg: &Config) -> Result<PathBuf, String> {
+/// Codex's own models, as `real` lists them. Asking takes Codex most of a second, so the answer is kept for that file,
+/// by its path, size and time of change.
+fn own_models(real: &Path) -> Result<Vec<Value>, String> {
+    let file = std::fs::metadata(real).ok().and_then(|m| {
+        let changed = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(json!([
+            real.to_string_lossy(),
+            m.len(),
+            changed.as_nanos() as u64
+        ]))
+    });
+    let path = state_dir().join("codex-bundled.json");
+    if let Some(mut kept) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        && file.as_ref() == Some(&kept["of"])
+        && let Value::Array(models) = kept["models"].take()
+    {
+        return Ok(models);
+    }
     let mut command = launch::command(real);
     command
         .args(["debug", "models", "--bundled"])
@@ -226,6 +244,17 @@ fn write_catalog(real: &Path, cfg: &Config) -> Result<PathBuf, String> {
                 why.trim()
             )
         })?;
+    if let Some(file) = file {
+        // Not being able to keep it costs the next launch the same second, nothing else.
+        let _ = super::write_if_changed(&path, &json!({ "of": file, "models": own }).to_string());
+    }
+    Ok(own)
+}
+
+/// Writes the catalog for this launch and returns where it is. Codex's own models come from the Codex that runs, so
+/// their metadata is that version's: a `model_catalog_json` replaces the whole list.
+fn write_catalog(real: &Path, cfg: &Config) -> Result<PathBuf, String> {
+    let own = own_models(real)?;
     let catalog = catalog(cfg, &own);
     // Codex does not start with an empty one.
     if catalog["models"].as_array().is_none_or(Vec::is_empty) {
