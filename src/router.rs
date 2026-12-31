@@ -2970,15 +2970,13 @@ async fn completions_forward(
         };
         // As in `chat_call`: audio a provider refuses would be refused on every later turn too.
         let status = res.status();
-        if !matches!(status.as_u16(), 400 | 413 | 415 | 422)
-            || !crate::translate::drop_audio(&mut p.body)
-        {
+        if status.is_success() || !crate::translate::drop_audio(&mut p.body) {
             break res;
         }
         let headers = res.headers().clone();
         let bytes = res.bytes().await.unwrap_or_default();
-        // A conversation that is too long is not for mmate to mend: the program shortens it.
-        if overflowed(&String::from_utf8_lossy(&bytes)) {
+        // Read to be judged, any other error goes on as it came, so a fallback still takes a 500.
+        if !may_refuse_attachments(status, &String::from_utf8_lossy(&bytes)) {
             let mut refusal = axum::http::Response::new(bytes);
             *refusal.status_mut() = status;
             *refusal.headers_mut() = headers;
@@ -3243,6 +3241,19 @@ fn overflowed(said: &str) -> bool {
     .any(|words| said.contains(words))
 }
 
+/// Whether a refusal may be over the audio or a file a request holds, so it is worth sending without: a refusal of the
+/// request itself, or a 404 or 500 that speaks of audio, which is how OpenRouter ("No endpoints found that support
+/// input audio") and llama.cpp ("audio input is not supported") refuse it. Never one that says the conversation is too
+/// long: that is the harness's to mend.
+fn may_refuse_attachments(status: StatusCode, said: &str) -> bool {
+    !overflowed(said)
+        && match status.as_u16() {
+            400 | 413 | 415 | 422 => true,
+            404 | 500 => said.to_ascii_lowercase().contains("audio"),
+            _ => false,
+        }
+}
+
 /// What the audit log keeps of a refusal: its status and what kind of error it was. Never its message, which may quote
 /// the conversation back, and the log holds none of that.
 fn refusal_of(status: u16, body: &[u8]) -> String {
@@ -3358,9 +3369,8 @@ async fn chat_call(
         // the request goes without them, the model told they were there. Its refusal may not name them (Ollama:
         // "invalid message format"), so any refusal of the request itself counts. The audio goes first, alone: few
         // models take it, and one that refuses it may well read the PDFs.
-        // shortcut: a provider that takes audio but no PDF loses both; try the PDFs alone too if one shows up.
-        if matches!(status.as_u16(), 400 | 413 | 415 | 422)
-            && !long
+        // shortcut: a refused PDF also costs the audio, even where the provider takes it; try PDFs alone if one does.
+        if may_refuse_attachments(status, &said)
             && (optional.is_none() || said.contains("file"))
             && !left_out.contains(&"documents")
         {
@@ -3369,7 +3379,9 @@ async fn chat_call(
             if crate::translate::drop_audio(&mut without) {
                 lost.push("audio");
             }
-            if (lost.is_empty() || left_out.contains(&"audio"))
+            // A 404 or 500 counts for what it says of audio, so it never costs a PDF.
+            if !matches!(status.as_u16(), 404 | 500)
+                && (lost.is_empty() || left_out.contains(&"audio"))
                 && crate::translate::unfold_documents(&mut without, p.api, false)
                     .contains(&"documents")
             {
