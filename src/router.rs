@@ -2375,6 +2375,11 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         let why = format!("mmate: {}", cfg.no_model(model));
         return openai_error(StatusCode::NOT_FOUND, &why);
     };
+    // The passthrough reads no images, so a model that cannot see hands them to its `imageModel` here.
+    let r = match r.provider.api == Api::Responses && r.model.image_model.is_some() {
+        true => image_stand_in(&cfg, &r, &crate::translate::codex::request(&parsed)).unwrap_or(r),
+        false => r,
+    };
     // Opt-in (`fallbackToNative`): Codex's own model answers for the one that stands in for it, by the rules of
     // `with_fallbacks`. With no login that can, or when it is the model that failed, the failure is the answer.
     let own = (mapped.is_some() && cfg.harnesses.codex.fallback_to_native)
@@ -2479,7 +2484,6 @@ async fn responses_answer(
         record.handle = Some(model.into());
         record.error = why;
         record.dropped = crate::translate::codex::only_its_own(&mut parsed, bare);
-        parsed["model"] = json!(r.model.id);
         let env = |n: &str| crate::auth::env(n);
         let credential = |n: &str| crate::auth::api_key(n);
         if let Some(message) = crate::auth::missing_key(r.provider_name, r.provider) {
@@ -2487,25 +2491,19 @@ async fn responses_answer(
             record.error = Some(message.clone());
             return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
         }
-        let session = crate::upstream::session_of(&parts.headers, Some(&parsed));
-        record.session.clone_from(&session);
-        let headers = crate::upstream::headers(
-            &parts.headers,
-            session.as_deref(),
-            r.provider,
-            &env,
-            &credential,
-        );
-        let url = r.provider.url("/responses");
-        let mut headers = headers;
+        record.session = crate::upstream::session_of(&parts.headers, Some(&parsed));
+        record.effort = parsed["reasoning"]["effort"].as_str().map(str::to_string);
+        let mut p =
+            crate::upstream::prepare_responses(r, parsed, &parts.headers, &env, &credential);
+        record.upstream_effort = p.body["reasoning"]["effort"].as_str().map(str::to_string);
         let body =
-            crate::upstream::encode(r.provider, &mut headers, parsed.to_string().into_bytes());
+            crate::upstream::encode(r.provider, &mut p.headers, p.body.to_string().into_bytes());
         return app
             .forward(
                 record,
-                url,
+                p.url,
                 Method::POST,
-                headers,
+                p.headers,
                 reqwest::Body::from(body),
             )
             .await;

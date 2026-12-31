@@ -73,3 +73,11 @@ prompt with `replace` gave 44, 44 and 11.0 for DeepSeek V4.1 Flash. A temperatur
   small the models finish either way and the look costs about a turn. Harder tasks may differ; none was run.
   The field stays because it is cheap and off, not because it was shown to save time.
 - The text counts as input tokens on every request that carries tools, about 50 tokens.
+
+## Addendum, 2026-12-31
+
+What Codex sends a `responses` provider had gone through with none of the config applied, so a `body` such as
+OpenRouter's `data_collection: deny`, a `replace` rule that redacts, `drop`, `vision: false`, `maxOutput` and a pinned
+`effort` did nothing, and a provider that asks which turn is the agent's (`initiatorHeader`) or carries an image
+(`visionHeader`) was not told. All of them apply now. `instructions` is still not added: Codex's prompt was never
+measured with it.
