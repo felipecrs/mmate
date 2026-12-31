@@ -234,7 +234,7 @@ pub fn secret(credential: &Credential) -> Result<String, String> {
     })
 }
 
-/// Runs what can wait on a locked keyring without holding up the router's other requests.
+/// Runs what can wait (a locked keyring, a login's renewal) without holding up the router's other requests.
 fn off_the_workers<T>(blocking: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
     match Handle::try_current() {
@@ -284,15 +284,47 @@ pub fn env(name: &str) -> Option<String> {
     })
 }
 
+/// The login `read` gives (with when it ends, in ms), after `renewal` when it is about to. One renewal of a login
+/// runs at a time: whoever waited reads what it wrote. After one that renewed nothing the login is given out as it
+/// is for a minute, since each try is a request to the model. `failed` is the login's own.
+fn renewed<T>(
+    failed: &Mutex<Option<Instant>>,
+    read: impl Fn() -> Option<(T, u64)>,
+    renewal: impl FnOnce() -> Option<std::process::Command>,
+) -> Option<T> {
+    // A CLI that has not ended by now is stuck.
+    const LIMIT: Duration = Duration::from_secs(60);
+    const RETRY: Duration = Duration::from_secs(60);
+    let fresh = |ends: u64| ends > now_ms() + 120_000;
+    let (login, ends) = read()?;
+    if fresh(ends) {
+        return Some(login);
+    }
+    off_the_workers(|| {
+        let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+        let (login, ends) = read()?;
+        if fresh(ends) || failed.is_some_and(|at| at.elapsed() < RETRY) {
+            return Some(login);
+        }
+        if let Some(command) = renewal() {
+            crate::process::run_within(command, LIMIT);
+        }
+        let after = read();
+        *failed = (!after.as_ref().is_some_and(|a| fresh(a.1))).then(Instant::now);
+        after.map(|a| a.0)
+    })
+}
+
 /// The ChatGPT access token and account id of the Codex CLI, from its own file. The token lasts days;
-/// when it is about to end and `renew` is set, `codex` is run once so it renews it (its refresh token
+/// when it is about to end and `renew` is set, `codex` is run so it renews it (its refresh token
 /// rotates).
 fn codex_login(renew: bool) -> Option<(String, String)> {
+    static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
     let file = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::config::home().join(".codex"))
         .join("auth.json");
-    let read = || -> Option<(String, String, u64)> {
+    let read = || -> Option<((String, String), u64)> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
         let t = &v["tokens"];
         let token = t["access_token"].as_str().filter(|t| !t.is_empty())?;
@@ -303,22 +335,21 @@ fn codex_login(renew: bool) -> Option<(String, String)> {
                 .ok()?,
         )
         .ok()?;
+        let account = t["account_id"].as_str().unwrap_or_default();
         Some((
-            token.into(),
-            t["account_id"].as_str().unwrap_or_default().into(),
+            (token.into(), account.into()),
             claims["exp"]
                 .as_u64()
                 .unwrap_or(u64::MAX)
                 .saturating_mul(1000),
         ))
     };
-    let (token, account, expires) = read()?;
-    if !renew || expires > now_ms() + 120_000 {
-        return Some((token, account));
+    if !renew {
+        return read().map(|r| r.0);
     }
-    let renew = codex_renewal(crate::launch::find_own("codex")?);
-    let _ = crate::process::hidden(renew).output();
-    read().map(|(t, a, _)| (t, a))
+    renewed(&FAILED, read, || {
+        crate::launch::find_own("codex").map(codex_renewal)
+    })
 }
 
 fn codex_renewal(real: PathBuf) -> std::process::Command {
@@ -357,6 +388,7 @@ pub fn codex_api_key() -> Option<String> {
 /// The access token of Claude Code's own login, read from its file each time: Claude Code renews it
 /// (its refresh token rotates, so mmate never does) and a copy would go stale.
 fn claude_code_token(renew: bool) -> Option<String> {
+    static FAILED: Mutex<Option<Instant>> = Mutex::new(None);
     let file = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| crate::config::home().join(".claude"))
@@ -369,15 +401,14 @@ fn claude_code_token(renew: bool) -> Option<String> {
             o["expiresAt"].as_u64().unwrap_or(u64::MAX),
         ))
     };
-    let (token, expires) = read()?;
-    if !renew || expires > now_ms() + 120_000 {
-        return Some(token);
+    if !renew {
+        return read().map(|r| r.0);
     }
     // Claude Code renews its login when it runs, and its refresh token rotates, so mmate asks it to
     // with a one-word question instead of keeping a copy of the secret. The shim is told to step aside.
-    let renew = claude_renewal(crate::launch::find_own("claude")?);
-    let _ = crate::process::hidden(renew).output();
-    read().map(|(t, _)| t)
+    renewed(&FAILED, read, || {
+        crate::launch::find_own("claude").map(claude_renewal)
+    })
 }
 
 fn claude_renewal(real: PathBuf) -> std::process::Command {

@@ -92,6 +92,26 @@ pub fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Runs a [`hidden`] child whose output nobody reads, and ends it, with all it started, after `limit`.
+pub fn run_within(command: Command, limit: std::time::Duration) {
+    use std::process::Stdio;
+    // No pipes: what the child starts could hold them open after it.
+    let Ok(mut child) = hidden(command)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if started.elapsed() >= limit {
+            return kill_tree(&mut child);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// Ends the process `pid` (not its children: a router's helpers die with it, see `die_with_me`).
 pub fn kill(pid: u32) -> io::Result<()> {
     #[cfg(windows)]
@@ -484,5 +504,38 @@ mod tests {
         let elsewhere = file(&["bin", "mmate"]);
         assert_eq!(stable(elsewhere.clone()), elsewhere);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_child_past_its_limit_is_ended_with_what_it_started() {
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("mmate-run-within-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let beat = dir.join("beat");
+        let _ = std::fs::remove_file(&beat);
+        // A launcher whose own child adds to `beat` every second, for 20 seconds.
+        #[cfg(unix)]
+        let command = {
+            let mut command = std::process::Command::new("sh");
+            let script = "for i in $(seq 20); do sleep 1 && echo >> \"$0\"; done & wait";
+            command.args(["-c", script]).arg(&beat);
+            command
+        };
+        #[cfg(windows)]
+        let command = {
+            let inner = "@for /l %%i in (1,1,20) do @(%SystemRoot%\\System32\\ping.exe -n 2 127.0.0.1 >nul && echo x>>\"%~dp0beat\")\r\n";
+            std::fs::write(dir.join("inner.cmd"), inner).unwrap();
+            std::fs::write(dir.join("outer.cmd"), "@cmd /c \"%~dp0inner.cmd\"\r\n").unwrap();
+            std::process::Command::new(dir.join("outer.cmd"))
+        };
+        let started = Instant::now();
+        super::run_within(command, Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(500));
+        let beats = || std::fs::metadata(&beat).map_or(0, |m| m.len());
+        let then = beats();
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(beats(), then, "what the child started outlived it");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
