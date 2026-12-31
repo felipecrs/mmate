@@ -179,18 +179,20 @@ pub(super) async fn answer(
     app: Arc<App>,
     parts: &Parts,
     bytes: Bytes,
-    body: &Value,
+    body: Value,
     claude: &str,
     instead: &str,
 ) -> Response<Body> {
     let now = now_ms() / 1000;
     let login = login(&parts.headers);
-    let session = mode::session_of(body);
+    let session = mode::session_of(&body);
     let reached = |app: &App| app.limits.reached(login, claude, session.as_deref(), now);
-    if !reached(&app) {
-        let mut request = switch::request(parts, bytes);
+    let body = if reached(&app) {
+        body
+    } else {
+        let mut request = switch::request(parts, bytes.clone());
         request.extensions_mut().insert(Moves);
-        let res = serve(State(app.clone()), request).await;
+        let res = serve(State(app.clone()), request, Some(body)).await;
         let res = retryable(res).await;
         if !app
             .limits
@@ -199,8 +201,10 @@ pub(super) async fn answer(
             return res;
         }
         reached(&app);
-    }
-    switch::to(app, parts, body.clone(), instead).await
+        // The request took the body with it: read again, only as the limit is first hit.
+        serde_json::from_slice(&bytes).expect("parsed before")
+    };
+    switch::to(app, parts, body, instead).await
 }
 
 #[cfg(test)]
