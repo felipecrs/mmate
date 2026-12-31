@@ -25,9 +25,35 @@ pub fn tool_uses_of(message: &Value) -> Vec<PendingCall> {
         .map(|b| PendingCall {
             id: b["id"].as_str().unwrap_or_default().to_string(),
             name: b["name"].as_str().unwrap_or_default().to_string(),
-            input: b["input"].clone(),
+            // Arguments that are not JSON are text here (`input_of`), and `Null` to a judge, as in `Stream::pending`.
+            input: match &b["input"] {
+                Value::String(text) => serde_json::from_str(text).unwrap_or_default(),
+                input => input.clone(),
+            },
         })
         .collect()
+}
+
+/// The `input` of a `tool_use` in a reply that is not streamed. Arguments that are not a JSON object go as the text
+/// they are: `{}` in their place would run the tool with no input. Claude Code parses that text as it does a streamed
+/// call's, and refuses it the same way (ADR 0021).
+pub(super) fn input_of(arguments: &Value) -> Value {
+    // Some providers send the object itself, not its text.
+    let text = arguments_of(arguments);
+    match serde_json::from_str(&text) {
+        Ok(input @ Value::Object(_)) => input,
+        Ok(Value::Null) => json!({}),
+        _ if text.trim().is_empty() => json!({}),
+        _ => json!(text),
+    }
+}
+
+/// A `tool_use`'s `input` as a call's argument text: what [`input_of`] kept as text goes as it is.
+pub(crate) fn arguments_of(input: &Value) -> String {
+    match input {
+        Value::String(text) => text.clone(),
+        input => input.to_string(),
+    }
 }
 
 fn text_of(content: &Value) -> String {
@@ -494,10 +520,7 @@ pub fn response(chat: &Value, model: &str) -> Value {
         content.push(json!({ "type": "text", "text": t }));
     }
     for (n, c) in m["tool_calls"].as_array().into_iter().flatten().enumerate() {
-        let input = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}"))
-            .ok()
-            .filter(|v: &Value| !v.is_null())
-            .unwrap_or_else(|| json!({}));
+        let input = input_of(&c["function"]["arguments"]);
         let id = c["id"]
             .as_str()
             .map(str::to_string)
@@ -874,10 +897,11 @@ impl Stream {
                     i
                 }
             };
-            if let Some(args) = c["function"]["arguments"]
-                .as_str()
-                .filter(|a| !a.is_empty())
-            {
+            let arguments = &c["function"]["arguments"];
+            // Some providers send the value, not its text, and may open a call with `{}` before the text.
+            let text =
+                (!arguments.is_null() && *arguments != json!({})).then(|| arguments_of(arguments));
+            if let Some(args) = text.as_deref().filter(|a| !a.is_empty()) {
                 let call = self.calls.iter_mut().rev().find(|c| c.n == n);
                 // A tool that takes nothing gets `null` from some models, where the harness wants an object.
                 let args = match &call {
@@ -1765,6 +1789,49 @@ mod tests {
 
 "#);
         assert_eq!(s.pending()[0].input, Value::Null);
+    }
+
+    #[test]
+    fn arguments_sent_as_an_object_are_carried() {
+        let call = json!({ "id": "c", "function": { "name": "ls", "arguments": { "path": "a" } } });
+        let reply = response(
+            &json!({ "choices": [{ "message": { "tool_calls": [call] }, "finish_reason": "tool_calls" }] }),
+            "m",
+        );
+        assert_eq!(reply["content"][0]["input"], json!({ "path": "a" }));
+        let mut s = Stream::new("m", false);
+        let delta = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": call["function"] }] } }] });
+        s.feed(format!("data: {delta}\n\n").as_bytes());
+        assert_eq!(s.pending()[0].input, json!({ "path": "a" }));
+    }
+
+    #[test]
+    fn streamed_arguments_that_are_not_text_are_carried() {
+        let sent = |deltas: &[Value]| {
+            let mut s = Stream::new("m", false);
+            for arguments in deltas {
+                let delta = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "ls", "arguments": arguments } }] } }] });
+                s.feed(format!("data: {delta}\n\n").as_bytes());
+            }
+            s.pending()[0].input.clone()
+        };
+        assert_eq!(
+            sent(&[json!({}), json!("{\"a\":"), json!("1}")]),
+            json!({ "a": 1 })
+        );
+        assert_eq!(sent(&[json!([1, 2])]), json!([1, 2]));
+    }
+
+    #[test]
+    fn arguments_that_are_not_json_stay_the_text_they_are_in_a_reply_that_is_not_streamed() {
+        let cut = r#"{"path": "build"#;
+        let reply = response(
+            &json!({ "choices": [{ "message": { "tool_calls": [{ "id": "c", "function": { "name": "cleanup", "arguments": cut } }] }, "finish_reason": "tool_calls" }] }),
+            "m",
+        );
+        assert_eq!(reply["content"][0]["input"], cut);
+        // As `Stream::pending` reads the same call: never approved.
+        assert_eq!(tool_uses_of(&reply)[0].input, Value::Null);
     }
 
     #[test]

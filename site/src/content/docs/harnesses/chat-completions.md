@@ -32,7 +32,9 @@ A model on a `chat` provider gets your request as it is, with the model's own se
 A model on a `messages` or `responses` provider is asked in that API, and the reply comes back as a
 chat completion or as its stream, tool calls included.
 
-- **Refused**, with the reason: more than one choice (`n`), log probabilities, audio, files,
+- **Carried:** text, images, tools, and a PDF attached as a `file` part. Any other file, or one named by
+  `file_id`, becomes a note that it could not be sent, and `files` in the audit log.
+- **Refused**, with the reason: more than one choice (`n`), log probabilities, audio,
   custom tools and the old `functions` fields.
 - **Left out**, and named in the audit log: penalties, `seed`, `logit_bias`, `metadata`, `user` and
   other fields these APIs have no place for, `strict`, and reasoning the program sends back. A field
