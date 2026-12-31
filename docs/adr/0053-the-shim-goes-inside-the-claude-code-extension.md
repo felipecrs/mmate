@@ -37,9 +37,11 @@ stand-in providers; the extension's code read for what the runs could not show.
   `off` worked, the model menu listed the config's models, and with a broken config the chat showed
   the shim's reason (exit 78) instead of starting a session. No VS Code setting is written.
 
-The extension loses nothing to the shim. It does lose it on every update: VS Code unpacks an
-extension into `.<uuid>` and renames the folder to `anthropic.claude-code-<version>-…`, with
-Anthropic's binary in it, and releases are frequent.
+So the extension keeps every feature with the shim. The shim does not survive an update, though:
+VS Code unpacks an extension into `.<uuid>` and renames the folder to
+`anthropic.claude-code-<version>-…`, with Anthropic's binary in it, and releases are frequent.
+VS Code cannot swap an extension that has activated (`canRemoveExtension` in its workbench), so the
+new version runs only after extensions restart.
 
 ## Decision
 
@@ -59,7 +61,7 @@ watch could cover it, as a change of its own.
   mmate's VS Code extension holds the router for as long as VS Code runs, so `setup` installing both
   covers it. Without it, an update installed while no router runs starts on Claude until something
   starts one; `doctor` and `status` say so.
-- VS Code loads an updated extension only when extensions restart, which leaves time for the router.
+- The router has until the user restarts extensions, before the new version is first used.
 - The shim is a copy of mmate beside the original, in every version of the extension.
 - A shim from an older mmate stays until the next extension update or
   `mmate install claude-vscode`.
