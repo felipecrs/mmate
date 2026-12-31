@@ -13,6 +13,7 @@ pub mod chat;
 pub mod codex;
 pub mod completions;
 pub mod gemini;
+pub mod generate_content;
 pub mod responses;
 pub mod textcall;
 

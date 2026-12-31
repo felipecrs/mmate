@@ -19,11 +19,12 @@ request a browser sends for a web page ([why](/concepts/security/#what-it-listen
 | `POST /v1/messages/evaluate_safeguards` | Claude Code's [review of a subagent's work](/guides/auto-mode/#what-goes-to-anthropic), with the subagent's whole conversation. Passed on to Anthropic for a Claude model. For yours it gets a 404. So does any other request under `/v1/messages/` that names a model of yours. |
 | `POST /v1/responses` | OpenAI Responses: Codex. |
 | `POST /v1/chat/completions` | OpenAI Chat Completions: [anything else](/harnesses/chat-completions/). |
+| `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent?alt=sse` | Google's Gemini API: [Antigravity CLI](/harnesses/antigravity/). Any model of yours, on any API. A Gemini model is answered by `harnesses.agy.models`, else `harnesses.agy.model`. Anything else under `/v1beta` gets a 404. |
 | `GET /v1/models`, `/v1/models/{id}` | Your models, for those programs. A request that names an `anthropic-version` goes to Anthropic, as before. Codex's own (`?client_version=`) gets the model list of its ChatGPT sign-in. |
 
 A request for one of mmate's models goes to its provider. On `/v1/messages`, a request for a Claude
 model (`claude-…`) goes to Anthropic with the harness's own login; any other unknown model gets a 404
-that names the closest model. `/v1/responses` and `/v1/chat/completions` have no pass-through. OpenAI's embeddings,
+that names the closest model. `/v1/responses`, `/v1/chat/completions` and `/v1beta` have no pass-through. OpenAI's embeddings,
 completions, moderations, audio and images paths, and `/v1/responses` with anything after it, get a 404; any other
 path mmate does not serve is passed on to Anthropic. A request through the HTTP proxy to `api.anthropic.com` is passed on even on those paths.
 
