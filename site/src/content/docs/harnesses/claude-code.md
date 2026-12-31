@@ -286,19 +286,28 @@ shows it as `~128000`): set `context` on it if it has more.
 
 ## Web search
 
-Claude Code's `WebSearch` is a request of its own, whose only tool is Anthropic's search, sent to the model that asked
-for it. A model on a `chat`, `responses` or `gemini` API cannot run it, so the search fails
-([why](/reference/translation/#web-search)). Claude Code 2.1.349 and later lets you name the model that searches, with
-[`CLAUDE_CODE_WEB_SEARCH_MODEL`](https://code.claude.com/docs/en/env-vars), in your shell or in `settings.json`:
+Claude Code's `WebSearch` is a request of its own, whose only tool is Anthropic's search. By default it goes to the
+model that asked for the search, or to Claude Haiku: a flag Anthropic sets from its servers decides which. A model on a
+`chat`, `responses` or `gemini` API cannot run it, so the search fails ([why](/reference/translation/#web-search)).
+
+To be sure where it goes, name the model that searches with
+[`CLAUDE_CODE_WEB_SEARCH_MODEL`](https://code.claude.com/docs/en/env-vars) (Claude Code 2.1.349 and later), in your
+shell or in `settings.json`:
 
 ```json
 { "env": { "CLAUDE_CODE_WEB_SEARCH_MODEL": "haiku" } }
 ```
 
-- A Claude name (`haiku`, `sonnet`, a full id) goes to Claude and spends your Claude account. When `claude.models` maps
-  that family, or in a [`mmate run`](#profiles) session, it goes to your model instead, which has to be able to search.
+- A Claude name (`haiku`, `sonnet`, a full id), the default Haiku included, goes to Claude and spends your Claude
+  account. When `claude.models` maps that family, or in a [`mmate run`](#profiles) session, it goes to your model
+  instead, which has to be able to search.
 - A name of your own [models](/models/), on a `messages` provider that runs the search, goes to that provider, in a
   profile session too.
+- `inherit` keeps the search on the model that asked for it, never on the default Haiku. Use it when that model can
+  search.
+
+Claude Code ignores a model that your
+[`availableModels`](https://code.claude.com/docs/en/model-config#restrict-model-selection) setting blocks.
 
 ## The band
 
