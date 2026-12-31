@@ -125,7 +125,7 @@ fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
     // Codex's own threshold is for its own window; without one it compacts at 90% of this one.
     entry["auto_compact_token_limit"] = Value::Null;
     let reasoning = m.reasoning.as_ref();
-    // A pinned effort is the only choice. A `responses` provider gets what Codex sends, so it has to be the pin.
+    // A pinned effort is the only choice: the router sends it whatever Codex asks.
     let pinned = reasoning.and_then(|r| r.effort.as_deref().map(|e| (r, e)));
     let pinned = pinned.map(|(r, e)| match e {
         "off" => "none".to_string(),
