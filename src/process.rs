@@ -180,6 +180,109 @@ pub fn bind(child: &Child) -> io::Result<()> {
     }
 }
 
+/// A child and what it starts, for `end`: a job object of its own on Windows. Unix needs none, `hidden` gave the
+/// child a process group.
+#[cfg(windows)]
+pub type Group = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+pub type Group = ();
+
+/// Call right after `spawn`: what the child started before this stays outside.
+pub fn group(child: &Child) -> io::Result<Group> {
+    #[cfg(windows)]
+    return windows::own_job(child);
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(())
+    }
+}
+
+/// `kill_tree` at one stroke, for a child that must take everything with it. On Windows `taskkill /T` ends the deepest
+/// process first, so a script whose command it ended can run its next line before its own turn comes. On Unix a
+/// process the child started in a group of its own, as `agy` does with its commands, is out of the group's reach.
+pub fn end(child: &mut Child, group: Option<&Group>) {
+    #[cfg(windows)]
+    if let Some(group) = group
+        && windows::terminate(group)
+    {
+        let _ = child.wait();
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = group;
+        for pid in freeze_tree(child.id()) {
+            // SAFETY: sends a signal; no memory is touched.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    kill_tree(child);
+}
+
+/// Stops `root` and everything it started, so that none of them starts more while the rest are listed, and returns
+/// them.
+/// shortcut: one that has already lost its parent, as a daemon does, is not found; a cgroup would hold it on Linux.
+// TODO: replace with an interrupt and a wait once agy ends its own commands then, and that version is released:
+// https://github.com/google-antigravity/antigravity-cli/issues/1458
+#[cfg(unix)]
+fn freeze_tree(root: u32) -> Vec<libc::pid_t> {
+    let mut tree = vec![root as libc::pid_t];
+    let mut stopped = 0;
+    while stopped < tree.len() {
+        for &pid in &tree[stopped..] {
+            // SAFETY: sends a signal; no memory is touched.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        stopped = tree.len();
+        let listed = match parents() {
+            Ok(listed) => listed,
+            Err(e) => {
+                eprintln!("mmate: cannot list processes, so agy's commands may live on: {e}");
+                break;
+            }
+        };
+        for (pid, parent) in listed {
+            if tree.contains(&parent) && !tree.contains(&pid) {
+                tree.push(pid);
+            }
+        }
+    }
+    tree
+}
+
+/// Every process with its parent, from `/proc`: `ps` is not on every Linux, as in a slim container.
+#[cfg(target_os = "linux")]
+fn parents() -> io::Result<Vec<(libc::pid_t, libc::pid_t)>> {
+    let entries = std::fs::read_dir("/proc")?.flatten();
+    Ok(entries
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            // "pid (name) state parent …", where the name may hold anything.
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            let after = stat.rsplit_once(')')?.1;
+            Some((pid, after.split_whitespace().nth(1)?.parse().ok()?))
+        })
+        .collect())
+}
+
+/// Every process with its parent.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parents() -> io::Result<Vec<(libc::pid_t, libc::pid_t)>> {
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()?;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    Ok(listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map_while(|f| f.parse().ok());
+            Some((fields.next()?, fields.next()?))
+        })
+        .collect())
+}
+
 /// The listener a retiring router passed to this one. `None` when this process was started
 /// ordinarily; an error when one was meant to come and did not arrive intact.
 pub fn take(args: &[OsString]) -> Option<io::Result<TcpListener>> {
@@ -331,6 +434,36 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// A job for one child, nested in this process's.
+    pub(super) fn own_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: a fresh unnamed job, owned from the start; the child is borrowed.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job as _);
+            let ok = AssignProcessToJobObject(
+                job.as_raw_handle() as HANDLE,
+                child.as_raw_handle() as HANDLE,
+            );
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+
+    /// Ends everything in the job; `false` when Windows will not.
+    pub(super) fn terminate(job: &std::os::windows::io::OwnedHandle) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: the job stays open while it is borrowed.
+        unsafe { TerminateJobObject(job.as_raw_handle() as HANDLE, 1) != 0 }
     }
 
     /// The one job of this process, made on first use and kept open until it exits: when the last handle

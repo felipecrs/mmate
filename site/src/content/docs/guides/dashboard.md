@@ -29,7 +29,7 @@ keeps it alive. In a pipe or a script, `mmate` prints the help instead.
 | **3 Models** | Every model with where it comes from, its key, its use in the window and the last check. `d` makes it the default model, `H`, `S`, `O` and `F` send Claude Code's `haiku`, `sonnet`, `opus` and `fable` to it, `c` sends it a one-token request, `C` checks the models in use, `r` reloads the providers' model lists and `/` filters by any word. |
 | **4 Providers** | Every provider with its API, its base URL, whether its key is stored (never the key itself) and how many models it lists, then the stored keys that no provider uses. `a` adds a provider, `e` edits it, `s` stores or replaces its key, `S` forgets the key, `x` removes the provider and `r` reloads the model lists. |
 | **5 Log** | Every request in the window. `e` shows only the failures and `Enter` opens the whole audit line. |
-| **6 Setup** | Where mmate is connected: Claude Desktop, the Claude Code plugin, the VS Code extension and the shims on the `PATH`, each with what its check found. `i` installs the selected one, `u` removes it, `a` on the VS Code row writes the recommended VS Code settings, and `r` checks again. |
+| **6 Setup** | Where mmate is connected: Claude Desktop, the Claude Code plugin, the VS Code extension, the shims on the `PATH` and the Antigravity subagent, each with what its check found. `i` installs the selected one, `u` removes it, `a` on the VS Code row writes the recommended VS Code settings, and `r` checks again. |
 | **7 Health** | The checks of `mmate doctor`. `r` runs the full check. |
 
 `w` changes the window of requests that is counted (5 minutes, 15 minutes, 1 hour, 6 hours, 24 hours).
