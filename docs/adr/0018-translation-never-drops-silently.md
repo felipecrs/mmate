@@ -163,7 +163,12 @@ session store of the router. A feature that needs memory gets an ADR first.
     base64 text. Code mode's `notify` sends a second output for one call, which is added to the first: a call has one
     result.
   - `tool_search` is still not carried. Codex runs it itself to bring in deferred tools, under `gpt-5.5` the MCP ones,
-    and carrying it means adding to the tools list from a past output, as `tool_addition` does.
+    and carrying it means adding to the tools list from a past output, as `tool_addition` does. Since 2026-12-31
+    `mmate codex` sets `supports_search_tool: false` in its catalog for a name another API answers, and Codex 0.180.0
+    then [declares MCP tools directly](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_exposure.rs),
+    so nothing is deferred and nothing needs carrying. Seen with a stand-in `chat` provider: under `gpt-5.5` the MCP
+    tool was missing before and called after (18 tools sent instead of 8). Under `gpt-5.6-sol` it already worked
+    through `exec`, and its declaration now sits in `exec`'s description.
   - A tool that cannot be carried, when it leaves the model no tool, now refuses the request, as server tools do.
     Logging it only let the model make the result up.
   - A `tool_result` is taken only right after its call, so any other output goes as user text inside

@@ -124,6 +124,11 @@ fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
     entry["max_context_window"] = json!(max);
     // Codex's own threshold is for its own window; without one it compacts at 90% of this one.
     entry["auto_compact_token_limit"] = Value::Null;
+    // For a model that has `tool_search` Codex puts the MCP tools behind it, and only a `responses` provider is sent
+    // it (ADR 0018): without it they are declared to the model.
+    if r.provider.api != Api::Responses {
+        entry["supports_search_tool"] = json!(false);
+    }
     let reasoning = m.reasoning.as_ref();
     // A pinned effort is the only choice. A `responses` provider gets what Codex sends, so it has to be the pin.
     let pinned = reasoning.and_then(|r| r.effort.as_deref().map(|e| (r, e)));
@@ -393,6 +398,36 @@ mod tests {
         // A name Codex does not have, only in `models`.
         assert_eq!(window("helper").0, assumed);
         assert_eq!(entry("helper")["visibility"], "hide");
+    }
+
+    #[test]
+    fn tool_search_is_left_on_only_where_it_reaches_the_model() {
+        let cfg = Config::parse(
+            r#"{ "sources": { "codex": false },
+                 "providers": { "m": { "api": "messages", "baseUrl": "http://x" }, "c": { "api": "chat", "baseUrl": "http://y" },
+                                "g": { "api": "gemini", "baseUrl": "http://w" }, "r": { "api": "responses", "baseUrl": "http://z" } },
+                 "models": { "m": { "provider": "m", "id": "v/m" }, "c": { "provider": "c", "id": "v/c" },
+                             "g": { "provider": "g", "id": "v/g" }, "r": { "provider": "r", "id": "v/r" } },
+                 "harnesses": { "codex": { "models": { "gpt-m": "m", "gpt-c": "c", "gpt-g": "g", "gpt-r": "r" } } } }"#,
+        )
+        .unwrap();
+        let own = ["gpt-m", "gpt-c", "gpt-g", "gpt-r"].map(
+            |slug| json!({ "slug": slug, "visibility": "list", "supports_search_tool": true }),
+        );
+        let out = catalog(&cfg, &own);
+        for (slug, search) in [
+            ("gpt-m", false),
+            ("gpt-c", false),
+            ("gpt-g", false),
+            ("gpt-r", true),
+        ] {
+            let entry = out["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["slug"] == slug);
+            assert_eq!(entry.unwrap()["supports_search_tool"], search, "{slug}");
+        }
     }
 
     #[test]

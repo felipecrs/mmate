@@ -88,10 +88,11 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
 - **An output that does not follow its call** goes as user text marked as a tool's (`<tool_output>`): context Codex
   files as a tool's output, what a script reports later (`notify`), or the output of a `local_shell_call`.
   No translated API takes a result without its call.
-- **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
-  only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
-  such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what
-  Codex sends.
+- **`tool_search` is not carried**, and is logged as `other tools`. Codex puts MCP tools behind it, and under
+  `gpt-5.5` a model reaches them no other way. So [`mmate codex`](/harnesses/codex/#the-model-picker) turns it off
+  for every name that a `messages`, `chat` or `gemini` provider answers, and Codex declares your MCP tools and its
+  other deferred tools to the model, all of them with every request. A Codex that reaches the router without
+  `mmate codex` keeps it: under `gpt-5.5` a translated model then has no MCP tools.
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that
