@@ -163,7 +163,9 @@ fn shared_router_by(
     let (mut refused, mut started) = (None, false);
     let mut waits = 0;
     let mut deadline = Instant::now() + patience;
-    while waits < 60 {
+    // A started router can be long to listen (its config can start opencode), and the rounds in which nothing does are
+    // short, so it gets the whole patience, not only the rounds.
+    while waits < 60 || (started && Instant::now() < deadline) {
         match ask(&host_port, "/__healthz", WAIT) {
             Some(reply) => {
                 match router_in(&reply) {
@@ -202,7 +204,10 @@ fn shared_router_by(
         waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
-        format!("the router did not answer on {host_port} within 15 seconds of being started")
+        format!(
+            "the router did not answer on {host_port} within {} seconds of being started",
+            patience.as_secs()
+        )
     }))
 }
 
@@ -1535,6 +1540,26 @@ mod tests {
         assert!(e.contains("older mmate"), "{e}");
         // Sixty rounds would take 45 s.
         assert!(asked.elapsed() < WAIT, "{:?}", asked.elapsed());
+    }
+
+    /// Loading its config can keep a router from listening for longer than sixty rounds take.
+    #[test]
+    fn a_router_started_now_may_be_long_to_listen() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        let url = shared_router_by(&cfg, PATIENCE, |host_port| {
+            let host_port = host_port.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(35));
+                let listener = std::net::TcpListener::bind(host_port).unwrap();
+                let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
+                stand_in(listener, new, || Duration::ZERO);
+            });
+            Ok(())
+        });
+        assert!(url.is_ok(), "{url:?}");
     }
 
     /// A router just started may be busy for long: one silent health check does not end the launch.
