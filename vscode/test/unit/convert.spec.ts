@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { request, stream, type Event } from "../../src/convert.ts"
+import { countTokens, request, stream, type Event } from "../../src/convert.ts"
 
 const MODEL = { id: "m", maxOutputTokens: 32_000 }
 const sse = (...events: object[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
@@ -54,9 +54,9 @@ test("an SSE stream becomes text, thinking and whole tool calls, even in odd chu
     { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"a"' } },
     { type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: ":1}" } },
     { type: "content_block_stop", index: 2 },
+    { type: "message_stop" },
   )
   for (let i = 0; i < events.length; i += 7) feed(events.slice(i, i + 7))
-  // No `message_delta`: the end of the stream lets the last call go.
   feed()
   expect(got).toEqual([{ thinking: "hm" }, { thinking: "", done: true }, { text: "ok" }, { call: { id: "t", name: "ls", input: { a: 1 } } }])
   expect(() => stream(() => {})('data: {"type":"error","error":{"message":"boom"}}\n')).toThrow("boom")
@@ -79,6 +79,23 @@ test("a tool's image stays in its result", () => {
   const data = Uint8Array.from({ length: 100_000 }, (_, i) => i % 251)
   const [image] = request(MODEL, [{ role: 1, content: [{ mimeType: "image/png", data }] }]).messages[0]!.content
   expect((image!.source as { data: string }).data).toBe(Buffer.from(data).toString("base64"))
+})
+
+test("a stream that ends before the message is closed is an error, even after whole text", () => {
+  for (const closing of [{ type: "message_delta", delta: { stop_reason: "end_turn" } }, { type: "message_stop" }]) {
+    const feed = stream(() => {})
+    feed(sse({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "a" } }, { type: "content_block_stop", index: 0 }))
+    expect(() => feed()).toThrow("ended before the model finished")
+    feed(sse(closing))
+    feed()
+  }
+})
+
+test("an image counts as a flat figure, in a message and in a tool's result", () => {
+  const image = { mimeType: "image/png", data: new Uint8Array(200_000) }
+  expect(countTokens([image])).toBe(4784)
+  expect(countTokens([{ callId: "c1", content: [image, image] }])).toBe(2 * 4784)
+  expect(countTokens("12345678")).toBe(2)
 })
 
 test("a stream that ends in the middle of a call is an error", () => {
@@ -113,7 +130,7 @@ test("no call is lost when a stream interleaves its blocks", () => {
   const got: Event[] = []
   const feed = stream((e) => got.push(e))
   const block = (index: number) => ({ type: "content_block_start", index, content_block: { type: "tool_use", id: `t${index}`, name: "ls" } })
-  feed(sse(block(0), block(1), { type: "content_block_stop", index: 0 }, { type: "content_block_stop", index: 1 }))
+  feed(sse(block(0), block(1), { type: "content_block_stop", index: 0 }, { type: "content_block_stop", index: 1 }, { type: "message_stop" }))
   feed()
   expect(got.map((e) => "call" in e && e.call.id)).toEqual(["t0", "t1"])
 })

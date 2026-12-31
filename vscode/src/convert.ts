@@ -55,6 +55,19 @@ function blocksOf(content: Part[]): Block[] {
   return blocks
 }
 
+/** The most one image costs on Claude, whatever its size:
+ *  https://platform.claude.com/docs/en/build-with-claude/vision#resolution-and-token-cost */
+const IMAGE_TOKENS = 4784
+
+/** An estimate, at four characters a token. An image is not counted by its bytes, which would make it fill any window. */
+export function countTokens(content: string | Part[]): number {
+  if (typeof content === "string") return Math.ceil(content.length / 4)
+  return content.reduce((sum, p) => {
+    if (p.mimeType?.startsWith("image/")) return sum + IMAGE_TOKENS
+    return sum + (isToolResult(p) ? countTokens(p.content!) : countTokens(JSON.stringify(p)))
+  }, 0)
+}
+
 /** The request body for `/v1/messages`. */
 export function request(model: { id: string; maxOutputTokens: number }, messages: readonly ChatMessage[], options?: ChatOptions) {
   const out: { role: string; content: Block[] }[] = []
@@ -108,6 +121,9 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
   // A finished tool call waits for what follows it: the call a model was writing when it reached its limit shows as cut
   // only at the end of the message, even when what arrived of it reads as JSON.
   let held: { id: string; name: string; json: string } | undefined
+  // Whether the message was closed (`message_delta`, `message_stop`): a `messages` provider's stream reaches us as it
+  // is, cut or not.
+  let closed = false
   const release = () => {
     if (!held) return
     const { id, name, json } = held
@@ -122,8 +138,7 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
   }
   return (chunk) => {
     if (chunk === undefined) {
-      // Ended in the middle of a call: a `messages` provider's stream reaches us as it is, cut or not.
-      if (tools.size) throw new Error("mmate: the provider's stream ended before the model finished")
+      if (!closed || tools.size) throw new Error("mmate: the provider's stream ended before the model finished")
       return release()
     }
     buffer += chunk
@@ -157,7 +172,8 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
           release()
           held = t
         } else if (thinking.delete(e.index)) emit({ thinking: "", done: true })
-      } else if (e.type === "message_delta") {
+      } else if (e.type === "message_delta" || e.type === "message_stop") {
+        closed = true
         const cut = CUT[e.delta?.stop_reason]
         if (cut) throw new Error(`mmate: ${cut}`)
         release()

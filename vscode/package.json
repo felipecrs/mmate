@@ -156,6 +156,7 @@
             "**/{.env*,*.env}": true,
             "**/*.{pem,key,p12,pfx,ppk,jks,keystore}": true,
             "**/*.tfvars": true,
+            "**/*.tfvars.json": true,
             "**/id_{rsa,dsa,ecdsa,ed25519}*": true,
             "**/.ssh/**": true,
             "**/{credentials,secrets}": true,
@@ -164,13 +165,16 @@
             "**/.kube/config": true,
             "**/.docker/config.json": true,
             "**/.codex/auth.json": true,
+            "**/opencode/auth.json": true,
+            "**/.claude.json": true,
             "**/.claude/settings*.json": true,
-            "**/.vscode/{settings,mcp,launch}.json": true,
-            "**/{User,Machine}/{settings,mcp}.json": true,
-            "**/User/profiles/*/{settings,mcp}.json": true,
+            "**/{mcp,.mcp}.json": true,
+            "**/.vscode/{settings,launch}.json": true,
+            "**/{User,Machine}/settings.json": true,
+            "**/User/profiles/*/settings.json": true,
             "**/*.code-workspace": true
           },
-          "markdownDescription": "Files that inline completions and next edit suggestions leave out, as globs against the full path, ignoring case (one with no `/`, such as `*.tfstate`, names a file wherever it is): no suggestions in them, and neither their text nor your edits to them go to a model with a request for another file. By default, files that hold secrets and VS Code's settings. Your entries add to the defaults; set a default to `false` to turn it off. Chat is not covered: it sends what you attach and what an agent reads."
+          "markdownDescription": "Files that inline completions and next edit suggestions leave out, as globs against the full path, ignoring case (one that does not start with `**/`, `/` or a drive letter, such as `*.tfstate` or `secrets/**`, matches in any folder): no suggestions in them, and neither their text nor your edits to them go to a model with a request for another file. By default, files that hold secrets and VS Code's settings. Your entries add to the defaults; set a default to `false` to turn it off. Chat is not covered: it sends what you attach and what an agent reads."
         },
         "mmate.mode": {
           "type": "string",

@@ -55,8 +55,14 @@ export async function fakeRouter() {
             { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "t1", name: "lookup" } },
             { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"q":"x"}' } },
             { type: "content_block_stop", index: 0 },
+            { type: "message_delta", delta: { stop_reason: "tool_use" } },
+            { type: "message_stop" },
           ]
-        : [{ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello from mmate" } }]
+        : [
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello from mmate" } },
+            { type: "message_delta", delta: { stop_reason: "end_turn" } },
+            { type: "message_stop" },
+          ]
       for (const e of events) res.write(`data: ${JSON.stringify(e)}\n\n`)
       return void res.end()
     }

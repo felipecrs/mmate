@@ -258,6 +258,12 @@ suite("mmate", () => {
       "certs/Server.PFX",
       "appsettings.Secrets.json",
       ".VSCode/Settings.json",
+      ".mcp.json",
+      ".cursor/mcp.json",
+      "mcp.json",
+      ".claude.json",
+      "infra/terraform.tfvars.json",
+      "opencode/auth.json",
     ]
     const sent = ["src/env.ts", "src/credentials.ts", "config/settings.json", "package.json"]
     for (const [paths, requests] of [[left, 0], [sent, 1]] as const)
@@ -280,14 +286,14 @@ suite("mmate", () => {
 
     // The setting turns a default off, and keeps the others, and a glob with no `/` names a file anywhere.
     const settings = vscode.workspace.getConfiguration("mmate")
-    await settings.update("exclude", { "**/{.env*,*.env}": false, "*.tfstate": true }, vscode.ConfigurationTarget.Global)
+    await settings.update("exclude", { "**/{.env*,*.env}": false, "*.tfstate": true, "secrets/**": true }, vscode.ConfigurationTarget.Global)
     try {
       let before = asked().length
       await complete(env)
       assert.equal(asked().length - before, 1)
       before = asked().length
       await complete(await vscode.workspace.openTextDocument(vscode.Uri.file(join(dir, ".vscode", "settings.json"))))
-      await complete(await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: "untitled", path: "/w/infra/terraform.tfstate" })))
+      for (const path of ["/w/infra/terraform.tfstate", "/w/secrets/db/password.txt"]) await complete(await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: "untitled", path })))
       assert.equal(asked().length - before, 0)
     } finally {
       await settings.update("exclude", undefined, vscode.ConfigurationTarget.Global)

@@ -75,15 +75,15 @@ suggestions need mmate in `argv.json` (see the top of this page).
 
 ## Files left out
 
-Inline completions and next edit suggestions leave out files that hold secrets: `.env` and `.tfvars`
-files, private keys, certificates and everything under `.ssh/`, credential files such as `.npmrc`,
-`credentials.json` or `.codex/auth.json`, the settings of VS Code and Claude Code, `mcp.json`,
-`launch.json` and `.code-workspace` files. They get no suggestions, and neither their text nor your
-edits to them go to a model with a request for another file.
+Inline completions and next edit suggestions leave out files that hold secrets: `.env`, `.tfvars` and
+`.tfvars.json` files, private keys, certificates and everything under `.ssh/`, credential files such as
+`.npmrc`, `credentials.json` or the `auth.json` of Codex and opencode, the settings of VS Code and Claude
+Code, `mcp.json`, `.mcp.json`, `.claude.json`, `launch.json` and `.code-workspace` files. They get no
+suggestions, and neither their text nor your edits to them go to a model with a request for another file.
 
-The setting `mmate.exclude` lists the globs, matched against a file's full path, ignoring case. One with
-no `/`, such as `*.tfstate`, names a file wherever it is. Your entries add to the defaults, and `false`
-turns a default off:
+The setting `mmate.exclude` lists the globs, matched against a file's full path, ignoring case. One that
+does not start with `**/`, `/` or a drive letter, such as `*.tfstate` or `secrets/**`, matches in any
+folder. Your entries add to the defaults, and `false` turns a default off:
 
 ```jsonc partial
 {

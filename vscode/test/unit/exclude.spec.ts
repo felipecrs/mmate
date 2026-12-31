@@ -51,13 +51,21 @@ test("by default, files that hold secrets and VS Code's settings are left out, a
     "/w/certs/Server.PFX",
     "/w/appsettings.Secrets.json",
     "/w/.VSCode/Settings.json",
+    "/w/.mcp.json",
+    "/w/mcp.json",
+    "/w/.cursor/mcp.json",
+    "/home/u/.claude.json",
+    "/w/infra/terraform.tfvars.json",
+    "/home/u/.local/share/opencode/auth.json",
   ])
     expect([path, excluded(document(path) as never)]).toEqual([path, true])
   for (const path of ["/w/src/env.ts", "/w/src/credentials.ts", "/w/config/settings.json", "/w/package.json", "/w/.github/workflows/secrets.md"])
     expect([path, excluded(document(path) as never)]).toEqual([path, false])
-  // A glob with no `/` names a file wherever it is.
-  settings["mmate.exclude"] = { "*.TFSTATE": true }
-  expect(excluded(document("/w/infra/terraform.tfstate") as never)).toBe(true)
+  // A glob that starts at no root matches in any folder; one that does stays there.
+  settings["mmate.exclude"] = { "*.TFSTATE": true, "secrets/**": true, "config/prod.yaml": true, ".aws/config": true, "/w/only.txt": true }
+  for (const path of ["/w/infra/terraform.tfstate", "/w/secrets/a/b.txt", "/w/app/config/prod.yaml", "/home/u/.aws/config", "/w/only.txt"])
+    expect([path, excluded(document(path) as never)]).toEqual([path, true])
+  for (const path of ["/w/src/config.yaml", "/x/w/only.txt"]) expect([path, excluded(document(path) as never)]).toEqual([path, false])
   // A default turned off.
   settings["mmate.exclude"] = { ...defaults, "**/{.env*,*.env}": false }
   expect(excluded(document("/w/.env") as never)).toBe(false)

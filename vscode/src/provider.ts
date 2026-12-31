@@ -1,5 +1,5 @@
 import * as vscode from "vscode"
-import { request, stream } from "./convert.ts"
+import { countTokens, request, stream } from "./convert.ts"
 import type { Backend, ModelInfo } from "./mmate.ts"
 
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
@@ -83,6 +83,6 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
   }
 
   async provideTokenCount(_model: vscode.LanguageModelChatInformation, text: string | vscode.LanguageModelChatRequestMessage): Promise<number> {
-    return Math.ceil((typeof text === "string" ? text : JSON.stringify(text.content)).length / 4)
+    return countTokens(typeof text === "string" ? text : (text.content as never))
   }
 }
