@@ -3064,12 +3064,37 @@ async fn chat_call(
         let wait = res.headers().get("retry-after").cloned();
         let bytes = res.bytes().await.unwrap_or_default();
         let said = String::from_utf8_lossy(&bytes);
-        if p.api == Api::Chat
-            && matches!(status.as_u16(), 400 | 422)
-            && let Some((field, name)) = OPTIONAL
-                .iter()
-                .filter(|(f, _)| request.get(*f).is_some())
-                .min_by_key(|(f, _)| !said.contains(f))
+        let optional = OPTIONAL
+            .iter()
+            .filter(|_| p.api == Api::Chat && matches!(status.as_u16(), 400 | 422))
+            .filter(|(f, _)| request.get(*f).is_some())
+            .min_by_key(|(f, _)| !said.contains(f));
+        // A provider that takes no files would refuse every later turn too, since the history is sent again: the
+        // request goes without them, the model told they were there. Its refusal may not name them (Ollama: "invalid
+        // message format"), so any refusal of the request itself counts.
+        if matches!(status.as_u16(), 400 | 413 | 415 | 422)
+            && (optional.is_none() || said.contains("file"))
+            && !left_out.contains(&"documents")
+        {
+            let mut without = asked.0.clone();
+            if crate::translate::unfold_documents(&mut without, p.api, false).contains(&"documents")
+            {
+                let env = |n: &str| crate::auth::env(n);
+                let credential = |n: &str| crate::auth::api_key(n);
+                request =
+                    crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
+                if let Some(map) = request.as_object_mut() {
+                    for (field, name) in OPTIONAL {
+                        if left_out.contains(&name) {
+                            map.remove(field);
+                        }
+                    }
+                }
+                left_out.push("documents");
+                continue;
+            }
+        }
+        if let Some((field, name)) = optional
             && let Some(map) = request.as_object_mut()
         {
             map.remove(*field);

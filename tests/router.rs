@@ -3290,6 +3290,92 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
     let _ = std::fs::remove_file(&audit);
 }
 
+/// A PDF is carried as a file part; a provider that takes none is asked again with the model told of it, so that the
+/// PDF, sent again every turn with the history, does not end the session.
+#[tokio::test]
+async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
+    init();
+    async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        // Ollama's words, which name no file.
+        let refuse = body.to_string().contains("JVBE") && body["model"] == "vendor/nofiles";
+        seen.lock().unwrap().push(Seen {
+            path: String::new(),
+            headers: HashMap::new(),
+            body: Some(body),
+        });
+        let (status, reply) = match refuse {
+            true => (
+                400,
+                json!({ "error": { "message": "invalid message format" } }),
+            ),
+            false => (
+                200,
+                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
+            ),
+        };
+        Response::builder()
+            .status(status)
+            .body(Body::from(reply.to_string()))
+            .unwrap()
+    }
+    let seen = Log::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw = listener.local_addr().unwrap();
+    let app = Router::new().fallback(handler).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-pdf-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }},
+            "models": {{ "files": {{ "provider": "g", "id": "vendor/files" }}, "nofiles": {{ "provider": "g", "id": "vendor/nofiles" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let pdf = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } });
+    let ask = |model: &str| {
+        let body = json!({ "model": model, "max_tokens": 9, "messages": [{ "role": "user", "content": [pdf, { "type": "text", "text": "hi" }] }] });
+        call(&r, "/v1/messages", body)
+    };
+    for model in ["files", "nofiles"] {
+        let res = ask(model).await;
+        assert_eq!(json(res).await["content"][0]["text"], "hi", "{model}");
+    }
+    let sent: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.body.clone().unwrap()["messages"][0]["content"].clone())
+        .collect();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(
+        sent[0][0]["file"]["file_data"],
+        "data:application/pdf;base64,JVBE"
+    );
+    assert_eq!(
+        sent[2],
+        "[a PDF was here; this provider does not take files]\nhi"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let dropped: Vec<Value> = std::fs::read_to_string(&audit)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["dropped"].clone())
+        .collect();
+    assert_eq!(dropped, [Value::Null, json!(["documents"])]);
+    let _ = std::fs::remove_file(&audit);
+}
+
 /// A web search on its own, as Claude Code's `WebSearch` sends it, or a Responses client: the model could only make the
 /// results up, so nothing is sent.
 #[tokio::test]
@@ -3565,7 +3651,7 @@ async fn replay_refuses_and_names_what_the_router_would() {
         cost: None,
     };
     let steps = [
-        step(json!([{ "type": "document", "source": {} }])),
+        step(json!([{ "type": "container_upload", "file_id": "f" }])),
         step(json!("go")),
     ];
     let mut out = String::new();
@@ -3574,7 +3660,10 @@ async fn replay_refuses_and_names_what_the_router_would() {
         out.push('\n');
     })
     .await;
-    assert!(out.contains("a \"document\" block cannot be sent"), "{out}");
+    assert!(
+        out.contains("a \"container_upload\" block cannot be sent"),
+        "{out}"
+    );
     assert!(out.contains("chat: words"), "{out}");
     assert!(out.contains("chat was asked without: top_k."), "{out}");
     // Nothing is known of what the steps took, so no total is made up.

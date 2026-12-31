@@ -35,8 +35,138 @@ const SKIPPED_BLOCKS: [&str; 8] = [
     "tool_search_tool_result",
 ];
 
-/// What the translators carry.
-const CARRIED_BLOCKS: [&str; 5] = ["text", "image", "thinking", "tool_use", "tool_result"];
+/// What the translators carry: after [`unfold_documents`], a `document` is a file.
+const CARRIED_BLOCKS: [&str; 6] = [
+    "text",
+    "image",
+    "document",
+    "thinking",
+    "tool_use",
+    "tool_result",
+];
+
+/// Whether a block is bytes a translator sends as a part of its own: an image, or a document's file.
+fn is_media(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("image" | "document"))
+}
+
+/// The name a file goes under: the APIs that name a file read its type off the name too.
+fn filename(document: &Value) -> String {
+    match document["title"].as_str().filter(|t| !t.is_empty()) {
+        Some(title) if title.to_ascii_lowercase().ends_with(".pdf") => title.into(),
+        Some(title) => format!("{title}.pdf"),
+        None => "document.pdf".into(),
+    }
+}
+
+/// Writes `document` and `search_result` blocks, those of tool results too, as what every API takes: text and images.
+/// What is left a `document` is a file (a PDF), which each translator has a part for. With `files` false it is a note
+/// instead, for a provider that refused it. Returns what could not be carried.
+///
+/// Chat Completions takes no URL for a file
+/// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)), so the model gets the URL as text.
+pub fn unfold_documents(body: &mut Value, api: Api, files: bool) -> Vec<&'static str> {
+    let mut lost = vec![];
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    for message in messages.into_iter().flatten() {
+        if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
+            unfold(blocks, api, files, &mut lost);
+        }
+    }
+    lost
+}
+
+fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'static str>) {
+    let text = |t: String| json!({ "type": "text", "text": t });
+    for mut block in std::mem::take(blocks) {
+        if block["type"] == "tool_result"
+            && let Some(inner) = block.get_mut("content").and_then(Value::as_array_mut)
+        {
+            unfold(inner, api, files, lost);
+        }
+        let kind = block["type"].as_str().unwrap_or("").to_string();
+        if !matches!(kind.as_str(), "document" | "search_result") {
+            blocks.push(block);
+            continue;
+        }
+        if block["citations"]["enabled"] == true && !lost.contains(&"citations") {
+            lost.push("citations");
+        }
+        let attribute = |name: &str| {
+            let value = block[name].as_str().filter(|v| !v.is_empty());
+            value.map_or(String::new(), |v| format!(" {name}=\"{v}\""))
+        };
+        let context = block["context"].as_str().filter(|c| !c.is_empty());
+        let source = &block["source"];
+        let content = |v: &Value| match v {
+            Value::Array(parts) => parts.clone(),
+            v => vec![text(v.as_str().unwrap_or_default().into())],
+        };
+        // The content that goes between tags, or `None` for what stays a file or a note.
+        let inner = match (kind.as_str(), source["type"].as_str()) {
+            ("search_result", _) => Some(content(&block["content"])),
+            (_, Some("text")) => Some(content(&source["data"])),
+            (_, Some("content")) => Some(content(&source["content"])),
+            _ => None,
+        };
+        let out: Vec<Value> = match inner {
+            Some(inner) => {
+                // A search result's `source` is where it came from, a document's is its content.
+                let from = if kind == "search_result" {
+                    attribute("source")
+                } else {
+                    String::new()
+                };
+                let mut open = format!("<{kind}{from}{}>", attribute("title"));
+                if let Some(context) = context {
+                    open = format!("{open}\n{context}");
+                }
+                let mut out = vec![text(open)];
+                out.extend(inner);
+                out.push(text(format!("</{kind}>")));
+                out
+            }
+            None => {
+                let url = source["url"].as_str().unwrap_or_default();
+                let (what, note) = match source["type"].as_str() {
+                    Some("base64") if files => ("", None),
+                    Some("url") if files && api != Api::Chat => ("", None),
+                    Some("url") if files => (
+                        "URL documents",
+                        Some(format!("[a PDF is at {url}; it could not be attached]")),
+                    ),
+                    Some("base64" | "url") => (
+                        "documents",
+                        Some("[a PDF was here; this provider does not take files]".into()),
+                    ),
+                    _ => (
+                        "file documents",
+                        Some("[a document was here; it cannot be sent to this model]".into()),
+                    ),
+                };
+                if !what.is_empty() && !lost.contains(&what) {
+                    lost.push(what);
+                }
+                let title = block["title"].as_str().filter(|t| !t.is_empty());
+                let about: Vec<&str> = title.into_iter().chain(context).collect();
+                let mut out = vec![];
+                if !about.is_empty() {
+                    out.push(text(format!("Document: {}", about.join("\n"))));
+                }
+                out.push(match note {
+                    Some(note) => text(note),
+                    None => block.clone(),
+                });
+                out
+            }
+        };
+        blocks.extend(out);
+        // The client's cache marker stays at the end of what the block became.
+        if let Some(last) = blocks.last_mut() {
+            *last = completions::marked(last.take(), &block);
+        }
+    }
+}
 
 /// Names of the tools a harness withdrew mid-conversation (`tool_removal` in a system message) and did not add
 /// back after, which a translated request leaves out of its `tools`.
@@ -294,6 +424,10 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         Api::Gemini => "gemini",
         _ => "responses",
     };
+    // Checked as it is sent.
+    let mut sent = body.clone();
+    out.dropped = unfold_documents(&mut sent, api, true);
+    let body = &sent;
     for b in blocks_of(body) {
         let kind = b["type"].as_str().unwrap_or("");
         if !kind.is_empty() && !CARRIED_BLOCKS.contains(&kind) && !SKIPPED_BLOCKS.contains(&kind) {
@@ -321,7 +455,7 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
                 if t == "tool_reference" {
                     // It only surfaces a tool of `tools`, which the target has already seen.
                     drop_once(&mut out, "tool_reference");
-                } else if t != "text" && t != "image" {
+                } else if t != "text" && !is_media(inner) {
                     out.refused = Some(format!(
                         "a \"{t}\" block inside a tool result cannot be sent to a `{target}` provider yet"
                     ));
@@ -417,9 +551,24 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
             "emulated: an `<invoke>` or GLM `<tool_call>` call to an offered tool is made; else the turn ends in an overloaded error, which the harness retries",
         ),
         (
-            "documents, search results, other block types",
-            "refused: no translation yet",
+            "PDF documents",
+            match api {
+                Api::Responses => {
+                    "native: an input_file, left out and logged when the provider refuses it"
+                }
+                Api::Gemini => {
+                    "native: inline data, left out and logged when the provider refuses it"
+                }
+                _ => {
+                    "native: a file part, left out and logged when the provider refuses it; one given by URL goes as its URL"
+                }
+            },
         ),
+        (
+            "text documents and search results",
+            "emulated: sent as text, with their title and source; citations are dropped, and logged",
+        ),
+        ("other block types", "refused: no translation yet"),
         (
             "server tools (web search and the like)",
             "dropped, and logged; refused when the request has no other tool",
@@ -585,18 +734,18 @@ mod tests {
 
     #[test]
     fn a_block_with_no_translation_is_refused_and_one_that_is_only_a_record_is_not() {
-        let doc = json!({ "messages": [{ "role": "user", "content": [{ "type": "document", "source": {} }] }] });
+        let odd = json!({ "messages": [{ "role": "user", "content": [{ "type": "container_upload", "file_id": "f" }] }] });
         assert!(
-            gaps(&doc, Api::Chat, false)
+            gaps(&odd, Api::Chat, false)
                 .refused
                 .unwrap()
-                .contains("document")
+                .contains("container_upload")
         );
         let record = json!({ "messages": [{ "role": "assistant", "content": [
             { "type": "redacted_thinking", "data": "x" }, { "type": "server_tool_use", "id": "1" },
             { "type": "text", "text": "hi" }] }] });
         assert_eq!(gaps(&record, Api::Chat, false), Gaps::default());
-        assert_eq!(gaps(&doc, Api::Messages, false), Gaps::default());
+        assert_eq!(gaps(&odd, Api::Messages, false), Gaps::default());
     }
 
     #[test]
@@ -674,21 +823,130 @@ mod tests {
         );
     }
 
+    /// A PDF, a text document and a search result, at the top of a turn and in a tool result.
+    fn documents() -> Value {
+        let pdf = json!({ "type": "document", "title": "notes", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } });
+        let text = json!({ "type": "document", "title": "a.txt", "context": "ctx", "citations": { "enabled": true },
+            "source": { "type": "text", "media_type": "text/plain", "data": "grass is green" } });
+        let found = json!({ "type": "search_result", "source": "http://s", "title": "S", "content": [{ "type": "text", "text": "sky is blue" }],
+            "cache_control": { "type": "ephemeral" } });
+        json!({ "messages": [
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "t", "name": "read", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [pdf.clone(), text] }, pdf, found] }] })
+    }
+
     #[test]
-    fn a_tool_result_may_hold_images_but_not_documents() {
-        let with = |inner: Value| {
-            json!({ "messages": [{ "role": "user", "content": [
-            { "type": "tool_result", "tool_use_id": "t", "content": [inner] }] }] })
-        };
+    fn documents_reach_every_api_as_files_and_text() {
+        let body = documents();
+        for api in [Api::Chat, Api::Responses, Api::Gemini] {
+            let gaps = gaps(&body, api, false);
+            assert!(gaps.refused.is_none(), "{:?}", gaps.refused);
+            assert!(gaps.dropped.contains(&"citations"), "{:?}", gaps.dropped);
+            let mut sent = body.clone();
+            assert_eq!(unfold_documents(&mut sent, api, true), ["citations"]);
+            let out = match api {
+                Api::Chat => chat::request(&sent, "m", false),
+                Api::Responses => responses::request(&sent, "m"),
+                _ => gemini::request(&sent),
+            }
+            .to_string();
+            // The PDF twice: in the result's message and in the user's own.
+            assert_eq!(out.matches("JVBE").count(), 2, "{out}");
+            for text in [
+                "grass is green",
+                "sky is blue",
+                "<document title=",
+                "ctx",
+                "http://s",
+            ] {
+                assert!(out.contains(text), "{api:?}: {text}: {out}");
+            }
+        }
+        // The exact parts.
+        let mut sent = body.clone();
+        unfold_documents(&mut sent, Api::Chat, true);
+        let messages = chat::request(&sent, "m", false)["messages"].clone();
+        assert_eq!(messages[1]["role"], "tool");
         assert!(
-            gaps(&with(json!({ "type": "image" })), Api::Chat, false)
-                .refused
-                .is_none()
+            messages[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("<document title=\"a.txt\">\nctx\ngrass is green\n</document>")
+        );
+        assert_eq!(
+            messages[2]["content"][0]["text"],
+            "File from the tool result above:"
+        );
+        assert_eq!(
+            messages[2]["content"][1]["file"],
+            json!({ "filename": "notes.pdf", "file_data": "data:application/pdf;base64,JVBE" })
+        );
+        assert_eq!(messages[3]["content"][1]["type"], "file");
+        let mut sent = body.clone();
+        unfold_documents(&mut sent, Api::Responses, true);
+        let input = responses::request(&sent, "m")["input"].clone();
+        assert_eq!(
+            input[3]["content"][1],
+            json!({ "type": "input_file", "filename": "notes.pdf", "file_data": "data:application/pdf;base64,JVBE" })
+        );
+        let mut sent = body.clone();
+        unfold_documents(&mut sent, Api::Gemini, true);
+        let contents = gemini::request(&sent)["contents"].clone();
+        assert_eq!(
+            contents[1]["parts"][0]["functionResponse"]["parts"][0]["inlineData"],
+            json!({ "mimeType": "application/pdf", "data": "JVBE" })
+        );
+    }
+
+    #[test]
+    fn a_provider_that_takes_no_files_is_told_of_them_instead() {
+        let mut sent = documents();
+        assert_eq!(
+            unfold_documents(&mut sent, Api::Chat, false),
+            ["documents", "citations"]
+        );
+        let out = chat::request(&sent, "m", false).to_string();
+        assert!(
+            !out.contains("JVBE") && out.contains("does not take files"),
+            "{out}"
         );
         assert!(
-            gaps(&with(json!({ "type": "document" })), Api::Chat, false)
-                .refused
-                .is_some()
+            out.contains("Document: notes") && out.contains("grass is green"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_document_by_url_or_file_id() {
+        let at = |source: Value| json!({ "messages": [{ "role": "user", "content": [{ "type": "document", "source": source }] }] });
+        let url = at(json!({ "type": "url", "url": "http://x/y" }));
+        let file = at(json!({ "type": "file", "file_id": "f" }));
+        assert_eq!(gaps(&url, Api::Chat, false).dropped, ["URL documents"]);
+        for api in [Api::Responses, Api::Gemini] {
+            assert!(gaps(&url, api, false).dropped.is_empty());
+        }
+        for api in [Api::Chat, Api::Responses, Api::Gemini] {
+            assert_eq!(gaps(&file, api, false).dropped, ["file documents"]);
+        }
+        let mut sent = url.clone();
+        unfold_documents(&mut sent, Api::Responses, true);
+        assert_eq!(
+            responses::request(&sent, "m")["input"][0]["content"][0],
+            json!({ "type": "input_file", "file_url": "http://x/y" })
+        );
+        let mut sent = url.clone();
+        unfold_documents(&mut sent, Api::Gemini, true);
+        assert_eq!(
+            gemini::request(&sent)["contents"][0]["parts"][0]["fileData"]["mimeType"],
+            "application/pdf"
+        );
+        let mut sent = url;
+        unfold_documents(&mut sent, Api::Chat, true);
+        assert!(
+            chat::request(&sent, "m", false)["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("http://x/y")
         );
     }
 }

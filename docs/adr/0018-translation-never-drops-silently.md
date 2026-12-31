@@ -195,3 +195,24 @@ session store of the router. A feature that needs memory gets an ADR first.
   - It is decided on the body as it is sent, after the config's `body` and `drop`. A `thinking` of the config's, or of a
     reasoning setup, keeps its type and gets the `display` if it has none. `disabled` and `between_tools` refuse one, so
     the summary is logged instead, as it is with `"drop": ["thinking"]`.
+
+## Addendum, 2026-12-31
+
+- Refusing `document` and `search_result` blocks did not stop at the request that brought one: harnesses send the whole
+  history with every turn, so after one PDF read on a translated model every later request was a 400. They are carried
+  now. A text or content document and a search result are text between `<document>` or `<search_result>` tags, with
+  title, source and context. A PDF is the file part each API has:
+  [`input_file`](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_input_file_param.py)
+  on Responses, [`file`](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_content_part_param.py)
+  on Chat Completions (PDF only, and no URL), `inlineData` on Gemini.
+- Not every provider takes a file: [Ollama](https://github.com/ollama/ollama/blob/main/openai/openai.go) answers
+  `invalid message format`, a 400 that names nothing, and Ollama lists
+  [text and image parts only](https://docs.ollama.com/api/openai-compatibility). A setting like `vision` would still end
+  the session until someone found it, so there is none: a request with a PDF that is refused (400, 413, 415, 422) is
+  sent again with a note in the PDF's place, and `dropped` says `documents`. Nothing is remembered, so such a
+  conversation is sent twice each turn; remember it per model if the audit log shows many. A provider that accepts
+  the part and ignores it cannot be detected.
+- Codex 0.180.0 sends no file:
+  [`ContentItem`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) has no
+  `input_file`. One from another Responses client is still left out and logged.
+
