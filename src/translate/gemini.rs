@@ -41,8 +41,9 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-/// An image as a part. A URL is only passed on when its name says what it is: the API wants the type.
-fn image(block: &Value, lost: &mut Vec<&'static str>) -> Option<Value> {
+/// An image, or a document's file, as a part. An image's URL is only passed on when its name says what it is: the API
+/// wants the type.
+fn media(block: &Value, lost: &mut Vec<&'static str>) -> Option<Value> {
     let src = &block["source"];
     match src["type"].as_str()? {
         "base64" => {
@@ -51,13 +52,18 @@ fn image(block: &Value, lost: &mut Vec<&'static str>) -> Option<Value> {
         "url" => {
             let url = src["url"].as_str()?;
             let path = url.split(['?', '#']).next().unwrap_or(url);
-            let kind = match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
-                "png" => "image/png",
-                "jpg" | "jpeg" => "image/jpeg",
-                "webp" => "image/webp",
-                _ => {
-                    note(lost, "URL images");
-                    return None;
+            let kind = if block["type"] == "document" {
+                // The only file a Messages document has by URL.
+                "application/pdf"
+            } else {
+                match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    _ => {
+                        note(lost, "URL images");
+                        return None;
+                    }
                 }
             };
             Some(json!({ "fileData": { "mimeType": kind, "fileUri": url } }))
@@ -158,8 +164,8 @@ fn translate(body: &Value) -> (Value, Vec<&'static str>) {
                         turns.push(json!({ "text": t }));
                     }
                 }
-                "image" => {
-                    if let Some(part) = image(&b, &mut turns.lost) {
+                "image" | "document" => {
+                    if let Some(part) = media(&b, &mut turns.lost) {
                         turns.push(part);
                     }
                 }
@@ -197,14 +203,14 @@ fn translate(body: &Value) -> (Value, Vec<&'static str>) {
                     };
                     let mut response = json!({ "id": id, "name": names.get(id).map_or("tool", String::as_str),
                         "response": { key: text_of(&b["content"]) } });
-                    let mut images = vec![];
+                    let mut parts = vec![];
                     for p in b["content"].as_array().into_iter().flatten() {
-                        if p["type"] == "image" {
-                            images.extend(image(p, &mut turns.lost));
+                        if super::is_media(p) {
+                            parts.extend(media(p, &mut turns.lost));
                         }
                     }
-                    if !images.is_empty() {
-                        response["parts"] = json!(images);
+                    if !parts.is_empty() {
+                        response["parts"] = json!(parts);
                     }
                     turns.push(json!({ "functionResponse": response }));
                 }

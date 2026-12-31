@@ -433,7 +433,9 @@ pub(super) fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
         ));
     }
     next.push("check your models: mmate check".into());
-    next.push("start a harness on them: mmate claude, mmate codex or mmate copilot".into());
+    next.push(
+        "start a harness on them: mmate claude, mmate codex, mmate copilot or mmate agy".into(),
+    );
     next.extend(path_step());
     println!("\nNext:");
     for (i, step) in next.iter().enumerate() {

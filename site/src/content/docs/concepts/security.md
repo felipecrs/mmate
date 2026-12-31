@@ -102,8 +102,14 @@ This is the same change you could make by hand. `mmate uninstall desktop` puts b
 
 The extension sends the router the text around your cursor, the open files most like it and your
 recent edits, to build a completion or a next edit. The router sends them to the model you chose for
-that. There is no mmate server: nothing goes to the author. The extension starts its processes
-hidden and holds one `mmate attach` command, nothing else.
+that. Files that hold secrets, and VS Code's settings, are [left out](/harnesses/vscode/#files-left-out):
+`.env` files, private keys, credential files and the rest of `mmate.exclude`.
+
+The list is by file name, so a key pasted into any other file is sent like the rest of it. Chat sends
+what you attach and what an agent reads or its tools return, screenshots included, whatever the list says.
+
+There is no mmate server: nothing goes to the author. The extension starts its processes hidden and
+holds one `mmate attach` command, nothing else.
 
 ## Reporting a problem
 
