@@ -3291,28 +3291,42 @@ fn serve_with(state: Arc<App>) -> (Router, Arc<App>) {
     )
 }
 
-/// Reloads the config whenever the file at `path` changes (checked every `every`). A file that
-/// no longer parses is reported once and ignored: the router keeps serving the config it has.
+/// Reloads the config whenever the file at `path` changes, or what it takes from Codex's files does: a sign-in, or
+/// the account's model list (checked every `every`). A file that no longer parses is reported once and ignored: the
+/// router keeps serving the config it has.
 pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Duration) {
-    let stamp = || {
-        std::fs::metadata(&path)
-            .ok()
-            .map(|m| (m.modified().ok(), m.len()))
+    let [auth, models] = crate::chatgpt::files();
+    let stamps = || {
+        [&path, &auth, &models].map(|file| {
+            std::fs::metadata(file)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()))
+        })
     };
-    let mut seen = stamp();
+    let mut seen = stamps();
+    let mut said = String::new();
     loop {
         tokio::time::sleep(every).await;
-        let now = stamp();
-        if now == seen {
+        let now = stamps();
+        let edited = now[0] != seen[0];
+        // A file of Codex's caught half way says nothing yet: look again next time.
+        if now == seen || (!edited && !crate::chatgpt::whole()) {
             continue;
         }
         seen = now;
         match Config::load(&path) {
+            // Codex also writes its files for a new token, and to note when it last asked for the list.
+            Ok(cfg) if !edited && cfg.codex_login == app.cfg().codex_login => {}
             Ok(cfg) => {
                 app.reload(cfg);
                 eprintln!("mmate: reloaded {}", path.display());
             }
-            Err(e) => eprintln!("mmate: keeping the previous config, {e}"),
+            // Codex writing again does not repeat what an edit already said.
+            Err(e) if edited || e != said => {
+                eprintln!("mmate: keeping the previous config, {e}");
+                said = e;
+            }
+            Err(_) => {}
         }
     }
 }

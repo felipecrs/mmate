@@ -12,6 +12,19 @@ fn codex_home() -> PathBuf {
         .unwrap_or_else(|| home().join(".codex"))
 }
 
+/// The files of Codex that `merge` reads: its login, and its account's models.
+pub fn files() -> [PathBuf; 2] {
+    ["auth.json", "models_cache.json"].map(|name| codex_home().join(name))
+}
+
+/// Whether neither is half written: Codex rewrites them in place.
+pub fn whole() -> bool {
+    files().iter().all(|file| match std::fs::read(file) {
+        Ok(text) => serde_json::from_slice::<serde::de::IgnoredAny>(&text).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+
 /// Whether Codex's login file holds a ChatGPT sign-in. It may hold an API key beside its tokens.
 pub fn signed_in() -> bool {
     std::fs::read_to_string(codex_home().join("auth.json"))
@@ -88,7 +101,8 @@ pub fn merge(config: &mut Config) {
     }
     // A Codex signed in with an API key has no model list of its own: `native` mode sends what Codex
     // asks for to the OpenAI API with that key.
-    if crate::auth::codex_api_key().is_some()
+    let api_key = crate::auth::codex_api_key().is_some();
+    if api_key
         && let Ok(p) = serde_json::from_value::<Provider>(json!({
             "api": "responses",
             "baseUrl": "https://api.openai.com/v1",
@@ -98,19 +112,21 @@ pub fn merge(config: &mut Config) {
     {
         config.providers.entry("codex-api".into()).or_insert(p);
     }
-    if !signed_in() {
-        return;
-    }
     // A fresh sign-in has no list cached yet. Its backend is there all the same, to ask for one.
-    let list = std::fs::read_to_string(codex_home().join("models_cache.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .unwrap_or_default();
-    merge_list(config, &list);
+    let built = signed_in().then(|| {
+        let list = std::fs::read_to_string(codex_home().join("models_cache.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .unwrap_or_default();
+        build(&list)
+    });
+    config.codex_login = json!([api_key, built]);
+    if let Some(built) = built {
+        merge_built(config, &built);
+    }
 }
 
-fn merge_list(config: &mut Config, list: &Value) {
-    let built = build(list);
+fn merge_built(config: &mut Config, built: &Value) {
     if let Ok(p) = serde_json::from_value::<Provider>(built["provider"].clone()) {
         config.providers.entry("codex".into()).or_insert(p);
     }

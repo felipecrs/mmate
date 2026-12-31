@@ -76,7 +76,8 @@ cannot read a moved key.
 Run `codex login`, and the models of your ChatGPT plan are listed as `codex/<model>` with no
 config at all. `"sources": { "codex": false }` turns that off. Request bodies are sent
 zstd-compressed, which the backend needs for long conversations. Claude Code on these models
-answers, runs tools and hits the prompt cache.
+answers, runs tools and hits the prompt cache. A running router picks up a new sign-in and a changed
+model list by itself.
 
 To define the provider yourself:
 
