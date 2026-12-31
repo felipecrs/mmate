@@ -144,13 +144,8 @@ fn tool_use(call: &Value) -> Result<Value, String> {
     if function["name"].as_str().is_none() {
         return Err("only function tool calls are supported".into());
     }
-    let arguments = function["arguments"].as_str().unwrap_or_default();
-    // Arguments a model got wrong are part of the conversation too: they go as text in the input.
-    let input = match serde_json::from_str::<Value>(arguments) {
-        Ok(v @ Value::Object(_)) => v,
-        _ if arguments.trim().is_empty() => json!({}),
-        _ => json!({ "invalid_arguments": arguments }),
-    };
+    // Arguments a model got wrong are part of the conversation too.
+    let input = super::object_input(function["arguments"].as_str().unwrap_or_default());
     Ok(json!({ "type": "tool_use", "id": call["id"], "name": function["name"], "input": input }))
 }
 

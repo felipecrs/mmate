@@ -53,5 +53,7 @@ all optional:
 | not streamed, `"input": "<the text>"` | not run | the same error as streamed |
 | not streamed, `"input": {"invalid_arguments": "<the text>"}` | run with that object | its result |
 
-The wrapper is how a chat client's history keeps such arguments (`translate::completions`), and is wrong in a reply. A
-chat or Codex client gets the text back as its `arguments`, and the judge reads it as `Null`, as for a stream.
+The wrapper is wrong in a reply and right in a request, where every provider wants an object: an `input` that comes back
+as the string, or a Codex or chat client's `arguments` that are not an object, go as
+`{"invalid_arguments": "<the text>"}` (`translate::object_input`). A chat or Codex client gets the text back as its
+`arguments`, and the judge reads it as `Null`, as for a stream.
