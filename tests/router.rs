@@ -1189,11 +1189,8 @@ async fn a_failed_model_of_codexs_goes_to_its_own_login() {
     // Takes connections and never answers one.
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hung = silent.local_addr().unwrap();
-    // Nothing listens here any more.
-    let closed = {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
-    };
+    // Nothing listens here. Not a port bound and freed: another test's server could be given it, and the request.
+    let closed: SocketAddr = "127.0.0.1:1".parse().unwrap();
     // Says something and then breaks.
     let breaking = {
         let chunk = r#"{"choices":[{"delta":{"content":"half"}}]}"#;
@@ -1621,9 +1618,7 @@ async fn the_router_works_as_the_proxy_of_the_anthropic_api_and_of_other_plain_h
     assert_eq!(res.status(), 502);
 
     // A host that is not there is a 502 that names it, not a hang.
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gone_addr = gone.local_addr().unwrap();
-    drop(gone);
+    let gone_addr = "127.0.0.1:1";
     let res = via
         .get(format!("http://{gone_addr}/"))
         .send()
@@ -2067,9 +2062,7 @@ async fn a_connect_is_a_tunnel_to_the_host_it_names() {
     }
 
     // A host that is not there is a 502 that names it.
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let gone_addr = gone.local_addr().unwrap();
-    drop(gone);
+    let gone_addr = "127.0.0.1:1";
     let mut s = tokio::net::TcpStream::connect(r.router).await.unwrap();
     s.write_all(format!("CONNECT {gone_addr} HTTP/1.1\r\nhost: {gone_addr}\r\n\r\n").as_bytes())
         .await
