@@ -4435,3 +4435,125 @@ async fn a_finished_turn_is_checked_and_a_failed_check_writes_none_of_its_text()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Codex's request to a Responses provider is passed through, with the provider's and the model's settings all the same.
+#[tokio::test]
+async fn a_responses_passthrough_takes_the_configs_settings() {
+    init();
+    let (gw, seen, _) = fake("gateway", false).await;
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": "", "sources": {{ "codex": false }},
+          "providers": {{ "g": {{ "api": "responses", "baseUrl": "http://{gw}/v1",
+            "initiatorHeader": "x-initiator", "visionHeader": "x-vision",
+            "body": {{ "provider": {{ "data_collection": "deny" }} }}, "drop": ["client_metadata"],
+            "replace": [{{ "find": "SECRET", "with": "[redacted]" }}] }},
+            "k": {{ "api": "responses", "baseUrl": "http://{gw}/v1", "sessionBody": "prompt_cache_key" }},
+            "n": {{ "api": "responses", "baseUrl": "http://{gw}/v1", "sessionBody": "user" }} }},
+          "models": {{
+            "blind": {{ "provider": "g", "id": "vendor/blind", "vision": false, "maxOutput": 100,
+              "reasoning": {{ "levels": ["low", "high"], "effort": "low" }} }},
+            "routed": {{ "provider": "g", "id": "vendor/routed", "vision": false, "imageModel": "eyes" }},
+            "eyes": {{ "provider": "g", "id": "vendor/eyes" }},
+            "keyed": {{ "provider": "k", "id": "vendor/keyed" }},
+            "named": {{ "provider": "n", "id": "vendor/named" }} }} }}"#
+    ))
+    .unwrap();
+    let (router, _h) = router::spawn(cfg).await.unwrap();
+    let r = Rig {
+        router,
+        gateway: seen.clone(),
+        anthropic: Log::default(),
+        anthropic_dropped: Arc::default(),
+    };
+    let last = || {
+        let seen = seen.lock().unwrap();
+        let sent = seen.last().unwrap();
+        (sent.body.clone().unwrap(), sent.headers.clone())
+    };
+    let image = json!({ "type": "input_image", "image_url": "data:image/png;base64,AAAA" });
+    let note = json!({ "type": "input_text", "text": "[an image was here; this model cannot read images]" });
+    let user = |parts: Value| json!({ "type": "message", "role": "user", "content": parts });
+    let ask = user(json!([{ "type": "input_text", "text": "the SECRET plan" }, image]));
+
+    call(&r, "/v1/responses", json!({ "model": "blind", "input": [ask], "max_output_tokens": 5000,
+        "client_metadata": { "cwd": "SECRET" }, "reasoning": { "effort": "high", "summary": "auto" }, "store": false }))
+    .await;
+    let (body, headers) = last();
+    assert_eq!(
+        body,
+        json!({ "model": "vendor/blind",
+            "input": [user(json!([{ "type": "input_text", "text": "the [redacted] plan" }, note]))],
+            "max_output_tokens": 100, "reasoning": { "effort": "low", "summary": "auto" }, "store": false,
+            "provider": { "data_collection": "deny" } })
+    );
+    assert_eq!(headers.get("x-initiator").map(String::as_str), Some("user"));
+    assert_eq!(headers.get("x-vision").map(String::as_str), Some("true"));
+
+    let looked =
+        json!({ "type": "function_call", "call_id": "a", "name": "view", "arguments": "{}" });
+    let seen_it = json!({ "type": "function_call_output", "call_id": "a", "output": [image] });
+    call(
+        &r,
+        "/v1/responses",
+        json!({ "model": "blind", "input": [user(json!("look")), looked, seen_it] }),
+    )
+    .await;
+    let (body, headers) = last();
+    assert_eq!(body["input"][2]["output"], json!([note]));
+    assert_eq!(
+        headers.get("x-initiator").map(String::as_str),
+        Some("agent")
+    );
+
+    // Codex records a hook's context as a `developer` message, after the prompt or after a tool's result.
+    let hook = json!({ "type": "message", "role": "developer", "content": "a hook's note" });
+    for (input, who) in [
+        (json!([user(json!("look")), hook]), "user"),
+        (json!([user(json!("look")), looked, seen_it, hook]), "agent"),
+    ] {
+        call(
+            &r,
+            "/v1/responses",
+            json!({ "model": "blind", "input": input }),
+        )
+        .await;
+        assert_eq!(last().1.get("x-initiator").map(String::as_str), Some(who));
+    }
+
+    call(
+        &r,
+        "/v1/responses",
+        json!({ "model": "routed", "input": [user(json!([image]))] }),
+    )
+    .await;
+    let (body, _) = last();
+    assert_eq!(body["model"], "vendor/eyes");
+    assert_eq!(body["input"][0]["content"], json!([image]));
+
+    // Codex chooses its cache key apart from its session header, and may send none: a `sessionBody` of that field
+    // leaves it so, and any other field still gets the conversation's id.
+    for (model, key) in [
+        ("keyed", Some("guardian:parent")),
+        ("keyed", None),
+        ("named", None),
+    ] {
+        let mut body = json!({ "model": model, "input": "hi" });
+        if let Some(key) = key {
+            body["prompt_cache_key"] = json!(key);
+        }
+        client()
+            .post(format!("http://{}/v1/responses", r.router))
+            .header("content-type", "application/json")
+            .header("session-id", "root-session")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let (sent, _) = last();
+        assert_eq!(sent["prompt_cache_key"].as_str(), key);
+        assert_eq!(
+            sent["user"].as_str(),
+            (model == "named").then_some("root-session")
+        );
+    }
+}
