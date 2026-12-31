@@ -30,6 +30,8 @@ are mmate's.
 - `--effort` sets the [reasoning level](/guides/reasoning-effort/), mapped to the model's own.
 - `agy` runs with `--no-server`, so it never joins a shared `agy` server, which has its own settings and may be signed
   in to Google. `mmate agy --server` is refused.
+- Web search does not work: `agy`'s `search_web` has Google run the search, which the router refuses. The model gets
+  that error and carries on.
 - Subcommands that ask no model (`agy login`, `agy mcp`, `agy plugin`, `agy update` and the like) run as they are.
 - Commands that `agy` runs inherit its environment: `GEMINI_API_KEY=mmate` and the router's `GOOGLE_GEMINI_BASE_URL`.
   A program among them that calls the Gemini API goes to your router too.
@@ -43,7 +45,7 @@ are mmate's.
 Without `model`, `agy` starts on `defaultModel` ([The default model](/models/#the-default-model)).
 
 `agy` also asks for Gemini models of its own, such as `gemini-3.1-flash-lite` for a subagent. They go to the model
-`models` names for them, else to `model`. They are never sent to Google.
+`models` names for them, else to `model`, even when a provider of yours has a model with that id.
 
 ## Native mode
 

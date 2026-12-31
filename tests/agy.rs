@@ -100,6 +100,16 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let done = body.to_string().contains(RESULT);
     log.lock().unwrap().push((path.clone(), body.clone()));
+    if body.to_string().contains("OVERLOAD") {
+        return Response::builder()
+            .status(529)
+            .header("retry-after", "7")
+            .body(Body::from(
+                json!({ "type": "error", "error": { "type": "overloaded_error", "message": "Overloaded" } })
+                    .to_string(),
+            ))
+            .unwrap();
+    }
     // A Messages or chat request with no `stream` wants one whole reply.
     let whole =
         (path.starts_with("/anthropic") || path.starts_with("/chat")) && body["stream"] != true;
@@ -285,6 +295,98 @@ async fn agy_runs_a_tool_on_a_model_of_every_api() {
             && l["model"] == "gemini-3.1-flash-lite"
             && l["handle"] == "c"),
         "{lines:?}"
+    );
+    let _ = std::fs::remove_file(audit);
+}
+
+#[tokio::test]
+async fn agys_own_names_limits_efforts_and_errors() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-agy-names-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{
+                "claude": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }},
+                "local": {{ "api": "chat", "baseUrl": "{base}/chat/v1", "discover": false }},
+                "google": {{ "api": "gemini", "baseUrl": "{base}/gemini/v1beta", "discover": false }} }},
+              "models": {{
+                "o": {{ "provider": "claude", "id": "claude-opus-4-8", "maxOutput": 64000 }},
+                "c": {{ "provider": "local", "id": "vendor/c" }},
+                "gemini-own": {{ "provider": "google", "id": "gemini-y" }},
+                "provider/google/gemini-3.1-flash-lite": {{ "provider": "google", "id": "gemini-3.1-flash-lite" }} }},
+              "harnesses": {{ "agy": {{ "model": "c", "models": {{ "gemini-mapped": "o" }} }} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    // The reply, and the path and body the provider got.
+    let ask = async |model: &str, text: &str, config: Value| {
+        let res = client
+            .post(format!(
+                "http://{router}/v1beta/models/{model}:streamGenerateContent?alt=sse"
+            ))
+            .header("content-type", "application/json")
+            .body(json!({ "contents": [{ "role": "user", "parts": [{ "text": text }] }], "generationConfig": config }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let (status, headers) = (res.status().as_u16(), res.headers().clone());
+        let body = res.text().await.unwrap();
+        let (path, sent) = log.lock().unwrap().last().unwrap().clone();
+        (status, headers, body, path, sent)
+    };
+
+    // A provider's model with the upstream id of one of `agy`'s own does not take it from `harnesses.agy.model`.
+    let (status, .., path, _) = ask("gemini-3.1-flash-lite", "hi", json!({})).await;
+    assert_eq!((status, path.as_str()), (200, "/chat/v1/chat/completions"));
+    // One whose handle is that very name does.
+    let (status, .., path, _) = ask("gemini-own", "hi", json!({})).await;
+    assert_eq!(status, 200);
+    assert!(path.starts_with("/gemini/"), "{path}");
+
+    // `harnesses.agy.models`, on a Claude that thinks adaptively, asked for no more than its `maxOutput`.
+    let asks = json!({ "maxOutputTokens": 65536,
+        "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "HIGH" } });
+    let (status, _, body, path, sent) = ask("gemini-mapped", "hi", asks.clone()).await;
+    assert_eq!(
+        (status, path.as_str()),
+        (200, "/anthropic/v1/messages"),
+        "{body}"
+    );
+    assert_eq!(sent["thinking"]["type"], "adaptive", "{sent}");
+    assert_eq!(sent["output_config"]["effort"], "high", "{sent}");
+    assert_eq!(sent["max_tokens"], 64000, "{sent}");
+
+    // With no `maxOutput` it is asked for less than `agy` asks, and an effort it cannot take is logged.
+    let (status, .., sent) = ask("c", "hi", asks).await;
+    assert_eq!(status, 200);
+    assert_eq!(sent["max_tokens"], 32000, "{sent}");
+    assert!(sent["reasoning_effort"].is_null(), "{sent}");
+
+    // A provider's error comes back as Google's, where 529 is 503.
+    let (status, headers, body, ..) = ask("c", "OVERLOAD", json!({})).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (status, &body["error"]["status"]),
+        (503, &json!("UNAVAILABLE")),
+        "{body}"
+    );
+    assert!(body.to_string().contains("Overloaded"), "{body}");
+    assert_eq!(headers["retry-after"], "7");
+
+    let lines = std::fs::read_to_string(&audit).unwrap();
+    assert!(
+        lines.lines().any(|l| {
+            let l: Value = serde_json::from_str(l).unwrap();
+            l["handle"] == "c" && l["dropped"] == json!(["reasoning_effort"])
+        }),
+        "{lines}"
     );
     let _ = std::fs::remove_file(audit);
 }

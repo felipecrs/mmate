@@ -2032,6 +2032,16 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         }
         record.dropped = gaps.dropped;
         record.dropped.extend(client.dropped);
+        if parts.extensions.get::<FromGemini>().is_some() && effort_lost(&parsed, &r) {
+            record.dropped.push("reasoning_effort");
+        }
+    }
+    // `agy` always asks for 65,536 tokens, which a provider may refuse when nothing says its model writes that many.
+    if parts.extensions.get::<FromGemini>().is_some()
+        && r.model.max_output.is_none()
+        && parsed["max_tokens"].as_u64() > Some(DEFAULT_MAX_TOKENS)
+    {
+        parsed["max_tokens"] = json!(DEFAULT_MAX_TOKENS);
     }
     if crate::upstream::reads_as_claude(r.provider, r.model) {
         record
@@ -2608,6 +2618,10 @@ struct Unmarked;
 #[derive(Clone)]
 struct Summarized;
 
+/// The output limit asked for an `agy` request when nothing says what its model takes: what Claude Code asks for, and
+/// what the Codex and chat fronts send when their client gives none.
+const DEFAULT_MAX_TOKENS: u64 = 32_000;
+
 /// A request translated from a Gemini one, with the model name it asked for.
 #[derive(Clone)]
 struct FromGemini(String);
@@ -2647,11 +2661,13 @@ async fn gemini_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         .models
         .get(&asked)
         .map(String::as_str)
-        .or_else(|| cfg.resolve(&asked).map(|r| r.handle))
-        // `agy` asks for Gemini models of its own: for a subagent, or with no `--model`.
-        .or_else(|| {
-            cfg.default_for(settings.model.as_ref())
-                .filter(|_| asked.starts_with("gemini-"))
+        // `agy` asks for Gemini models of its own: for a subagent, or with no `--model`. A provider's model with
+        // the same upstream id does not take them: only a handle of that very name does.
+        .or_else(|| match asked.starts_with("gemini-") {
+            true => cfg
+                .canonical(&asked)
+                .or_else(|| cfg.default_for(settings.model.as_ref())),
+            false => cfg.resolve(&asked).map(|r| r.handle),
         });
     let Some(r) = model.and_then(|m| cfg.resolve(m)) else {
         return fail(
@@ -2954,6 +2970,17 @@ fn strip_sampling(body: &mut Value, refusal: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether the effort of a request translated from another API cannot reach `r`, so it is logged as dropped.
+fn effort_lost(anthropic: &Value, r: &crate::config::Resolved) -> bool {
+    match anthropic["output_config"]["effort"].as_str() {
+        // No way to turn reasoning off.
+        Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
+        // With no reasoning setup, only the Messages API is sent one.
+        Some(_) => r.provider.api != Api::Messages && r.model.reasoning.is_none(),
+        None => false,
+    }
+}
+
 /// The request of a chat client for a model on another API: asked of the router as an Anthropic one, and the
 /// reply turned back into a chat completion.
 async fn completions_pivot(
@@ -2969,16 +2996,7 @@ async fn completions_pivot(
     anthropic["model"] = json!(r.handle);
     let streaming = body["stream"] == true;
     anthropic["stream"] = json!(streaming);
-    let lost = match anthropic["output_config"]["effort"].as_str() {
-        // No way to turn reasoning off.
-        Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
-        // A Responses model with no reasoning setup is not sent the setting.
-        Some(_) => {
-            matches!(r.provider.api, Api::Responses | Api::Gemini) && r.model.reasoning.is_none()
-        }
-        None => false,
-    };
-    if lost {
+    if effort_lost(&anthropic, r) {
         dropped.push("reasoning_effort");
     }
     let mut headers = parts.headers.clone();

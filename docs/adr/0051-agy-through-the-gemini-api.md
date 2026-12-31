@@ -11,8 +11,10 @@ no front for that API. Its `gemini` translator goes the other way, from Claude t
 
 What `agy` 1.6.6 and 1.6.7 did against a stand-in, with every other request refused:
 
-- The only model request was `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`. No token count, no model
-  list, no request that was not streamed.
+- A turn is `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`, with no token count and no model list. The
+  one request that was not streamed is the `search_web` tool's: a `generateContent` on `gemini-3.1-flash-lite` with
+  `googleSearch` as its only tool.
+- Every turn asks for a `maxOutputTokens` of 65,536.
 - A tool's result comes back in a turn with `role: "model"`.
 - It merges the thoughts of a turn into one part, its text into another, and joins the thought signatures of the parts
   it merges, byte after byte. Each `functionCall` keeps its own.
@@ -41,7 +43,13 @@ What `agy` 1.6.6 and 1.6.7 did against a stand-in, with every other request refu
   refuses escaped too (with `?`, `#`, `\` or `%`) is left out of `agy`, with a warning.
 - A stream that ends before the model finished ends with an error, and so does a call whose arguments are not JSON.
 - A Gemini model that `harnesses.agy.models` does not name is answered by `harnesses.agy.model`, else `defaultModel`.
-  A 404 would break `agy`'s subagents, and no request can go to Google: the router has no Gemini pass-through.
+  A 404 would break `agy`'s subagents, and no request can go to Google: the router has no Gemini pass-through. Only a
+  handle of that very name comes before the default. A provider's model with the same upstream id does not, or a
+  `gemini` provider of the user's would be billed for every subagent.
+- `search_web` is refused with a 400, as any request whose only tools Google runs. `agy` gives its model that error as
+  the tool's result and carries on.
+- A model with no `maxOutput` is asked for at most 32,000 tokens, what Claude Code asks for: a provider may refuse
+  more, and every turn of `agy`'s would then fail.
 - `mmate agy` passes `--settings` with a file in mmate's state folder, not the JSON itself: a config with many models
   would not fit a Windows command line. A `--settings` of the caller's is merged into it, since `agy` takes one.
 - It passes `--no-server`, and refuses `--server`: a shared server keeps another session's settings.

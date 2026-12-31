@@ -112,9 +112,12 @@ included.
   text of a turn, so thinking between two pieces of text, which Claude writes only with server tools, moves ahead of
   them. Thinking of another model is left out and logged.
 - **Reasoning:** `thinkingLevel` (`agy --effort`) is mapped to the model's levels, and a `thinkingBudget` of 0 turns
-  reasoning off. A positive `thinkingBudget` is left out and logged.
+  reasoning off. Either is logged as dropped when the model has no way to take it, and so is a positive
+  `thinkingBudget`.
+- **Output limit:** `agy` asks for 65,536 tokens. A model with no `maxOutput` is asked for 32,000, and one with a
+  smaller `maxOutput` for that.
 - **Tools Google runs** (`googleSearch` and the like) are left out and logged, and the request is refused when that
-  would leave the model no tool.
+  would leave the model no tool. `agy`'s own web search is such a request.
 - **Refused:** `cachedContent`, audio and video, a file only Google can read, more than one candidate, log
   probabilities, and `allowedFunctionNames` that names no declared tool.
 - **Left out and logged:** `safetySettings`, `labels`, `serviceTier`, `store`, `seed`, the penalties,
