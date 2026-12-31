@@ -409,7 +409,7 @@ fn report(result: &Value, accept_edits: bool) -> Result<String, String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|d| d["display_name"].as_str().or_else(|| d["action"].as_str()))
+        .filter_map(|d| d["action"].as_str().or_else(|| d["display_name"].as_str()))
         .collect();
     let denied = denied.join(", ");
     let response = text("response");
