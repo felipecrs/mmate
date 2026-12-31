@@ -1,7 +1,7 @@
 //! OpenAI Responses as a client (Codex, the ChatGPT app) speaks it -> Anthropic Messages, and the
 //! Anthropic reply back as Responses events. Anthropic is the pivot: the router already turns an
 //! Anthropic request into whatever a provider speaks, so a Responses client reaches every model.
-//! A provider that speaks Responses is forwarded as is instead (see the router).
+//! A provider that speaks Responses gets the request passed through instead ([`crate::upstream::prepare_responses`]).
 
 use super::completions::{JSON_MODE, marked};
 use super::{Gaps, drop_once, only_server_tools};
@@ -68,7 +68,7 @@ pub fn unreadable_reasoning(error: &[u8]) -> bool {
         .any(|m| error.contains(m))
 }
 
-/// Takes what another model left in the conversation out of a request that goes to a Responses provider as it is: the
+/// Takes what another model left in the conversation out of a request passed through to a Responses provider: the
 /// thinking this router packed, or `all` reasoning, over which OpenAI refuses the request, and the ids this router
 /// gave, which repeat. What was left out, as `dropped` in the audit log has it.
 pub fn only_its_own(body: &mut Value, all: bool) -> Vec<&'static str> {
