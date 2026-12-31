@@ -6,7 +6,7 @@ sidebar:
 ---
 
 Claude Code has five effort levels: `low`, `medium`, `high`, `xhigh` and `max`, and VS Code's model
-picker shows an effort menu for a model with `reasoning` levels. Most providers grade effort on one
+picker shows an effort menu for a model with `reasoning` levels, as [Copilot CLI](/harnesses/copilot-cli/) does for most of them. Most providers grade effort on one
 API only, and with levels of their own. A model's `reasoning` says how to translate.
 
 ```jsonc partial
