@@ -2,7 +2,7 @@
 title: Chat Completions
 description: Use your models from any program that speaks only the OpenAI Chat Completions API, such as Opensky.
 sidebar:
-  order: 5
+  order: 6
 ---
 
 A program that speaks only the [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),

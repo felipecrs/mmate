@@ -203,7 +203,7 @@ router. To have plain `claude` do the same:
 mmate install shims
 ```
 
-It writes shims named `claude`, `codex` and `copilot` in a folder of mmate's own, and prints the
+It writes shims named `claude`, `codex`, `copilot` and `agy` in a folder of mmate's own, and prints the
 line that puts that folder first on your `PATH`. `MMATE_BYPASS=1 claude` runs the real harness without
 mmate.
 

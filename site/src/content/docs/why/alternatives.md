@@ -10,7 +10,7 @@ you rely on a row: they change.
 
 | | Base URL or provider setting, by hand | claude-code-router | LiteLLM | mmate |
 |-|-|-|-|-|
-| Harnesses it serves | One harness per setting | Claude Code, Codex, OpenCode and other listed clients | Any client that speaks its Anthropic or OpenAI endpoints | Claude Code, Codex, Copilot CLI and VS Code |
+| Harnesses it serves | One harness per setting | Claude Code, Codex, OpenCode and other listed clients | Any client that speaks its Anthropic or OpenAI endpoints | Claude Code, Codex, Copilot CLI, Antigravity CLI and VS Code |
 | Runs as | Nothing | A local gateway on `127.0.0.1:3456`, as an app or an npm CLI (Node.js 22+) | A self-hosted gateway. Its setup steps use Docker, Helm or Terraform, and a Postgres database for keys, spend and logs | One Rust binary, started when a session needs it |
 | Translates between APIs | No: the endpoint must speak the harness's API | Yes, across OpenAI, Anthropic and Gemini formats | Yes, behind `/v1/messages` and `/v1/responses` | Yes: Anthropic Messages, OpenAI chat completions and Responses, and Gemini |
 | Fallback models | No | Yes, ordered | Yes | Yes |
@@ -30,6 +30,9 @@ endpoint that already speaks its API is all you need.
   endpoint must speak OpenAI Responses.
 - **GitHub Copilot CLI** takes a `providers.json` for custom models, with provider types `openai`,
   `azure` and `anthropic`.
+- **Antigravity CLI** takes `GOOGLE_GEMINI_BASE_URL` in its
+  [API-key mode](https://antigravity.google/docs/install/#using-a-gemini-api-key), so the endpoint must speak the
+  Gemini API.
 - **VS Code** has a Custom Endpoint provider for Chat Completions, Responses and Anthropic
   Messages. GitHub's documentation says custom models apply to the chat experience and utility
   tasks only: inline suggestions still use GitHub's own models.

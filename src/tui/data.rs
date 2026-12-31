@@ -324,7 +324,7 @@ pub fn build(i: Inputs) -> Snapshot {
         b.1 += u64::from(!r.ok);
     }
 
-    let routes: Vec<(&'static str, Mode)> = ["claude", "codex", "copilot"]
+    let routes: Vec<(&'static str, Mode)> = ["claude", "codex", "copilot", "agy"]
         .into_iter()
         .map(|h| (h, mmate::mode::effective(h, None)))
         .collect();
@@ -408,8 +408,8 @@ fn sessions(reqs: &[Req]) -> Vec<Session> {
     }
     let mut out: Vec<Session> = by.into_values().collect();
     for s in &mut out {
-        // Which harness's route files apply: the three that have one, else Claude Code's.
-        let harness = if matches!(s.harness.as_str(), "codex" | "copilot") {
+        // Which harness's route files apply: those that have one, else Claude Code's.
+        let harness = if matches!(s.harness.as_str(), "codex" | "copilot" | "agy") {
             s.harness.as_str()
         } else {
             "claude"
@@ -800,6 +800,7 @@ pub fn route_harness(harness: &str) -> &'static str {
     match harness {
         "codex" => "codex",
         "copilot" => "copilot",
+        "agy" => "agy",
         _ => "claude",
     }
 }

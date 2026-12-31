@@ -44,8 +44,8 @@ speaks:
 | `responses` | OpenAI Responses, at `<baseUrl>/responses` | The ChatGPT backend, and Responses-only gateways. |
 | `gemini` | Google's Gemini API ([`generateContent`](https://ai.google.dev/api/generate-content)), at `<baseUrl>/models/<model>` | [Google's own API](/models/custom/#google-gemini) and gateways that serve it. Requests and replies are translated. |
 
-Claude Code and Copilot CLI speak the Messages API to the router, and Codex speaks Responses. Each
-can reach a model on any API.
+Claude Code and Copilot CLI speak the Messages API to the router, Codex speaks Responses, and `agy`
+Google's Gemini API. Each can reach a model on any API.
 
 ## Credentials
 

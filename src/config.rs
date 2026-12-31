@@ -545,6 +545,9 @@ pub struct Harnesses {
     /// GitHub Copilot CLI.
     #[serde(default)]
     pub copilot: crate::options::CopilotSettings,
+    /// Antigravity CLI (`agy`), in API-key mode.
+    #[serde(default)]
+    pub agy: crate::options::AgySettings,
     #[serde(default)]
     pub vscode: crate::vscode_plan::VscodeSettings,
 }
@@ -1079,6 +1082,15 @@ impl Config {
                 .as_mut()
                 .map(|m| ("harnesses.copilot.model".into(), m)),
         );
+        out.extend(
+            t.agy
+                .model
+                .as_mut()
+                .map(|m| ("harnesses.agy.model".into(), m)),
+        );
+        for (k, v) in t.agy.models.iter_mut() {
+            out.push((format!("harnesses.agy.models.{k}"), v));
+        }
         for (role, h) in t.vscode.roles.each_mut() {
             if let Some(h) = h {
                 out.push((format!("harnesses.vscode.roles.{role}"), h));
@@ -1533,6 +1545,10 @@ mod tests {
             (
                 r#""harnesses": { "copilot": { "model": "zz" } }"#,
                 "harnesses.copilot.model",
+            ),
+            (
+                r#""harnesses": { "agy": { "models": { "gemini-x": "zz" } } }"#,
+                "harnesses.agy.models.gemini-x",
             ),
         ] {
             assert!(with(setting).unwrap_err().starts_with(path), "{setting}");

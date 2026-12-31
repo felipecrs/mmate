@@ -14,11 +14,13 @@ flowchart LR
         CC["Claude Code"]
         CX["Codex"]
         CP["Copilot CLI"]
+        AG["Antigravity CLI"]
         VS["VS Code"]
     end
     CC --> R
     CX --> R
     CP --> R
+    AG --> R
     VS --> R
     R["router<br/>127.0.0.1:8789"]
     R -->|"one of your models"| P["Its provider<br/>in its API, with its key"]
@@ -28,7 +30,7 @@ flowchart LR
 ## The router
 
 The router is an HTTP server on `127.0.0.1`. It answers the APIs the harnesses speak (Anthropic
-Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few routes of its own
+Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex, Google's Gemini API for `agy`) and a few routes of its own
 ([HTTP endpoints](/reference/endpoints/)). For each request it:
 
 1. finds the model: a model name such as `big`, a short name such as `big`, or a Claude
@@ -42,14 +44,14 @@ Messages for Claude Code and Copilot CLI, OpenAI Responses for Codex) and a few 
 A model the router does not have is not sent anywhere else, with one exception: Claude Code's
 requests for a Claude model (`claude-…`) go to Anthropic unchanged, with your own Claude login.
 Any other unknown name is answered with a 404 that names the closest model, so a typo never ends up
-on your subscription. Codex and Copilot CLI have no such pass-through: their own models never reach
-the router.
+on your subscription. Codex, Copilot CLI and `agy` have no such pass-through: a model of theirs that the
+router does not have gets the 404, except that `agy`'s Gemini models are answered by yours.
 
 ## The shim
 
 The same program is the shim. For Claude Desktop, `mmate install desktop` replaces the Claude Code
 binary Desktop launches with a copy of mmate and keeps the original beside it. The shims that
-`mmate install shims` writes for `claude`, `codex` and `copilot` do the same job on your `PATH`.
+`mmate install shims` writes for `claude`, `codex`, `copilot` and `agy` do the same job on your `PATH`.
 When a session starts, the shim:
 
 1. finds the router, or starts one;
