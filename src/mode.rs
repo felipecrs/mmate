@@ -49,10 +49,31 @@ fn global_file(harness: Option<&str>) -> PathBuf {
     }
 }
 
+#[cfg(feature = "native")]
+tokio::task_local! {
+    /// The mode files one request has read.
+    static READ: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Mode>>>;
+}
+
+/// Runs `request`, which reads each mode file once however often it asks: a change counts from the next request.
+#[cfg(feature = "native")]
+pub async fn once_per_request<F: std::future::Future>(request: F) -> F::Output {
+    READ.scope(Default::default(), request).await
+}
+
 fn read(path: &PathBuf) -> Option<Mode> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| Mode::parse(&t))
+    let file = || {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| Mode::parse(&t))
+    };
+    #[cfg(feature = "native")]
+    if let Ok(mode) =
+        READ.try_with(|read| *read.borrow_mut().entry(path.clone()).or_insert_with(file))
+    {
+        return mode;
+    }
+    file()
 }
 
 /// The mode `mmate mode --session` set for this session, if it did.
@@ -163,6 +184,21 @@ mod tests {
         let body = serde_json::json!({ "metadata": { "user_id": "{\"session_id\":\"abc\"}" } });
         assert_eq!(session_of(&body).as_deref(), Some("abc"));
         assert_eq!(session_of(&serde_json::json!({})), None);
+    }
+
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn one_request_reads_a_mode_file_once() {
+        let path = std::env::temp_dir().join(format!("mmate-mode-{}", std::process::id()));
+        std::fs::write(&path, "native").unwrap();
+        once_per_request(async {
+            assert_eq!(read(&path), Some(Mode::Native));
+            std::fs::write(&path, "off").unwrap();
+            assert_eq!(read(&path), Some(Mode::Native));
+        })
+        .await;
+        assert_eq!(read(&path), Some(Mode::Off));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

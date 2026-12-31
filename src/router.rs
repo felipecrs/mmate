@@ -3285,8 +3285,10 @@ pub fn app(cfg: Config) -> (Router, Arc<App>) {
 }
 
 fn serve_with(state: Arc<App>) -> (Router, Arc<App>) {
+    let handler =
+        |state: State<Arc<App>>, req: Request<Body>| mode::once_per_request(handle(state, req));
     (
-        Router::new().fallback(handle).with_state(state.clone()),
+        Router::new().fallback(handler).with_state(state.clone()),
         state,
     )
 }
