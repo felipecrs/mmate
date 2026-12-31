@@ -42,7 +42,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   without it and logs `another model's thinking` under `dropped`.
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
-  refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
+  refused (400, 413, 415 or 422, or OpenRouter's 404 `No endpoints found that support file input`), mmate
+  sends it again with a note where the PDF was, logs `documents`
   under `dropped` and the refusal's status, type, code and parameter under `refusal`, not its message.
   The refusal may not say why, so any refusal counts: a PDF too large for a provider is left out the same
   way. Nor does it say which PDF, so one a provider cannot take hides every PDF in the conversation, on

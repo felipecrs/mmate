@@ -60,18 +60,46 @@ fn is_audio(block: &Value) -> bool {
             .is_some_and(|t| t.starts_with("audio/"))
 }
 
+/// Whether a chat request holds audio, and whether it holds `file` parts.
+pub fn attachments(body: &Value) -> (bool, bool) {
+    (
+        blocks_of(body).any(is_audio),
+        blocks_of(body).any(|b| b["type"] == "file"),
+    )
+}
+
 /// Writes a note where each audio clip was, those of tool results too: for the Messages API, which has no block for
 /// one, and for a provider that refused a request with one. Takes a chat request as well. False when there was none.
 pub fn drop_audio(body: &mut Value) -> bool {
-    fn notes(content: &mut Value) -> bool {
+    replace_blocks(body, &|b| {
+        is_audio(b).then(|| "[audio was here; it cannot be sent to this model]".into())
+    })
+}
+
+/// Writes a note where each `file` part of a chat request was, for a provider that refused the request with it. False
+/// when there was none.
+pub fn drop_files(body: &mut Value) -> bool {
+    replace_blocks(body, &|b| {
+        (b["type"] == "file").then(|| {
+            let name = b["file"]["filename"].as_str();
+            let what = name.map_or("a file".into(), |n| format!("the file {n}"));
+            format!(
+                "[{what} was here; the provider refused the request with it, so it was left out]"
+            )
+        })
+    })
+}
+
+/// Puts the note `note` has for a content block in its place, inside tool results too. False when it had none.
+fn replace_blocks(body: &mut Value, note: &dyn Fn(&Value) -> Option<String>) -> bool {
+    fn notes(content: &mut Value, note: &dyn Fn(&Value) -> Option<String>) -> bool {
         let mut found = false;
         for block in content.as_array_mut().into_iter().flatten() {
-            if is_audio(block) {
-                let note = json!({ "type": "text", "text": "[audio was here; it cannot be sent to this model]" });
-                *block = completions::marked(note, block);
+            if let Some(text) = note(block) {
+                *block = completions::marked(json!({ "type": "text", "text": text }), block);
                 found = true;
             } else if let Some(inner) = block.get_mut("content") {
-                found |= notes(inner);
+                found |= notes(inner, note);
             }
         }
         found
@@ -81,7 +109,7 @@ pub fn drop_audio(body: &mut Value) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|m| m.get_mut("content"))
-        .fold(false, |found, content| notes(content) | found)
+        .fold(false, |found, content| notes(content, note) | found)
 }
 
 /// The name a file goes under: the APIs that name a file read its type off the name too.

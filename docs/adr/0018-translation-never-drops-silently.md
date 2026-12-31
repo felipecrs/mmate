@@ -233,8 +233,18 @@ session store of the router. A feature that needs memory gets an ADR first.
   audio would otherwise lose every PDF on every later turn. The PDFs follow if that is refused as well.
 - OpenRouter refuses audio with a 404 ("No endpoints found that support input audio") and llama.cpp with a 500
   ([`audio input is not supported`](https://github.com/ggml-org/llama.cpp/blob/6ea86e84164929ef675bc0dbbfaef131f9117427/tools/server/server-common.cpp#L1486)),
-  so those two statuses count too, only when the refusal says `audio`, and never cost a PDF. Any other 500 goes on to
-  the `fallback`.
+  so those two statuses count too, only when the refusal says `audio`, and one about audio never costs a PDF. Any other
+  500 goes on to the `fallback`.
+- A chat client's `file` part on a `chat` provider was passed on and never retried, so a refused one ended the session.
+  It is now noted like audio, and `dropped` says `documents`. The audio goes first, then the files alone, then both, so
+  neither costs the other (on a translated API a refused PDF still costs the audio). What refuses a file:
+  [OpenAI](https://developers.openai.com/api/docs/guides/file-inputs) takes only PDFs on Chat Completions, with a 400;
+  llama.cpp answers 400
+  [`unsupported content[].type`](https://github.com/ggml-org/llama.cpp/blob/6ea86e84164929ef675bc0dbbfaef131f9117427/tools/server/server-common.cpp#L1516);
+  OpenRouter [parses PDFs for any model](https://openrouter.ai/docs/guides/overview/multimodal/pdfs), but was
+  [seen](https://theaijudge.com/en/blog/we-gave-nine-llms-the-same-pdf) (`engine: native`) answering 404
+  `No endpoints found that support file input`. So a 404 or 500 that says `file input` counts too, on a translated API
+  as well.
 - A refusal that says the conversation is too long is not retried, or the harness would never compact it. Which words
   count is what Claude Code 2.1.358 did against a stand-in refusing every request that held the PDF. On those of OpenAI
   (both APIs), Gemini, llama.cpp, xAI, Moonshot, Alibaba, Groq and Bedrock it left the PDF out of the summary request

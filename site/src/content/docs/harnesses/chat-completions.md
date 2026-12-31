@@ -27,8 +27,9 @@ Then, in the program:
 
 A model on a `chat` provider gets your request as it is, with the model's own settings applied:
 [fallbacks](/guides/fallback/), [reasoning effort](/guides/reasoning-effort/), `maxOutput`,
-`instructions`, `body`, `drop` and `replace`. If the provider refuses a request that holds `input_audio`, it gets the
-request again with a note in the clip's place, and the audit log says `audio`.
+`instructions`, `body`, `drop` and `replace`. If the provider refuses a request that holds `input_audio` or a `file`
+part, it gets the request again with a note in that part's place: without the audio, then without the files, then
+without both, so what it takes is kept. The audit log says `audio` or `documents`.
 
 A model on a `messages`, `responses` or `gemini` provider is asked in that API, and the reply comes back as a
 chat completion or as its stream, tool calls included.

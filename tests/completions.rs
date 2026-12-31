@@ -24,11 +24,20 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         .unwrap()
         .push((path.clone(), headers, body.clone()));
     // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing. `/llama` and `/openrouter` refuse audio
-    // as those do, `/long` says the conversation is too long and `/broken` is down.
+    // as those do, `/long` says the conversation is too long and `/broken` is down. `/nofiles` takes no chat `file`
+    // part, and `/llamacpp` and `/router` neither that nor audio, as those say it.
     let holds = |what: &str| body.to_string().contains(what);
     let audio = holds("input_audio");
+    let file = holds(r#""type":"file""#);
     let refusal = match path.split('/').nth(1).unwrap_or_default() {
         "shut" => Some((400, "no")),
+        "nofiles" if file => Some((400, "no")),
+        "llamacpp" if file => Some((400, "unsupported content[].type")),
+        "llamacpp" if audio => Some((500, "audio input is not supported")),
+        "router" if audio => Some((404, "No endpoints found that support input audio")),
+        "router" if file || holds("input_file") => {
+            Some((404, "No endpoints found that support file input"))
+        }
         "deaf" if audio => Some((400, "no")),
         "bare" if audio || holds("input_file") => Some((400, "no")),
         "llama" if audio => Some((500, "audio input is not supported")),
@@ -521,6 +530,171 @@ async fn audio_is_carried_or_noted_on_every_api() {
     // With nothing more to leave out, the refusal is the reply.
     let (status, requests, ..) = ask("shut", "wav", None).await;
     assert_eq!((status, requests), (400, 2));
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// The program sends a file again with every turn, so refusing one would end its conversation.
+#[tokio::test]
+async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-files-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    // Each model is its provider's name: its API and the path it is served on.
+    let apis = [
+        ("takes", "chat", "takes"),
+        ("nofiles", "chat", "nofiles"),
+        ("deaf", "chat", "deaf"),
+        ("llamacpp", "chat", "llamacpp"),
+        ("router", "chat", "router"),
+        ("pivot", "responses", "router"),
+        ("broken", "chat", "broken"),
+        ("long", "chat", "long"),
+        ("shut", "chat", "shut"),
+    ];
+    let providers = apis
+        .map(|(name, api, path)| {
+            format!(
+                r#""{name}": {{ "api": "{api}", "baseUrl": "{base}/{path}", "discover": false }}"#
+            )
+        })
+        .join(", ");
+    let models = apis
+        .map(|(name, ..)| {
+            let fallback = if name == "broken" {
+                r#", "fallback": ["takes"]"#
+            } else {
+                ""
+            };
+            format!(r#""{name}": {{ "provider": "{name}", "id": "{name}"{fallback} }}"#)
+        })
+        .join(", ");
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{ {providers} }}, "models": {{ {models} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let pdf = json!({ "type": "file", "file": { "filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBE" } });
+    let clip = json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": "wav" } });
+    let ask = async |model: &str, content: &[&Value]| {
+        // A later turn, the attachments still in its history.
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content },
+            { "role": "assistant", "content": "hello" }, { "role": "user", "content": "again" }] });
+        let before = log.lock().unwrap().len();
+        let res = client
+            .post(format!("http://{router}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let reply = res.text().await.unwrap();
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap().2.clone();
+        let parts = sent
+            .pointer("/messages/0/content")
+            .or_else(|| sent.pointer("/input/0/content"))
+            .cloned();
+        (status, log.len() - before, parts.unwrap(), reply)
+    };
+    let text = |kind: &str, text: &str| json!({ "type": kind, "text": text });
+    let no_audio = "[audio was here; it cannot be sent to this model]";
+    let no_file =
+        "[the file a.pdf was here; the provider refused the request with it, so it was left out]";
+    let no_pdf = "[a PDF was here; the provider refused the request with it, so it was left out]";
+    // Each model, what the message holds, the requests the providers get and what the last one holds.
+    let both = [&clip, &pdf];
+    for (model, content, requests, want) in [
+        ("takes", &both[..], 1, json!([clip, pdf])),
+        ("nofiles", &both[1..], 2, json!([text("text", no_file)])),
+        // The audio is one it takes.
+        (
+            "nofiles",
+            &both[..],
+            3,
+            json!([clip, text("text", no_file)]),
+        ),
+        ("deaf", &both[..], 2, json!([text("text", no_audio), pdf])),
+        ("llamacpp", &both[1..], 2, json!([text("text", no_file)])),
+        (
+            "llamacpp",
+            &both[..],
+            4,
+            json!([text("text", no_audio), text("text", no_file)]),
+        ),
+        ("router", &both[1..], 2, json!([text("text", no_file)])),
+        (
+            "router",
+            &both[..],
+            4,
+            json!([text("text", no_audio), text("text", no_file)]),
+        ),
+        // Translated on its way: OpenRouter's 404 about a file reaches a PDF there too.
+        (
+            "pivot",
+            &both[1..],
+            2,
+            json!([
+                text("input_text", "Document: a.pdf"),
+                text("input_text", no_pdf)
+            ]),
+        ),
+        // A 500 that is not about the attachments is for the fallback, which gets them.
+        ("broken", &both[..], 2, json!([clip, pdf])),
+    ] {
+        let (status, got, parts, _) = ask(model, content).await;
+        assert_eq!((status, got, parts), (200, requests, want), "{model}");
+    }
+    // Too long a conversation is the program's to shorten, file and all.
+    let (status, requests, parts, reply) = ask("long", &both[1..]).await;
+    assert_eq!((status, requests, parts), (400, 1, json!([pdf])));
+    assert!(reply.contains("maximum context length"), "{reply}");
+    // With nothing more to leave out, the refusal is the reply.
+    let (status, requests, ..) = ask("shut", &both[1..]).await;
+    assert_eq!((status, requests), (400, 2));
+    let (status, requests, ..) = ask("shut", &both[..]).await;
+    assert_eq!((status, requests), (400, 4));
+    // Only what a provider then accepted the request without is logged as left out.
+    let documents = json!(["documents"]);
+    let both_gone = json!(["audio", "documents"]);
+    let want = [
+        Value::Null,
+        documents.clone(),
+        documents.clone(),
+        json!(["audio"]),
+        documents.clone(),
+        both_gone.clone(),
+        documents.clone(),
+        both_gone,
+        documents,
+        // The one that was down, then its fallback, the long one and the shut ones.
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    ];
+    let mut dropped = vec![];
+    for _ in 0..50 {
+        dropped = std::fs::read_to_string(&audit)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .map(|l| l["dropped"].clone())
+            .collect();
+        if dropped.len() == want.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(dropped, want);
     let _ = std::fs::remove_file(&audit);
 }
 

@@ -2937,7 +2937,7 @@ async fn completions_forward(
         record.error = Some(message.clone());
         return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
     }
-    let mut p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
+    let p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
     record.upstream_effort = p.body["reasoning_effort"].as_str().map(str::to_string);
     let mut plain = serde_json::to_vec(&p.body).expect("json value");
     dump_request(
@@ -2951,6 +2951,17 @@ async fn completions_forward(
     );
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
+    // The program sends its history again every turn, so a provider that refuses audio or a file in it would refuse
+    // every later turn too: the request goes again without them, the model told they were there. First without the
+    // audio, then without the files, then without both, so neither costs the other where the provider takes it.
+    // shortcut: not remembered, so such a request is sent twice each turn (up to four times when it holds both);
+    // remember it per model if the audit log shows many.
+    let (audio, files) = crate::translate::attachments(&p.body);
+    let mut tries = [(true, false), (false, true), (true, true)]
+        .into_iter()
+        .filter(|&(a, f)| (audio || !a) && (files || !f))
+        .peekable();
+    let mut left = vec![];
     let res = loop {
         let mut headers = p.headers.clone();
         let out = crate::upstream::encode(r.provider, &mut headers, std::mem::take(&mut plain));
@@ -2968,23 +2979,37 @@ async fn completions_forward(
             }
             Err(_) => return timed_out(record, limit),
         };
-        // As in `chat_call`: audio a provider refuses would be refused on every later turn too.
         let status = res.status();
-        if status.is_success() || !crate::translate::drop_audio(&mut p.body) {
+        if status.is_success() {
+            // Only now is it known that what was left out is what the provider refused.
+            record.dropped.extend(left);
+            break res;
+        }
+        if tries.peek().is_none() {
             break res;
         }
         let headers = res.headers().clone();
         let bytes = res.bytes().await.unwrap_or_default();
+        let next = may_refuse_attachments(status, &String::from_utf8_lossy(&bytes))
+            .then(|| tries.next())
+            .flatten();
         // Read to be judged, any other error goes on as it came, so a fallback still takes a 500.
-        if !may_refuse_attachments(status, &String::from_utf8_lossy(&bytes)) {
+        let Some((a, f)) = next else {
             let mut refusal = axum::http::Response::new(bytes);
             *refusal.status_mut() = status;
             *refusal.headers_mut() = headers;
             break reqwest::Response::from(refusal);
-        }
+        };
         record.refusal = Some(refusal_of(status.as_u16(), &bytes));
-        record.dropped.push("audio");
-        plain = serde_json::to_vec(&p.body).expect("json value");
+        let mut without = p.body.clone();
+        left.clear();
+        if a && crate::translate::drop_audio(&mut without) {
+            left.push("audio");
+        }
+        if f && crate::translate::drop_files(&mut without) {
+            left.push("documents");
+        }
+        plain = serde_json::to_vec(&without).expect("json value");
     };
     let status = res.status();
     if !status.is_success() {
@@ -3242,16 +3267,21 @@ fn overflowed(said: &str) -> bool {
 }
 
 /// Whether a refusal may be over the audio or a file a request holds, so it is worth sending without: a refusal of the
-/// request itself, or a 404 or 500 that speaks of audio, which is how OpenRouter ("No endpoints found that support
-/// input audio") and llama.cpp ("audio input is not supported") refuse it. Never one that says the conversation is too
-/// long: that is the harness's to mend.
+/// request itself, or a 404 or 500 that speaks of them. OpenRouter answers 404 ("No endpoints found that support input
+/// audio", or "file input") and llama.cpp 500 for audio ("audio input is not supported"). Never one that says the
+/// conversation is too long: that is the harness's to mend.
 fn may_refuse_attachments(status: StatusCode, said: &str) -> bool {
     !overflowed(said)
         && match status.as_u16() {
             400 | 413 | 415 | 422 => true,
-            404 | 500 => said.to_ascii_lowercase().contains("audio"),
+            404 | 500 => said.to_ascii_lowercase().contains("audio") || speaks_of_files(said),
             _ => false,
         }
+}
+
+/// OpenRouter's words for a model with no endpoint that takes files.
+fn speaks_of_files(said: &str) -> bool {
+    said.to_ascii_lowercase().contains("file input")
 }
 
 /// What the audit log keeps of a refusal: its status and what kind of error it was. Never its message, which may quote
@@ -3379,8 +3409,8 @@ async fn chat_call(
             if crate::translate::drop_audio(&mut without) {
                 lost.push("audio");
             }
-            // A 404 or 500 counts for what it says of audio, so it never costs a PDF.
-            if !matches!(status.as_u16(), 404 | 500)
+            // A 404 or 500 counts for what it says, so one about audio never costs a PDF.
+            if (!matches!(status.as_u16(), 404 | 500) || speaks_of_files(&said))
                 && (lost.is_empty() || left_out.contains(&"audio"))
                 && crate::translate::unfold_documents(&mut without, p.api, false)
                     .contains(&"documents")
