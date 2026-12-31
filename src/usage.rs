@@ -170,14 +170,20 @@ pub fn tail(
     Ok(lines)
 }
 
+/// The one key of a line that says where to stop reading: the rest is not worth parsing for it.
+#[derive(serde::Deserialize)]
+struct At<'a> {
+    at: Option<&'a str>,
+}
+
 /// The audit lines `rows` needs for a window: read from the end until a request older than the
 /// window by an hour, since a line is written when its request ends, which can be well after it
 /// started.
 pub fn recent(path: &std::path::Path, now_ms: u64, window_ms: u64) -> String {
     tail(path, |line| {
-        serde_json::from_str::<Value>(line)
+        serde_json::from_str::<At>(line)
             .ok()
-            .and_then(|r| r["at"].as_str().and_then(parse_iso))
+            .and_then(|r| r.at.and_then(parse_iso))
             .is_some_and(|at| at.saturating_add(window_ms).saturating_add(3_600_000) < now_ms)
     })
     .map(|l| l.join("\n"))
@@ -213,6 +219,8 @@ pub fn stuck(
 ) -> Option<(String, u64)> {
     let moved: Vec<String> = log
         .lines()
+        // Hardly any line has it, and the others need no parsing.
+        .filter(|line| line.contains("\"stronger\""))
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|r| r["stuck"] == "stronger")
         .filter(|r| {
@@ -482,6 +490,19 @@ pub fn table(rows: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_reads_back_to_a_request_older_than_the_window_by_an_hour() {
+        let path = std::env::temp_dir().join(format!("mmate-recent-{}", std::process::id()));
+        let line = |hour| format!(r#"{{"model":"m","at":"2026-12-08T{hour}:00:00.000Z"}}"#);
+        std::fs::write(&path, [10, 11, 13, 14].map(line).join("\n")).unwrap();
+        let now = parse_iso("2026-12-08T14:00:00.000Z").unwrap();
+        assert_eq!(
+            recent(&path, now, 3_600_000),
+            [11, 13, 14].map(line).join("\n")
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn blank_space_before_a_json_reply_does_not_make_it_a_stream() {
