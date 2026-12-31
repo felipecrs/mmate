@@ -17,6 +17,7 @@ await Bun.$`bun scripts/build.ts`.quiet()
 await Bun.build({ entrypoints: ["test/web/index.ts"], outdir: "out/web-test", naming: "index.js", format: "cjs", target: "browser", external: ["vscode"], throw: true })
 
 const seen: string[] = []
+let sent = ""
 const server = createServer((req, res) => {
   const cors = {
     "access-control-allow-origin": "*",
@@ -25,7 +26,7 @@ const server = createServer((req, res) => {
   }
   seen.push(`${req.method} ${req.url} ${req.headers["anthropic-dangerous-direct-browser-access"] ?? ""}`)
   if (req.method === "OPTIONS") return void res.writeHead(204, cors).end()
-  req.resume()
+  req.on("data", (d) => (sent += d))
   req.on("end", () => {
     res.writeHead(200, { ...cors, "content-type": "text/event-stream" })
     for (const e of [{ type: "message_start", message: { id: "m", type: "message", role: "assistant", content: [], model: "claude-solo", usage: { input_tokens: 1, output_tokens: 0 } } }, { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hello from the web" } }, { type: "content_block_stop", index: 0 }, { type: "message_stop" }])
@@ -54,6 +55,7 @@ try {
     launchArgs: ["--extensionDevelopmentKind=web", "--enable-proposed-api", "felipecrs.mmate", "--disable-extensions", "--disable-gpu", "--user-data-dir", data],
   })
   console.log(`provider saw: ${seen.join(" | ")}`)
+  if (!sent.includes('"data":"iVBORw=="')) throw new Error("the provider never got the tool's image")
 } finally {
   server.close()
 }

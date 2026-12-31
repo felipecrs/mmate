@@ -20,5 +20,12 @@ export async function run(): Promise<void> {
   let text = ""
   for await (const part of reply.stream) if (part instanceof vscode.LanguageModelTextPart) text += part.value
   if (text !== "hello from the web") throw new Error(`the reply was ${JSON.stringify(text)}`)
+  // A tool's image too: this host has no Node `Buffer` to encode it with.
+  const shot = [
+    vscode.LanguageModelChatMessage.User("look"),
+    vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart("c1", "screenshot", {})]),
+    vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart("c1", [vscode.LanguageModelDataPart.image(new Uint8Array([137, 80, 78, 71]), "image/png")])]),
+  ]
+  for await (const _ of (await model.sendRequest(shot, {}, new vscode.CancellationTokenSource().token)).stream);
   console.log("web extension host: the model answered through the WebAssembly core")
 }
