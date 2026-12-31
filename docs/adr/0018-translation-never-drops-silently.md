@@ -230,14 +230,14 @@ session store of the router. A feature that needs memory gets an ADR first.
   says `audio`.
 - Only some OpenAI models take audio, so a refusal is retried with a note, as for a PDF. That goes for a `chat`
   provider too, which gets a chat client's own request. The audio goes first, alone: a provider that reads PDFs and no
-  audio would otherwise lose every PDF on every later turn. The PDFs follow if that is refused as well.
+  audio would otherwise lose every PDF on every later turn. The PDFs go alone next, then both.
 - OpenRouter refuses audio with a 404 ("No endpoints found that support input audio") and llama.cpp with a 500
   ([`audio input is not supported`](https://github.com/ggml-org/llama.cpp/blob/6ea86e84164929ef675bc0dbbfaef131f9117427/tools/server/server-common.cpp#L1486)),
   so those two statuses count too, only when the refusal says `audio`, and one about audio never costs a PDF. Any other
   500 goes on to the `fallback`.
 - A chat client's `file` part on a `chat` provider was passed on and never retried, so a refused one ended the session.
   It is now noted like audio, and `dropped` says `documents`. The audio goes first, then the files alone, then both, so
-  neither costs the other (on a translated API a refused PDF still costs the audio). What refuses a file:
+  neither costs the other, on translated APIs too. What refuses a file:
   [OpenAI](https://developers.openai.com/api/docs/guides/file-inputs) takes only PDFs on Chat Completions, with a 400;
   llama.cpp answers 400
   [`unsupported content[].type`](https://github.com/ggml-org/llama.cpp/blob/6ea86e84164929ef675bc0dbbfaef131f9117427/tools/server/server-common.cpp#L1516);
@@ -245,6 +245,9 @@ session store of the router. A feature that needs memory gets an ADR first.
   [seen](https://theaijudge.com/en/blog/we-gave-nine-llms-the-same-pdf) (`engine: native`) answering 404
   `No endpoints found that support file input`. So a 404 or 500 that says `file input` counts too, on a translated API
   as well.
+- A chat client's PDF reaches a `messages` provider as a `document` block, and one that takes none refused every later
+  turn ([DeepSeek](https://api-docs.deepseek.com/guides/anthropic_api/): base64 sources "return a `400` error"). The
+  chat front retries it with a note. Claude Code's own requests are passed on as they were.
 - A refusal that says the conversation is too long is not retried, or the harness would never compact it. Which words
   count is what Claude Code 2.1.358 did against a stand-in refusing every request that held the PDF. On those of OpenAI
   (both APIs), Gemini, llama.cpp, xAI, Moonshot, Alibaba, Groq and Bedrock it left the PDF out of the summary request
@@ -252,6 +255,12 @@ session store of the router. A feature that needs memory gets an ADR first.
   Anthropic's `prompt is too long: N tokens > M` it kept the PDF in the summary request and every later turn failed, so
   that one is retried without the PDF. On `context window exceeded` and `invalid message format` it only showed the
   error.
+- Measured the same way on 2.1.358 with every request refused: it also answers `Prompt is too long` to MiniMax's
+  `context window exceeds limit`, z.ai's `Prompt exceeds max length`, Novita's `longer than the model's context length`
+  and OpenAI's `context_length_exceeded`. It only shows GitHub Copilot's `prompt token count of N exceeds the limit of
+  M`, z.ai's `Prompt too long` and `Prompt 超长`, LM Studio's `greater than the context length` and LiteLLM's `context
+  window exceeded`. Those count for the chat front alone, whose programs compact on them
+  ([opencode's list](https://github.com/anomalyco/opencode/blob/a42817e94946e4f0f249b9cc3ed44d96fb982ec5/packages/ai/src/provider-error.ts)).
 - Codex 0.180.0 sends no file:
   [`ContentItem`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) has no
   `input_file`. One from another Responses client is still left out and logged.

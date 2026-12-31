@@ -54,11 +54,13 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **The VS Code extension** sends a refused PDF again as a note too, for a `messages` provider and without a router,
   and leaves out earlier thinking a provider refuses. Both are logged in its output channel.
 - **A conversation too long for the model** keeps its PDFs when the refusal is worded as
-  OpenAI, Gemini, llama.cpp, xAI, Moonshot,
-  Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the
-  conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for less output.
-  Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
-  summary request then, so mmate leaves them out as above.
+  OpenAI, Gemini, llama.cpp, xAI, Moonshot, MiniMax, Novita,
+  Alibaba, Groq or Amazon Bedrock word it, or as z.ai's "Prompt exceeds max length": it reaches the harness as it is,
+  and Claude Code compacts the conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for
+  less output. Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
+  summary request then, so mmate leaves them out as above. A program on
+  [`/v1/chat/completions`](/harnesses/chat-completions/) also gets GitHub Copilot's, LM Studio's, LiteLLM's and z.ai's
+  other wordings as they are, which Claude Code only shows.
 - **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
   [no file URL](https://developers.openai.com/api/docs/guides/file-inputs), so a `chat` model gets the URL
   as text (`URL documents`). One given by `file_id` is in Anthropic's file store, out of reach:

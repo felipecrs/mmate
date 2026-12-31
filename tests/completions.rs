@@ -24,14 +24,16 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         .unwrap()
         .push((path.clone(), headers, body.clone()));
     // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing. `/llama` and `/openrouter` refuse audio
-    // as those do, `/long` says the conversation is too long and `/broken` is down. `/nofiles` takes no chat `file`
-    // part, and `/llamacpp` and `/router` neither that nor audio, as those say it.
+    // as those do, `/long` says the conversation is too long (in GitHub Copilot's words) and `/broken` is down.
+    // `/nofiles` takes no file, `/nodocs` no `document` block (DeepSeek's Messages API), and `/llamacpp` and `/router`
+    // neither chat `file` parts nor audio, as those say it.
     let holds = |what: &str| body.to_string().contains(what);
     let audio = holds("input_audio");
     let file = holds(r#""type":"file""#);
     let refusal = match path.split('/').nth(1).unwrap_or_default() {
         "shut" => Some((400, "no")),
-        "nofiles" if file => Some((400, "no")),
+        "nofiles" if file || holds("input_file") => Some((400, "no")),
+        "nodocs" if holds(r#""type":"document""#) => Some((400, "no")),
         "llamacpp" if file => Some((400, "unsupported content[].type")),
         "llamacpp" if audio => Some((500, "audio input is not supported")),
         "router" if audio => Some((404, "No endpoints found that support input audio")),
@@ -42,7 +44,7 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         "bare" if audio || holds("input_file") => Some((400, "no")),
         "llama" if audio => Some((500, "audio input is not supported")),
         "openrouter" if audio => Some((404, "No endpoints found that support input audio")),
-        "long" => Some((400, "This model's maximum context length is 8 tokens")),
+        "long" => Some((400, "prompt token count of 9 exceeds the limit of 8")),
         "broken" => Some((500, "boom")),
         _ => None,
     };
@@ -470,10 +472,11 @@ async fn audio_is_carried_or_noted_on_every_api() {
             2,
             json!([text("input_text", note), input_file]),
         ),
+        // It takes neither: the audio is tried alone, then the PDF, then both.
         (
             "bare",
             "wav",
-            3,
+            4,
             json!([text("input_text", note), text("input_text", no_pdf)]),
         ),
         ("gemini", "wav", 1, inline.clone()),
@@ -496,7 +499,7 @@ async fn audio_is_carried_or_noted_on_every_api() {
     let (status, requests, parts, reply) = ask("long", "wav", None).await;
     assert_eq!((status, requests), (400, 1));
     assert_eq!(parts[0]["type"], "input_audio");
-    assert!(reply.contains("maximum context length"), "{reply}");
+    assert!(reply.contains("exceeds the limit of"), "{reply}");
     let audio = json!(["audio"]);
     let want = [
         audio.clone(),
@@ -551,6 +554,8 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         ("llamacpp", "chat", "llamacpp"),
         ("router", "chat", "router"),
         ("pivot", "responses", "router"),
+        ("strict", "responses", "nofiles"),
+        ("messages", "messages", "nodocs"),
         ("broken", "chat", "broken"),
         ("long", "chat", "long"),
         ("shut", "chat", "shut"),
@@ -646,6 +651,24 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
                 text("input_text", no_pdf)
             ]),
         ),
+        // Translated on its way, and the audio is one this one takes.
+        (
+            "strict",
+            &both[..],
+            3,
+            json!([
+                { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklG" },
+                text("input_text", "Document: a.pdf"),
+                text("input_text", no_pdf)
+            ]),
+        ),
+        // A `messages` provider gets the document as it is, and a note once it has refused it.
+        (
+            "messages",
+            &both[1..],
+            2,
+            json!([text("text", "Document: a.pdf"), text("text", no_pdf)]),
+        ),
         // A 500 that is not about the attachments is for the fallback, which gets them.
         ("broken", &both[..], 2, json!([clip, pdf])),
     ] {
@@ -655,7 +678,7 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
     // Too long a conversation is the program's to shorten, file and all.
     let (status, requests, parts, reply) = ask("long", &both[1..]).await;
     assert_eq!((status, requests, parts), (400, 1, json!([pdf])));
-    assert!(reply.contains("maximum context length"), "{reply}");
+    assert!(reply.contains("exceeds the limit of"), "{reply}");
     // With nothing more to leave out, the refusal is the reply.
     let (status, requests, ..) = ask("shut", &both[1..]).await;
     assert_eq!((status, requests), (400, 2));
@@ -673,6 +696,10 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         both_gone.clone(),
         documents.clone(),
         both_gone,
+        documents.clone(),
+        documents.clone(),
+        // The `messages` one's refused request, then the one without the document.
+        Value::Null,
         documents,
         // The one that was down, then its fallback, the long one and the shut ones.
         Value::Null,

@@ -60,14 +60,6 @@ fn is_audio(block: &Value) -> bool {
             .is_some_and(|t| t.starts_with("audio/"))
 }
 
-/// Whether a chat request holds audio, and whether it holds `file` parts.
-pub fn attachments(body: &Value) -> (bool, bool) {
-    (
-        blocks_of(body).any(is_audio),
-        blocks_of(body).any(|b| b["type"] == "file"),
-    )
-}
-
 /// Writes a note where each audio clip was, those of tool results too: for the Messages API, which has no block for
 /// one, and for a provider that refused a request with one. Takes a chat request as well. False when there was none.
 pub fn drop_audio(body: &mut Value) -> bool {

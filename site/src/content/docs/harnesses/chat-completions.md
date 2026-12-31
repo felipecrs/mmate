@@ -38,8 +38,12 @@ chat completion or as its stream, tool calls included.
   `file_id`, becomes a note that it could not be sent, and `files` in the audit log.
 - **Audio** (`input_audio`) goes to a `gemini` or `responses` provider. A `messages` provider gets a note in its place,
   and so does a provider that refuses the request with it
-  ([few OpenAI models take audio](https://developers.openai.com/api/docs/guides/audio-understanding)); its PDFs are
-  left out only if it refuses the request again. The audit log says `audio`.
+  ([few OpenAI models take audio](https://developers.openai.com/api/docs/guides/audio-understanding)). The audit log
+  says `audio`.
+- **A provider that refuses a PDF** gets the request again with a note in its place, a `messages` one too
+  ([DeepSeek's](https://api-docs.deepseek.com/guides/anthropic_api/) takes no PDF), and the audit log says `documents`.
+  With audio as well, it goes without the audio, then without the PDFs, then without both, so what the provider takes
+  is kept.
 - **Refused**, with the reason: more than one choice (`n`), log probabilities, audio replies,
   custom tools and the old `functions` fields.
 - **Left out**, and named in the audit log: penalties, `seed`, `logit_bias`, `metadata`, `user` and
