@@ -13,7 +13,7 @@ harness itself can do with them.
 | Runs on your models | Yes | Yes | Yes | Yes | Yes, in chat |
 | Maps the harness's own model names to yours | Yes: `claude.models` (aliases and ids) | Yes: `codex.models` | No: you choose a model | Yes: `agy.models`, else `agy.model` | Yes: `vscode.roles` per job |
 | Starting model | `claude.model`, else Claude's own | `codex.model`, else `defaultModel` | `copilot.model`, else `defaultModel` | `agy.model`, else `defaultModel` | `vscode.roles.chat` |
-| [Fallback models](/guides/fallback/) | Yes | Yes, except on a Responses-API model | Yes | Yes | Yes |
+| [Fallback models](/guides/fallback/) | Yes | Yes | Yes | Yes | Yes |
 | Native: the harness's own vendor, through the router | Yes: Anthropic with your Claude login | Yes: the ChatGPT plan or the OpenAI API key of `codex login` | Not yet | No: `agy` runs untouched, on its Google sign-in | Not yet |
 | `fallbackToNative` | Yes | Yes, for the names in `codex.models` | Not yet | No | Not yet |
 | Reasoning effort mapped to the model's levels | Yes ([guide](/guides/reasoning-effort/)) | Yes, from the model picker's effort menu | Yes, from `/model` or `--reasoning-effort` | Yes, from `--effort` | Yes, from the model picker's effort menu |
