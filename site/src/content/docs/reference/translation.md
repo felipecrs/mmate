@@ -124,6 +124,29 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
   config that turns thinking off or hides it.
 - **An image a tool returns** (Codex's `view_image`) reaches the model as an image, as in the table above.
 
+## Antigravity CLI and other Gemini requests
+
+Requests to the router's [Gemini routes](/reference/endpoints/) are translated for every model, a `gemini` one
+included.
+
+- **Thinking** goes back in the `thoughtSignature` of the part after it, and `agy` returns it unchanged: Claude gets
+  its own signed thinking again, before the same text or call, and Gemini its own thought signature. `agy` joins the
+  text of a turn, so thinking between two pieces of text, which Claude writes only with server tools, moves ahead of
+  them. Thinking of another model is left out and logged.
+- **Reasoning:** `thinkingLevel` (`agy --effort`) is mapped to the model's levels, and a `thinkingBudget` of 0 turns
+  reasoning off. Either is logged as dropped when the model has no way to take it, and so is a positive
+  `thinkingBudget`.
+- **Output limit:** `agy` asks for 65,536 tokens. A model with no `maxOutput` is asked for 32,000, and one with a
+  smaller `maxOutput` for that.
+- **Tools Google runs** (`googleSearch` and the like) are left out and logged, and the request is refused when that
+  would leave the model no tool. `agy`'s own web search is such a request.
+- **Refused:** `cachedContent`, audio and video, a file only Google can read, more than one candidate, log
+  probabilities, and `allowedFunctionNames` that names no declared tool.
+- **Left out and logged:** `safetySettings`, `labels`, `serviceTier`, `store`, `seed`, the penalties,
+  `mediaResolution`, a `responseSchema` without a JSON `responseMimeType` and unknown fields.
+- **Errors** are sent in Google's form. A reply that breaks off, or calls a tool with arguments that are not JSON,
+  ends with an error, since `agy` takes a stream that only stops for a whole answer.
+
 ## Web search
 
 Anthropic and OpenAI run web search on their own servers, and a translated request cannot carry it.

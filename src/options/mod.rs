@@ -33,6 +33,18 @@ pub struct CopilotSettings {
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgySettings {
+    /// The model `agy` starts on when you pass none (`--model`), and the one that answers for its own Gemini
+    /// models. Default: `defaultModel`.
+    pub model: Option<String>,
+    /// A model `agy` asks for on its own (such as `gemini-3.1-flash-lite` for a subagent) -> the model that
+    /// answers for it. A Gemini model not listed here is answered by `model`.
+    #[serde(default)]
+    pub models: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Opencode {
     /// The opencode executable, when it is not `opencode` on the PATH. A relative path starts at your home folder.
     pub command: Option<String>,

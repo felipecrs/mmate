@@ -1,7 +1,7 @@
 # mmate
 
 Use any model in the coding harnesses you already use. One local router lets Claude Code, Codex,
-GitHub Copilot CLI and VS Code run on models from an API key, your opencode, your ChatGPT login,
+GitHub Copilot CLI, Antigravity CLI and VS Code run on models from an API key, your opencode, your ChatGPT login,
 or any endpoint that speaks the Anthropic or OpenAI API.
 
 **[Documentation](https://mmate.felipecrs.com)** · [Install](#install) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
@@ -27,6 +27,7 @@ flowchart LR
     CC["Claude Code"] --> R
     CX["Codex"] --> R
     CP["Copilot CLI"] --> R
+    AG["Antigravity CLI"] --> R
     VS["VS Code"] --> R
     R["mmate router<br/>127.0.0.1"] -->|"your model"| P["Its provider,<br/>in its own API"]
     R -->|"Claude Code asking for Claude"| A["Anthropic,<br/>your login"]
@@ -52,7 +53,7 @@ Use mmate when a harness does not offer the model you want:
 
 - Claude Code, in the CLI or Claude Desktop's Code tab, on another model, with the rest of Claude
   untouched.
-- Codex or Copilot CLI on models that are not OpenAI's or GitHub's.
+- Codex, Copilot CLI or `agy` on models that are not OpenAI's, GitHub's or Google's.
 - VS Code chat, inline completions and next edit suggestions on a model you choose.
 - The same models, keys and fallbacks in every harness, defined once.
 - Any other program that speaks only the [Chat Completions API](https://mmate.felipecrs.com/harnesses/chat-completions/).

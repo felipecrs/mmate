@@ -49,7 +49,7 @@ while the previous config keeps serving. `listen.host`, `listen.port` and `audit
 | `providers` | Your providers, by name. |
 | `models` | Changes to models and models of your own, by name. A key that is the name of a model (`provider/openrouter/z-ai/glm-5`) changes the fields it sets; any other key is a model of yours under that name and needs a `provider` and an `id`. A key that gives both replaces the model it names. |
 | `sources` | Where other models come from: `opencode` and `codex`. |
-| `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `vscode`. |
+| `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `agy`, `vscode`. |
 | `profiles` | Named ways to open Claude Code on one of your models, with [`mmate run`](/harnesses/claude-code/#profiles). |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. `allowedHosts` lists [more names the router answers to](/concepts/security/#what-it-listens-on), such as `["host.docker.internal"]`: bare names or addresses, on any port. Empty by default. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
@@ -148,4 +148,6 @@ other name is a new model and needs `provider` and `id`.
 | `codex.fallbackToNative` | `true` answers from Codex's own login when the model behind a name in `codex.models` fails. Spends your ChatGPT plan, or your OpenAI API key, unasked. [When your model fails](/harnesses/codex/#when-your-model-fails). |
 | `copilot.model` | The model Copilot CLI starts on when you pass no `--model`. |
 | `copilot.family` | The family Copilot configures its agent for, for every model that sets none of its own. |
+| `agy.model` | The model `agy` starts on when you pass no `--model`, and the one that answers for its Gemini models. [Antigravity CLI](/harnesses/antigravity/#choose-a-model). |
+| `agy.models` | A model name `agy` asks for on its own, such as `gemini-3.1-flash-lite`, mapped to the model that answers for it. |
 | `vscode.roles` | `chat`, `implement`, `explore`, `search`, `execution`, `completions` and `nextEdit`: a model each. A role left out gets mmate's choice. [VS Code](/harnesses/vscode/#roles). |

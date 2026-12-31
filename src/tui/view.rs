@@ -31,6 +31,7 @@ pub struct Theme {
     claude: Color,
     codex: Color,
     copilot: Color,
+    agy: Color,
 }
 
 fn rgb(truecolor: bool, r: u8, g: u8, b: u8) -> Color {
@@ -70,6 +71,7 @@ impl Theme {
             claude: c(217, 119, 87),
             codex: c(86, 190, 160),
             copilot: c(187, 154, 247),
+            agy: c(125, 207, 255),
         }
     }
 
@@ -117,6 +119,7 @@ impl Theme {
             "claude" => self.claude,
             "codex" => self.codex,
             "copilot" => self.copilot,
+            "agy" => self.agy,
             _ => self.faint,
         })
     }
@@ -517,7 +520,7 @@ fn live(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
                     t.bold(),
                 )),
                 Line::from(Span::styled(
-                    "Start a session with `mmate claude`, `mmate codex` or `mmate copilot`, or press w for a longer window.",
+                    "Start a session with `mmate claude`, `mmate codex`, `mmate copilot` or `mmate agy`, or press w for a longer window.",
                     t.faint(),
                 )),
             ])
@@ -1544,7 +1547,7 @@ mod tests {
     fn asking_for_a_key() -> App {
         let mut a = app("");
         // The routes are read from files that other tests change while this one runs.
-        a.snap.routes = ["claude", "codex", "copilot"]
+        a.snap.routes = ["claude", "codex", "copilot", "agy"]
             .map(|h| (h, Mode::On))
             .to_vec();
         a.key(press(KeyCode::Char('4')));
