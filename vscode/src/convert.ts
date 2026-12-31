@@ -29,6 +29,13 @@ const isToolCall = (p: Part) => typeof p.callId === "string" && typeof p.name ==
 const isToolResult = (p: Part) => typeof p.callId === "string" && Array.isArray(p.content)
 const isImage = (p: Part) => typeof p.mimeType === "string" && p.data instanceof Uint8Array && p.mimeType.startsWith("image/")
 
+/** The web extension host has no Node `Buffer`. In chunks: a whole image is too many arguments for one call. */
+function base64(data: Uint8Array): string {
+  let chars = ""
+  for (let i = 0; i < data.length; i += 0x8000) chars += String.fromCharCode(...data.subarray(i, i + 0x8000))
+  return btoa(chars)
+}
+
 function blocksOf(content: Part[]): Block[] {
   const blocks: Block[] = []
   for (const p of content) {
@@ -40,7 +47,7 @@ function blocksOf(content: Part[]): Block[] {
     } else if (isToolCall(p)) {
       blocks.push({ type: "tool_use", id: p.callId, name: p.name, input: p.input ?? {} })
     } else if (isImage(p)) {
-      blocks.push({ type: "image", source: { type: "base64", media_type: p.mimeType, data: Buffer.from(p.data!).toString("base64") } })
+      blocks.push({ type: "image", source: { type: "base64", media_type: p.mimeType, data: base64(p.data!) } })
     } else if (isText(p) && p.value) {
       blocks.push({ type: "text", text: p.value })
     }

@@ -75,6 +75,10 @@ test("a tool's image stays in its result", () => {
     { type: "text", text: "the page" },
     { type: "image", source: { type: "base64", media_type: "image/png", data: "AQI=" } },
   ])
+  // A whole screenshot is encoded in chunks.
+  const data = Uint8Array.from({ length: 100_000 }, (_, i) => i % 251)
+  const [image] = request(MODEL, [{ role: 1, content: [{ mimeType: "image/png", data }] }]).messages[0]!.content
+  expect((image!.source as { data: string }).data).toBe(Buffer.from(data).toString("base64"))
 })
 
 test("a call the model was writing when it was cut off is an error, not a call", () => {
