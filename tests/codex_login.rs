@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[tokio::test]
-async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
+async fn a_chatgpt_sign_in_is_followed_and_its_api_key_never_spent() {
     let home = std::env::temp_dir().join(format!("mmate-codex-login-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     // SAFETY: the only test of this binary, before anything reads the environment.
@@ -158,6 +158,7 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     // Only the date of the fetch is new, and then a file is half written: nothing to reload.
     let before = state.cfg();
     cache("tuesday", "gpt-6");
+    auth(json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "x.e30.renewed" } }));
     tokio::time::sleep(every * 10).await;
     std::fs::write(home.join("models_cache.json"), r#"{ "models": ["#).unwrap();
     tokio::time::sleep(every * 10).await;

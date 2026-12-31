@@ -77,7 +77,8 @@ Run `codex login`, and the models of your ChatGPT plan are listed as `codex/<mod
 config at all. `"sources": { "codex": false }` turns that off. Request bodies are sent
 zstd-compressed, which the backend needs for long conversations. Claude Code on these models
 answers, runs tools and hits the prompt cache. A running router picks up a new sign-in and a changed
-model list by itself.
+model list by itself. If your config names a `codex/` model that is gone (you signed out, or your
+plan dropped it), the router keeps what it had and says so in its log.
 
 To define the provider yourself:
 

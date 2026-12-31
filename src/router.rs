@@ -3304,13 +3304,17 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
         })
     };
     let mut seen = stamps();
+    let mut last = seen;
     let mut said = String::new();
     loop {
         tokio::time::sleep(every).await;
         let now = stamps();
+        let writing = now[2] != last[2];
+        last = now;
         let edited = now[0] != seen[0];
-        // Only the model list changed, and it is caught half way: look again next time.
-        if now == seen || (now[..2] == seen[..2] && !crate::chatgpt::list_whole()) {
+        // A model list caught half way says nothing yet: look again next time. One left that way holds up no edit
+        // and no sign-out.
+        if now == seen || (!crate::chatgpt::list_whole() && (writing || now[..2] == seen[..2])) {
             continue;
         }
         let loaded = Config::load(&path);
