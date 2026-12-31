@@ -33,7 +33,7 @@ path mmate does not serve is passed on to Anthropic. A request through the HTTP 
 |-------|--------------|
 | `GET /__healthz` | `{ "ok": true, "pid": N, "version": "X.Y.Z" }`. Used to find a running router and to refuse an older one. |
 | `POST /__register` | A session registers and stays connected. The router leaves ten seconds after the last one closes. |
-| `GET /__models` | The models as JSON: `handle` (the model), `id` (the upstream id), `name`, `label`, `family`, `provider`, the context window, output limit and vision. |
+| `GET /__models` | The models as JSON: `handle` (the model), `id` (the upstream id), `name`, `label`, `family`, `provider`, the context window, output limit and vision (images taken, by itself or through its `imageModel`). |
 | `GET /__vscode/plan` | The roles, the models and the VS Code settings that point at them. |
 | `POST /__complete` | An inline completion for the text around a cursor. |
 | `POST /__edit` | A next edit prediction for a window of text and the recent edits. |

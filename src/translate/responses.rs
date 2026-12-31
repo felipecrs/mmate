@@ -25,9 +25,11 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-fn image(block: &Value) -> Option<Value> {
+/// An image, or a document's file, as a content part.
+fn media_part(block: &Value) -> Option<Value> {
     let src = &block["source"];
-    let url = match src["type"].as_str()? {
+    let kind = src["type"].as_str()?;
+    let url = match kind {
         "base64" => format!(
             "data:{};base64,{}",
             src["media_type"].as_str()?,
@@ -36,7 +38,13 @@ fn image(block: &Value) -> Option<Value> {
         "url" => src["url"].as_str()?.to_string(),
         _ => return None,
     };
-    Some(json!({ "type": "input_image", "image_url": url }))
+    Some(match (block["type"].as_str(), kind) {
+        (Some("document"), "url") => json!({ "type": "input_file", "file_url": url }),
+        (Some("document"), _) => {
+            json!({ "type": "input_file", "filename": super::filename(block), "file_data": url })
+        }
+        _ => json!({ "type": "input_image", "image_url": url }),
+    })
 }
 
 /// Responses request for an Anthropic one. Always streams: the ChatGPT backend does not answer otherwise,
@@ -63,7 +71,7 @@ pub fn request(body: &Value, model: &str) -> Value {
         for b in blocks {
             match b["type"].as_str().unwrap_or("") {
                 "text" => parts.push(text_part(assistant, b["text"].as_str().unwrap_or(""))),
-                "image" if !assistant => parts.extend(image(b)),
+                "image" | "document" if !assistant => parts.extend(media_part(b)),
                 "thinking" => {
                     if let Some((id, enc)) = b["signature"]
                         .as_str()
@@ -85,22 +93,30 @@ pub fn request(body: &Value, model: &str) -> Value {
                         output = format!("Error: {output}");
                     }
                     input.push(json!({ "type": "function_call_output", "call_id": b["tool_use_id"], "output": output }));
-                    // The output takes text only: its images follow as a user message.
-                    let images: Vec<Value> = b["content"]
+                    // The output takes text only: its images and files follow as a user message.
+                    let media: Vec<Value> = b["content"]
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|p| p["type"] == "image")
-                        .filter_map(image)
+                        .filter(|p| super::is_media(p))
+                        .filter_map(media_part)
                         .collect();
-                    if !images.is_empty() {
+                    if !media.is_empty() {
+                        let file = media.iter().any(|p| p["type"] == "input_file");
+                        let (article, what) = if file { ("a", "file") } else { ("an", "image") };
                         if let Some(last) = input.iter_mut().next_back()
                             && last["output"] == ""
                         {
-                            last["output"] = json!("(the result is an image, in the next message)");
+                            last["output"] = json!(format!(
+                                "(the result is {article} {what}, in the next message)"
+                            ));
                         }
-                        let mut parts = vec![text_part(false, "Image from the tool result above:")];
-                        parts.extend(images);
+                        let what = if file { "File" } else { "Image" };
+                        let mut parts = vec![text_part(
+                            false,
+                            &format!("{what} from the tool result above:"),
+                        )];
+                        parts.extend(media);
                         input.push(message(false, parts));
                     }
                 }

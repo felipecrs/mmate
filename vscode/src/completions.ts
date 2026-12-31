@@ -1,5 +1,6 @@
 import * as vscode from "vscode"
 import { neighbors, wantsBlock } from "./context.ts"
+import { excluded } from "./exclude.ts"
 import type { Health } from "./health.ts"
 import type { Backend, ModelInfo } from "./mmate.ts"
 
@@ -48,7 +49,7 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
     token: vscode.CancellationToken,
   ): Promise<vscode.InlineCompletionItem[]> {
     // The suggest widget has its own selection to complete; ghost text over it would fight it.
-    if (context.selectedCompletionInfo || document.uri.scheme === "output") return []
+    if (context.selectedCompletionInfo || document.uri.scheme === "output" || excluded(document)) return []
     // Wait for a pause in typing.
     await sleep(120, token)
     if (token.isCancellationRequested) return []
@@ -59,7 +60,7 @@ export class CompletionProvider implements vscode.InlineCompletionItemProvider {
     const suffix = document.getText(new vscode.Range(position, document.validatePosition(end)))
     const lineAfter = document.lineAt(position.line).text.slice(position.character)
     const open = vscode.workspace.textDocuments
-      .filter((d) => d !== document && !NOISE.has(d.uri.scheme) && d.languageId === document.languageId && d.getText().length < 200_000)
+      .filter((d) => d !== document && !NOISE.has(d.uri.scheme) && d.languageId === document.languageId && !excluded(d) && d.getText().length < 200_000)
       .map((d) => ({ path: vscode.workspace.asRelativePath(d.uri), text: d.getText() }))
 
     const abort = new AbortController()
