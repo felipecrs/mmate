@@ -154,6 +154,39 @@ pub fn bind(child: &Child) -> io::Result<()> {
     }
 }
 
+/// A child and what it starts, for `end`: a job object of its own on Windows. Unix needs none, `hidden` gave the
+/// child a process group.
+#[cfg(windows)]
+pub type Group = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+pub type Group = ();
+
+/// Call right after `spawn`: what the child started before this stays outside.
+pub fn group(child: &Child) -> io::Result<Group> {
+    #[cfg(windows)]
+    return windows::own_job(child);
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Ok(())
+    }
+}
+
+/// `kill_tree` at one stroke. On Windows `taskkill /T` ends the deepest process first, so a script whose command it
+/// ended can run its next line before its own turn comes.
+pub fn end(child: &mut Child, group: Option<&Group>) {
+    #[cfg(windows)]
+    if let Some(group) = group
+        && windows::terminate(group)
+    {
+        let _ = child.wait();
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = group;
+    kill_tree(child);
+}
+
 /// The listener a retiring router passed to this one. `None` when this process was started
 /// ordinarily; an error when one was meant to come and did not arrive intact.
 pub fn take(args: &[OsString]) -> Option<io::Result<TcpListener>> {
@@ -305,6 +338,36 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// A job for one child, nested in this process's.
+    pub(super) fn own_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: a fresh unnamed job, owned from the start; the child is borrowed.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job as _);
+            let ok = AssignProcessToJobObject(
+                job.as_raw_handle() as HANDLE,
+                child.as_raw_handle() as HANDLE,
+            );
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+    }
+
+    /// Ends everything in the job; `false` when Windows will not.
+    pub(super) fn terminate(job: &std::os::windows::io::OwnedHandle) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: the job stays open while it is borrowed.
+        unsafe { TerminateJobObject(job.as_raw_handle() as HANDLE, 1) != 0 }
     }
 
     /// The one job of this process, made on first use and kept open until it exits: when the last handle

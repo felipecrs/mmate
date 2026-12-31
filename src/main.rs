@@ -1,7 +1,7 @@
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use mmate::config::{Config, default_audit_path, default_config_path, state_dir};
 use mmate::harness::{self, Check, State, claude};
-use mmate::{auth, keychain, launch, process, router};
+use mmate::{auth, keychain, launch, mcp, process, router};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::net::TcpListener;
@@ -66,7 +66,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Point harnesses at the router: desktop, plugin (the band), vscode, shims (default: all)
+    /// Point harnesses at the router: desktop, plugin (the band), vscode, shims, antigravity (default: all)
     Install(InstallArgs),
     /// Undo 'install' (default: all)
     Uninstall(UninstallArgs),
@@ -169,6 +169,9 @@ enum Command {
     /// Start the router, print its address and stay registered until stdin closes (for editors)
     #[command(hide = true)]
     Attach,
+    /// Serve the `antigravity` tool over the Model Context Protocol on stdin and stdout (for harnesses)
+    #[command(hide = true)]
+    Mcp,
     /// Is it working: requests per model, the route, and the problems the last 'mmate doctor' found
     Status {
         /// Print it as JSON (what the band reads)
@@ -297,6 +300,7 @@ enum Target {
     Plugin,
     Vscode,
     Shims,
+    Antigravity,
 }
 
 impl Target {
@@ -306,6 +310,7 @@ impl Target {
             Target::Plugin => "plugin",
             Target::Vscode => "vscode",
             Target::Shims => "shims",
+            Target::Antigravity => "antigravity",
         }
     }
 }
@@ -680,6 +685,12 @@ fn run(command: Command) -> Result<ExitCode, String> {
             clear,
         } => mode(route, harness, session, clear),
         Command::Attach => attach(),
+        Command::Mcp => {
+            // Nobody is there to type a password into a dialog.
+            keychain::never_prompt();
+            mcp::serve(|| load().map(|cfg| cfg.antigravity_subagent));
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Status {
             json,
             minutes,

@@ -583,6 +583,10 @@ pub struct Config {
     /// letters, digits, `-` and `_`.
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    /// Lets Claude Code, Codex and Copilot CLI hand a task to the installed Antigravity CLI (`agy`), after
+    /// `mmate install antigravity`. Antigravity's models are never among yours: its terms forbid that. Default: false.
+    #[serde(default)]
+    pub antigravity_subagent: bool,
     /// Where the router listens. The shim starts it on demand on the first session and reuses a
     /// running one, so a fixed port, not 0.
     #[serde(default)]

@@ -25,6 +25,8 @@ pub mod keychain;
 #[cfg(feature = "native")]
 pub mod launch;
 #[cfg(feature = "native")]
+pub mod mcp;
+#[cfg(feature = "native")]
 pub mod opencode;
 #[cfg(feature = "native")]
 pub mod outside;
