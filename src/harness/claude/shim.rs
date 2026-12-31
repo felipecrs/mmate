@@ -1465,10 +1465,8 @@ mod tests {
         assert_eq!(router_pid(&router), Some(4242));
         let other = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi");
         assert_eq!(router_pid(&other), None);
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let dead_port = dead.local_addr().unwrap().port();
-        drop(dead);
-        assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
+        // Nothing listens on port 1. Not one bound and freed, which another test's server could be given.
+        assert_eq!(router_pid("127.0.0.1:1"), None);
     }
 
     #[test]
@@ -1476,9 +1474,9 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(connect(&format!("localhost:{port}")).is_ok());
-        drop(listener);
+        // Port 1, not the listener's port freed: another test's server could be given that one.
         let asked = Instant::now();
-        assert!(connect(&format!("127.0.0.1:{port}")).is_err());
+        assert!(connect("127.0.0.1:1").is_err());
         // Windows itself would try for 2 s.
         assert!(
             asked.elapsed() < Duration::from_millis(1500),
