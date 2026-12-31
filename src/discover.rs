@@ -37,7 +37,8 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn read_cache() -> Map<String, Value> {
+/// What `provider-models.json` holds: the last answer of each provider.
+pub fn read_cache() -> Map<String, Value> {
     std::fs::read_to_string(cache_path())
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -64,10 +65,9 @@ fn entry<'a>(cache: &'a Map<String, Value>, name: &str, p: &Provider) -> Option<
         .filter(|e| e["baseUrl"] == p.base_url && e["api"] == format!("{:?}", p.api))
 }
 
-/// The models of the last answer of a provider, as models of it.
-pub fn cached(name: &str, p: &Provider) -> BTreeMap<String, Model> {
-    let cache = read_cache();
-    let Some(e) = entry(&cache, name, p) else {
+/// The models of the last answer of a provider in `cache`, as models of it.
+pub fn cached(cache: &Map<String, Value>, name: &str, p: &Provider) -> BTreeMap<String, Model> {
+    let Some(e) = entry(cache, name, p) else {
         return BTreeMap::new();
     };
     e["models"]
