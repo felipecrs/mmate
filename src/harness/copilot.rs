@@ -4,7 +4,7 @@
 //! and the user's own `~/.copilot/providers.json` is never touched. Without mmate Copilot runs as before.
 
 use super::Check;
-use crate::config::{Config, Model, state_dir};
+use crate::config::{Api, Config, Model, state_dir};
 use crate::harness::claude::shim;
 use crate::harness::vscode::label;
 use crate::launch;
@@ -31,7 +31,7 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// One model of the router as Copilot's `providers.json` describes it. `family` is the tool-wide
 /// override, for models that set none of their own.
-fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
+fn model_entry(handle: &str, m: &Model, api: Api, family: Option<&String>) -> Value {
     let family = m
         .family
         .as_ref()
@@ -52,14 +52,19 @@ fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
     if let Some(o) = m.max_output {
         entry["maxOutputTokens"] = o.into();
     }
-    // Before 4.6 a Claude has no adaptive thinking, and Copilot's choice for one is a thinking budget, the same for
-    // every level under an id it knows. Declaring the keys would send adaptive thinking under one it does not.
-    let budget_only = crate::upstream::claude_version(&m.id).is_some_and(|v| v < (4, 6));
+    // Copilot goes by the family and the provider by the id, so neither may name a Claude before 4.6: it has no
+    // adaptive thinking, and Copilot's choice for one is a thinking budget. On `messages` one of the two has to name a
+    // later Claude, as the keys send adaptive thinking, which another model there may refuse (ADR 0018).
+    let oldest = [&m.id, &family]
+        .into_iter()
+        .filter_map(|name| crate::upstream::claude_version(name))
+        .min();
+    let adaptive = oldest.map_or(api != Api::Messages, |v| v >= (4, 6));
     // A pinned effort is sent whatever Copilot asks for, so there is nothing to choose.
     if let Some(r) = m
         .reasoning
         .as_ref()
-        .filter(|r| r.effort.is_none() && !budget_only)
+        .filter(|r| r.effort.is_none() && adaptive)
     {
         let levels: Vec<&str> = r
             .levels
@@ -89,7 +94,7 @@ fn providers(url: &str, cfg: &Config) -> Value {
             // The router ignores it: a model's credentials are its provider's. Copilot wants one set.
             "apiKey": "mmate",
         }],
-        "models": cfg.models.iter().map(|(h, m)| model_entry(h, m, family)).collect::<Vec<_>>(),
+        "models": cfg.models.iter().map(|(h, m)| model_entry(h, m, cfg.providers[&m.provider].api, family)).collect::<Vec<_>>(),
     })
 }
 
@@ -201,13 +206,17 @@ mod tests {
     #[test]
     fn copilot_offers_the_levels_of_a_model_that_it_can_send() {
         let cfg = Config::parse(
-            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": {
+            r#"{ "sources": { "codex": false }, "providers": {
+                "p": { "api": "chat", "baseUrl": "http://x" }, "q": { "api": "messages", "baseUrl": "http://x" } }, "models": {
                 "a": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["none", "minimal", "low", "high", "max", "ultra"] } },
                 "b": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["low", "high"], "effort": "high" } },
                 "c": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["minimal"] } },
                 "d": { "provider": "p", "id": "glm-5" },
                 "e": { "provider": "p", "id": "us.anthropic.claude-opus-4-5-20251101-v1:0", "reasoning": { "levels": ["low", "high"] } },
-                "f": { "provider": "p", "id": "claude-sonnet-4-6", "reasoning": { "levels": ["low", "high"] } } } }"#,
+                "f": { "provider": "p", "id": "glm-5", "family": "claude-sonnet-4.5", "reasoning": { "levels": ["low", "high"] } },
+                "g": { "provider": "q", "id": "kimi-k2", "reasoning": { "levels": ["low", "high"] } },
+                "h": { "provider": "q", "id": "claude-sonnet-4-6", "reasoning": { "levels": ["low", "high"] } },
+                "i": { "provider": "q", "id": "my-deployment", "family": "claude-opus-4.8", "reasoning": { "levels": ["low", "high"] } } } }"#,
         )
         .unwrap();
         let file = providers("http://r", &cfg);
@@ -217,12 +226,17 @@ mod tests {
             json!(["low", "high", "max"])
         );
         assert_eq!(supports(0)["adaptive_thinking"], "optional");
-        assert_eq!(supports(5)["reasoning_effort"], json!(["low", "high"]));
-        // A pinned effort, no level Copilot can send, none listed, and a Claude with no adaptive thinking.
-        for i in 1..5 {
-            assert!(supports(i)["reasoning_effort"].is_null(), "{i}");
-            assert!(supports(i)["adaptive_thinking"].is_null(), "{i}");
-        }
+        assert_eq!(supports(7)["reasoning_effort"], json!(["low", "high"]));
+        // The others: a pinned effort, no level Copilot can send, none listed, a Claude before 4.6 by its id or its
+        // family, and on `messages` a model that is no Claude.
+        let offered: Vec<&str> = file["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| !m["capabilities"]["supports"]["adaptive_thinking"].is_null())
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(offered, ["a", "h", "i"]);
     }
 
     #[test]
