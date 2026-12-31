@@ -73,7 +73,7 @@ pub enum Msg {
 }
 
 /// What the Setup tab connects mmate to: `mmate install <target>`, and what it does.
-pub const CONNECTIONS: [(&str, &str, &str); 4] = [
+pub const CONNECTIONS: [(&str, &str, &str); 5] = [
     (
         "desktop",
         "Claude Desktop",
@@ -93,6 +93,11 @@ pub const CONNECTIONS: [(&str, &str, &str); 4] = [
         "shims",
         "Shims on the PATH",
         "Makes claude, codex, copilot and agy in any terminal go through mmate.",
+    ),
+    (
+        "antigravity",
+        "Antigravity subagent",
+        "Lets Claude Code, Codex and Copilot CLI hand a task to Antigravity CLI (agy). Off until the config says \"antigravitySubagent\": true.",
     ),
 ];
 

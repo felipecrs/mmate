@@ -384,6 +384,8 @@ fn screenshots() {
             ok("typing `codex` runs it under mmate"),
         ],
     );
+    // Off, as it is until the config turns it on.
+    app.setup.insert("antigravity", vec![]);
     press(&mut app, KeyCode::Char('6'));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Down);

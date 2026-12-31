@@ -6,7 +6,7 @@ use crate::config::{Config, Model, Provider, Resolved, home};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".codex"))
