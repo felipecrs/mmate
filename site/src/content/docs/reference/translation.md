@@ -161,8 +161,8 @@ Anthropic and OpenAI run web search on their own servers, and a translated reque
 - **Claude Code's `WebSearch` fails** on a `chat`, `responses` or `gemini` model, with the reason in the tool
   result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
   Without that tool the model answers from memory and Claude Code takes the answer for search results.
-  To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
-  (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
+  To search, [name a model that can](/harnesses/claude-code/#web-search) for the search alone, or use a search tool
+  of your own (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
   fallback on another API refuses the search in place of the first model's error.
 - **Codex's `web_search`** goes with its own tools, so it is left out and logged. A request with no
   other tool is refused, on a `chat`, `messages` or `gemini` model.
