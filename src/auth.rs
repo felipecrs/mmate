@@ -1071,7 +1071,13 @@ fn percent_encode(value: &str) -> String {
     out
 }
 
+/// A form value of a query: `+` is a space, and `%XX` as [`unescape`] reads it.
 fn percent_decode(value: &str) -> String {
+    unescape(&value.replace('+', " "))
+}
+
+/// `%XX` escapes as the bytes they stand for, as in a URL path.
+pub(crate) fn unescape(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1091,10 +1097,6 @@ fn percent_decode(value: &str) -> String {
                         i += 1;
                     }
                 }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
             }
             byte => {
                 out.push(byte);

@@ -77,7 +77,7 @@ The judge reads a digest: long arguments and outputs are cut in the middle, and 
   as Claude Code sent it, too.
 - Requests that offer no tools are not steps, and neither are Claude Code's prompt suggestions.
 - Web search and the other tools Anthropic runs are not offered to the replayed model: replaying runs nothing.
-- Not Copilot CLI or VS Code requests, which name no session, nor Codex on a `responses` provider, which
+- Not Copilot CLI, `agy` or VS Code requests, which name no session, nor Codex on a `responses` provider, which
   are not saved.
 - Claude Code may keep a conversation on Anthropic's side and send only what is new. mmate rebuilds it
   from the saved replies, so turn debugging on before the session starts. The last 200 requests are kept,

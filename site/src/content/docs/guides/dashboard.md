@@ -17,7 +17,7 @@ see what is going on and to change it, instead of editing files or remembering c
 
 It is not a plugin. It reads the audit log, the config and the
 route files that mmate already writes, so it works for every harness (Claude Code, Codex, Copilot CLI,
-VS Code) and needs neither a running router nor the Claude Code band. It never starts the router or
+Antigravity CLI, VS Code) and needs neither a running router nor the Claude Code band. It never starts the router or
 keeps it alive. In a pipe or a script, `mmate` prints the help instead.
 
 ## What each tab shows

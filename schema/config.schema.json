@@ -600,6 +600,10 @@
           "description": "GitHub Copilot CLI.",
           "$ref": "#/$defs/CopilotSettings"
         },
+        "agy": {
+          "description": "Antigravity CLI (`agy`), in API-key mode.",
+          "$ref": "#/$defs/AgySettings"
+        },
         "vscode": {
           "$ref": "#/$defs/VscodeSettings"
         }
@@ -814,6 +818,27 @@
             "string",
             "null"
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AgySettings": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "The model `agy` starts on when you pass none (`--model`), and the one that answers for its own Gemini\nmodels. Default: `defaultModel`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "models": {
+          "description": "A model `agy` asks for on its own (such as `gemini-3.1-flash-lite` for a subagent) -> the model that\nanswers for it. A Gemini model not listed here is answered by `model`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
         }
       },
       "additionalProperties": false

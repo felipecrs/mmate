@@ -9,7 +9,7 @@ sidebar:
 mmate [--config PATH] <command> [args]
 ```
 
-`--config` goes before the command. Everything after `claude`, `codex` or `copilot` is passed to
+`--config` goes before the command. Everything after `claude`, `codex`, `copilot` or `agy` is passed to
 that harness untouched. `mmate <command> --help` lists a command's options.
 
 With no command, in a terminal, `mmate` opens [the dashboard](/guides/dashboard/). In a pipe or a
@@ -20,7 +20,7 @@ script it prints this list.
 | Command | What it does |
 |---------|--------------|
 | `setup [--yes] [--dry-run]` | Shows its plan (Claude Desktop, the band, the VS Code extension, the shims, the config), asks, then does it. Writes a config if there is none, with a commented example model; when opencode is installed, that config turns opencode's models on, so its keys are copied into mmate's credentials file. Ends with what to do next. Safe to run again. |
-| `install [desktop\|plugin\|vscode\|shims\|antigravity]...` | Point harnesses at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: shims named `claude`, `codex` and `copilot`, then the line that puts them on your `PATH`. `antigravity`: [a tool that hands a task to Antigravity CLI](/guides/antigravity-subagent/), when the config turns it on. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
+| `install [desktop\|plugin\|vscode\|shims\|antigravity]...` | Point harnesses at the router. `desktop`: the shim in Claude Desktop's Claude Code. `plugin`: the band. `vscode`: the extension. `shims`: shims named `claude`, `codex`, `copilot` and `agy`, then the line that puts them on your `PATH`. `antigravity`: [a tool that hands a task to Antigravity CLI](/guides/antigravity-subagent/), when the config turns it on. With no name, all of them. `--binary PATH` (with `desktop`), `--from DIR` (with `plugin`) and `--vsix FILE` (with `vscode`) name the file or folder to use. |
 | `uninstall [desktop\|plugin\|vscode\|shims\|antigravity]...` | Undo that. |
 | `auth list \| add NAME \| remove NAME \| login console \| keychain [on\|off]` | Stored credentials. `add` reads the key from the terminal or `--key`; `list` shows each name, its organization, the last four characters of its key and where it is kept; `login console` signs in to Anthropic Console and stores the key it creates; `keychain` says, or changes, [whether keys are kept in the OS keychain](/models/subscriptions/#keep-keys-in-the-os-keychain), as they are by default where there is one. [The dashboard](/guides/dashboard/#providers-and-keys) stores, replaces and forgets keys as well, without the key passing through a command line. |
 | `opencode on\|off\|status` | Use the models and keys of your installed opencode, stop, or say whether it is on. |
@@ -29,9 +29,9 @@ script it prints this list.
 `setup`, `install`, `uninstall`, `doctor` and the dashboard look up and run `claude` and `code` from
 your home folder, so a version that only a project pins with [mise](https://mise.jdx.dev) or names with
 a relative `PATH` entry is not used. A relative `--from`, `--vsix` or `MMATE_VSIX` still starts at the
-folder you are in. `mmate claude`, `codex` and `copilot`, and the shims, still start the one your folder
-finds. So which shims get written, the shim checks and the `codex` and `copilot` lines of `doctor` go by
-that folder too.
+folder you are in. `mmate claude`, `codex`, `copilot` and `agy`, and the shims, still start the one your folder
+finds. So which shims get written, the shim checks and the `codex`, `copilot` and `agy` lines of `doctor`
+go by that folder too.
 
 ## Run
 
@@ -41,6 +41,7 @@ that folder too.
 | `run [PROFILE [ARGS...]]` | Claude Code on one of your [profiles](/harnesses/claude-code/#profiles), in mode `on` whatever the saved mode. With no name, lists them. ARGS go to Claude Code. |
 | `codex [ARGS...]` | Codex through the router, on `harnesses.codex.model`, else `defaultModel`. |
 | `copilot [ARGS...]` | GitHub Copilot CLI through the router, on `harnesses.copilot.model`, else `defaultModel`. |
+| `agy [ARGS...]` | [Antigravity CLI](/harnesses/antigravity/) through the router, on `harnesses.agy.model`, else `defaultModel`. |
 
 ## The router
 

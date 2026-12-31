@@ -2,7 +2,7 @@
 title: VS Code
 description: Your models in VS Code's chat, as inline completions and as next edit suggestions, and the settings that point Copilot Chat at them.
 sidebar:
-  order: 4
+  order: 5
 ---
 
 mmate has a VS Code extension, `mmate.vsix`. It needs the `mmate` program, which starts the router

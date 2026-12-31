@@ -92,7 +92,7 @@ pub const CONNECTIONS: [(&str, &str, &str); 5] = [
     (
         "shims",
         "Shims on the PATH",
-        "Makes claude, codex and copilot in any terminal go through mmate.",
+        "Makes claude, codex, copilot and agy in any terminal go through mmate.",
     ),
     (
         "antigravity",

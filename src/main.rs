@@ -44,7 +44,7 @@ const CANNOT_START: u8 = 78;
 #[command(
     name = "mmate",
     version,
-    about = "Run Claude Code, Codex, Copilot CLI and VS Code on models from any provider, through a local router",
+    about = "Run Claude Code, Codex, Copilot CLI, Antigravity CLI and VS Code on models from any provider, through a local router",
     after_help = "Run mmate with no command, in a terminal, for the dashboard: sessions, models, requests, routes.\nExit codes: 0 ok, 1 failed or needs attention (status, doctor, check), 2 usage error, 78 mmate cannot start the harness, 127 the harness is not installed.\nRun 'mmate help <command>' for a command's options."
 )]
 struct Cli {
@@ -137,6 +137,16 @@ enum Command {
         )]
         args: Vec<OsString>,
     },
+    /// Run Antigravity CLI under mmate; every argument goes to agy
+    #[command(disable_help_flag = true)]
+    Agy {
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
+        args: Vec<OsString>,
+    },
     /// Make sure the shared router runs and print its address (it stops 10 s after the last harness using it)
     Start,
     /// Stop the router this state folder started
@@ -157,7 +167,7 @@ enum Command {
         #[arg(value_enum)]
         route: Option<ModeArg>,
         /// Only this harness's sessions (default: every harness)
-        #[arg(long, value_name = "NAME", value_parser = ["claude", "codex", "copilot"], conflicts_with = "session")]
+        #[arg(long, value_name = "NAME", value_parser = ["claude", "codex", "copilot", "agy"], conflicts_with = "session")]
         harness: Option<String>,
         /// Only this session (a Claude Code session id)
         #[arg(long, value_name = "ID")]
@@ -281,7 +291,7 @@ const GROUPS: [(&str, &[&str]); 4] = [
             "vscode",
         ],
     ),
-    ("Run", &["claude", "run", "codex", "copilot"]),
+    ("Run", &["claude", "run", "codex", "copilot", "agy"]),
     (
         "Router",
         &["start", "stop", "restart", "serve", "mode", "refresh"],
@@ -668,6 +678,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Run { args } => run_profile(args),
         Command::Codex { args } => harness::codex::run(args),
         Command::Copilot { args } => harness::copilot::run(args),
+        Command::Agy { args } => harness::agy::run(args),
         Command::Start => start(),
         Command::Stop => stop(),
         Command::Restart => match stop()? {
