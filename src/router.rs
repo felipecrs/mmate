@@ -450,6 +450,8 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
+    /// What was left out of a request sent again: it joins `dropped` if the provider takes it so.
+    dropped_if_accepted: Vec<&'static str>,
     /// The status and kind of the refusal of a request that was then sent again without its files.
     refusal: Option<String>,
     /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
@@ -494,6 +496,7 @@ impl Record {
             reply: Vec::new(),
             usage: Default::default(),
             dropped: vec![],
+            dropped_if_accepted: vec![],
             refusal: None,
             moves: false,
             plan_limit: false,
@@ -569,6 +572,9 @@ impl Drop for Record {
             save_reply(dump, &self.reply);
         }
         let Some(file) = &self.app.audit else { return };
+        if (200..300).contains(&self.status) {
+            self.dropped.append(&mut self.dropped_if_accepted);
+        }
         let total = self.started.elapsed().as_millis();
         let line = json!({
             "tokensPerSec": tokens_per_sec(self.usage.output, self.ttfb_ms, total),
@@ -2113,6 +2119,10 @@ async fn serve(
     if r.provider.api == Api::Messages && crate::translate::drop_audio(&mut parsed) {
         record.dropped.push("audio");
     }
+    if let Some(FromChat(Some(refusal))) = parts.extensions.get() {
+        record.refusal = Some(refusal.clone());
+        record.dropped_if_accepted.push("documents");
+    }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
     // would pay to write a cache that the next keystroke does not read.
@@ -2139,7 +2149,8 @@ async fn serve(
         // the review happens here, in the reply.
         let session = record.session.as_deref();
         let guard = guard_for(&app, &parsed, stuck::key(&parts.headers), session);
-        return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard).await;
+        let chat = parts.extensions.get::<FromChat>().is_some();
+        return chat_call(&app, record, &r, p, (&parsed, &parts.headers), guard, chat).await;
     }
     let mut p = p;
     // `none` goes to a Claude as `off`: with none to send, it runs at its default effort.
@@ -2676,6 +2687,10 @@ async fn responses_answer(
     event_stream(Body::from_stream(chunks.chain(tail)))
 }
 
+/// A chat program's request, translated, with the refusal of the attempt that held its PDFs, when this one does not.
+#[derive(Clone)]
+struct FromChat(Option<String>);
+
 /// A request translated for a client that cannot mark it for Anthropic's prompt cache: the router does.
 #[derive(Clone)]
 struct Unmarked;
@@ -2937,7 +2952,7 @@ async fn completions_forward(
         record.error = Some(message.clone());
         return openai_error(StatusCode::UNAUTHORIZED, &format!("mmate: {message}"));
     }
-    let mut p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
+    let p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
     record.upstream_effort = p.body["reasoning_effort"].as_str().map(str::to_string);
     let mut plain = serde_json::to_vec(&p.body).expect("json value");
     dump_request(
@@ -2951,6 +2966,12 @@ async fn completions_forward(
     );
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
+    // The program sends its history again every turn, so a provider that refuses audio or a file in it would refuse
+    // every later turn too: the request goes again without them, the model told they were there.
+    // shortcut: not remembered, so such a request is sent twice each turn (up to six times when it holds audio, PDFs
+    // and other files); remember it per model if the audit log shows many.
+    let mut ladder = Ladder::new();
+    let mut left_out = vec![];
     let res = loop {
         let mut headers = p.headers.clone();
         let out = crate::upstream::encode(r.provider, &mut headers, std::mem::take(&mut plain));
@@ -2968,23 +2989,30 @@ async fn completions_forward(
             }
             Err(_) => return timed_out(record, limit),
         };
-        // As in `chat_call`: audio a provider refuses would be refused on every later turn too.
         let status = res.status();
-        if status.is_success() || !crate::translate::drop_audio(&mut p.body) {
+        if status.is_success() {
+            // Only now is it known that what was left out is what the provider refused.
+            record.dropped.extend(left_out);
             break res;
         }
         let headers = res.headers().clone();
-        let bytes = res.bytes().await.unwrap_or_default();
+        // A body that stalls would hang the request, and its `fallback` would never be asked.
+        let Ok(bytes) = tokio::time::timeout_at(deadline, res.bytes()).await else {
+            return timed_out(record, limit);
+        };
+        let bytes = bytes.unwrap_or_default();
+        let said = String::from_utf8_lossy(&bytes);
+        let next = ladder.next(status, &said, true, &p.body, crate::translate::drop_files);
         // Read to be judged, any other error goes on as it came, so a fallback still takes a 500.
-        if !may_refuse_attachments(status, &String::from_utf8_lossy(&bytes)) {
+        let Some((without, lost)) = next else {
             let mut refusal = axum::http::Response::new(bytes);
             *refusal.status_mut() = status;
             *refusal.headers_mut() = headers;
             break reqwest::Response::from(refusal);
-        }
+        };
         record.refusal = Some(refusal_of(status.as_u16(), &bytes));
-        record.dropped.push("audio");
-        plain = serde_json::to_vec(&p.body).expect("json value");
+        left_out = lost;
+        plain = serde_json::to_vec(&without).expect("json value");
     };
     let status = res.status();
     if !status.is_success() {
@@ -3075,6 +3103,7 @@ async fn completions_pivot(
     {
         headers.insert("x-session-id", id);
     }
+    let mut refused = None;
     let reply = loop {
         let mut inner = Request::builder()
             .method(Method::POST)
@@ -3084,6 +3113,7 @@ async fn completions_pivot(
                 ..Default::default()
             })
             .extension(Unmarked)
+            .extension(FromChat(refused.clone()))
             .body(Body::from(anthropic.to_string()))
             .expect("request");
         *inner.headers_mut() = headers.clone();
@@ -3109,6 +3139,16 @@ async fn completions_pivot(
                 dropped.extend(left);
                 continue;
             }
+        }
+        // A `messages` provider is sent the PDF as it is, and one that takes none (DeepSeek's) would refuse every
+        // later turn too: the request goes again with a note. The other APIs do this in `chat_call`.
+        if r.provider.api == Api::Messages
+            && may_refuse_attachments(head.status, &String::from_utf8_lossy(&bytes), true)
+            && crate::translate::unfold_documents(&mut anthropic, Api::Messages, false)
+                .contains(&"documents")
+        {
+            refused = Some(refusal_of(head.status.as_u16(), &bytes));
+            continue;
         }
         let mut res = openai_error(head.status, message);
         if let Some(wait) = head.headers.get("retry-after") {
@@ -3220,12 +3260,13 @@ impl Translator {
 
 /// Whether a refusal says the conversation is longer than the model takes, in words Claude Code 2.1.358 was seen to
 /// compact on, or to ask for less output on. It goes to the harness as it came: Claude Code leaves the files out of the
-/// summary request, and would never learn of it if they were left out here. Other words are not enough, even about
-/// length: it only shows them, on every turn. Nor is Anthropic's "prompt is too long: N tokens > M": there it keeps the
-/// files in the summary request, so a file that is too large would fail every turn.
-fn overflowed(said: &str) -> bool {
+/// summary request, and would never learn of it if they were left out here. Other words are not enough for it, even
+/// about length: it only shows them, on every turn. Nor is Anthropic's "prompt is too long: N tokens > M": there it
+/// keeps the files in the summary request, so a file that is too large would fail every turn. A `chat` program compacts
+/// on more words.
+fn overflowed(said: &str, chat: bool) -> bool {
     let said = said.to_ascii_lowercase();
-    [
+    let claude_code = [
         "maximum context length",     // OpenAI's Chat Completions, vLLM, OpenRouter
         "exceeds the context window", // OpenAI's Responses
         "input token count",          // Gemini
@@ -3236,22 +3277,118 @@ fn overflowed(said: &str) -> bool {
         "reduce the length of the messages", // Groq
         "input is too long",          // Amazon Bedrock
         "exceed context limit",       // Anthropic, of the input and `max_tokens` together
-    ]
-    .iter()
-    .any(|words| said.contains(words))
+        "context window exceeds limit", // MiniMax
+        "prompt exceeds max length",  // z.ai
+        "longer than the model's context length", // Novita
+        "context_length_exceeded",    // OpenAI's code
+    ];
+    // In doubt a chat program gets the refusal as it came, as it mostly did before these retries. With the words above,
+    // these cover the overflow wordings of opencode's `provider-error.ts`, but not its bare `exceeds the limit of N`: a
+    // file that is too big can be told that too.
+    let chat_programs = [
+        "prompt is too long", // Anthropic
+        "prompt too long",    // z.ai
+        "prompt 超长",        // z.ai
+        "prompt token count", // GitHub Copilot
+        "context length",
+        "context limit",
+        "context size",
+        "context window",
+        "context_window",
+        "input length",
+        "input limit",
+        "input tokens exceeds maximum length",
+        "max_new_tokens",
+        "more than max tokens allowed",
+        "token limit",
+        "too many tokens",
+    ];
+    claude_code
+        .iter()
+        .chain(chat_programs.iter().filter(|_| chat))
+        .any(|words| said.contains(words))
 }
 
 /// Whether a refusal may be over the audio or a file a request holds, so it is worth sending without: a refusal of the
-/// request itself, or a 404 or 500 that speaks of audio, which is how OpenRouter ("No endpoints found that support
-/// input audio") and llama.cpp ("audio input is not supported") refuse it. Never one that says the conversation is too
-/// long: that is the harness's to mend.
-fn may_refuse_attachments(status: StatusCode, said: &str) -> bool {
-    !overflowed(said)
+/// request itself, or a 404 or 500 that speaks of them. OpenRouter answers 404 ("No endpoints found that support input
+/// audio", or "file input") and llama.cpp 500 for audio ("audio input is not supported"). Never one that says the
+/// conversation is too long: that is the harness's to mend.
+fn may_refuse_attachments(status: StatusCode, said: &str, chat: bool) -> bool {
+    !overflowed(said, chat)
         && match status.as_u16() {
             400 | 413 | 415 | 422 => true,
-            404 | 500 => said.to_ascii_lowercase().contains("audio"),
+            404 | 500 => said.to_ascii_lowercase().contains("audio") || speaks_of_files(said),
             _ => false,
         }
+}
+
+/// OpenRouter's words for a model with no endpoint that takes files.
+fn speaks_of_files(said: &str) -> bool {
+    said.to_ascii_lowercase().contains("file input")
+}
+
+/// What a refused request goes again without, in turn, so that none costs another where the provider takes it. Each
+/// step is whether the audio goes, and which files: none, those that are no PDF (`Some(false)`), or all of them.
+struct Ladder {
+    steps: std::array::IntoIter<(bool, Option<bool>), 5>,
+    files_may_go: bool,
+}
+
+impl Ladder {
+    fn new() -> Ladder {
+        Ladder {
+            steps: [
+                (true, None),
+                (false, Some(false)),
+                (false, Some(true)),
+                (true, Some(false)),
+                (true, Some(true)),
+            ]
+            .into_iter(),
+            files_may_go: false,
+        }
+    }
+
+    /// The next request to try after this refusal and what it leaves out, for the audit log. A step counts only when
+    /// the request holds all it leaves out. None when the refusal is not over attachments, or no step is left.
+    fn next(
+        &mut self,
+        status: StatusCode,
+        said: &str,
+        chat: bool,
+        request: &Value,
+        drop_files: impl Fn(&mut Value, bool) -> bool,
+    ) -> Option<(Value, Vec<&'static str>)> {
+        if !may_refuse_attachments(status, said, chat) {
+            return None;
+        }
+        // A 404 or 500 counts for what it says, so one about audio alone never costs a file.
+        self.files_may_go |= !matches!(status.as_u16(), 404 | 500) || speaks_of_files(said);
+        let files_may_go = self.files_may_go;
+        self.steps.find_map(|(audio, files)| {
+            if files.is_some() && !files_may_go {
+                return None;
+            }
+            let mut without = request.clone();
+            let mut lost = vec![];
+            if audio {
+                crate::translate::drop_audio(&mut without).then(|| lost.push("audio"))?;
+            }
+            if let Some(all) = files {
+                let other = drop_files(&mut without, false);
+                if other {
+                    lost.push("files");
+                }
+                // A step for all of them needs a PDF: without one it would repeat the step before.
+                let pdfs = all && drop_files(&mut without, true);
+                if pdfs {
+                    lost.push("documents");
+                }
+                (if all { pdfs } else { other }).then_some(())?;
+            }
+            Some((without, lost))
+        })
+    }
 }
 
 /// What the audit log keeps of a refusal: its status and what kind of error it was. Never its message, which may quote
@@ -3295,6 +3432,7 @@ async fn chat_call(
     p: crate::upstream::Prepared,
     asked: (&Value, &HeaderMap),
     guard: Option<Guard>,
+    chat: bool,
 ) -> Response<Body> {
     let id = &r.model.id;
     let streaming = asked.0["stream"] == true;
@@ -3316,12 +3454,13 @@ async fn chat_call(
     // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
     // there, since not every refusal says (Gemini speaks of a "response mime type").
     // shortcut: not remembered, so each such request is sent twice (up to six times with a PDF the provider refuses
-    // too, nine with audio as well); remember it per model if the audit log shows many.
+    // too); remember it per model if the audit log shows many.
     const OPTIONAL: [(&str, &str); 2] = [
         ("response_format", "output_config.format"),
         ("parallel_tool_calls", "disable_parallel_tool_use"),
     ];
     let mut left_out = vec![];
+    let mut ladder = Ladder::new();
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
     let res = loop {
@@ -3359,7 +3498,7 @@ async fn chat_call(
             continue;
         }
         // A conversation that is too long is not for mmate to mend: the harness shortens it.
-        let long = overflowed(&said);
+        let long = overflowed(&said, chat);
         let optional = OPTIONAL
             .iter()
             .filter(|_| p.api == Api::Chat && !long && matches!(status.as_u16(), 400 | 422))
@@ -3367,36 +3506,22 @@ async fn chat_call(
             .min_by_key(|(f, _)| !said.contains(f));
         // A provider that takes no files or audio would refuse every later turn too, since the history is sent again:
         // the request goes without them, the model told they were there. Its refusal may not name them (Ollama:
-        // "invalid message format"), so any refusal of the request itself counts. The audio goes first, alone: few
-        // models take it, and one that refuses it may well read the PDFs.
-        // shortcut: a refused PDF also costs the audio, even where the provider takes it; try PDFs alone if one does.
-        if may_refuse_attachments(status, &said)
-            && (optional.is_none() || said.contains("file"))
-            && !left_out.contains(&"documents")
+        // "invalid message format"), so any refusal of the request itself counts.
+        if (optional.is_none() || said.contains("file"))
+            && let Some((without, lost)) =
+                ladder.next(status, &said, chat, asked.0, |body, pdfs| {
+                    // Any other file is a note already.
+                    pdfs && crate::translate::unfold_documents(body, p.api, false)
+                        .contains(&"documents")
+                })
         {
-            let mut without = asked.0.clone();
-            let mut lost = vec![];
-            if crate::translate::drop_audio(&mut without) {
-                lost.push("audio");
-            }
-            // A 404 or 500 counts for what it says of audio, so it never costs a PDF.
-            if !matches!(status.as_u16(), 404 | 500)
-                && (lost.is_empty() || left_out.contains(&"audio"))
-                && crate::translate::unfold_documents(&mut without, p.api, false)
-                    .contains(&"documents")
-            {
-                lost.push("documents");
-            }
-            if lost.iter().any(|l| !left_out.contains(l)) {
-                let env = |n: &str| crate::auth::env(n);
-                let credential = |n: &str| crate::auth::api_key(n);
-                request =
-                    crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
-                record.refusal = Some(refusal_of(status.as_u16(), &bytes));
-                // What was left out before this may have been refused over the file, so it goes back in.
-                left_out = lost;
-                continue;
-            }
+            let env = |n: &str| crate::auth::env(n);
+            let credential = |n: &str| crate::auth::api_key(n);
+            request = crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
+            record.refusal = Some(refusal_of(status.as_u16(), &bytes));
+            // What was left out before this may have been refused over the file, so it goes back in.
+            left_out = lost;
+            continue;
         }
         if let Some((field, name)) = optional
             && let Some(map) = request.as_object_mut()
@@ -3724,19 +3849,42 @@ mod tests {
             "Please reduce the length of the messages or completion.",
             "Input is too long for requested model.",
             "input length and `max_tokens` exceed context limit: 188000 + 32000 > 200000",
+            "invalid params, context window exceeds limit (2013)",
+            "Prompt exceeds max length",
+            "The input (130000 tokens) is longer than the model's context length (128000 tokens).",
+            r#"{"error":{"code":"context_length_exceeded"}}"#,
         ] {
-            assert!(overflowed(said), "{said}");
+            assert!(overflowed(said, false), "{said}");
+        }
+        // A chat program compacts on these, Claude Code only shows them.
+        for said in [
+            "prompt token count of 130000 exceeds the limit of 128000",
+            "Prompt too long",
+            "Prompt 超长",
+            "which is greater than the context length",
+            "context window exceeded",
+            // Claude Code keeps the files when it compacts on this one.
+            "prompt is too long: 214000 tokens > 200000 maximum",
+            "too large for the model's configured input limit",
+            "the input exceeds the model's context limit",
+            "you exceeded this model context window limit",
+            r#"{"error":{"code":"model_context_window_exceeded"}}"#,
+            "prompt has 9000 tokens, but the configured context size is 8192 tokens",
+            "number of input tokens exceeds maximum length",
+            "tokens in request more than max tokens allowed",
+            "requested input length 9000 exceeds maximum input length 8192",
+            "`inputs` tokens + `max_new_tokens` must be <= 8192",
+            "too many tokens",
+            "token limit exceeded",
+        ] {
+            assert!(overflowed(said, true) && !overflowed(said, false), "{said}");
         }
         for said in [
             "invalid message format",
             "No endpoint offers original file inputs for zero data retention requests.",
             "The file exceeds the maximum size of 50 MB.",
-            // Claude Code keeps the files when it compacts on this one.
-            "prompt is too long: 214000 tokens > 200000 maximum",
-            // About length, but Claude Code does not compact on it.
-            "context window exceeded",
         ] {
-            assert!(!overflowed(said), "{said}");
+            assert!(!overflowed(said, true), "{said}");
         }
     }
 

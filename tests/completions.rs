@@ -24,16 +24,34 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         .unwrap()
         .push((path.clone(), headers, body.clone()));
     // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing. `/llama` and `/openrouter` refuse audio
-    // as those do, `/long` says the conversation is too long and `/broken` is down.
+    // as those do, `/long` says the conversation is too long (in GitHub Copilot's words) and `/broken` is down.
+    // `/nofiles` takes no file, `/nodocs` no `document` block (DeepSeek's Messages API), and `/llamacpp` and `/router`
+    // neither chat `file` parts nor audio, as those say it. `/pdfonly` takes no other file, `/huge` says the prompt is
+    // too long as Anthropic does, and `/stalls` sends an error whose body never comes.
+    if path.starts_with("/stalls") {
+        let body = Body::from_stream(futures_util::stream::pending::<std::io::Result<String>>());
+        return Response::builder().status(500).body(body).unwrap();
+    }
     let holds = |what: &str| body.to_string().contains(what);
     let audio = holds("input_audio");
+    let file = holds(r#""type":"file""#);
     let refusal = match path.split('/').nth(1).unwrap_or_default() {
         "shut" => Some((400, "no")),
+        "nofiles" if file || holds("input_file") => Some((400, "no")),
+        "nodocs" if holds(r#""type":"document""#) => Some((400, "no")),
+        "llamacpp" if file => Some((400, "unsupported content[].type")),
+        "llamacpp" if audio => Some((500, "audio input is not supported")),
+        "router" if audio => Some((404, "No endpoints found that support input audio")),
+        "router" if file || holds("input_file") => {
+            Some((404, "No endpoints found that support file input"))
+        }
         "deaf" if audio => Some((400, "no")),
         "bare" if audio || holds("input_file") => Some((400, "no")),
         "llama" if audio => Some((500, "audio input is not supported")),
         "openrouter" if audio => Some((404, "No endpoints found that support input audio")),
-        "long" => Some((400, "This model's maximum context length is 8 tokens")),
+        "long" => Some((400, "prompt token count of 9 exceeds the limit of 8")),
+        "pdfonly" if holds("data:text/plain") => Some((400, "no")),
+        "huge" => Some((400, "prompt is too long: 9 tokens > 8 maximum")),
         "broken" => Some((500, "boom")),
         _ => None,
     };
@@ -461,10 +479,11 @@ async fn audio_is_carried_or_noted_on_every_api() {
             2,
             json!([text("input_text", note), input_file]),
         ),
+        // It takes neither: the audio is tried alone, then the PDF, then both.
         (
             "bare",
             "wav",
-            3,
+            4,
             json!([text("input_text", note), text("input_text", no_pdf)]),
         ),
         ("gemini", "wav", 1, inline.clone()),
@@ -487,7 +506,7 @@ async fn audio_is_carried_or_noted_on_every_api() {
     let (status, requests, parts, reply) = ask("long", "wav", None).await;
     assert_eq!((status, requests), (400, 1));
     assert_eq!(parts[0]["type"], "input_audio");
-    assert!(reply.contains("maximum context length"), "{reply}");
+    assert!(reply.contains("exceeds the limit of"), "{reply}");
     let audio = json!(["audio"]);
     let want = [
         audio.clone(),
@@ -521,6 +540,236 @@ async fn audio_is_carried_or_noted_on_every_api() {
     // With nothing more to leave out, the refusal is the reply.
     let (status, requests, ..) = ask("shut", "wav", None).await;
     assert_eq!((status, requests), (400, 2));
+    let _ = std::fs::remove_file(&audit);
+}
+
+/// The program sends a file again with every turn, so refusing one would end its conversation.
+#[tokio::test]
+async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
+    let log: Log = Default::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().fallback(upstream).with_state(log.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let audit = std::env::temp_dir().join(format!("mmate-files-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&audit);
+    // Each model is its provider's name: its API and the path it is served on.
+    let apis = [
+        ("takes", "chat", "takes"),
+        ("nofiles", "chat", "nofiles"),
+        ("deaf", "chat", "deaf"),
+        ("llamacpp", "chat", "llamacpp"),
+        ("router", "chat", "router"),
+        ("pivot", "responses", "router"),
+        ("strict", "responses", "nofiles"),
+        ("messages", "messages", "nodocs"),
+        ("broken", "chat", "broken"),
+        ("long", "chat", "long"),
+        ("shut", "chat", "shut"),
+        ("pdfonly", "chat", "pdfonly"),
+        ("closed", "messages", "shut"),
+        ("huge", "messages", "huge"),
+        ("stalls", "chat", "stalls"),
+    ];
+    let providers = apis
+        .map(|(name, api, path)| {
+            format!(
+                r#""{name}": {{ "api": "{api}", "baseUrl": "{base}/{path}", "discover": false }}"#
+            )
+        })
+        .join(", ");
+    let models = apis
+        .map(|(name, ..)| {
+            let fallback = match name {
+                "broken" => r#", "fallback": ["takes"]"#,
+                "stalls" => r#", "timeoutSeconds": 1, "fallback": ["takes"]"#,
+                _ => "",
+            };
+            format!(r#""{name}": {{ "provider": "{name}", "id": "{name}"{fallback} }}"#)
+        })
+        .join(", ");
+    let cfg = Config::parse(&format!(
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
+              "providers": {{ {providers} }}, "models": {{ {models} }} }}"#,
+        json!(audit.to_string_lossy())
+    ))
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    // A request that hangs fails the test instead of holding it.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let pdf = json!({ "type": "file", "file": { "filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBE" } });
+    let clip = json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": "wav" } });
+    let txt = json!({ "type": "file", "file": { "filename": "a.txt", "file_data": "data:text/plain;base64,aGk=" } });
+    let ask = async |model: &str, content: &[&Value]| {
+        // A later turn, the attachments still in its history.
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content },
+            { "role": "assistant", "content": "hello" }, { "role": "user", "content": "again" }] });
+        let before = log.lock().unwrap().len();
+        let res = client
+            .post(format!("http://{router}/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let reply = res.text().await.unwrap();
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap().2.clone();
+        let parts = sent
+            .pointer("/messages/0/content")
+            .or_else(|| sent.pointer("/input/0/content"))
+            .cloned();
+        (status, log.len() - before, parts.unwrap(), reply)
+    };
+    let text = |kind: &str, text: &str| json!({ "type": kind, "text": text });
+    let no_audio = "[audio was here; it cannot be sent to this model]";
+    let no_file =
+        "[the file a.pdf was here; the provider refused the request with it, so it was left out]";
+    let no_pdf = "[a PDF was here; the provider refused the request with it, so it was left out]";
+    let no_txt =
+        "[the file a.txt was here; the provider refused the request with it, so it was left out]";
+    // Each model, what the message holds, the requests the providers get and what the last one holds.
+    let both = [&clip, &pdf];
+    for (model, content, requests, want) in [
+        ("takes", &both[..], 1, json!([clip, pdf])),
+        ("nofiles", &both[1..], 2, json!([text("text", no_file)])),
+        // The audio is one it takes.
+        (
+            "nofiles",
+            &both[..],
+            3,
+            json!([clip, text("text", no_file)]),
+        ),
+        ("deaf", &both[..], 2, json!([text("text", no_audio), pdf])),
+        ("llamacpp", &both[1..], 2, json!([text("text", no_file)])),
+        (
+            "llamacpp",
+            &both[..],
+            4,
+            json!([text("text", no_audio), text("text", no_file)]),
+        ),
+        ("router", &both[1..], 2, json!([text("text", no_file)])),
+        (
+            "router",
+            &both[..],
+            4,
+            json!([text("text", no_audio), text("text", no_file)]),
+        ),
+        // Translated on its way: OpenRouter's 404 about a file reaches a PDF there too.
+        (
+            "pivot",
+            &both[1..],
+            2,
+            json!([
+                text("input_text", "Document: a.pdf"),
+                text("input_text", no_pdf)
+            ]),
+        ),
+        // Translated on its way, and the audio is one this one takes.
+        (
+            "strict",
+            &both[..],
+            3,
+            json!([
+                { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklG" },
+                text("input_text", "Document: a.pdf"),
+                text("input_text", no_pdf)
+            ]),
+        ),
+        // A `messages` provider gets the document as it is, and a note once it has refused it.
+        (
+            "messages",
+            &both[1..],
+            2,
+            json!([text("text", "Document: a.pdf"), text("text", no_pdf)]),
+        ),
+        // A 500 that is not about the attachments is for the fallback, which gets them.
+        ("broken", &both[..], 2, json!([clip, pdf])),
+        // Another file goes before the PDF.
+        (
+            "pdfonly",
+            &[&txt, &pdf][..],
+            2,
+            json!([text("text", no_txt), pdf]),
+        ),
+        // An error that never ends is timed out, and the fallback asked.
+        ("stalls", &both[..], 2, json!([clip, pdf])),
+    ] {
+        let (status, got, parts, _) = ask(model, content).await;
+        assert_eq!((status, got, parts), (200, requests, want), "{model}");
+    }
+    // Too long a conversation is the program's to shorten, file and all.
+    let (status, requests, parts, reply) = ask("long", &both[1..]).await;
+    assert_eq!((status, requests, parts), (400, 1, json!([pdf])));
+    assert!(reply.contains("exceeds the limit of"), "{reply}");
+    let (status, requests, _, reply) = ask("huge", &both[1..]).await;
+    assert_eq!((status, requests), (400, 1));
+    assert!(reply.contains("prompt is too long"), "{reply}");
+    // With nothing more to leave out, the refusal is the reply.
+    let (status, requests, ..) = ask("shut", &both[1..]).await;
+    assert_eq!((status, requests), (400, 2));
+    let (status, requests, ..) = ask("shut", &both[..]).await;
+    assert_eq!((status, requests), (400, 4));
+    let (status, requests, ..) = ask("closed", &both[1..]).await;
+    assert_eq!((status, requests), (400, 2));
+    // Only what a provider then accepted the request without is logged as left out.
+    let documents = json!(["documents"]);
+    let both_gone = json!(["audio", "documents"]);
+    let want = [
+        Value::Null,
+        documents.clone(),
+        documents.clone(),
+        json!(["audio"]),
+        documents.clone(),
+        both_gone.clone(),
+        documents.clone(),
+        both_gone,
+        documents.clone(),
+        documents.clone(),
+        // The `messages` one's refused request, then the one without the document.
+        Value::Null,
+        documents,
+        // The one that was down, then its fallback.
+        Value::Null,
+        Value::Null,
+        json!(["files"]),
+        // The one that stalled, then its fallback.
+        Value::Null,
+        Value::Null,
+        // The long ones, the shut ones, and the two requests of the closed one.
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+        Value::Null,
+    ];
+    let mut lines = vec![];
+    for _ in 0..50 {
+        lines = std::fs::read_to_string(&audit)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect();
+        if lines.len() == want.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let dropped: Vec<Value> = lines.iter().map(|l| l["dropped"].clone()).collect();
+    assert_eq!(dropped, want);
+    // The retry of a `messages` provider says what it was refused for.
+    let refusals: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["handle"] == "messages")
+        .map(|l| &l["refusal"])
+        .collect();
+    assert_eq!(refusals, [&Value::Null, &json!("400")]);
     let _ = std::fs::remove_file(&audit);
 }
 

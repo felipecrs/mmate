@@ -42,7 +42,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   without it and logs `another model's thinking` under `dropped`.
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
-  refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
+  refused (400, 413, 415 or 422, or OpenRouter's 404 `No endpoints found that support file input`), mmate
+  sends it again with a note where the PDF was, logs `documents`
   under `dropped` and the refusal's status, type, code and parameter under `refusal`, not its message.
   The refusal may not say why, so any refusal counts: a PDF too large for a provider is left out the same
   way. Nor does it say which PDF, so one a provider cannot take hides every PDF in the conversation, on
@@ -53,11 +54,13 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **The VS Code extension** sends a refused PDF again as a note too, for a `messages` provider and without a router,
   and leaves out earlier thinking a provider refuses. Both are logged in its output channel.
 - **A conversation too long for the model** keeps its PDFs when the refusal is worded as
-  OpenAI, Gemini, llama.cpp, xAI, Moonshot,
-  Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the
-  conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for less output.
-  Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
-  summary request then, so mmate leaves them out as above.
+  OpenAI, Gemini, llama.cpp, xAI, Moonshot, MiniMax, Novita,
+  Alibaba, Groq or Amazon Bedrock word it, or as z.ai's "Prompt exceeds max length": it reaches the harness as it is,
+  and Claude Code compacts the conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for
+  less output. Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
+  summary request then, so mmate leaves them out as above. A program on
+  [`/v1/chat/completions`](/harnesses/chat-completions/) gets that one as it is too, and any refusal that speaks of the
+  context, the input length or too many tokens.
 - **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
   [no file URL](https://developers.openai.com/api/docs/guides/file-inputs), so a `chat` model gets the URL
   as text (`URL documents`). One given by `file_id` is in Anthropic's file store, out of reach:
