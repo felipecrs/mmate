@@ -125,8 +125,9 @@ fn fit(entry: &mut Value, cfg: &Config, own: &[Value], name: &str) {
     // Codex's own threshold is for its own window; without one it compacts at 90% of this one.
     entry["auto_compact_token_limit"] = Value::Null;
     // For a model that has `tool_search` Codex puts the MCP tools behind it, and only a `responses` provider is sent
-    // it (ADR 0018): without it they are declared to the model.
-    if r.provider.api != Api::Responses {
+    // it (ADR 0018): without it they are declared to the model. In code mode the model reaches them through `exec`
+    // anyway, and declaring them would only lengthen every request.
+    if r.provider.api != Api::Responses && entry["tool_mode"] != "code_mode_only" {
         entry["supports_search_tool"] = json!(false);
     }
     let reasoning = m.reasoning.as_ref();
@@ -408,18 +409,20 @@ mod tests {
                                 "g": { "api": "gemini", "baseUrl": "http://w" }, "r": { "api": "responses", "baseUrl": "http://z" } },
                  "models": { "m": { "provider": "m", "id": "v/m" }, "c": { "provider": "c", "id": "v/c" },
                              "g": { "provider": "g", "id": "v/g" }, "r": { "provider": "r", "id": "v/r" } },
-                 "harnesses": { "codex": { "models": { "gpt-m": "m", "gpt-c": "c", "gpt-g": "g", "gpt-r": "r" } } } }"#,
+                 "harnesses": { "codex": { "models": { "gpt-m": "m", "gpt-c": "c", "gpt-g": "g", "gpt-r": "r", "gpt-code": "c" } } } }"#,
         )
         .unwrap();
-        let own = ["gpt-m", "gpt-c", "gpt-g", "gpt-r"].map(
+        let mut own = ["gpt-m", "gpt-c", "gpt-g", "gpt-r", "gpt-code"].map(
             |slug| json!({ "slug": slug, "visibility": "list", "supports_search_tool": true }),
         );
+        own[4]["tool_mode"] = json!("code_mode_only");
         let out = catalog(&cfg, &own);
         for (slug, search) in [
             ("gpt-m", false),
             ("gpt-c", false),
             ("gpt-g", false),
             ("gpt-r", true),
+            ("gpt-code", true),
         ] {
             let entry = out["models"]
                 .as_array()

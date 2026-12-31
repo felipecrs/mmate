@@ -167,8 +167,12 @@ session store of the router. A feature that needs memory gets an ADR first.
     `mmate codex` sets `supports_search_tool: false` in its catalog for a name another API answers, and Codex 0.180.0
     then [declares MCP tools directly](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/mcp_tool_exposure.rs),
     so nothing is deferred and nothing needs carrying. Seen with a stand-in `chat` provider: under `gpt-5.5` the MCP
-    tool was missing before and called after (18 tools sent instead of 8). Under `gpt-5.6-sol` it already worked
-    through `exec`, and its declaration now sits in `exec`'s description.
+    tool was missing before and called after (18 tools sent instead of 8). An entry with `tool_mode: code_mode_only`
+    (every bundled one but `gpt-5.5`) is left alone: it reaches MCP tools through `exec` already, and turning search
+    off only copied their declarations into `exec`'s description on every request (18.5 to 21.8 KB of tools under
+    `gpt-5.6-sol`, with a one-tool server). Two names still go without under `gpt-5.5`: one of a session started in
+    `native` mode, which gets no catalog, and one that is not in the catalog and that Codex reads with the `gpt-5.5`
+    entry by its prefix or namespace.
   - A tool that cannot be carried, when it leaves the model no tool, now refuses the request, as server tools do.
     Logging it only let the model make the result up.
   - A `tool_result` is taken only right after its call, so any other output goes as user text inside
