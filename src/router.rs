@@ -1539,6 +1539,48 @@ async fn along(
     unreachable!("the last model's answer is returned above")
 }
 
+/// Asks the models of `chain` in order while one answers that it cannot: the loop of `along`, for a request that is not
+/// an Anthropic one. `send` asks one of them, or the `imageModel` that answers for it the images of `seen`.
+async fn in_turn<'a, F: Future<Output = Response<Body>>>(
+    app: &App,
+    cfg: &'a Config,
+    chain: &[String],
+    seen: &Value,
+    send: impl Fn(Resolved<'a>) -> F,
+) -> Response<Body> {
+    let last = chain.len() - 1;
+    for (i, handle) in chain.iter().enumerate() {
+        let mut r = cfg.resolve(handle).expect("a fallback names a model");
+        r = image_stand_in(cfg, &r, seen).unwrap_or(r);
+        let who = r.handle.to_string();
+        // The last is tried however it is doing: there is nothing after it.
+        if i < last && app.cooling(&who).is_some() {
+            continue;
+        }
+        let mut res = send(r).await;
+        if last > 0 {
+            app.heard(&who, &res);
+        }
+        if i < last && worth_a_fallback(res.status()) {
+            continue;
+        }
+        if last > 0
+            && let Ok(v) = HeaderValue::from_str(handle)
+        {
+            res.headers_mut().insert("x-mmate-model", v);
+        }
+        return res;
+    }
+    unreachable!("the last model's answer is returned above")
+}
+
+/// `first`, then the models of its `fallback` list.
+fn chain_of(first: &Resolved) -> Vec<String> {
+    std::iter::once(first.handle.to_string())
+        .chain(first.model.fallback.iter().cloned())
+        .collect()
+}
+
 /// What Anthropic answers for a thread it lost: Claude Code then sends the whole conversation.
 fn thread_not_found(message: &str) -> Response<Body> {
     json_response(
@@ -2394,64 +2436,62 @@ async fn responses_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
     }
     let mapped = cfg.harnesses.codex.models.get(&asked);
     let model = mapped.unwrap_or(&asked);
-    let Some(r) = cfg.resolve(model) else {
+    let Some(first) = cfg.resolve(model) else {
         let why = format!("mmate: {}", cfg.no_model(model));
         return openai_error(StatusCode::NOT_FOUND, &why);
     };
-    // The passthrough reads no images, so a model that cannot see hands them to its `imageModel` here.
-    let r = match r.provider.api == Api::Responses && r.model.image_model.is_some() {
-        true => image_stand_in(&cfg, &r, &crate::translate::codex::request(&parsed)).unwrap_or(r),
-        false => r,
+    let chain = chain_of(&first);
+    // Images decide which model answers (`imageModel`): translated to be read only when a model here has one.
+    let sees = |m: &String| {
+        cfg.resolve(m)
+            .is_some_and(|r| r.model.image_model.is_some())
+    };
+    let seen = match chain.iter().any(sees) {
+        true => crate::translate::codex::request(&parsed),
+        false => Value::Null,
     };
     // Opt-in (`fallbackToNative`): Codex's own model answers for the one that stands in for it, by the rules of
-    // `with_fallbacks`. With no login that can, or when it is the model that failed, the failure is the answer.
+    // `with_fallbacks`. With no login that can, or when it is a model of the list, the failure is the answer.
     let own = (mapped.is_some() && cfg.harnesses.codex.fallback_to_native)
         .then(own)
         .flatten()
         .filter(|own| {
             // A `models` entry may move the plan's own handle: then the two share it and are not one model.
-            (own.handle, own.provider_name) != (r.handle, r.provider_name)
-                && crate::auth::missing_key(own.provider_name, own.provider).is_none()
+            let listed = chain.iter().any(|m| {
+                cfg.resolve(&answering(&cfg, m, &seen))
+                    .is_some_and(|r| (own.handle, own.provider_name) == (r.handle, r.provider_name))
+            });
+            !listed && crate::auth::missing_key(own.provider_name, own.provider).is_none()
         });
-    let Some(own) = own else {
-        return responses_answer_either(&app, &parts, &parsed, &asked, &r, None).await;
-    };
-    // A request to a Responses provider follows no `fallback` list.
-    let as_it_is = r.provider.api == Api::Responses;
-    let alone = r.model.fallback.is_empty();
-    let mut models = vec![r.handle.to_string()];
-    if !as_it_is {
-        models.extend(r.model.fallback.iter().cloned());
-    }
-    // Its images decide what model answers (`imageModel`): translated to be read only when a model here has one.
-    let sees = |m: &String| {
-        cfg.resolve(m)
-            .is_some_and(|r| r.model.image_model.is_some())
-    };
-    let pivot = match !as_it_is && models.iter().any(sees) {
-        true => crate::translate::codex::request(&parsed),
-        false => Value::Null,
-    };
-    let why = match app.all_cooling(&cfg, &models, &pivot) {
-        Some(why) => why,
+    let cooled = own.as_ref().zip(app.all_cooling(&cfg, &chain, &seen));
+    let (own, why) = match cooled {
+        Some(cooled) => cooled,
         None => {
-            let res = responses_answer_either(&app, &parts, &parsed, &asked, &r, None).await;
-            let res = retryable(res).await;
-            // `along` notes the models of a list.
-            if models.len() == 1 {
-                app.heard(&answering(&cfg, r.handle, &pivot), &res);
+            let (to, parts_of, body, name) = (&app, &parts, &parsed, &asked);
+            let asked_first = answering(&cfg, &chain[0], &seen);
+            let res = in_turn(to, &cfg, &chain, &seen, move |r| async move {
+                responses_answer_either(to, parts_of, body, name, &r, None).await
+            })
+            .await;
+            let Some(own) = &own else {
+                return res;
+            };
+            // `in_turn` notes the models of a list.
+            let alone = chain.len() == 1;
+            if alone {
+                app.heard(&asked_first, &res);
             }
             let status = res.status();
             if !status.is_server_error() && !(alone && status == StatusCode::NOT_FOUND) {
                 return res;
             }
             let who = res.headers().get("x-mmate-model");
-            let who = who.and_then(|v| v.to_str().ok()).unwrap_or(r.handle);
-            format!("{who} answered {}", status.as_u16())
+            let who = who.and_then(|v| v.to_str().ok()).unwrap_or(&asked_first);
+            (own, format!("{who} answered {}", status.as_u16()))
         }
     };
     let why = format!("{why}, fell back to {}", own.handle);
-    let mut res = responses_answer_either(&app, &parts, &parsed, &asked, &own, Some(why)).await;
+    let mut res = responses_answer_either(&app, &parts, &parsed, &asked, own, Some(why)).await;
     switch::say(&mut res, own.handle);
     res
 }
@@ -2521,7 +2561,10 @@ async fn responses_answer(
         record.upstream_effort = p.body["reasoning"]["effort"].as_str().map(str::to_string);
         let body =
             crate::upstream::encode(r.provider, &mut p.headers, p.body.to_string().into_bytes());
-        return app
+        // A provider that answered 2xx is relayed as it is: the reply has started, so nothing takes it over.
+        // shortcut: a `response.failed` inside that stream is not fallen back from; hold it to the first token, as
+        // `completions_forward` does, if a provider is seen to fail that way.
+        let res = app
             .forward(
                 record,
                 p.url,
@@ -2530,6 +2573,7 @@ async fn responses_answer(
                 reqwest::Body::from(body),
             )
             .await;
+        return retryable(res).await;
     }
     let mut anthropic = crate::translate::codex::request(&parsed);
     anthropic["stream"] = json!(streaming);
@@ -2564,7 +2608,8 @@ async fn responses_answer(
     }
     .body(Body::from(anthropic.to_string()))
     .expect("request");
-    let res = Box::pin(handle(State(app.clone()), inner)).await;
+    // Not `handle`, which would follow this model's own `fallback` list inside the one being followed.
+    let res = retryable(Box::pin(serve(State(app.clone()), inner)).await).await;
     let (head, body) = res.into_parts();
     if !head.status.is_success() {
         let bytes = axum::body::to_bytes(body, MAX_BODY)
@@ -2792,36 +2837,15 @@ async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
         let why = format!("mmate: {}", cfg.no_model(asked));
         return openai_error(StatusCode::NOT_FOUND, &why);
     };
-    let chain: Vec<&str> = std::iter::once(first.handle)
-        .chain(first.model.fallback.iter().map(String::as_str))
-        .collect();
-    let last = chain.len() - 1;
-    for (i, handle) in chain.iter().enumerate() {
-        let mut r = cfg.resolve(handle).expect("a fallback names a model");
-        r = image_stand_in(&cfg, &r, &parsed).unwrap_or(r);
-        let who = r.handle.to_string();
-        if i < last && app.cooling(&who).is_some() {
-            continue;
-        }
-        let mut res = if r.provider.api == Api::Chat {
-            completions_forward(&app, &parts, &r, &parsed, asked).await
+    let (to, parts, body) = (&app, &parts, &parsed);
+    in_turn(to, &cfg, &chain_of(&first), body, move |r| async move {
+        if r.provider.api == Api::Chat {
+            completions_forward(to, parts, &r, body, asked).await
         } else {
-            completions_pivot(&app, &parts, &r, &parsed).await
-        };
-        if last > 0 {
-            app.heard(&who, &res);
+            completions_pivot(to, parts, &r, body).await
         }
-        if i < last && worth_a_fallback(res.status()) {
-            continue;
-        }
-        if last > 0
-            && let Ok(v) = HeaderValue::from_str(handle)
-        {
-            res.headers_mut().insert("x-mmate-model", v);
-        }
-        return res;
-    }
-    unreachable!("the last model's answer is returned above")
+    })
+    .await
 }
 
 /// Whether a chunk of a chat stream says something: the first one often carries the role alone.

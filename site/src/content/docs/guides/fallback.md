@@ -37,6 +37,16 @@ started cannot fall back: the client has already seen part of it.
 - A fallback can use another provider, another API, or another source: `"fallback":
   ["opencode/anthropic/claude-sonnet-5-5"]`.
 
+## Codex on a Responses API model
+
+Codex's request is passed through to such a model, and falls back like any other: a fallback on a Responses
+provider is passed through too, and one on another API gets the request translated.
+
+- One provider cannot read the reasoning another encrypted. A request refused for that
+  (`invalid_encrypted_content`) is sent once more without any reasoning.
+- The reply has started once the provider accepts the request. A failure it sends inside the stream after that
+  (`response.failed`) does not fall back.
+
 ## A model that just failed is skipped
 
 After a model answers 429, 402 or a 5xx, or does not answer in time, later requests go to its fallback without
@@ -59,8 +69,7 @@ trying it first, so an outage costs its `timeoutSeconds` once rather than on eve
 - It is kept in memory: a restarted router, a changed config, or a change to your Codex models tries every
   model again.
 
-`fallback` works for every harness, since it happens in the router. The one exception is Codex on a
-model whose provider speaks the Responses API: that request is passed through, with no chain. For the Claude Code aliases mapped
+`fallback` works for every harness, since it happens in the router. For the Claude Code aliases mapped
 in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
 falls back to your Claude login and so spends your subscription. Codex has
 [one of its own](/harnesses/codex/#when-your-model-fails), also on a Responses API model. For your Claude plan's own limit, see

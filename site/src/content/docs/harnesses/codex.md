@@ -116,7 +116,8 @@ session can switch.
 
 ## When your model fails
 
-A failing model is an error in Codex, unless you let Codex's own login answer instead:
+A model that fails goes to its [`fallback`](/guides/fallback/) list. With nothing left there it is an error in Codex,
+unless you let Codex's own login answer instead:
 
 ```jsonc partial
 { "harnesses": { "codex": { "models": { "gpt-5.5": "big" }, "fallbackToNative": true } } }
