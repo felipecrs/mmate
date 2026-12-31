@@ -246,6 +246,8 @@ fn tools() -> Vec<Value> {
 /// it loads its hooks, MCP servers, plugins, agents and workflows
 /// (<https://antigravity.google/docs/workspace-trust>); headless `agy` does not ask (antigravity-cli issues 1400 and
 /// 2076). It looks in the folder it starts in and in each parent up to the repository's root.
+// TODO: remove once headless agy asks for trust, or skips an untrusted project's hooks and MCP servers, and that
+// version is released: https://github.com/google-antigravity/antigravity-cli/issues/2076
 fn runs_code(folder: &Path) -> Option<PathBuf> {
     let root = folder
         .ancestors()

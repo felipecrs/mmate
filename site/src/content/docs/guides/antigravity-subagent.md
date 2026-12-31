@@ -28,6 +28,9 @@ This adds an MCP server named `mmate` to each of Claude Code, Codex and Copilot 
 `mcp add` commands. `mmate uninstall antigravity` removes it, and `mmate doctor` says when `agy` is missing or signed
 out. Then ask for it: "have Antigravity review this diff".
 
+`codex mcp add` rewrites the other `[mcp_servers]` entries of your Codex config and drops their comments
+([openai/codex#45432](https://github.com/openai/codex/issues/45432)).
+
 Another harness can run `mmate mcp` as a stdio server.
 
 ## The two tools

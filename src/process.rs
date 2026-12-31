@@ -197,6 +197,8 @@ pub fn end(child: &mut Child, group: Option<&Group>) {
 /// Stops `root` and everything it started, so that none of them starts more while the rest are listed, and returns
 /// them.
 /// shortcut: one that has already lost its parent, as a daemon does, is not found; a cgroup would hold it on Linux.
+// TODO: replace with an interrupt and a wait once agy ends its own commands then, and that version is released:
+// https://github.com/google-antigravity/antigravity-cli/issues/1458
 #[cfg(unix)]
 fn freeze_tree(root: u32) -> Vec<libc::pid_t> {
     let mut tree = vec![root as libc::pid_t];
