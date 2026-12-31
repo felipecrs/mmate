@@ -3364,7 +3364,7 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
     );
     assert_eq!(
         sent[2],
-        "[a PDF was here; this provider does not take files]\nhi"
+        "[a PDF was here; the provider refused the request with it, so it was left out]\nhi"
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     let dropped: Vec<Value> = std::fs::read_to_string(&audit)

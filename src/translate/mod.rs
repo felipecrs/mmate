@@ -137,7 +137,7 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
                     ),
                     Some("base64" | "url") => (
                         "documents",
-                        Some("[a PDF was here; this provider does not take files]".into()),
+                        Some("[a PDF was here; the provider refused the request with it, so it was left out]".into()),
                     ),
                     _ => (
                         "file documents",
@@ -907,7 +907,7 @@ mod tests {
         );
         let out = chat::request(&sent, "m", false).to_string();
         assert!(
-            !out.contains("JVBE") && out.contains("does not take files"),
+            !out.contains("JVBE") && out.contains("it was left out"),
             "{out}"
         );
         assert!(

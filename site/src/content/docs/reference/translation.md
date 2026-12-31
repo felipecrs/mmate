@@ -40,7 +40,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
   refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, and logs `documents`
-  under `dropped`. The model knows a file was there and can say it cannot read it. The PDF is tried first
+  under `dropped`. Its refusal may not say why, so any refusal counts: a PDF too large for a provider is
+  left out the same way. The model knows a file was there and can say it cannot read it. The PDF is tried first
   every time, so each turn of such a conversation is sent twice. A provider that takes the file and ignores
   it cannot be told apart from one that reads it.
 - **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
