@@ -77,7 +77,8 @@ impl Harness for Claude {
             if let Ok(bytes) = std::fs::read(shim::original_of(b)) {
                 let gone: Vec<&str> = shim::ENV_NAMES
                     .into_iter()
-                    .filter(|name| !bytes.windows(name.len()).any(|w| w == name.as_bytes()))
+                    // Hundreds of MB: `windows().any()` takes over a second here.
+                    .filter(|name| memchr::memmem::find(&bytes, name.as_bytes()).is_none())
                     .collect();
                 if !gone.is_empty() {
                     out.push(Check::fail(format!(

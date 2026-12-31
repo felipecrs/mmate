@@ -939,10 +939,13 @@ impl Config {
     /// The models of the providers you define: what the last discovery found (`mmate refresh`),
     /// then what each provider's `models` sets.
     fn add_provider_models(&mut self) -> Result<(), String> {
+        // One read for every provider.
+        #[cfg(feature = "native")]
+        let cache = crate::discover::read_cache();
         for (name, p) in &self.providers {
             #[cfg(feature = "native")]
             let mut found = if p.discover {
-                crate::discover::cached(name, p)
+                crate::discover::cached(&cache, name, p)
             } else {
                 BTreeMap::new()
             };

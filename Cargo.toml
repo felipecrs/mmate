@@ -14,7 +14,7 @@ repository = "https://github.com/felipecrs/mmate"
 # dashboard. Without it the library is the pure part (config, translation, prompts), which also builds for WebAssembly
 # (ADR 0020).
 default = ["native"]
-native = ["dep:axum", "dep:clap", "dep:futures-util", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:ratatui", "dep:reqwest", "dep:tokio", "dep:zstd"]
+native = ["dep:axum", "dep:clap", "dep:futures-util", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:memchr", "dep:ratatui", "dep:reqwest", "dep:tokio", "dep:zstd"]
 
 [dependencies]
 axum = { version = "0.8.9", optional = true }
@@ -28,6 +28,7 @@ http = "1"
 hyper = { version = "1.13.0", default-features = false, optional = true }
 hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy", "tokio"], optional = true }
 jsonc-parser = { version = "0.34.2", features = ["serde", "cst"] }
+memchr = { version = "2.8.4", optional = true }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "underline-color"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["stream", "native-tls"], optional = true }
 schemars = "1"

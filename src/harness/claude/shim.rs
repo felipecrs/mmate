@@ -10,9 +10,9 @@ use crate::outside;
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
@@ -31,6 +31,14 @@ const WAIT: Duration = Duration::from_secs(15);
 
 /// How long a router that was started, or has answered, is probed again while its replies are no use.
 const PATIENCE: Duration = Duration::from_secs(75);
+
+/// How long a router that was started may take to listen, since loading its config can start opencode: what sixty
+/// checks took while a refused connect was left to the system, which on Windows tries it for 2 s (144 s measured).
+const LISTEN: Duration = Duration::from_secs(if cfg!(windows) { 145 } else { 15 });
+
+/// How far apart a session starts routers while its own is gone: what it was while Windows took 2 s to refuse each of
+/// its two connects.
+const RESPAWN: Duration = Duration::from_millis(if cfg!(windows) { 4500 } else { 500 });
 
 /// The handle behind a `--model` argument, when the router knows it: a picker entry or a handle
 /// itself. The argument is left alone, so the id Claude Code was given still reaches the router,
@@ -147,23 +155,29 @@ extern "C" fn forward_signal(sig: libc::c_int) {
 /// binary takes over its listening socket, and the router it replaces gives requests and `CONNECT` tunnels in
 /// flight 30 s to end (`main`).
 pub fn shared_router(cfg: &Config) -> Result<String, String> {
-    shared_router_by(cfg, PATIENCE, spawn_router)
+    shared_router_by(cfg, PATIENCE, |host_port| spawn_router(host_port).map(Some))
 }
 
 /// `shared_router`, told how long to be patient and how to start a router: a test stands in for both.
 fn shared_router_by(
     cfg: &Config,
     patience: Duration,
-    spawn: impl Fn(&str) -> Result<(), String>,
+    spawn: impl Fn(&str) -> Result<Option<Child>, String>,
 ) -> Result<String, String> {
     if cfg.listen.port == 0 {
         return Err("the shared router needs a fixed `listen` port, not 0".into());
     }
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let (mut refused, mut started) = (None, false);
-    let mut waits = 0;
-    let mut deadline = Instant::now() + patience;
-    while waits < 60 {
+    let mut router_process: Option<Child> = None;
+    let mut answers = 0;
+    let mut since = Instant::now();
+    loop {
+        // Looked at before the port: once the router started here has failed, what listens now is all there will be.
+        let failed = router_process
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+            .filter(|status| !status.success());
         match ask(&host_port, "/__healthz", WAIT) {
             Some(reply) => {
                 match router_in(&reply) {
@@ -176,34 +190,47 @@ fn shared_router_by(
                     // Something else holds the port, whether it says something else, closes, or says nothing for the
                     // whole wait: the router started now could never bind it. A router that exits closes its listener
                     // before its connections, so a port that no longer accepts is free for the next round to take.
-                    None if !started
-                        && refused.is_none()
-                        && TcpStream::connect(&host_port).is_ok() =>
-                    {
+                    None if !started && refused.is_none() && connect(&host_port).is_ok() => {
                         return Err(port_taken(cfg.listen.port));
                     }
                     None => {}
                 }
                 // A router that was started, or did answer, can cut a reply, be silent or still be the old one for long,
                 // as while it starts or hands over.
-                if Instant::now() >= deadline {
+                answers += 1;
+                if answers == 60 || since.elapsed() >= patience {
                     break;
                 }
             }
             None if !started => {
-                spawn(&host_port)?;
+                router_process = spawn(&host_port)?;
                 // Nothing listens any more, so an older router that answered is gone. The one started now gets the
                 // whole wait.
-                (refused, started, waits) = (None, true, 0);
-                deadline = Instant::now() + patience;
+                (refused, started, answers) = (None, true, 0);
+                since = Instant::now();
+                // A router started now listens within tens of milliseconds, so it is first asked sooner.
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
             }
-            None => {}
+            None => {
+                if let Some(status) = failed {
+                    return Err(format!(
+                        "the router started here stopped ({status}) and nothing listens on {host_port}; run `mmate serve` to see why"
+                    ));
+                }
+                // A round in which nothing listens is short on some systems, so these are bounded by time, not counted.
+                if since.elapsed() >= LISTEN {
+                    break;
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(250));
-        waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
-        format!("the router did not answer on {host_port} within 15 seconds of being started")
+        format!(
+            "the router did not answer on {host_port} within {} seconds of being started",
+            since.elapsed().as_secs()
+        )
     }))
 }
 
@@ -223,7 +250,7 @@ fn not_outdated(host_port: &str, router: &serde_json::Value, mine: &str) -> Resu
 
 /// Starts a shared router in the background, whether one is running or not: a second one finds
 /// the port taken and exits, so a stray call is harmless.
-fn spawn_router(host_port: &str) -> Result<(), String> {
+fn spawn_router(host_port: &str) -> Result<Child, String> {
     let bin = recorded_bin()
         .or_else(|| process::exe_path().ok())
         .ok_or_else(|| "cannot find the mmate binary".to_string())?;
@@ -236,9 +263,7 @@ fn spawn_router(host_port: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    spawned
-        .map(|_| ())
-        .map_err(|e| format!("cannot start {} serve: {e}", bin.display()))
+    spawned.map_err(|e| format!("cannot start {} serve: {e}", bin.display()))
 }
 
 /// A router that starts inside a session (the shim of a session of a session) finds the proxy variables of that session
@@ -297,10 +322,23 @@ pub fn get(host_port: &str, path: &str) -> Option<serde_json::Value> {
     json(&ask(host_port, path, Duration::from_secs(1))?)
 }
 
+/// `TcpStream::connect`, giving up on each address after 250 ms: on Windows a connect that loopback refuses is tried
+/// again for 2 s. A port that listens is connected to at once, however busy its program is.
+pub fn connect(host_port: &str) -> std::io::Result<TcpStream> {
+    let mut failed = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for address in host_port.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
 /// What comes back from one tiny blocking GET that reads only 4 KiB: empty when nothing is said within `patience`,
 /// `None` when nothing listens.
 fn ask(host_port: &str, path: &str, patience: Duration) -> Option<Vec<u8>> {
-    let mut stream = TcpStream::connect(host_port).ok()?;
+    let mut stream = connect(host_port).ok()?;
     let _ = stream.set_read_timeout(Some(patience));
     let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
     let mut reply = Vec::new();
@@ -329,8 +367,9 @@ pub fn register(host_port: &str) {
     let host_port = host_port.to_string();
     std::thread::spawn(move || {
         let request = format!("GET /__register HTTP/1.1\r\nhost: {host_port}\r\n\r\n");
+        let mut spawned: Option<Instant> = None;
         loop {
-            if let Ok(mut stream) = TcpStream::connect(&host_port)
+            if let Ok(mut stream) = connect(&host_port)
                 && stream.write_all(request.as_bytes()).is_ok()
             {
                 let mut buf = [0u8; 64];
@@ -339,8 +378,10 @@ pub fn register(host_port: &str) {
             }
             // Covers a handover and a router lost mid-session: the next one is started on demand,
             // so requests keep working instead of retrying into a dead port until a restart.
-            if router_pid(&host_port).is_none() {
+            if router_pid(&host_port).is_none() && spawned.is_none_or(|at| at.elapsed() >= RESPAWN)
+            {
                 let _ = spawn_router(&host_port);
+                spawned = Some(Instant::now());
             }
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -1371,6 +1412,22 @@ mod tests {
         assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
     }
 
+    #[test]
+    fn a_connect_to_nothing_is_given_up_on_soon_and_localhost_finds_its_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(connect(&format!("localhost:{port}")).is_ok());
+        drop(listener);
+        let asked = Instant::now();
+        assert!(connect(&format!("127.0.0.1:{port}")).is_err());
+        // Windows itself would try for 2 s.
+        assert!(
+            asked.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
     /// A newer launcher once reused a 0.14.0 router, which forwarded only the last message of a thread.
     #[test]
     fn a_router_older_than_the_launcher_is_refused_not_used() {
@@ -1482,6 +1539,10 @@ mod tests {
             let (mut s, _) = exiting.accept().unwrap();
             let _ = s.read(&mut [0u8; 256]);
             drop(exiting);
+            // Another test's child holds a copy of the listener until it execs, so it can still accept for a moment.
+            while connect(&format!("127.0.0.1:{port}")).is_ok() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             drop(s);
         });
         let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
@@ -1489,7 +1550,7 @@ mod tests {
             let listener = std::net::TcpListener::bind(host_port).unwrap();
             let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
             stand_in(listener, new, || Duration::ZERO);
-            Ok(())
+            Ok(None)
         });
         assert!(url.is_ok(), "{url:?}");
     }
@@ -1503,9 +1564,83 @@ mod tests {
         });
         let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
         let asked = Instant::now();
-        let e = shared_router_by(&cfg, Duration::from_secs(1), |_| Ok(())).unwrap_err();
+        let e = shared_router_by(&cfg, Duration::from_secs(1), |_| Ok(None)).unwrap_err();
         assert!(e.contains("older mmate"), "{e}");
         // Sixty rounds would take 45 s.
+        assert!(asked.elapsed() < WAIT, "{:?}", asked.elapsed());
+    }
+
+    /// The router started now may be an older mmate, from a stale record: it is not given the time to listen, or to
+    /// be replaced, that a silent port gets.
+    #[test]
+    fn an_older_router_started_now_is_refused_after_sixty_checks() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        let asked = Instant::now();
+        let e = shared_router_by(&cfg, PATIENCE, |host_port| {
+            let listener = std::net::TcpListener::bind(host_port).unwrap();
+            stand_in(listener, r#"{"ok":true,"pid":1}"#.into(), || Duration::ZERO);
+            Ok(None)
+        })
+        .unwrap_err();
+        assert!(e.contains("older mmate"), "{e}");
+        assert!(asked.elapsed() < WAIT * 2, "{:?}", asked.elapsed());
+    }
+
+    /// A port below those `bind` hands out, so no other test's listener can be given it.
+    const NOBODY: &str = r#"{ "listen": { "port": 1 } }"#;
+
+    /// Where a refused connect is immediate, sixty checks were 15 s.
+    #[cfg(unix)]
+    #[test]
+    fn a_router_that_never_listens_is_given_up_on_after_15_seconds() {
+        let cfg = Config::parse(NOBODY).unwrap();
+        let asked = Instant::now();
+        let e = shared_router_by(&cfg, PATIENCE, |_| Ok(None)).unwrap_err();
+        assert!(e.contains("within 15 seconds"), "{e}");
+        assert!(asked.elapsed() < WAIT * 2, "{:?}", asked.elapsed());
+    }
+
+    /// Loading its config can keep a router from listening for longer than sixty short rounds take.
+    #[cfg(windows)]
+    #[test]
+    fn a_router_started_now_may_be_long_to_listen() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let cfg = Config::parse(&format!(r#"{{ "listen": {{ "port": {port} }} }}"#)).unwrap();
+        let url = shared_router_by(&cfg, PATIENCE, |host_port| {
+            let host_port = host_port.to_string();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(35));
+                let listener = std::net::TcpListener::bind(host_port).unwrap();
+                let new = format!(r#"{{"ok":true,"pid":2,"version":"{VERSION}"}}"#);
+                stand_in(listener, new, || Duration::ZERO);
+            });
+            Ok(None)
+        });
+        assert!(url.is_ok(), "{url:?}");
+    }
+
+    /// A router that failed before it listened never will, so nothing is waited for.
+    #[test]
+    fn a_router_that_stops_before_listening_is_reported_at_once() {
+        let cfg = Config::parse(NOBODY).unwrap();
+        let asked = Instant::now();
+        let e = shared_router_by(&cfg, PATIENCE, |_| {
+            // Any program that fails: this test binary, told something it does not know.
+            Command::new(std::env::current_exe().unwrap())
+                .arg("--no-such-option")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map(Some)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+        assert!(e.contains("stopped"), "{e}");
         assert!(asked.elapsed() < WAIT, "{:?}", asked.elapsed());
     }
 
@@ -1524,7 +1659,7 @@ mod tests {
             stand_in(listener, new, move || {
                 ready.saturating_duration_since(Instant::now())
             });
-            Ok(())
+            Ok(None)
         });
         assert!(url.is_ok(), "{url:?}");
     }
