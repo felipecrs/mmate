@@ -15,6 +15,7 @@ export interface ModelInfo {
   provider: string
   context: number | null
   maxOutput: number | null
+  /** Takes images, itself or through its `imageModel`. */
   vision: boolean
   /** The model's `reasoning` setup: the levels of its effort menu, and whether thinking can be off. */
   reasoning?: { levels: string[]; off: boolean } | null

@@ -8,9 +8,10 @@ use mmate::config::Config;
 use mmate::router;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[tokio::test]
-async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
+async fn a_chatgpt_sign_in_is_followed_and_its_api_key_never_spent() {
     let home = std::env::temp_dir().join(format!("mmate-codex-login-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     // SAFETY: the only test of this binary, before anything reads the environment.
@@ -123,5 +124,63 @@ async fn the_api_key_of_a_chatgpt_sign_in_is_never_spent() {
     let list = json!({ "models": [{ "slug": "gpt-5.5", "visibility": "list" }] });
     std::fs::write(home.join("models_cache.json"), list.to_string()).unwrap();
     assert!(gaps().is_empty());
+
+    // A running router notices a sign-in and a new model list by itself.
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    std::fs::remove_file(home.join("models_cache.json")).unwrap();
+    let path = home.join("config.jsonc");
+    std::fs::write(&path, r#"{ "listen": { "port": 0 }, "auditLog": "" }"#).unwrap();
+    let (_, state) = router::app(Config::load(&path).unwrap());
+    let every = Duration::from_millis(20);
+    tokio::spawn(router::watch_config(state.clone(), path.clone(), every));
+    // Its first look at the files comes when it first runs: what changes before that is not news to it.
+    tokio::time::sleep(every * 10).await;
+    let until = async |wanted: &dyn Fn(&Config) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !wanted(&state.cfg()) {
+            assert!(Instant::now() < deadline, "not picked up");
+            tokio::time::sleep(every).await;
+        }
+    };
+    let cache = |fetched: &str, slug: &str| {
+        let list =
+            json!({ "fetched_at": fetched, "models": [{ "slug": slug, "visibility": "list" }] });
+        std::fs::write(home.join("models_cache.json"), list.to_string()).unwrap();
+    };
+    auth(json!({ "auth_mode": "apikey", "OPENAI_API_KEY": "sk-x" }));
+    until(&|c| c.providers.contains_key("codex-api")).await;
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    until(&|c| !c.providers.contains_key("codex-api")).await;
+    auth(json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "x.e30.y" } }));
+    until(&|c| c.providers.contains_key("codex")).await;
+    cache("monday", "gpt-6");
+    until(&|c| c.models.contains_key("codex/gpt-6")).await;
+    // Only the date of the fetch is new, and then a file is half written: nothing to reload.
+    let before = state.cfg();
+    cache("tuesday", "gpt-6");
+    auth(json!({ "auth_mode": "chatgpt", "tokens": { "access_token": "x.e30.renewed" } }));
+    tokio::time::sleep(every * 10).await;
+    std::fs::write(home.join("models_cache.json"), r#"{ "models": ["#).unwrap();
+    tokio::time::sleep(every * 10).await;
+    assert!(Arc::ptr_eq(&before, &state.cfg()));
+    cache("tuesday", "gpt-7");
+    until(&|c| c.models.contains_key("codex/gpt-7")).await;
+    // An edit saved while the list is half written is applied once the list is whole again.
+    std::fs::write(home.join("models_cache.json"), r#"{ "models": ["#).unwrap();
+    std::fs::write(
+        &path,
+        r#"{ "listen": { "port": 0 }, "auditLog": "", "harnesses": { "codex": { "model": "codex/gpt-7" } } }"#,
+    )
+    .unwrap();
+    tokio::time::sleep(every * 10).await;
+    assert_eq!(state.cfg().harnesses.codex.model, None);
+    cache("wednesday", "gpt-7");
+    until(&|c| c.harnesses.codex.model.as_deref() == Some("codex/gpt-7")).await;
+    // Signed out, a list left half written holds nothing back.
+    std::fs::write(&path, r#"{ "listen": { "port": 0 }, "auditLog": "" }"#).unwrap();
+    until(&|c| c.harnesses.codex.model.is_none()).await;
+    std::fs::write(home.join("models_cache.json"), r#"{ "models": ["#).unwrap();
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    until(&|c| !c.providers.contains_key("codex")).await;
     std::fs::remove_dir_all(&home).unwrap();
 }
