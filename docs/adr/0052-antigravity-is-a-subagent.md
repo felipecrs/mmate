@@ -77,8 +77,9 @@ home whose settings allowed everything:
 
 `--settings` replaces each list it gives, which is why the rules are `ask`: the user's `deny` rules stay. The cost is
 that their own `ask` rules do not apply to a read-only run. A short line before the prompt tells `agy` it is
-read-only, so that it answers instead of running into a refusal. Refusal of MCP tools and browser actions follows the
-documented rules and was not tried.
+read-only, so that it answers instead of running into a refusal. With exactly the rules above, and no such line,
+`agy` 1.6.7 refused a command and a file write. Refusal of MCP tools and browser actions follows the documented rules
+and was not tried.
 
 `accept-edits` adds no rules: what else `agy` may do is the user's own setting.
 
