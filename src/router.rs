@@ -2109,10 +2109,9 @@ async fn serve(
             .dropped
             .extend(crate::translate::for_anthropic(&mut parsed));
     }
-    // A chat client's audio: a translated request carries it, the Messages API gets a note.
-    if r.provider.api == Api::Messages {
-        let lost = crate::translate::unfold_documents(&mut parsed, Api::Messages, true);
-        record.dropped.extend(lost);
+    // A chat client's audio: a translated request carries it, the Messages API has no block for it.
+    if r.provider.api == Api::Messages && crate::translate::drop_audio(&mut parsed) {
+        record.dropped.push("audio");
     }
     // After the check above: what the router marks was not the client's, so a provider that takes none logs nothing.
     // The VS Code extension marks nothing either. Its chats are streamed; its completions and next edits are not, and
@@ -2940,7 +2939,7 @@ async fn completions_forward(
     }
     let mut p = crate::upstream::prepare_chat(r, body, &parts.headers, &env, &credential);
     record.upstream_effort = p.body["reasoning_effort"].as_str().map(str::to_string);
-    let plain = serde_json::to_vec(&p.body).expect("json value");
+    let mut plain = serde_json::to_vec(&p.body).expect("json value");
     dump_request(
         app,
         &mut record,
@@ -2950,22 +2949,44 @@ async fn completions_forward(
         &plain,
         None,
     );
-    let out = crate::upstream::encode(r.provider, &mut p.headers, plain);
     let limit = app.first_byte_limit(r.provider_name, r.model.timeout_seconds);
     let deadline = tokio::time::Instant::now() + limit;
-    let sent = app.client.post(&p.url).headers(p.headers).body(out).send();
-    let res = match tokio::time::timeout(limit, sent).await {
-        Ok(Ok(res)) => res,
-        Ok(Err(e)) => {
-            let why = crate::upstream::why(&e);
-            record.status = 502;
-            record.error = Some(why.clone());
-            return openai_error(
-                StatusCode::BAD_GATEWAY,
-                &format!("mmate: {} unreachable: {why}", r.provider_name),
-            );
+    let res = loop {
+        let mut headers = p.headers.clone();
+        let out = crate::upstream::encode(r.provider, &mut headers, std::mem::take(&mut plain));
+        let sent = app.client.post(&p.url).headers(headers).body(out).send();
+        let res = match tokio::time::timeout_at(deadline, sent).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => {
+                let why = crate::upstream::why(&e);
+                record.status = 502;
+                record.error = Some(why.clone());
+                return openai_error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("mmate: {} unreachable: {why}", r.provider_name),
+                );
+            }
+            Err(_) => return timed_out(record, limit),
+        };
+        // As in `chat_call`: audio a provider refuses would be refused on every later turn too.
+        let status = res.status();
+        if !matches!(status.as_u16(), 400 | 413 | 415 | 422)
+            || !crate::translate::drop_audio(&mut p.body)
+        {
+            break res;
         }
-        Err(_) => return timed_out(record, limit),
+        let headers = res.headers().clone();
+        let bytes = res.bytes().await.unwrap_or_default();
+        // A conversation that is too long is not for mmate to mend: the program shortens it.
+        if overflowed(&String::from_utf8_lossy(&bytes)) {
+            let mut refusal = axum::http::Response::new(bytes);
+            *refusal.status_mut() = status;
+            *refusal.headers_mut() = headers;
+            break reqwest::Response::from(refusal);
+        }
+        record.refusal = Some(refusal_of(status.as_u16(), &bytes));
+        record.dropped.push("audio");
+        plain = serde_json::to_vec(&p.body).expect("json value");
     };
     let status = res.status();
     if !status.is_success() {
@@ -3284,7 +3305,7 @@ async fn chat_call(
     // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
     // there, since not every refusal says (Gemini speaks of a "response mime type").
     // shortcut: not remembered, so each such request is sent twice (up to six times with a PDF the provider refuses
-    // too); remember it per model if the audit log shows many.
+    // too, nine with audio as well); remember it per model if the audit log shows many.
     const OPTIONAL: [(&str, &str); 2] = [
         ("response_format", "output_config.format"),
         ("parallel_tool_calls", "disable_parallel_tool_use"),
@@ -3335,16 +3356,26 @@ async fn chat_call(
             .min_by_key(|(f, _)| !said.contains(f));
         // A provider that takes no files or audio would refuse every later turn too, since the history is sent again:
         // the request goes without them, the model told they were there. Its refusal may not name them (Ollama:
-        // "invalid message format"), so any refusal of the request itself counts.
+        // "invalid message format"), so any refusal of the request itself counts. The audio goes first, alone: few
+        // models take it, and one that refuses it may well read the PDFs.
+        // shortcut: a provider that takes audio but no PDF loses both; try the PDFs alone too if one shows up.
         if matches!(status.as_u16(), 400 | 413 | 415 | 422)
             && !long
             && (optional.is_none() || said.contains("file"))
-            && !left_out.iter().any(|l| ["documents", "audio"].contains(l))
+            && !left_out.contains(&"documents")
         {
             let mut without = asked.0.clone();
-            let mut lost = crate::translate::unfold_documents(&mut without, p.api, false);
-            lost.retain(|l| ["documents", "audio"].contains(l));
-            if !lost.is_empty() {
+            let mut lost = vec![];
+            if crate::translate::drop_audio(&mut without) {
+                lost.push("audio");
+            }
+            if (lost.is_empty() || left_out.contains(&"audio"))
+                && crate::translate::unfold_documents(&mut without, p.api, false)
+                    .contains(&"documents")
+            {
+                lost.push("documents");
+            }
+            if lost.iter().any(|l| !left_out.contains(l)) {
                 let env = |n: &str| crate::auth::env(n);
                 let credential = |n: &str| crate::auth::api_key(n);
                 request =

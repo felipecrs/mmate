@@ -23,7 +23,15 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     log.lock()
         .unwrap()
         .push((path.clone(), headers, body.clone()));
-    let (status, kind, reply) = if path.starts_with("/limited") {
+    // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing.
+    let holds = |what: &str| body.to_string().contains(what);
+    let refused = path.starts_with("/shut")
+        || path.starts_with("/deaf") && holds("input_audio")
+        || path.starts_with("/bare") && (holds("input_audio") || holds("input_file"));
+    let (status, kind, reply) = if refused {
+        let error = json!({ "error": { "message": "no" } });
+        (400, "application/json", error.to_string())
+    } else if path.starts_with("/limited") {
         (
             429,
             "application/json",
@@ -55,9 +63,6 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
             json!({ "id": "c", "object": "chat.completion", "choices": [], "usage": { "prompt_tokens": 4, "completion_tokens": 9 } })
                 .to_string(),
         )
-    } else if path.starts_with("/deaf") && body.to_string().contains("input_audio") {
-        let error = json!({ "error": { "message": "no audio" } });
-        (400, "application/json", error.to_string())
     } else if path.ends_with("/responses") {
         let output = json!([{ "type": "message", "content": [{ "type": "output_text", "text": "answered" }] }]);
         let done = json!({ "type": "response.completed", "response": { "status": "completed", "output": output } });
@@ -350,48 +355,45 @@ async fn audio_is_carried_or_noted_on_every_api() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let audit = std::env::temp_dir().join(format!("mmate-audio-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&audit);
+    // Each model is its provider's name, and its path.
+    let apis = [
+        ("messages", "messages"),
+        ("responses", "responses"),
+        ("deaf", "responses"),
+        ("bare", "responses"),
+        ("gemini", "gemini"),
+        ("deafchat", "chat"),
+        ("shut", "responses"),
+    ];
+    let providers = apis
+        .map(|(name, api)| {
+            let path = if name == "deafchat" { "deaf" } else { name };
+            format!(
+                r#""{name}": {{ "api": "{api}", "baseUrl": "{base}/{path}", "discover": false }}"#
+            )
+        })
+        .join(", ");
+    let models = apis
+        .map(|(name, _)| format!(r#""{name}": {{ "provider": "{name}", "id": "{name}" }}"#))
+        .join(", ");
     let cfg = Config::parse(&format!(
         r#"{{ "listen": {{ "port": 0 }}, "auditLog": {}, "sources": {{ "codex": false, "opencode": false }},
-              "providers": {{
-                "messages": {{ "api": "messages", "baseUrl": "{base}/anthropic", "discover": false }},
-                "responses": {{ "api": "responses", "baseUrl": "{base}/openai", "discover": false }},
-                "deaf": {{ "api": "responses", "baseUrl": "{base}/deaf", "discover": false }},
-                "gemini": {{ "api": "gemini", "baseUrl": "{base}/google", "discover": false }} }},
-              "models": {{ "messages": {{ "provider": "messages", "id": "m" }}, "responses": {{ "provider": "responses", "id": "r" }},
-                "deaf": {{ "provider": "deaf", "id": "d" }}, "gemini": {{ "provider": "gemini", "id": "g" }} }} }}"#,
+              "providers": {{ {providers} }}, "models": {{ {models} }} }}"#,
         json!(audit.to_string_lossy())
     ))
     .unwrap();
     let (router, _handle) = router::spawn(cfg).await.unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let note = |why: &str| format!("[audio was here; {why}]");
-    for (model, format, want) in [
-        (
-            "messages",
-            "wav",
-            json!({ "type": "text", "text": note("it cannot be sent to this model") }),
-        ),
-        (
-            "responses",
-            "mp3",
-            json!({ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,UklG" }),
-        ),
-        (
-            "deaf",
-            "wav",
-            json!({ "type": "input_text", "text": note("the provider refused the request with it, so it was left out") }),
-        ),
-        (
-            "gemini",
-            "wav",
-            json!({ "inlineData": { "mimeType": "audio/wav", "data": "UklG" } }),
-        ),
-    ] {
+    let pdf =
+        json!({ "type": "file", "file": { "file_data": "data:application/pdf;base64,JVBE" } });
+    let ask = async |model: &str, format: &str, attached: Option<&Value>| {
         let clip =
             json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": format } });
+        let content: Vec<&Value> = [Some(&clip), attached].into_iter().flatten().collect();
         // A later turn, the clip still in its history.
-        let body = json!({ "model": model, "messages": [{ "role": "user", "content": [clip] },
+        let body = json!({ "model": model, "messages": [{ "role": "user", "content": content },
             { "role": "assistant", "content": "hello" }, { "role": "user", "content": "again" }] });
+        let before = log.lock().unwrap().len();
         let res = client
             .post(format!("http://{router}/v1/chat/completions"))
             .header("content-type", "application/json")
@@ -399,16 +401,59 @@ async fn audio_is_carried_or_noted_on_every_api() {
             .send()
             .await
             .unwrap();
-        assert_eq!(res.status().as_u16(), 200, "{model}");
-        let sent = log.lock().unwrap().last().cloned().unwrap().2;
-        let first = [
-            "/messages/0/content/0",
-            "/input/0/content/0",
-            "/contents/0/parts/0",
+        let log = log.lock().unwrap();
+        let sent = log.last().unwrap().2.clone();
+        let parts = [
+            "/messages/0/content",
+            "/input/0/content",
+            "/contents/0/parts",
         ]
         .iter()
-        .find_map(|p| sent.pointer(p));
-        assert_eq!(first, Some(&want), "{model}");
+        .find_map(|p| sent.pointer(p))
+        .cloned();
+        (res.status().as_u16(), log.len() - before, parts.unwrap())
+    };
+    let note = "[audio was here; it cannot be sent to this model]";
+    let no_pdf = "[a PDF was here; the provider refused the request with it, so it was left out]";
+    let text = |kind: &str, text: &str| json!({ "type": kind, "text": text });
+    let input_file = json!({ "type": "input_file", "filename": "document.pdf", "file_data": "data:application/pdf;base64,JVBE" });
+    // Each model, the clip's format, the requests its provider gets and what the last one holds.
+    for (model, format, requests, want) in [
+        (
+            "messages",
+            "wav",
+            1,
+            json!([text("text", note), { "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBE" } }]),
+        ),
+        (
+            "responses",
+            "mp3",
+            1,
+            json!([{ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,UklG" }, input_file]),
+        ),
+        // The audio goes alone: this one reads the PDF.
+        (
+            "deaf",
+            "wav",
+            2,
+            json!([text("input_text", note), input_file]),
+        ),
+        (
+            "bare",
+            "wav",
+            3,
+            json!([text("input_text", note), text("input_text", no_pdf)]),
+        ),
+        (
+            "gemini",
+            "wav",
+            1,
+            json!([{ "inlineData": { "mimeType": "audio/wav", "data": "UklG" } }, { "inlineData": { "mimeType": "application/pdf", "data": "JVBE" } }]),
+        ),
+        ("deafchat", "wav", 2, json!([text("text", note), pdf])),
+    ] {
+        let got = ask(model, format, Some(&pdf)).await;
+        assert_eq!(got, (200, requests, want), "{model}");
     }
     let mut dropped = vec![];
     for _ in 0..50 {
@@ -418,13 +463,25 @@ async fn audio_is_carried_or_noted_on_every_api() {
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .map(|l| l["dropped"].clone())
             .collect();
-        if dropped.len() == 4 {
+        if dropped.len() == 6 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let audio = json!(["audio"]);
-    assert_eq!(dropped, [audio.clone(), Value::Null, audio, Value::Null]);
+    let both = json!(["audio", "documents"]);
+    let want = [
+        audio.clone(),
+        Value::Null,
+        audio.clone(),
+        both,
+        Value::Null,
+        audio,
+    ];
+    assert_eq!(dropped, want);
+    // With nothing more to leave out, the refusal is the reply.
+    let (status, requests, _) = ask("shut", "wav", None).await;
+    assert_eq!((status, requests), (400, 2));
     let _ = std::fs::remove_file(&audit);
 }
 

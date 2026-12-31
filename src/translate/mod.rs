@@ -52,11 +52,36 @@ fn is_media(block: &Value) -> bool {
     matches!(block["type"].as_str(), Some("image" | "document"))
 }
 
-/// A chat client's audio, a `document` of an `audio/` type (`completions`).
+/// A chat client's audio: its own `input_audio` part, or in the pivot a `document` of an `audio/` type (`completions`).
 fn is_audio(block: &Value) -> bool {
-    block["source"]["media_type"]
-        .as_str()
-        .is_some_and(|t| t.starts_with("audio/"))
+    block["type"] == "input_audio"
+        || block["source"]["media_type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("audio/"))
+}
+
+/// Writes a note where each audio clip was, those of tool results too: for the Messages API, which has no block for
+/// one, and for a provider that refused a request with one. Takes a chat request as well. False when there was none.
+pub fn drop_audio(body: &mut Value) -> bool {
+    fn notes(content: &mut Value) -> bool {
+        let mut found = false;
+        for block in content.as_array_mut().into_iter().flatten() {
+            if is_audio(block) {
+                let note = json!({ "type": "text", "text": "[audio was here; it cannot be sent to this model]" });
+                *block = completions::marked(note, block);
+                found = true;
+            } else if let Some(inner) = block.get_mut("content") {
+                found |= notes(inner);
+            }
+        }
+        found
+    }
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    messages
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get_mut("content"))
+        .fold(false, |found, content| notes(content) | found)
 }
 
 /// The name a file goes under: the APIs that name a file read its type off the name too.
@@ -78,8 +103,8 @@ fn holds_document(block: &Value) -> bool {
 
 /// Writes `document` and `search_result` blocks, those of tool results too, as what every API takes: text and images.
 /// What is left a `document` is a file (a PDF, or a chat client's audio), which each translator has a part for. With
-/// `files` false it is a note instead, for a provider that refused it. Returns what could not be carried. The Messages
-/// API takes these blocks as they are, all but audio, which it has no block for.
+/// `files` false a PDF is a note instead, for a provider that refused it; audio is [`drop_audio`]'s. Returns what
+/// could not be carried.
 ///
 /// Chat Completions takes no URL for a file
 /// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)), so the model gets the URL as text.
@@ -103,9 +128,7 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
             unfold(inner, api, files, lost);
         }
         let kind = block["type"].as_str().unwrap_or("").to_string();
-        if !matches!(kind.as_str(), "document" | "search_result")
-            || (api == Api::Messages && !is_audio(&block))
-        {
+        if !matches!(kind.as_str(), "document" | "search_result") {
             blocks.push(block);
             continue;
         }
@@ -154,15 +177,7 @@ fn unfold(blocks: &mut Vec<Value>, api: Api, files: bool, lost: &mut Vec<&'stati
                         "URL documents",
                         Some(format!("[a PDF is at {url}; it could not be attached]")),
                     ),
-                    _ if api == Api::Messages => (
-                        "audio",
-                        Some("[audio was here; it cannot be sent to this model]".into()),
-                    ),
-                    Some("base64" | "url") if files => ("", None),
-                    _ if is_audio(&block) => (
-                        "audio",
-                        Some("[audio was here; the provider refused the request with it, so it was left out]".into()),
-                    ),
+                    Some("base64" | "url") if files || is_audio(&block) => ("", None),
                     Some("base64" | "url") => (
                         "documents",
                         Some("[a PDF was here; the provider refused the request with it, so it was left out]".into()),

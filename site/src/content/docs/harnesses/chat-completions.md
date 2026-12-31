@@ -27,7 +27,8 @@ Then, in the program:
 
 A model on a `chat` provider gets your request as it is, with the model's own settings applied:
 [fallbacks](/guides/fallback/), [reasoning effort](/guides/reasoning-effort/), `maxOutput`,
-`instructions`, `body`, `drop` and `replace`.
+`instructions`, `body`, `drop` and `replace`. If the provider refuses a request that holds `input_audio`, it gets the
+request again with a note in the clip's place, and the audit log says `audio`.
 
 A model on a `messages`, `responses` or `gemini` provider is asked in that API, and the reply comes back as a
 chat completion or as its stream, tool calls included.
@@ -36,8 +37,8 @@ chat completion or as its stream, tool calls included.
   `file_id`, becomes a note that it could not be sent, and `files` in the audit log.
 - **Audio** (`input_audio`) goes to a `gemini` or `responses` provider. A `messages` provider gets a note in its place,
   and so does a provider that refuses the request with it
-  ([few OpenAI models take audio](https://developers.openai.com/api/docs/guides/audio-understanding)). The audit log
-  says `audio`.
+  ([few OpenAI models take audio](https://developers.openai.com/api/docs/guides/audio-understanding)); its PDFs are
+  left out only if it refuses the request again. The audit log says `audio`.
 - **Refused**, with the reason: more than one choice (`n`), log probabilities, audio replies,
   custom tools and the old `functions` fields.
 - **Left out**, and named in the audit log: penalties, `seed`, `logit_bias`, `metadata`, `user` and

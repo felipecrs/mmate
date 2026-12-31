@@ -225,9 +225,12 @@ session store of the router. A feature that needs memory gets an ADR first.
   per model if the audit log shows many. A provider that accepts the part and ignores it cannot be detected.
 - A chat client's `input_audio` was refused for a model on another API, so its session ended as with a PDF. It is now a
   `document` of an `audio/` type in the pivot: [`inlineData`](https://ai.google.dev/gemini-api/docs/generate-content/audio)
-  on Gemini, [`input_audio`](https://developers.openai.com/api/docs/guides/audio-understanding) on Responses (only some
-  OpenAI models take it, so a refusal is retried with a note, as for a PDF), and a note on Messages, whose
-  [reference](https://platform.claude.com/docs/en/api/messages/create) has no audio block. `dropped` says `audio`.
+  on Gemini, [`input_audio`](https://developers.openai.com/api/docs/guides/audio-understanding) on Responses, and a note
+  on Messages, whose [reference](https://platform.claude.com/docs/en/api/messages/create) has no audio block. `dropped`
+  says `audio`.
+- Only some OpenAI models take audio, so a refusal is retried with a note, as for a PDF. That goes for a `chat`
+  provider too, which gets a chat client's own request. The audio goes first, alone: a provider that reads PDFs and no
+  audio would otherwise lose every PDF on every later turn. The PDFs follow if that is refused as well.
 - A refusal that says the conversation is too long is not retried, or the harness would never compact it. Which words
   count is what Claude Code 2.1.358 did against a stand-in refusing every request that held the PDF. On those of OpenAI
   (both APIs), Gemini, llama.cpp, xAI, Moonshot, Alibaba, Groq and Bedrock it left the PDF out of the summary request
