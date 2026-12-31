@@ -24,7 +24,9 @@ and you never edit it.
 - `--model` takes a model or its short name: `mmate copilot --model big` runs `big`. A model
   GitHub hosts is left alone and goes to GitHub as usual. The router has no pass-through: a model
   it does not have gets a 404.
-- A model's `context`, `maxOutput` and `vision` become Copilot's token limits and image support.
+- A model's `context`, `maxOutput` and `vision` become Copilot's token limits and image support. A model with
+  `vision: false` and an [`imageModel`](/models/custom/#limits-and-vision) counts as one that takes images: the router
+  hands them to that model.
 - A model's [`reasoning.levels`](/guides/reasoning-effort/) become the efforts Copilot offers for it, in `/model`
   and `--reasoning-effort`. Only `low`, `medium`, `high`, `xhigh` and `max` are listed: Copilot would send
   `minimal` as `high`, and `none` turns thinking off without naming an effort. A model with a pinned `effort`

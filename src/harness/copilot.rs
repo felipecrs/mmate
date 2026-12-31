@@ -44,7 +44,9 @@ fn model_entry(handle: &str, m: &Model, api: Api, family: Option<&String>) -> Va
         "wireModel": handle,
         "modelId": family,
         "name": label(handle, m),
-        "capabilities": { "supports": { "vision": m.vision, "toolCalls": true, "streaming": true } },
+        // Takes images, itself or through its `imageModel`: Copilot leaves one a tool returned out of the request for a
+        // model that says it takes none.
+        "capabilities": { "supports": { "vision": m.vision || m.image_model.is_some(), "toolCalls": true, "streaming": true } },
     });
     let c = m.context_or_assumed();
     entry["maxPromptTokens"] = c.into();
@@ -201,6 +203,15 @@ mod tests {
         assert_eq!(m["capabilities"]["supports"]["vision"], false);
         assert_eq!(models[1]["maxPromptTokens"], crate::config::ASSUMED_CONTEXT);
         assert_eq!(models[1]["name"], "GPT · n");
+    }
+
+    #[test]
+    fn a_model_with_an_image_model_takes_images() {
+        let cfg = config("{}");
+        let mut blind = cfg.models["m"].clone();
+        blind.image_model = Some("n".into());
+        let entry = model_entry("m", &blind, Api::Messages, None);
+        assert_eq!(entry["capabilities"]["supports"]["vision"], true);
     }
 
     #[test]
