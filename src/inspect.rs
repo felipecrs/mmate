@@ -304,7 +304,11 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
             .iter()
             .map(|t| s.spawn(move || harness::named(t.name()).expect("a harness").doctor(cfg)))
             .collect();
-        let others = [harness::codex::doctor(), harness::copilot::doctor()];
+        let others = [
+            harness::codex::doctor(),
+            harness::copilot::doctor(),
+            harness::agy::doctor(),
+        ];
         asks.into_iter()
             .flat_map(|a| a.join().unwrap_or_default())
             .chain(others)
@@ -385,12 +389,18 @@ pub(super) fn pointed_at(cfg: &Config) -> Vec<String> {
         .map(String::from)
         .into_iter()
         .chain(
-            [&t.claude.model, &t.codex.model, &t.copilot.model]
-                .into_iter()
-                .flatten()
-                .cloned(),
+            [
+                &t.claude.model,
+                &t.codex.model,
+                &t.copilot.model,
+                &t.agy.model,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned(),
         )
         .chain(t.claude.models.values().cloned())
+        .chain(t.agy.models.values().cloned())
         // The Auto mode judge answers a request of its own for every tool call: one that does not answer
         // denies them all, and nothing else shows it until then. The models for Claude's usage limit and
         // for a stuck session are as silent until then.

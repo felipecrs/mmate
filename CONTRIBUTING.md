@@ -40,7 +40,7 @@ mise run band        # test and validate the Claude Code band with `claude plugi
 mise run install     # rebuild everything, install mmate, and point every harness at it
 ```
 
-`mise run harnesses` runs the Claude Code, Codex and Copilot CLI on the PATH through a router against a
+`mise run harnesses` runs the Claude Code, Codex, Copilot CLI and `agy` on the PATH through a router against a
 stand-in model and checks the audit log tells them apart (it prints the user agent each one sends).
 `mise run screenshots` renders every tab of the dashboard to `target/screenshots/*.png`.
 

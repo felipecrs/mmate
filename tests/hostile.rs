@@ -442,6 +442,56 @@ async fn a_client_that_sends_garbage_gets_an_answer_and_the_router_lives() {
         assert!(res.status().as_u16() < 600);
         let _ = res.bytes().await;
     }
+    // `agy`'s front, with a Gemini request of wild parts, tools and settings.
+    for n in 0..300 {
+        let part = |r: &mut Rng| {
+            let key = r.pick(&[
+                "text",
+                "thought",
+                "thoughtSignature",
+                "functionCall",
+                "functionResponse",
+                "inlineData",
+                "fileData",
+            ]);
+            let good = match key {
+                "functionCall" => json!({ "name": "f", "args": common::value(r, 2) }),
+                "functionResponse" => {
+                    json!({ "name": "f", "response": common::value(r, 2), "parts": common::value(r, 2) })
+                }
+                "inlineData" => json!({ "mimeType": "image/png", "data": common::value(r, 1) }),
+                _ => common::text(r),
+            };
+            let mut part = json!({ "thoughtSignature": "eyJ0IjoiIiwicyI6IiJ9" });
+            part[key] = wild(r, good);
+            part
+        };
+        let content =
+            json!({ "role": wild(&mut r, json!("model")), "parts": [part(&mut r), part(&mut r)] });
+        let mut body =
+            json!({ "contents": [content], "generationConfig": common::object(&mut r, 2) });
+        let parameters = common::value(&mut r, 2);
+        let declared =
+            json!([{ "functionDeclarations": [{ "name": "f", "parameters": parameters }] }]);
+        body["tools"] = wild(&mut r, declared);
+        for key in ["systemInstruction", "toolConfig"] {
+            if r.below(3) == 0 {
+                body[key] = common::value(&mut r, 3);
+            }
+        }
+        let model = ["chat-ok", "resp-ok", "chat-cut"][n % 3];
+        let method = ["streamGenerateContent", "generateContent"][n / 3 % 2];
+        let res = client
+            .post(format!("http://{router}/v1beta/models/{model}:{method}"))
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("{model}:{method} gave no answer to {body}: {e}"));
+        assert!(res.status().as_u16() < 600);
+        res.bytes()
+            .await
+            .unwrap_or_else(|e| panic!("{model}:{method} broke off on {body}: {e}"));
+    }
     // Not even JSON.
     for raw in [
         "",

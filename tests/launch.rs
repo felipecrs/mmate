@@ -58,6 +58,7 @@ echo ARGS %* > \"%SEEN%\"
 echo URL %ANTHROPIC_BASE_URL% >> \"%SEEN%\"
 echo PROXY %HTTP_PROXY% >> \"%SEEN%\"
 echo SPROXY %HTTPS_PROXY% >> \"%SEEN%\"
+echo GEMINI %GOOGLE_GEMINI_BASE_URL% >> \"%SEEN%\"
 ",
             );
             #[cfg(not(windows))]
@@ -69,6 +70,7 @@ echo ARGS \"$@\" > \"$SEEN\"
 echo URL \"$ANTHROPIC_BASE_URL\" >> \"$SEEN\"
 echo PROXY \"$HTTP_PROXY\" >> \"$SEEN\"
 echo SPROXY \"$HTTPS_PROXY\" >> \"$SEEN\"
+echo GEMINI \"$GOOGLE_GEMINI_BASE_URL\" >> \"$SEEN\"
 ",
             );
             std::fs::write(&path, text).unwrap();
@@ -103,6 +105,7 @@ echo SPROXY \"$HTTPS_PROXY\" >> \"$SEEN\"
             .env_remove("http_proxy")
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
+            .env_remove("GOOGLE_GEMINI_BASE_URL")
             .env_remove("MMATE_MODE")
             .env_remove("CLAUDE_CODE_ENTRYPOINT")
             .env_remove("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST")
@@ -182,6 +185,25 @@ fn codex_starts_pointed_at_the_router_and_untouched_when_bypassed() {
     assert!(
         plain.contains("ARGS exec hi") && !plain.contains("mmate"),
         "{plain}"
+    );
+}
+
+#[test]
+fn agy_starts_pointed_at_the_router_and_untouched_in_native_mode() {
+    let s = Setup::new();
+    let seen = s.run("agy", &["-p", "hi"], false);
+    let url = format!("GEMINI http://127.0.0.1:{}", s.port);
+    assert!(
+        seen.contains(&url) && seen.contains("--no-server"),
+        "{seen}"
+    );
+    // On its own Google sign-in: nothing added to its arguments or environment.
+    let (native, _) = s.run_with("agy", &["-p", "hi"], false, |c| {
+        c.env("MMATE_MODE", "native");
+    });
+    assert!(
+        native.contains("ARGS -p hi") && !native.contains("127.0.0.1"),
+        "{native}"
     );
 }
 

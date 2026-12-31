@@ -341,7 +341,7 @@ impl Names {
 /// Adds a call's output as its `tool_result`, which both APIs take only right after the call. Any other output goes
 /// as user text: one whose call the request does not hold (context Codex files as a tool's, a `local_shell_call`),
 /// and one that comes after the model went on (`notify` in code mode).
-fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
+pub(super) fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
     let id = &item["call_id"];
     let asked = id.is_string()
         && messages
@@ -374,7 +374,11 @@ fn push_result(messages: &mut Vec<Value>, item: &Value, output: Value) {
         }
         return push(messages, "user", blocks);
     }
-    let block = json!({ "type": "tool_result", "tool_use_id": id, "content": output });
+    let mut block = json!({ "type": "tool_result", "tool_use_id": id, "content": output });
+    // `agy` says a tool failed; a Responses item cannot.
+    if item["is_error"] == true {
+        block["is_error"] = json!(true);
+    }
     let Some(said) = messages
         .last_mut()
         .filter(|m| m["role"] == "user")
