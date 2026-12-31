@@ -1148,6 +1148,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_renewal_that_failed_is_tried_again_after_a_minute() {
+        let tries = |failed_at: Instant| {
+            let mut tried = false;
+            let ended = || Some(((), 0));
+            renewed(&Mutex::new(Some(failed_at)), ended, || {
+                tried = true;
+                None
+            });
+            tried
+        };
+        assert!(!tries(Instant::now()));
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(61));
+        assert!(tries(long_ago.expect("a machine that is up for a minute")));
+    }
+
+    #[test]
     fn the_claude_renewal_takes_nothing_from_where_the_router_started() {
         let renew = claude_renewal("claude".into());
         assert!(

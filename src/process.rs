@@ -96,6 +96,9 @@ pub fn kill_tree(child: &mut Child) {
 }
 
 /// Runs a [`hidden`] child whose output nobody reads, and ends it ([`kill_tree`]) after `limit`.
+///
+/// shortcut: the limit is this process's clock, so a router that is stopped leaves the child, hung or not. Not bound
+/// with [`die_with_me`]: ending a login's renewal while its token rotates is worse.
 pub fn run_within(command: Command, limit: std::time::Duration) {
     use std::process::Stdio;
     // No pipes: what the child starts could hold them open after it.
