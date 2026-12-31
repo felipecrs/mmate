@@ -60,7 +60,7 @@ trying it first, so an outage costs its `timeoutSeconds` once rather than on eve
   model again.
 
 `fallback` works for every harness, since it happens in the router. The one exception is Codex on a
-model whose provider speaks the Responses API: that request is forwarded as it is, with no chain. For the Claude Code aliases mapped
+model whose provider speaks the Responses API: that request is passed through, with no chain. For the Claude Code aliases mapped
 in `harnesses.claude.models` there is also [`fallbackToNative`](/harnesses/claude-code/#safeguards), which
 falls back to your Claude login and so spends your subscription. Codex has
 [one of its own](/harnesses/codex/#when-your-model-fails), also on a Responses API model. For your Claude plan's own limit, see

@@ -192,7 +192,7 @@ pub struct Provider {
     /// Text added at the end of the system prompt of a request that carries tools, for models that
     /// need telling how to work with a harness's tools. A model's own `instructions` replaces it; an
     /// empty one turns it off for that model. Not added to what Codex sends a `responses` provider,
-    /// which goes through as it is, nor to a request that sets `tool_choice` to `none`.
+    /// nor to a request that sets `tool_choice` to `none`.
     pub instructions: Option<String>,
     /// Seconds to wait for the provider's reply to start: its headers, and for a request translated to
     /// another API its first token too, or the whole reply when it is not streamed (OpenRouter

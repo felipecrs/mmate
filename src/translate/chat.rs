@@ -352,11 +352,22 @@ pub const LEAKED_TOOL_CALL: &str = "mmate: the model wrote a tool call into its 
 const ARG_MARKERS: [&str; 4] = ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"];
 
 /// Some open chat models leave a Qwen-style `<tool_call>` tag in their text instead of calling the tool. Ended as a
-/// normal turn, the harness stops with no error to read. A tag that closes the text, or never closes, is that;
-/// one followed by more prose is a model talking about the tag. So is a call whose head the provider ate (GLM, issue 22):
-/// its arguments, or its closing tag, reach the text with no opening tag before them. A model writing about the
-/// format has written the opening tag first.
+/// normal turn, the harness stops with no error to read. A reply whose tags are all [`mentioned`] or examples is not
+/// that. A call let through is lost, and a false error is only retried, so one tag left keeps what [`tags_left`]
+/// found. Judging what is left by it instead would not do: in a call cut in a parser's source, hiding a later
+/// mention makes an earlier, closed tag the last one.
 pub fn leaked_call(text: &str) -> bool {
+    tags_left(text) && {
+        let left = without_mentions(text);
+        let mut tags = ["<tool_call", "</tool_call>"].iter().chain(&ARG_MARKERS);
+        tags.any(|tag| left.contains(tag))
+    }
+}
+
+/// A tag that closes the text, or never closes, is a leak; one followed by more prose is not. So is a call whose head
+/// the provider ate (GLM, issue 22): its arguments, or its closing tag, reach the text with no opening tag before
+/// them. A model writing about the format has written the opening tag first.
+fn tags_left(text: &str) -> bool {
     let text = text.trim_end();
     let before_a_tag = &text[..text.find("<tool_call").unwrap_or(text.len())];
     if ARG_MARKERS.iter().any(|m| before_a_tag.contains(m)) {
@@ -366,6 +377,100 @@ pub fn leaked_call(text: &str) -> bool {
         Some(i) => text.ends_with("</tool_call>") || !text[i..].contains("</tool_call>"),
         None => text.ends_with("</tool_call>"),
     }
+}
+
+/// `text` without the `<` of the tags it only talks about: those [`mentioned`], and those of an example.
+fn without_mentions(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    let mut hide = |code: std::ops::Range<usize>| {
+        for i in code {
+            if out[i] == b'<' {
+                out[i] = b' ';
+            }
+        }
+    };
+    // An example is code whose tags are all paired. A call that was cut, or lost its head, never is.
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        // The first backtick of a line with the second, the third with the fourth.
+        let mut ticks = line.match_indices('`').map(|(i, _)| at + i);
+        while let (Some(open), Some(close)) = (ticks.next(), ticks.next()) {
+            if all_paired(text, open + 1..close) {
+                hide(open + 1..close);
+            }
+        }
+        at += line.len();
+    }
+    for code in super::textcall::fences(text).0 {
+        // The tag alone in a fence is the tag being shown: a call has a name or JSON to go with it.
+        let alone = matches!(text[code.clone()].trim(), "<tool_call>" | "<tool_calls>");
+        if alone || all_paired(text, code.clone()) {
+            hide(code);
+        }
+    }
+    for (i, _) in text.match_indices('<') {
+        if mentioned(text, i) {
+            out[i] = b' ';
+        }
+    }
+    String::from_utf8(out).expect("an ASCII byte replaced another")
+}
+
+/// Whether every call tag in `code` that is not [`mentioned`] is closed, in order.
+fn all_paired(text: &str, code: std::ops::Range<usize>) -> bool {
+    let mut open = vec![];
+    for (i, _) in text[code.clone()].match_indices('<') {
+        let at = code.start + i;
+        if mentioned(text, at) {
+            continue;
+        }
+        let tag = &text[at + 1..code.end];
+        let (closes, tag) = match tag.strip_prefix('/') {
+            Some(tag) => (true, tag),
+            None => (false, tag),
+        };
+        // `<tool_call` stands for `<tool_calls>` too.
+        let kinds = ["tool_call", "arg_key>", "arg_value>"];
+        let Some(kind) = kinds.into_iter().find(|k| tag.starts_with(k)) else {
+            continue;
+        };
+        if !closes {
+            open.push(kind);
+        } else if open.pop() != Some(kind) {
+            return false;
+        }
+    }
+    open.is_empty()
+}
+
+/// Whether the tag at `at` is one the reply talks about: quoted on its own, or named as a tag.
+fn mentioned(text: &str, at: usize) -> bool {
+    let name = text[at + 1..].trim_start_matches(|c: char| matches!(c, 'a'..='z' | '_' | '/'));
+    let tag = &text[at + 1..text.len() - name.len()];
+    // Another tag, unlike `<tool_call_begin>`, which some templates open a call with.
+    if tag == "tool_call_id" && name.starts_with('>') {
+        return true;
+    }
+    let call_tags = ["tool_call", "tool_calls", "arg_key", "arg_value"];
+    if !call_tags.contains(&tag.trim_start_matches('/')) {
+        return false;
+    }
+    let after = name.strip_prefix('>').unwrap_or(name);
+    let quote = text[..at].chars().next_back();
+    let quoted = quote
+        .filter(|c| matches!(c, '`' | '"' | '\''))
+        .and_then(|q| after.strip_prefix(q))
+        // A value cut short may start with the quote that happens to stand before its tag.
+        .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '<'));
+    // "the <tool_call> tag", "<arg_value> tags." and not a tool or a command that begins with "tag".
+    let named = after.strip_prefix(" tag").is_some_and(|rest| {
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
+        rest.starts_with(['.', ',', ';', ':', '?', '!', ')'])
+            || rest
+                .strip_prefix(' ')
+                .is_some_and(|word| word.starts_with(char::is_alphabetic))
+    });
+    quoted || named
 }
 
 /// Whether a reply of `text` leaves a call in it: [`leaked_call`], or, with `offered` tools, a written one not made.
@@ -1231,6 +1336,120 @@ mod tests {
             "The <tool_call>x</tool_call> tag is Qwen's, and it is not used here."
         ));
         assert!(!leaked_call("a plain answer"));
+    }
+
+    /// A reply about these formats is an answer.
+    #[test]
+    fn a_tag_the_model_only_mentions_is_no_leak() {
+        for said in [
+            "Qwen models write calls with a <tool_call> tag, in plain text.",
+            "DeepSeek wraps them in <tool_calls> tags.",
+            "Each <tool_call> tag in the reply is one call.",
+            "GLM puts each value in <arg_value> tags.",
+            "Write `<tool_call>` to open it",
+            "It ends with `</arg_value>`, and several go in `<tool_calls>`.",
+            "```\n<tool_calls>\n```",
+            "GLM's format: a <tool_call> tag, the name, then <arg_key>k</arg_key><arg_value>v</arg_value> and </tool_call>.",
+            "GLM's format: `<tool_call>`, the name, then <arg_key>k</arg_key><arg_value>v</arg_value> and `</tool_call>`.",
+            "<tool_call>name<arg_key>k</arg_key><arg_value>...</arg_value>...</tool_call> is the shape.",
+            "Example:\n```xml\n<tool_call>\n```\nThat is the opening tag.",
+            "A \\` then `<tool_call>` here",
+            "Look for \"<tool_call>\" in the log.",
+            "GLM has `<arg_key>`/`<arg_value>` pairs.",
+            "Each argument is `<arg_key>name</arg_key>` then `<arg_value>value</arg_value>`.",
+            "Parse `<arg_key>k</arg_key><arg_value>v</arg_value>` first",
+            "A field such as <tool_call_id> names the call.",
+            "`a` and `<arg_key>k</arg_key>` are both code.",
+            "```\n<arg_key>k</arg_key><arg_value>v</arg_value>\n```",
+            "~~~xml\n<arg_key>k</arg_key>\n<arg_value>v</arg_value>\n~~~\nThat is a pair.",
+            "```python\nif line.startswith('<tool_call>'):\n    key = line.split('<arg_key>')[1]\n```\nThat reads it.",
+            "```python\nRE = r\"<arg_key>(.*?)</arg_key>\"\n```",
+            "```python\nif s.startswith('<tool_call>'):\n    RE = r\"<arg_key>(.*?)</arg_key>\"\n```",
+        ] {
+            assert!(!leaked_call(said), "{said}");
+        }
+    }
+
+    /// Nothing that looks like a call, cut or whole, passes for a mention.
+    #[test]
+    fn a_leaked_or_cut_call_is_never_taken_for_a_mention() {
+        for leaked in [
+            // Cut at, in or after the tool's name, however it is written.
+            "Now.<tool_call",
+            "Now.<tool_call>",
+            "Now.<tool_calls>\n<tool_call>",
+            "Now.<tool_calls>",
+            "Now.\n<tool_call>Power",
+            "Now.<tool_call>PowerShell command",
+            "Now.<tool_call>ls -la",
+            "Now.<tool_call>\nls -la",
+            "Now.<tool_call>Bash\nrm -rf build",
+            "Now.<tool_call>Bash: rm -rf build",
+            "Now.<tool_call>ls (\"-a\"",
+            "Now.<tool_call> PowerShell",
+            "Now.<tool_call> PowerShell<arg_key>",
+            "Now.<tool_call name=\"Bash\" args=\"rm -rf",
+            "Now.<tool_call id=\"1\">{\"name\":\"ls\"",
+            "Now.<tool_call>\n{\"name\": \"ls\", \"argu",
+            "<tool_call>\n{\"name\": \"x\", \"arguments\": {\"c\": \"echo `",
+            "Now.<tool_callls -la",
+            // What only resembles a mention.
+            "Now.<tool_call> tag",
+            "Now.<tool_call> tag_files",
+            "Now.<tool_call> tags\n<arg_key>x",
+            "Now.<arg_value> tag -a v1",
+            "Now.`<arg_value>`date",
+            "Run `ls`<tool_call>`true`",
+            "Now.<tool_call_begin>Bash{\"command\": \"ls\"",
+            "Now.<tool_call_start>Bash",
+            // What stands between two code spans is not in one.
+            "`a` <arg_value>v</arg_value> `b`",
+            // Cut in a parser's source, after the tags it matches.
+            "Now.<tool_call>Write<arg_key>content</arg_key><arg_value>RE = r\"<tool_call>(.*?)</tool_call>\"\nif \"<tool_call>\" in s:\n",
+            "<tool_call>\n{\"name\": \"Write\", \"arguments\": {\"content\": \"re = r'<tool_call>(.*)</tool_call>'\\nif '<tool_call>' in s",
+            "<tool_call>\n<function=write>\n<parameter=content>\nRE = r\"<tool_call>(.*?)</tool_call>\"\nif \"<tool_call>\" in s:\n",
+            // Backticks and fences in the prose or in a call's own argument hide nothing.
+            "Press ` then.<tool_call>Bash<arg_key>command</arg_key><arg_value>echo `date`",
+            "Don`t stop.<tool_call>Bash<arg_key>command</arg_key><arg_value>echo `date`",
+            "Run the ` key.<tool_call>Bash<arg_key>command</arg_key><arg_value>echo `da",
+            "cat `x</arg_value><arg_key>b</arg_key><arg_value>y`",
+            "see `</arg_value><arg_value>` now",
+            "Here:\n```\nls\n<tool_call>Write<arg_key>content</arg_key><arg_value># T\n```\nmore",
+            "```xml\n<tool_call>Write<arg_key>content</arg_key><arg_value># T\n```bash\nls",
+            "<tool_call>Write<arg_key>c</arg_key><arg_value># T\n```\n<arg_key>k</arg_key>\n```\nmore",
+            "Now.<tool_call>Write<arg_key>text</arg_key><arg_value>\n```\n<tool_call>\n```\nmore",
+            // Only a closed fence with every tag paired is an example.
+            "```\n<tool_call>Run<arg_key>command</arg_key><arg_value>\n```",
+            "```\n<arg_value>\n```",
+            "```\n<tool_call>\nls\n```",
+            "```\n<arg_key>k</arg_value>\n```",
+            "```\n<arg_key>k</arg_key><arg_value>v</arg_value>",
+            "````\n<arg_value>v</arg_value>\n```",
+            "```\n<arg_value>v</arg_value>\n```python",
+            "```x```\n<arg_value>v</arg_value>\n```",
+            "```\n<arg_value>v</arg_value>\n~~~",
+            "Now.'<arg_value>'<<EOF",
+            "```\n<tool_call>x</tool_call>\n```\nNow.<tool_call>ls",
+            // The head was eaten: cut right after a tag, a value that starts as prose might, or whole.
+            "Now.<arg_key>",
+            "Now.<arg_value>",
+            "Now.</arg_key>\n<arg_value>",
+            "Now.<arg_value> ",
+            "Now.<arg_value> ls",
+            "Now.<arg_value>\nls -la /",
+            "Now.<arg_value><!DOCTYPE html>\n<html>",
+            "Now.<arg_value>{\n  \"a\": 1",
+            "Now.<arg_value>[\n  {\"content\": \"x\"",
+            "Now.<arg_value>ls</arg_value></tool_calls>",
+            "Now.<arg_value>ls</arg_value>\n</function_calls>",
+            "Now.<arg_value>ls</arg_value>\nDone.",
+            "Now.ls</arg_value></tool_c",
+            "Now.ls</tool_call>",
+            "Now.grep '<tool_call>' src</tool_call>",
+            "Qwen has a <tool_call> tag. ls</arg_value>",
+        ] {
+            assert!(leaked_call(leaked), "{leaked}");
+        }
     }
 
     /// GLM writes a call as `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`; when its head
