@@ -186,6 +186,69 @@ fn editor(name: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Whether an editor that takes the extension is on your PATH.
+pub fn editor_found() -> bool {
+    EDITORS.into_iter().any(|e| launch::find_own(e).is_some())
+}
+
+/// Whether the extensions folder `root` holds the extension.
+pub fn installed_in(root: &Path) -> bool {
+    let prefix = format!("{EXTENSION}-");
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let name = e.file_name();
+            name.to_str()
+                .is_some_and(|n| n.to_ascii_lowercase().starts_with(&prefix))
+        })
+}
+
+/// Installs the extension into each editor, in its own extensions folder unless `extensions_dir` names another.
+pub fn install_into(vsix: Option<&Path>, extensions_dir: Option<&Path>) -> Vec<Outcome> {
+    let present: Vec<&str> = EDITORS
+        .into_iter()
+        .filter(|e| launch::find_own(e).is_some())
+        .collect();
+    if present.is_empty() {
+        return vec![Outcome {
+            target: "VS Code".into(),
+            result: Err("`code` is not on your home folder's PATH".into()),
+        }];
+    }
+    // A file named with `--vsix`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
+    let local = vsix
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
+    let file = match local {
+        // The editor runs in the home folder: a relative path is from this one.
+        Some(p) => std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display())),
+        None => download(&vsix_url(env!("CARGO_PKG_VERSION"))),
+    };
+    let dir = extensions_dir.map(|d| d.display().to_string());
+    let mut outcomes: Vec<Outcome> = argv_files()
+        .into_iter()
+        .filter(|f| f.parent().is_some_and(Path::is_dir))
+        .map(|f| Outcome {
+            target: format!("{} (proposed APIs)", f.display()),
+            result: enable_proposed_api(&f, true),
+        })
+        .collect();
+    outcomes.extend(present.into_iter().map(|name| Outcome {
+        target: name.to_string(),
+        result: file.clone().and_then(|f| {
+            let file = f.display().to_string();
+            let mut args = vec!["--install-extension", &file, "--force"];
+            if let Some(dir) = &dir {
+                args.extend(["--extensions-dir", dir]);
+            }
+            editor(name, &args).map(|t| t.lines().last().unwrap_or("installed").to_string())
+        }),
+    }));
+    outcomes
+}
+
 impl Harness for VsCode {
     fn name(&self) -> &'static str {
         "vscode"
@@ -193,44 +256,7 @@ impl Harness for VsCode {
 
     /// `vsix` is the file to install, instead of the release's.
     fn install(&self, vsix: Option<&Path>) -> Vec<Outcome> {
-        let present: Vec<&str> = EDITORS
-            .into_iter()
-            .filter(|e| launch::find_own(e).is_some())
-            .collect();
-        if present.is_empty() {
-            return vec![Outcome {
-                target: "VS Code".into(),
-                result: Err("`code` is not on your home folder's PATH".into()),
-            }];
-        }
-        // A file named with `--vsix`, or by `MMATE_VSIX` (what `mise run install` builds), else the release's.
-        let local = vsix
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("MMATE_VSIX").map(PathBuf::from));
-        let file = match local {
-            // The editor runs in the home folder: a relative path is from this one.
-            Some(p) => std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display())),
-            None => download(&vsix_url(env!("CARGO_PKG_VERSION"))),
-        };
-        let mut outcomes: Vec<Outcome> = argv_files()
-            .into_iter()
-            .filter(|f| f.parent().is_some_and(Path::is_dir))
-            .map(|f| Outcome {
-                target: format!("{} (proposed APIs)", f.display()),
-                result: enable_proposed_api(&f, true),
-            })
-            .collect();
-        outcomes.extend(present.into_iter().map(|name| Outcome {
-            target: name.to_string(),
-            result: file.clone().and_then(|f| {
-                editor(
-                    name,
-                    &["--install-extension", &f.display().to_string(), "--force"],
-                )
-                .map(|t| t.lines().last().unwrap_or("installed").to_string())
-            }),
-        }));
-        outcomes
+        install_into(vsix, None)
     }
 
     fn uninstall(&self, _target: Option<&Path>) -> Vec<Outcome> {

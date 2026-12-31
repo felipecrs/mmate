@@ -50,17 +50,29 @@ new version runs only after extensions restart.
 extensions folder in the state folder. The router looks at the recorded folders every 5 seconds and
 puts the shim in a version that lacks it, under a lock that `install` and `uninstall` also take: two
 at once could put the shim where the original is kept. `uninstall` forgets the folder before it
-restores the binaries.
+restores the binaries. A version that fails is tried again 5 minutes later, without holding up the
+others, and a shim with no original beside it is refused.
+
+The swap never leaves the path empty. The original gets a second name (`.real`, a hard link) and the
+shim is renamed over the first. Windows refuses to rename over a running program that has one name
+(seen: error 5) and allows it once it has two, so an update of the shim gives it a second name too.
+
+It also installs mmate's VS Code extension when `code` is on the `PATH`, because a router has to run
+for an update to be routed. That extension attaches to a router when VS Code starts
+(`onStartupFinished`), with no chat open: seen with Claude Code's extension disabled, `mmate attach`
+and the router it started were running, and the router stopped after VS Code closed. `doctor` and
+`status` fail while a recorded folder that has Claude Code lacks mmate's extension.
 
 Claude Desktop stays as it is: after its updates the band and `doctor` ask to reinstall. The same
 watch could cover it, as a change of its own.
 
 ## Consequences
 
-- An update is routed within 5 seconds while the router runs (4 seconds in a measured rename).
-  mmate's VS Code extension holds the router for as long as VS Code runs, so `setup` installing both
-  covers it. Without it, an update installed while no router runs starts on Claude until something
-  starts one; `doctor` and `status` say so.
+- An update is routed within 5 seconds while the router runs (4 and 5 seconds measured).
+- No router runs with VS Code when mmate's extension is set to `standalone` or to a router of the
+  user's own (`mmate.url`), when there is no `code` to install it with, or once it is uninstalled.
+  An update installed then starts on Claude until something starts a router.
+- `claudeCode.useTerminal` runs the `claude` on the `PATH`, which the `PATH` shims cover.
 - The router has until the user restarts extensions, before the new version is first used.
 - The shim is a copy of mmate beside the original, in every version of the extension.
 - A shim from an older mmate stays until the next extension update or

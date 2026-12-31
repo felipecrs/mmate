@@ -666,11 +666,6 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Setup { yes, dry_run } => setup(yes, dry_run),
         Command::Install(a) => {
             let code = install(&a.targets, a.binary, a.from, a.vsix, a.extensions_dir, true)?;
-            if a.targets.contains(&Target::ClaudeVscode) && !a.targets.contains(&Target::Vscode) {
-                println!(
-                    "An extension update is routed while the mmate router runs: 'mmate install vscode' keeps it running with VS Code."
-                );
-            }
             if (a.targets.is_empty() || a.targets.contains(&Target::Shims))
                 && let Some(step) = path_step()
             {

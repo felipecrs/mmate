@@ -36,8 +36,8 @@ conversation) and, only after `mmate debug on`, request dumps. The
 
 None of them goes to the author, and none carries your conversations:
 
-- `mmate install vscode` (and `setup`) downloads `mmate.vsix` from this repository's GitHub
-  releases.
+- `mmate install vscode`, `install claude-vscode` and `setup` download `mmate.vsix` from this
+  repository's GitHub releases.
 - When the Claude or ChatGPT login is about to expire, mmate renews it the way those harnesses do: it
   runs `claude -p` or `codex exec` once with a one-word prompt, which sends that prompt to Anthropic
   or OpenAI on your login.

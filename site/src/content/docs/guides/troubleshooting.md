@@ -56,7 +56,7 @@ needed. The same files can be [replayed on another model](/guides/replay/).
 | A model fails with 401, or the key "is not set" | The key comes from `auth.env`, and the router was started without that variable (Claude Desktop and VS Code do not pass your shell's). Store it with `mmate auth add NAME` and use `"auth": { "credential": "NAME" }`. |
 | `no model "x"; did you mean y?` | A typo in a `--model`, `/model` or setting. `mmate models` lists the names. |
 | A Claude Desktop session runs without mmate | Desktop downloaded a new Claude Code. Run `mmate install desktop`, then start a new session. |
-| The Claude Code extension's chat runs without mmate | It updated while no router ran. Run `mmate install claude-vscode`, then start a new chat; `mmate install vscode` keeps the router running with VS Code. |
+| The Claude Code extension's chat runs without mmate | It updated while no router ran. Run `mmate install claude-vscode`, then start a new chat. It also installs mmate's VS Code extension, which [keeps a router running](/harnesses/claude-code/#after-an-extension-update). |
 | On Windows, `claude` in Git Bash or from a program runs without mmate | The shim is a `.cmd` from an older mmate. Run `mmate install shims`. |
 | `mmate install` says another program holds the file | Close Claude Desktop, or wait for your antivirus, and run it again. |
 | The port is in use by another program | Set `"listen": { "port": N }` in the config. |

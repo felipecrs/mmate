@@ -843,7 +843,70 @@ mod store {
     }
 }
 
-/// The Claude Code extension for VS Code: the router puts the shim in the folder an update adds, until `uninstall`.
+/// Claude Code draws the VS Code extension's model list, so the shim adds your models there; Desktop draws its own.
+#[test]
+fn only_the_vs_code_extension_gets_your_models_from_the_shim() {
+    let setup = Setup::new();
+    let installed = setup.cli(&["install", "desktop"]);
+    assert!(installed.status.success(), "{}", report(&installed));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = setup.dir.join("config.jsonc");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{ "listen": {{ "port": {port} }}, "sources": {{ "codex": false, "opencode": false }},
+            "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://127.0.0.1:9" }} }},
+            "models": {{ "m": {{ "provider": "p", "id": "x" }} }} }}"#
+        ),
+    )
+    .unwrap();
+    let at = |program: &std::path::Path| {
+        let mut command = Command::new(program);
+        command
+            .current_dir(&setup.dir)
+            .env("MMATE_STATE", &setup.state)
+            .env("MMATE_CONFIG", &config)
+            .env("MMATE_KEYCHAIN", "off")
+            .env("MMATE_MODE", "on")
+            .env("CLAUDE_CONFIG_DIR", setup.dir.join("claude-config"));
+        command
+    };
+    let mut router = at(MMATE.as_ref())
+        .arg("serve")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+        && started.elapsed().as_secs() < 30
+    {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // The rows go in a settings file of mmate's own, in its state folder.
+    let listed = |entrypoint: &str| {
+        let _ = std::fs::remove_dir_all(setup.state.join("profiles"));
+        let out = at(&setup.binary)
+            .args(args())
+            .env("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+            .output()
+            .unwrap();
+        (setup.state.join("profiles").is_dir(), report(&out))
+    };
+    let (vscode, desktop) = (listed("claude-vscode"), listed("claude-desktop"));
+    let _ = router.kill();
+    let _ = router.wait();
+
+    assert!(vscode.0, "{}", vscode.1);
+    assert!(!desktop.0, "{}", desktop.1);
+}
+
+/// The Claude Code extension for VS Code: `install` adds mmate's extension beside it, and the router puts the shim in the
+/// folder an update adds, until `uninstall`.
 #[test]
 fn the_router_keeps_the_claude_code_extension_routed() {
     let setup = Setup::new();
@@ -863,30 +926,78 @@ fn the_router_keeps_the_claude_code_extension_routed() {
         r#"{ "sources": { "codex": false, "opencode": false }, "listen": { "port": 0 } }"#,
     )
     .unwrap();
+    // A stand-in for `code`, so that no real editor is touched: it "installs" into the folder it is told.
+    #[cfg(windows)]
+    let (code, script) = (
+        setup.dir.join("code.cmd"),
+        "@echo off\r\nmkdir \"%~5\\felipecrs.mmate-0.0.0\"\r\necho installed\r\n",
+    );
+    #[cfg(unix)]
+    let (code, script) = (
+        setup.dir.join("code.sh"),
+        "#!/bin/sh\nmkdir -p \"$5/felipecrs.mmate-0.0.0\"\necho installed\n",
+    );
+    std::fs::write(&code, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&code, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // An editor runs from the home folder.
+    let home = setup.dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
     let mmate = |args: &[&str]| {
         let mut command = Command::new(MMATE);
         command
             .args(args)
             .env("MMATE_STATE", &setup.state)
             .env("MMATE_CONFIG", &config)
-            .env("MMATE_KEYCHAIN", "off");
+            .env("MMATE_KEYCHAIN", "off")
+            .env("MMATE_REAL_CODE", &code)
+            .env("MMATE_REAL_CODE-INSIDERS", &code)
+            .env("MMATE_VSIX", setup.dir.join("mmate.vsix"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", home.join("Local"));
         command
     };
     let on_extension = |verb: &str| {
         let mut command = mmate(&[verb, "claude-vscode", "--extensions-dir"]);
         command.arg(&extensions).output().unwrap()
     };
+    let status =
+        || String::from_utf8_lossy(&mmate(&["status"]).output().unwrap().stdout).into_owned();
 
     let first = version("1.0.0");
     let installed = on_extension("install");
     assert!(installed.status.success(), "{}", report(&installed));
     assert!(kept(&first).is_file(), "{}", report(&installed));
+    let theirs = extensions.join("felipecrs.mmate-0.0.0");
+    assert!(theirs.is_dir(), "{}", report(&installed));
+    std::fs::remove_dir_all(&theirs).unwrap();
+    let without = status();
+    assert!(
+        without.contains("mmate's VS Code extension is not in"),
+        "{without}"
+    );
 
+    // The shim with nothing beside it: writing it again would change nothing, and it must not hold the others up.
+    let orphan = version("0.9.0");
+    std::fs::copy(MMATE, &orphan).unwrap();
+    let broken = status();
+    assert!(
+        broken.contains("reinstall the Claude Code extension"),
+        "{broken}"
+    );
+
+    let log = setup.dir.join("router.log");
     let mut router = mmate(&["serve"])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
+    // Added once the router has had its first look, which fails on the orphan.
+    std::thread::sleep(std::time::Duration::from_secs(3));
     let update = version("2.0.0");
     let started = std::time::Instant::now();
     while !kept(&update).is_file() && started.elapsed().as_secs() < 60 {
@@ -900,8 +1011,17 @@ fn the_router_keeps_the_claude_code_extension_routed() {
     let _ = router.kill();
     let _ = router.wait();
 
-    assert!(routed, "the router did not put the shim in the update");
-    assert!(restored.status.success(), "{}", report(&restored));
+    let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+    assert!(
+        routed,
+        "the router did not put the shim in the update\n{log}"
+    );
+    // Refused and left for later, not rewritten on each look.
+    assert_eq!(
+        log.matches("with no Claude Code beside it").count(),
+        1,
+        "{log}"
+    );
     for binary in [first, update, after] {
         assert!(!kept(&binary).exists(), "{}", report(&restored));
     }

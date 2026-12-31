@@ -1060,11 +1060,13 @@ fn subdirectories(path: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-/// The shim is a few MB; Claude Code itself is hundreds, so never read that.
-pub fn is_shim(path: &Path) -> bool {
+/// The shim is a few MB; Claude Code itself is hundreds, so never read that. A file that cannot be read is an error,
+/// never "not the shim": `install` would keep a shim as the original, over the original.
+pub fn is_shim(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
+    let mut file = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        open => open?,
     };
     // The marker is in this program's own text, so it is looked for in chunks: a debug build is
     // far larger than any size worth refusing, and Claude Code's own binary must not be read whole.
@@ -1072,15 +1074,13 @@ pub fn is_shim(path: &Path) -> bool {
     let mut buf = vec![0u8; 1 << 20];
     let mut kept = 0;
     loop {
-        let Ok(n) = file.read(&mut buf[kept..]) else {
-            return false;
-        };
+        let n = file.read(&mut buf[kept..])?;
         if n == 0 {
-            return false;
+            return Ok(false);
         }
         let end = kept + n;
         if memchr::memmem::find(&buf[..end], marker).is_some() {
-            return true;
+            return Ok(true);
         }
         // Keep the tail, so a marker split between two chunks is still found.
         kept = (marker.len() - 1).min(end);
@@ -1094,7 +1094,13 @@ pub fn is_shim(path: &Path) -> bool {
 pub fn install(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let real = original_of(binary);
-    let already = is_shim(binary);
+    let already = is_shim(binary).map_err(|e| cannot("read", binary, &e))?;
+    if already && !routes(binary) {
+        return Err(format!(
+            "{} is mmate's shim with no Claude Code beside it: reinstall the extension, or Claude Desktop",
+            binary.display()
+        ));
+    }
     // Replace by rename, never in place: running sessions keep the old file mapped.
     let staged = PathBuf::from(format!("{}.new", binary.display()));
     std::fs::copy(&me, &staged).map_err(|e| e.to_string())?;
@@ -1143,16 +1149,26 @@ pub fn install(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
             return Err(format!("cannot write {}: {e}", payload.display()));
         }
     }
-    // Desktop puts a fresh original back where an earlier shim was, so a copy kept by an earlier
-    // install may still be there, and running: `replace` moves it aside.
-    if !already && let Err(e) = replace(binary, &real) {
-        undo_payload();
-        let _ = std::fs::remove_file(&staged);
-        return Err(cannot("move", binary, &e));
+    // The original gets a second name before the shim takes the first, so `binary` is never missing, whenever this
+    // stops. Desktop puts a fresh original back where an earlier shim was, so a copy kept by an earlier install may
+    // still be there, and running: it is moved aside, which Windows allows. A file system without hard links copies.
+    if !already {
+        let free = match real.exists() {
+            true => rename(&real, &aside(&real)),
+            false => Ok(()),
+        };
+        let kept = free.and_then(|()| {
+            std::fs::hard_link(binary, &real).or_else(|_| std::fs::copy(binary, &real).map(drop))
+        });
+        if let Err(e) = kept {
+            undo_payload();
+            let _ = std::fs::remove_file(&staged);
+            return Err(cannot("keep a copy of", binary, &e));
+        }
     }
     if let Err(e) = replace(&staged, binary) {
         if !already {
-            let _ = rename(&real, binary);
+            let _ = std::fs::remove_file(&real);
         }
         undo_payload();
         let _ = std::fs::remove_file(&staged);
@@ -1295,7 +1311,7 @@ pub fn version_of(binary: &Path) -> String {
 /// Puts the original back. A `stand_in` (`--binary`) leaves the state folder alone: what it says
 /// about Desktop's own binaries stays true.
 pub fn uninstall(binary: &Path, stand_in: bool) -> Result<&'static str, String> {
-    if !is_shim(binary) {
+    if !is_shim(binary).map_err(|e| cannot("read", binary, &e))? {
         return Ok("not installed");
     }
     let real = original_of(binary);
@@ -1349,17 +1365,24 @@ pub(crate) fn aside(binary: &Path) -> PathBuf {
         .expect("an unbounded range ends at a free name")
 }
 
-/// Renames `from` over `to`. Windows lets a running program be renamed but not replaced, so there
-/// the file in the way is first moved aside to `.old`: a name an earlier install left behind is
-/// removed if its sessions are gone, and otherwise the next free one is used.
+/// Renames `from` over `to`, which is never missing meanwhile. Windows refuses to rename over a running program that
+/// has one name, so there `to` first gets a second, `.old`: a name an earlier install left behind is removed if its
+/// sessions are gone, and otherwise the next free one is used.
 // shortcut: an aside that is still running stays until a later replace finds it gone.
 pub(crate) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     if to.exists() {
         let aside = aside(to);
-        rename(to, &aside)?;
+        // A file system without hard links (exFAT) moves it instead, and `to` is missing for a moment.
+        let moved = std::fs::hard_link(to, &aside).is_err();
+        if moved {
+            rename(to, &aside)?;
+        }
         if let Err(e) = rename(from, to) {
-            let _ = rename(&aside, to);
+            let _ = match moved {
+                true => rename(&aside, to),
+                false => std::fs::remove_file(&aside),
+            };
             return Err(e);
         }
         let _ = std::fs::remove_file(&aside);
@@ -2360,7 +2383,7 @@ mod tests {
         // Gone between the look and the move, as Desktop's cleanup can do.
         std::fs::remove_file(&binary).unwrap();
         let e = install(&binary, true).unwrap_err();
-        assert!(e.starts_with("cannot move"), "{e}");
+        assert!(e.starts_with("cannot keep a copy of"), "{e}");
         assert_eq!(text(&payload_of(&binary)), DESKTOP);
         assert!(!binary.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -2389,6 +2412,28 @@ mod tests {
         assert!(e.starts_with("cannot replace"), "{e}");
         assert_eq!(text(&payload_of(&binary)), old);
         assert_eq!(text(&saved_payload(&binary)), DESKTOP);
+        assert_eq!(text(&binary), MARKER);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An antivirus can open a file sharing nothing: the shim must not then be taken for an original, and moved over
+    /// the one kept beside it.
+    #[cfg(windows)]
+    #[test]
+    fn an_install_that_cannot_read_the_binary_leaves_the_original_kept() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, binary) = desktop("unread");
+        std::fs::write(original_of(&binary), b"the original").unwrap();
+        std::fs::write(&binary, MARKER).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&binary)
+            .unwrap();
+        let e = install(&binary, true).unwrap_err();
+        drop(held);
+        assert!(e.starts_with("cannot read"), "{e}");
+        assert_eq!(text(&original_of(&binary)), "the original");
         assert_eq!(text(&binary), MARKER);
         let _ = std::fs::remove_dir_all(dir);
     }

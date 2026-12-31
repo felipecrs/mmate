@@ -4,9 +4,10 @@
 
 use super::shim;
 use crate::config::{home, state_dir};
-use crate::harness::{Check, Harness, Outcome};
+use crate::harness::{Check, Harness, Outcome, vscode};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Anthropic's extension, which `install claude-vscode` points at the router.
 pub struct ClaudeVsCode;
@@ -99,55 +100,73 @@ fn lock() -> Result<std::fs::File, String> {
     open().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Puts the shim in each version of the extension a recorded folder gained. `false` when one could not be done.
-fn repair() -> bool {
+/// Puts the shim in each version of the extension a recorded folder gained. `later` holds the ones that could not be
+/// done and when to try each again, and is returned.
+fn repair(mut later: HashMap<PathBuf, Instant>) -> HashMap<PathBuf, Instant> {
     if !record().is_file() {
-        return true;
+        return later;
     }
-    let Ok(_held) = lock() else { return false };
+    let Ok(_held) = lock() else { return later };
     // Read under the lock: `uninstall` forgets a folder before it restores its binaries.
     let unrouted = recorded()
         .into_iter()
         .flat_map(|r| binaries(&r))
         .filter(|b| !shim::routes(b));
-    let mut done = true;
     for binary in unrouted {
+        if later.get(&binary).is_some_and(|at| Instant::now() < *at) {
+            continue;
+        }
         match shim::install(&binary, true) {
             Ok(_) => eprintln!("mmate: put the shim in {}", binary.display()),
             Err(e) => {
-                done = false;
                 eprintln!("mmate: cannot put the shim in {}: {e}", binary.display());
+                // A failure can copy the whole shim each time: this one is tried much later.
+                later.insert(binary, Instant::now() + Duration::from_secs(300));
             }
         }
     }
-    done
+    later
 }
 
 /// The router's watch for extension updates, which VS Code installs while it runs and applies on restart.
 pub async fn keep() {
+    let mut later = HashMap::new();
     loop {
-        let done = tokio::task::spawn_blocking(repair).await.unwrap_or(false);
-        // A failure copies the whole shim each time: try again much later.
-        tokio::time::sleep(Duration::from_secs(if done { 5 } else { 300 })).await;
+        later = tokio::task::spawn_blocking(move || repair(later))
+            .await
+            .unwrap_or_default();
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
-/// Whether each recorded Claude Code runs through mmate: cheap enough for `status`, like `desktop_checks`.
+/// Whether each recorded Claude Code runs through mmate, and will after an update: cheap enough for `status`, like
+/// `desktop_checks`.
 pub fn checks() -> Vec<Check> {
-    recorded()
-        .iter()
-        .flat_map(|r| binaries(r))
-        .map(|b| {
-            if shim::routes(&b) {
-                Check::ok(format!("{} runs through mmate", label(&b)))
+    let mut out = vec![];
+    for root in recorded() {
+        let found = binaries(&root);
+        if !found.is_empty() && !vscode::installed_in(&root) {
+            out.push(Check::fail(format!(
+                "mmate's VS Code extension is not in {}, so after an update of Claude Code nothing starts the router that puts mmate in it. Fix: run 'mmate install claude-vscode' where `code` is on your PATH",
+                root.display()
+            )));
+        }
+        out.extend(found.iter().map(|b| {
+            let label = label(b);
+            if shim::routes(b) {
+                Check::ok(format!("{label} runs through mmate"))
+            } else if shim::is_shim(b).unwrap_or(false) {
+                Check::fail(format!(
+                    "{label} has mmate's shim with no Claude Code beside it. Fix: reinstall the Claude Code extension"
+                ))
             } else {
                 Check::fail(format!(
-                    "{} is not routed: VS Code updated it and mmate is not in it yet. Fix: run 'mmate install claude-vscode', then start a new chat",
-                    label(&b)
+                    "{label} is not routed: VS Code updated it and mmate is not in it yet. Fix: run 'mmate install claude-vscode', then start a new chat"
                 ))
             }
-        })
-        .collect()
+        }));
+    }
+    out
 }
 
 /// The extension's binaries in VS Code's own folders that run without mmate, which `setup` offers to route.
@@ -186,7 +205,7 @@ impl Harness for ClaudeVsCode {
                 "VS Code has no extensions folder here: name it with --extensions-dir".into(),
             );
         }
-        let _held = match lock() {
+        let held = match lock() {
             Ok(held) => held,
             Err(e) => return failed(e),
         };
@@ -210,6 +229,21 @@ impl Harness for ClaudeVsCode {
                 target: b.display().to_string(),
                 result: shim::install(b, true).map(String::from),
             }));
+        }
+        drop(held);
+        // The router puts the shim in an update, and mmate's extension keeps the router up while VS Code runs.
+        if roots.iter().any(|r| !vscode::installed_in(r)) {
+            if vscode::editor_found() {
+                out.extend(vscode::install_into(
+                    None,
+                    target.map(|_| roots[0].as_path()),
+                ));
+            } else {
+                out.push(Outcome {
+                    target: "mmate's VS Code extension".into(),
+                    result: Ok("not installed: `code` is not on your home folder's PATH".into()),
+                });
+            }
         }
         out
     }
