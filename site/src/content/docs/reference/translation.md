@@ -107,18 +107,20 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
 Requests to the router's [Gemini routes](/reference/endpoints/) are translated for every model, a `gemini` one
 included.
 
-- **Thinking** goes back in a part's `thoughtSignature`, and `agy` returns it unchanged: Claude gets its own
-  signed thinking again, and Gemini its own thought signature. Thinking of another model is left out and logged.
+- **Thinking** goes back in the `thoughtSignature` of the part after it, and `agy` returns it unchanged: Claude gets
+  its own signed thinking again, before the same text or call, and Gemini its own thought signature. `agy` joins the
+  text of a turn, so thinking between two pieces of text, which Claude writes only with server tools, moves ahead of
+  them. Thinking of another model is left out and logged.
 - **Reasoning:** `thinkingLevel` (`agy --effort`) is mapped to the model's levels, and a `thinkingBudget` of 0 turns
   reasoning off. A positive `thinkingBudget` is left out and logged.
 - **Tools Google runs** (`googleSearch` and the like) are left out and logged, and the request is refused when that
   would leave the model no tool.
-- **Refused:** `cachedContent`, audio and video, a file only Google can read, more than one candidate and log
-  probabilities.
+- **Refused:** `cachedContent`, audio and video, a file only Google can read, more than one candidate, log
+  probabilities, and `allowedFunctionNames` that names no declared tool.
 - **Left out and logged:** `safetySettings`, `labels`, `serviceTier`, `store`, `seed`, the penalties,
-  `mediaResolution` and unknown fields.
-- **Errors** are sent in Google's form. A reply that breaks off ends with an error, since `agy` takes a stream that
-  only stops for a whole answer.
+  `mediaResolution`, a `responseSchema` without a JSON `responseMimeType` and unknown fields.
+- **Errors** are sent in Google's form. A reply that breaks off, or calls a tool with arguments that are not JSON,
+  ends with an error, since `agy` takes a stream that only stops for a whole answer.
 
 ## Web search
 

@@ -14,8 +14,8 @@ What `agy` 1.6.6 and 1.6.7 did against a stand-in, with every other request refu
 - The only model request was `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`. No token count, no model
   list, no request that was not streamed.
 - A tool's result comes back in a turn with `role: "model"`.
-- It merges the thoughts of a turn into one part, and joins the thought signatures of the parts it merges, byte after
-  byte. Each `functionCall` keeps its own.
+- It merges the thoughts of a turn into one part, its text into another, and joins the thought signatures of the parts
+  it merges, byte after byte. Each `functionCall` keeps its own.
 - A call that came with no signature goes back with Gemini's dummy one, `skip_thought_signature_validator`.
 - Its Gemini library refuses a space, `?`, `#`, `&`, `\` and braces in a model name
   ([go-genai](https://github.com/googleapis/go-genai/blob/v1.85.0/common.go#L298)).
@@ -27,12 +27,19 @@ What `agy` 1.6.6 and 1.6.7 did against a stand-in, with every other request refu
 - The front translates Gemini to Anthropic Messages and back, as the Codex and Chat fronts do, so every model gets the
   router's fallbacks, limits and audit line. A `gemini` provider too: its request is translated twice rather than
   passed on, which keeps one path.
-- A thinking block travels in a part's `thoughtSignature` as one JSON record per block, base64, so several signatures
-  joined are still several records. Thought text is a copy of what the records hold, and is read only when there are
-  none. Claude's signed thinking and a Gemini provider's signature both come back whole. The dummy is no thinking.
+- A thinking block travels in the `thoughtSignature` of the part after it, a text or a call, as one JSON record per
+  block, base64, so several signatures joined are still several records. It goes back right before that part: a
+  [progress update](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates) puts thinking
+  between a text and its call, and Claude refuses a turn whose blocks moved. Thought text is a copy of what the records
+  hold, and is read only when there are none. The dummy is no thinking.
+  Measured with `agy` 1.6.7 and a stand-in: `thinking, text, thinking, tool_use` goes back in that order.
+- Thinking between two pieces of text, or after the last one, goes back ahead of the text, since `agy` makes one part
+  of them. A Claude reply has that only
+  [with server tools](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks), which are never
+  sent from here, or when it was cut off.
 - A custom model's `modelName` has the characters go-genai refuses as `%XX`, which the front reads back. A name it
   refuses escaped too (with `?`, `#`, `\` or `%`) is left out of `agy`, with a warning.
-- A stream that ends before the model finished ends with an error.
+- A stream that ends before the model finished ends with an error, and so does a call whose arguments are not JSON.
 - A Gemini model that `harnesses.agy.models` does not name is answered by `harnesses.agy.model`, else `defaultModel`.
   A 404 would break `agy`'s subagents, and no request can go to Google: the router has no Gemini pass-through.
 - `mmate agy` passes `--settings` with a file in mmate's state folder, not the JSON itself: a config with many models

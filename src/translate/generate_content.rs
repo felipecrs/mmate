@@ -142,20 +142,13 @@ fn messages(contents: &Value, out: &mut Gaps) -> Vec<Value> {
             let signature = p["thoughtSignature"].as_str();
             signature.and_then(unpack).is_some_and(|b| !b.is_empty())
         });
-        // The blocks of the assistant's turn: `first` is thinking that opens it.
-        let (mut first, mut said): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
-        let mut called = false;
-        let flush = |messages: &mut Vec<Value>, first: &mut Vec<Value>, said: &mut Vec<Value>| {
-            first.append(said);
-            push(messages, "assistant", std::mem::take(first));
-        };
+        // The blocks of the assistant's turn.
+        let mut said: Vec<Value> = vec![];
         for part in parts {
-            let is_call = part["functionCall"].is_object();
+            // Thinking goes right before the part that carries it: Claude refuses a turn whose blocks moved.
             if let Some(signature) = part["thoughtSignature"].as_str() {
                 match unpack(signature) {
-                    // Thinking between two calls stays there. Any other opens the turn, as Claude wants.
-                    Some(blocks) if is_call && called => said.extend(blocks),
-                    Some(blocks) => first.extend(blocks),
+                    Some(blocks) => said.extend(blocks),
                     None => drop_once(out, "another model's thinking"),
                 }
             }
@@ -174,7 +167,7 @@ fn messages(contents: &Value, out: &mut Gaps) -> Vec<Value> {
             ];
             rest(part, &known, out);
             let block = if let Some(response) = part.get("functionResponse") {
-                flush(&mut messages, &mut first, &mut said);
+                push(&mut messages, "assistant", std::mem::take(&mut said));
                 let name = response["name"].as_str().unwrap_or("").to_string();
                 let id = response["id"].as_str().map(String::from).or_else(|| {
                     let at = open.iter().position(|(_, n)| *n == name)?;
@@ -185,7 +178,7 @@ fn messages(contents: &Value, out: &mut Gaps) -> Vec<Value> {
                 let item = json!({ "call_id": id, "name": name, "is_error": failed });
                 push_result(&mut messages, &item, content);
                 continue;
-            } else if is_call {
+            } else if part["functionCall"].is_object() {
                 let call = &part["functionCall"];
                 let id = call["id"].as_str().map_or_else(
                     || {
@@ -199,7 +192,6 @@ fn messages(contents: &Value, out: &mut Gaps) -> Vec<Value> {
                     Value::Null => json!({}),
                     args => args.clone(),
                 };
-                called = true;
                 open.push((id.clone(), name.clone()));
                 said.push(json!({ "type": "tool_use", "id": id, "name": name, "input": input }));
                 continue;
@@ -229,13 +221,13 @@ fn messages(contents: &Value, out: &mut Gaps) -> Vec<Value> {
             match block {
                 Some(block) if model => said.push(block),
                 Some(block) => {
-                    flush(&mut messages, &mut first, &mut said);
+                    push(&mut messages, "assistant", std::mem::take(&mut said));
                     push(&mut messages, "user", vec![block]);
                 }
                 None => {}
             }
         }
-        flush(&mut messages, &mut first, &mut said);
+        push(&mut messages, "assistant", said);
     }
     messages
 }
@@ -322,6 +314,10 @@ fn tools(body: &Value, request: &mut Value, out: &mut Gaps) {
         .into_iter()
         .flatten()
         .collect();
+    if mode != "NONE" && !allowed.is_empty() && !tools.iter().any(|t| allowed.contains(&&t["name"]))
+    {
+        refuse(out, "`allowedFunctionNames` names no declared tool");
+    }
     let choice = match (mode, allowed.as_slice()) {
         ("NONE", _) => json!({ "type": "none" }),
         ("ANY", [name]) => json!({ "type": "tool", "name": name }),
@@ -379,7 +375,11 @@ fn config(body: &Value, api: Api, request: &mut Value, system: &mut Vec<String>,
     .into_iter()
     .find(|s| !s.is_null());
     match mime {
-        None | Some("text/plain" | "TEXT_PLAIN") => {}
+        None | Some("text/plain" | "TEXT_PLAIN") => {
+            if schema.is_some() {
+                drop_once(out, "responseSchema");
+            }
+        }
         Some("application/json" | "APPLICATION_JSON") => match schema {
             Some(schema) => {
                 request["output_config"]["format"] =
@@ -521,13 +521,20 @@ fn usage(u: &Value) -> Value {
         "candidatesTokenCount": output, "totalTokenCount": prompt + output })
 }
 
-/// A `functionCall` part, which carries the thinking that came before it.
-fn call(block: &Value, thinking: &mut Vec<Value>) -> Value {
-    let mut part = json!({ "functionCall": { "id": block["id"], "name": block["name"], "args": block["input"] } });
+/// `part` with the thinking that came before it, so that it goes back to the same place.
+// shortcut: `agy` puts all the text of a turn in one part, so thinking between two pieces of text, or after the
+// last one, goes back ahead of the text. Claude does that only with server tools, which are never sent from here
+// (or when cut off). Record each block's place in the text if it ever matters.
+fn signed(mut part: Value, thinking: &mut Vec<Value>) -> Value {
     if !thinking.is_empty() {
         part["thoughtSignature"] = json!(pack(&std::mem::take(thinking)));
     }
     part
+}
+
+fn call(block: &Value, thinking: &mut Vec<Value>) -> Value {
+    let part = json!({ "functionCall": { "id": block["id"], "name": block["name"], "args": block["input"] } });
+    signed(part, thinking)
 }
 
 fn response(id: &str, model: &str, parts: Vec<Value>, stop: Option<&str>, used: &Value) -> Value {
@@ -554,13 +561,13 @@ pub fn message(m: &Value, model: &str, thoughts: bool) -> Value {
                 thinking.push(block.clone());
             }
             "redacted_thinking" => thinking.push(block.clone()),
-            "text" => parts.push(json!({ "text": block["text"] })),
+            "text" => parts.push(signed(json!({ "text": block["text"] }), &mut thinking)),
             "tool_use" => parts.push(call(block, &mut thinking)),
             _ => {}
         }
     }
     if !thinking.is_empty() {
-        parts.push(json!({ "text": "", "thoughtSignature": pack(&thinking) }));
+        parts.push(signed(json!({ "text": "" }), &mut thinking));
     }
     let id = m["id"].as_str().unwrap_or("0");
     let stop = m["stop_reason"].as_str().unwrap_or("end_turn");
@@ -661,8 +668,14 @@ impl Stream {
             "content_block_stop" => match self.open.remove(&index) {
                 Some(block) if block["type"] == "thinking" => self.thinking.push(block),
                 Some(mut block) if block["type"] == "tool_use" => {
-                    if let Some(json) = block["json"].as_str() {
-                        block["input"] = serde_json::from_str(json).unwrap_or_else(|_| json!({}));
+                    let args = block["json"].as_str().filter(|a| !a.trim().is_empty());
+                    if let Some(args) = args {
+                        let Ok(input) = serde_json::from_str(args) else {
+                            let name = block["name"].as_str().unwrap_or("");
+                            let why = format!("the model's arguments for `{name}` are not JSON");
+                            return self.fail(out, 500, &why);
+                        };
+                        block["input"] = input;
                     }
                     let part = call(&block, &mut self.thinking);
                     self.part(out, part);
@@ -680,10 +693,7 @@ impl Stream {
             }
             "message_stop" => {
                 self.done = true;
-                let mut last = json!({ "text": "" });
-                if !self.thinking.is_empty() {
-                    last["thoughtSignature"] = json!(pack(&std::mem::take(&mut self.thinking)));
-                }
+                let last = signed(json!({ "text": "" }), &mut self.thinking);
                 let stop = self.stop.as_deref().unwrap_or("end_turn");
                 let chunk = response(&self.id, &self.model, vec![last], Some(stop), &self.usage);
                 Stream::emit(out, &chunk);
@@ -705,7 +715,7 @@ impl Stream {
     fn delta(&mut self, index: u64, delta: &Value, out: &mut Vec<u8>) {
         let (kind, from, to) = match delta["type"].as_str().unwrap_or("") {
             "text_delta" => {
-                let part = json!({ "text": delta["text"] });
+                let part = signed(json!({ "text": delta["text"] }), &mut self.thinking);
                 return self.part(out, part);
             }
             "thinking_delta" => ("thinking", "thinking", "thinking"),
@@ -774,6 +784,56 @@ mod tests {
             results[1],
             json!({ "type": "tool_result", "tool_use_id": "toolu_2", "content": "gone", "is_error": true })
         );
+    }
+
+    /// A progress update is a thinking block between a text and its call: each goes back where it was.
+    #[test]
+    fn thinking_keeps_its_place_around_text_and_calls() {
+        let thought = |s: &str| json!({ "type": "thinking", "thinking": "hm", "signature": s });
+        let blocks = json!([ thought("A"), { "type": "text", "text": "Reading now." }, thought("B"),
+            { "type": "tool_use", "id": "t", "name": "ls", "input": { "a": 1 } } ]);
+        let mut events = vec![];
+        for (i, block) in blocks.as_array().unwrap().iter().enumerate() {
+            let (start, deltas) = match block["type"].as_str().unwrap() {
+                "thinking" => (
+                    json!({ "type": "thinking", "thinking": "" }),
+                    vec![
+                        json!({ "type": "thinking_delta", "thinking": "hm" }),
+                        json!({ "type": "signature_delta", "signature": block["signature"] }),
+                    ],
+                ),
+                "text" => (
+                    json!({ "type": "text", "text": "" }),
+                    vec![
+                        json!({ "type": "text_delta", "text": "Reading " }),
+                        json!({ "type": "text_delta", "text": "now." }),
+                    ],
+                ),
+                _ => (
+                    json!({ "type": "tool_use", "id": "t", "name": "ls" }),
+                    vec![json!({ "type": "input_json_delta", "partial_json": "{\"a\":1}" })],
+                ),
+            };
+            events
+                .push(json!({ "type": "content_block_start", "index": i, "content_block": start }));
+            events.extend(
+                deltas
+                    .into_iter()
+                    .map(|d| json!({ "type": "content_block_delta", "index": i, "delta": d })),
+            );
+            events.push(json!({ "type": "content_block_stop", "index": i }));
+        }
+        let parts: Vec<Value> = super::tests::events(&Stream::new("m", false).feed(&said(&events)))
+            .iter()
+            .map(|c| c["candidates"][0]["content"]["parts"][0].clone())
+            .collect();
+        // `agy` joins the text into one part, which keeps the signature of the first piece.
+        let mut text = parts[0].clone();
+        text["text"] = json!("Reading now.");
+        let echoed = json!([ { "role": "model", "parts": [text, parts[2]] } ]);
+        let (sent, gaps) = request(&json!({ "contents": echoed }), Api::Messages);
+        assert_eq!(gaps.dropped, [""; 0]);
+        assert_eq!(sent["messages"][0]["content"], blocks);
     }
 
     #[test]
@@ -847,6 +907,8 @@ mod tests {
             json!({ "type": "object", "properties": {} })
         );
         assert_eq!(sent["tool_choice"], json!({ "type": "any" }));
+        let loose = json!({ "generationConfig": { "responseSchema": { "type": "STRING" } } });
+        assert_eq!(request(&loose, Api::Chat).1.dropped, ["responseSchema"]);
         // A Claude is asked for its thoughts by the router, not here.
         assert_eq!(request(&body, Api::Messages).0.get("thinking"), None);
         let b = request(&json!({ "tools": [{ "functionDeclarations": body["tools"][0]["functionDeclarations"] }] }), Api::Chat).0;
@@ -873,6 +935,11 @@ mod tests {
                 "cachedContent",
             ),
             (json!({ "tools": [{ "googleSearch": {} }] }), "googleSearch"),
+            (
+                json!({ "tools": [{ "functionDeclarations": [{ "name": "a" }] }],
+                    "toolConfig": { "functionCallingConfig": { "mode": "ANY", "allowedFunctionNames": ["z"] } } }),
+                "allowedFunctionNames",
+            ),
             (
                 json!({ "generationConfig": { "candidateCount": 2 } }),
                 "candidate",
@@ -938,12 +1005,12 @@ mod tests {
             .map(|c| &c["candidates"][0]["content"]["parts"][0])
             .collect();
         assert_eq!(*parts[0], json!({ "text": "hm", "thought": true }));
-        assert_eq!(*parts[1], json!({ "text": "ok" }));
+        assert_eq!(parts[1]["text"], "ok");
         assert_eq!(
-            parts[2]["functionCall"],
-            json!({ "id": "t", "name": "ls", "args": { "a": 1 } })
+            *parts[2],
+            json!({ "functionCall": { "id": "t", "name": "ls", "args": { "a": 1 } } })
         );
-        let thinking = unpack(parts[2]["thoughtSignature"].as_str().unwrap()).unwrap();
+        let thinking = unpack(parts[1]["thoughtSignature"].as_str().unwrap()).unwrap();
         assert_eq!(
             thinking,
             [json!({ "type": "thinking", "thinking": "hm", "signature": "SIG" })]
@@ -983,5 +1050,18 @@ mod tests {
         ]));
         assert_eq!(events(&out), [error(429, "mmate: slow down")]);
         assert_eq!(events(&out)[0]["error"]["status"], "RESOURCE_EXHAUSTED");
+        let mut garbled = Stream::new("m", false);
+        let out = garbled.feed(&said(&[
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t", "name": "ls" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"a\":" } }),
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ]));
+        assert_eq!(
+            events(&out),
+            [error(
+                500,
+                "mmate: the model's arguments for `ls` are not JSON"
+            )]
+        );
     }
 }

@@ -31,6 +31,8 @@ are mmate's.
 - `agy` runs with `--no-server`, so it never joins a shared `agy` server, which has its own settings and may be signed
   in to Google. `mmate agy --server` is refused.
 - Subcommands that ask no model (`agy login`, `agy mcp`, `agy plugin`, `agy update` and the like) run as they are.
+- Commands that `agy` runs inherit its environment: `GEMINI_API_KEY=mmate` and the router's `GOOGLE_GEMINI_BASE_URL`.
+  A program among them that calls the Gemini API goes to your router too.
 
 ## Choose a model
 

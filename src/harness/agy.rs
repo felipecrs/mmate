@@ -171,7 +171,11 @@ fn arguments(args: Vec<OsString>, cfg: &Config, file: PathBuf) -> Result<Vec<OsS
     super::write_if_changed(&file, &written)?;
     // Its own server: a shared one has another session's settings, and may be signed in to Google.
     let mut out: Vec<OsString> = vec!["--no-server".into(), "--settings".into(), file.into()];
-    if !named && let Some(handle) = cfg.default_for(cfg.harnesses.agy.model.as_ref()) {
+    // One `agy` cannot ask for is not in its settings, so it picks its own, which the router answers with this one.
+    if !named
+        && let Some(handle) = cfg.default_for(cfg.harnesses.agy.model.as_ref())
+        && path_name(handle).is_some()
+    {
         out.extend(["--model".into(), handle.into()]);
     }
     out.extend(rest);
@@ -216,7 +220,8 @@ mod tests {
                 "providers": {{ "p": {{ "api": "messages", "baseUrl": "http://x" }},
                                "c": {{ "api": "chat", "baseUrl": "http://x" }} }}, "models": {{
                 "m": {{ "provider": "p", "id": "claude-opus-4-8", "context": 1000, "vision": true }},
-                "n": {{ "provider": "c", "id": "glm-5", "name": "GLM", "vision": false }} }} }}"#
+                "n": {{ "provider": "c", "id": "glm-5", "name": "GLM", "vision": false }},
+                "q?": {{ "provider": "c", "id": "glm-5" }} }} }}"#
         ))
         .unwrap()
     }
@@ -273,6 +278,10 @@ mod tests {
         assert_eq!(
             run(&["-p", "hi"], r#"{ "model": "n" }"#).unwrap(),
             ours(&["--model", "n", "-p", "hi"])
+        );
+        assert_eq!(
+            run(&["-p", "hi"], r#"{ "model": "q?" }"#).unwrap(),
+            ours(&["-p", "hi"])
         );
         for named in [&["--model", "n"][..], &["-model=gemini-4-neon"][..]] {
             assert_eq!(run(named, "{}").unwrap(), ours(named));

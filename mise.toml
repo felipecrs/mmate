@@ -34,7 +34,7 @@ description = "The Claude Code on the PATH, answered by a stand-in model through
 run = "cargo test --test canary -- --ignored"
 
 [tasks.harnesses]
-description = "Each Claude Code, Codex and Copilot CLI on the PATH, answered by a stand-in model through the router: told apart in the audit log, with the user agent each sends"
+description = "Each Claude Code, Codex, Copilot CLI and agy on the PATH, answered by a stand-in model through the router: told apart in the audit log, with the user agent each sends"
 run = "cargo test --test harnesses -- --ignored --nocapture"
 
 [tasks.screenshots]

@@ -41,7 +41,7 @@ export default defineConfig({
         starlightLlmsTxt({
           projectName: 'mmate',
           description:
-            'mmate is a local router (one Rust binary) that lets Claude Code, Codex, GitHub Copilot CLI and VS Code use models from opencode, a ChatGPT or Claude login, API keys or any Anthropic- or OpenAI-compatible endpoint. It translates between the wire formats, falls back to another model when one is rate limited, and serves inline completions and next edit suggestions to VS Code.',
+            'mmate is a local router (one Rust binary) that lets Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI and VS Code use models from opencode, a ChatGPT or Claude login, API keys or any Anthropic- or OpenAI-compatible endpoint. It translates between the wire formats, falls back to another model when one is rate limited, and serves inline completions and next edit suggestions to VS Code.',
         }),
       ],
     }),
