@@ -3297,33 +3297,62 @@ async fn a_chat_provider_that_refuses_a_schema_or_one_call_at_a_time_is_asked_ag
 async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
     init();
     async fn handler(State(seen): State<Log>, req: Request<Body>) -> Response<Body> {
+        let path = req.uri().path().to_string();
         let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
-        let refusal = match body["model"].as_str().unwrap() {
+        // The Gemini API names the model in the path.
+        let asked = format!("{path} {}", body["model"]);
+        let refusal = [
             // Ollama's words, which name no file.
-            "vendor/nofiles" => Some("invalid message format"),
-            "vendor/named" => Some("this model takes no file input"),
-            "vendor/long" => Some("This model's maximum context length is 9 tokens."),
-            _ => None,
-        }
+            ("chat-nofiles", 400, "invalid message format"),
+            ("responses-nofiles", 422, "invalid message format"),
+            ("gemini-nofiles", 413, "request entity too large"),
+            ("gemini-other", 415, "unsupported media type"),
+            ("chat-named", 400, "this model takes no file input"),
+            (
+                "chat-long",
+                400,
+                "This model's maximum context length is 9 tokens.",
+            ),
+        ]
+        .into_iter()
+        .find(|(model, ..)| asked.contains(model))
         .filter(|_| body.to_string().contains("JVBE"));
         seen.lock().unwrap().push(Seen {
-            path: String::new(),
+            path: path.clone(),
             headers: HashMap::new(),
             body: Some(body),
         });
         let (status, reply) = match refusal {
-            Some(why) => (400, json!({ "error": { "message": why } })),
+            Some((_, status, why)) => (
+                status,
+                json!({ "error": { "message": why, "type": "invalid_request_error", "code": "nope" } })
+                    .to_string(),
+            ),
+            None if path.starts_with("/responses/") => {
+                let item = json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "hi" }] });
+                let events = [
+                    json!({ "type": "response.output_item.done", "item": item }),
+                    json!({ "type": "response.completed", "response": { "id": "r", "status": "completed" } }),
+                ];
+                (200, events.map(|e| format!("data: {e}\n\n")).concat())
+            }
+            None if path.starts_with("/gemini/") => (
+                200,
+                json!({ "candidates": [{ "finishReason": "STOP", "content": { "role": "model", "parts": [{ "text": "hi" }] } }] })
+                    .to_string(),
+            ),
             None => (
                 200,
-                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] }),
+                json!({ "choices": [{ "finish_reason": "stop", "message": { "content": "hi" } }] })
+                    .to_string(),
             ),
         };
         Response::builder()
             .status(status)
-            .body(Body::from(reply.to_string()))
+            .body(Body::from(reply))
             .unwrap()
     }
     let seen = Log::default();
@@ -3334,11 +3363,30 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
     let audit = std::env::temp_dir().join(format!("mmate-pdf-{}.jsonl", std::process::id()));
     let _ = std::fs::remove_file(&audit);
     let path = serde_json::to_string(audit.to_str().unwrap()).unwrap();
-    let models = ["files", "nofiles", "named", "long"]
-        .map(|m| format!(r#""{m}": {{ "provider": "g", "id": "vendor/{m}" }}"#))
+    // Each model, the requests its provider gets and what the audit log keeps of the refusal.
+    let cases = [
+        ("chat-files", 1, None),
+        ("chat-nofiles", 3, Some(400)),
+        ("chat-named", 2, Some(400)),
+        ("responses-nofiles", 2, Some(422)),
+        ("gemini-nofiles", 2, Some(413)),
+        ("gemini-other", 2, Some(415)),
+    ];
+    let providers = ["chat", "responses", "gemini"]
+        .map(|api| format!(r#""{api}": {{ "api": "{api}", "baseUrl": "http://{gw}/{api}" }}"#))
+        .join(", ");
+    let models = cases
+        .map(|c| c.0)
+        .into_iter()
+        .chain(["chat-long"])
+        .map(|m| {
+            let api = m.split('-').next().unwrap();
+            format!(r#""{m}": {{ "provider": "{api}", "id": "{m}" }}"#)
+        })
+        .collect::<Vec<_>>()
         .join(", ");
     let cfg = Config::parse(&format!(
-        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ "g": {{ "api": "chat", "baseUrl": "http://{gw}/v1" }} }}, "models": {{ {models} }} }}"#
+        r#"{{ "listen": {{ "port": 0 }}, "auditLog": {path}, "sources": {{ "codex": false }}, "providers": {{ {providers} }}, "models": {{ {models} }} }}"#
     ))
     .unwrap();
     let (router, _h) = router::spawn(cfg).await.unwrap();
@@ -3356,27 +3404,26 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
             "messages": [{ "role": "user", "content": [pdf, { "type": "text", "text": "hi" }] }] });
         call(&r, "/v1/messages", body)
     };
-    // Each model with the requests its provider gets.
-    for (model, requests) in [("files", 1), ("nofiles", 3), ("named", 2)] {
+    for (model, requests, refused) in cases {
         let before = seen.lock().unwrap().len();
         let res = ask(model).await;
         assert_eq!(json(res).await["content"][0]["text"], "hi", "{model}");
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len() - before, requests, "{model}");
         let last = seen.last().unwrap().body.as_ref().unwrap();
-        assert!(!last["response_format"].is_null(), "{model}: {last}");
-        let note =
-            "[a PDF was here; the provider refused the request with it, so it was left out]\nhi";
-        match model {
-            "files" => assert_eq!(
-                last["messages"][0]["content"][0]["file"]["file_data"],
-                "data:application/pdf;base64,JVBE"
-            ),
-            _ => assert_eq!(last["messages"][0]["content"], note, "{model}"),
+        if model.starts_with("chat-") {
+            assert!(!last["response_format"].is_null(), "{model}: {last}");
         }
+        let sent = last.to_string();
+        assert_eq!(sent.contains("JVBE"), refused.is_none(), "{model}: {sent}");
+        assert_eq!(
+            sent.contains("it was left out"),
+            refused.is_some(),
+            "{model}: {sent}"
+        );
     }
     let before = seen.lock().unwrap().len();
-    let res = ask("long").await;
+    let res = ask("chat-long").await;
     assert_eq!(res.status(), 400);
     assert!(res.text().await.unwrap().contains("maximum context length"));
     assert_eq!(seen.lock().unwrap().len() - before, 1);
@@ -3387,18 +3434,17 @@ async fn a_provider_that_refuses_a_pdf_is_asked_again_without_it() {
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .map(|l| [l["dropped"].clone(), l["refusal"].clone()])
         .collect();
-    assert_eq!(
-        lines,
-        [
-            [Value::Null, Value::Null],
-            [json!(["documents"]), json!("400 invalid message format")],
-            [
+    let mut kept: Vec<[Value; 2]> = cases
+        .map(|(_, _, refused)| match refused {
+            Some(status) => [
                 json!(["documents"]),
-                json!("400 this model takes no file input")
+                json!(format!("{status} type=invalid_request_error code=nope")),
             ],
-            [Value::Null, Value::Null],
-        ]
-    );
+            None => [Value::Null, Value::Null],
+        })
+        .into();
+    kept.push([Value::Null, Value::Null]);
+    assert_eq!(lines, kept);
     let _ = std::fs::remove_file(&audit);
 }
 

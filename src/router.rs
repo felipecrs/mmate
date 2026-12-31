@@ -450,7 +450,7 @@ struct Record {
     usage: crate::usage::Tokens,
     /// Features of the request the provider's API cannot take, which were left out.
     dropped: Vec<&'static str>,
-    /// The provider's answer to a request that was then sent again without its files.
+    /// The status and kind of the refusal of a request that was then sent again without its files.
     refusal: Option<String>,
     /// A refusal of it for the plan's usage limit moves the session to `onUsageLimit`.
     moves: bool,
@@ -3007,21 +3007,45 @@ impl Translator {
     }
 }
 
-/// Whether a refusal says the conversation is longer than the model takes. It goes to the harness as it came: Claude
-/// Code compacts on each of these wordings, leaving the files out of the summary request, and would never learn of it
-/// if they were left out here.
+/// Whether a refusal says the conversation is longer than the model takes, in words Claude Code 2.1.358 was seen to
+/// compact on, or to ask for less output on. It goes to the harness as it came: Claude Code leaves the files out of the
+/// summary request, and would never learn of it if they were left out here. Other words are not enough, even about
+/// length: it only shows them, on every turn. Nor is Anthropic's "prompt is too long: N tokens > M": there it keeps the
+/// files in the summary request, so a file that is too large would fail every turn.
 fn overflowed(said: &str) -> bool {
     let said = said.to_ascii_lowercase();
     [
-        "context_length_exceeded", // OpenAI's code
-        "maximum context length",  // Chat Completions, and the servers that copy it
-        "context window",          // Responses
-        "input token count",       // Gemini
-        "available context size",  // llama.cpp
-        "prompt is too long",      // Anthropic
+        "maximum context length",     // OpenAI's Chat Completions, vLLM, OpenRouter
+        "exceeds the context window", // OpenAI's Responses
+        "input token count",          // Gemini
+        "available context size",     // llama.cpp
+        "maximum prompt length",      // xAI
+        "exceeded model token limit", // Moonshot
+        "range of input length",      // Alibaba
+        "reduce the length of the messages", // Groq
+        "input is too long",          // Amazon Bedrock
+        "exceed context limit",       // Anthropic, of the input and `max_tokens` together
     ]
     .iter()
     .any(|words| said.contains(words))
+}
+
+/// What the audit log keeps of a refusal: its status and what kind of error it was. Never its message, which may quote
+/// the conversation back, and the log holds none of that.
+fn refusal_of(status: u16, body: &[u8]) -> String {
+    let body: Value = serde_json::from_slice(body).unwrap_or_default();
+    // vLLM's older errors have no `error` object around these.
+    let error = body.get("error").filter(|e| e.is_object()).unwrap_or(&body);
+    let mut out = status.to_string();
+    for key in ["type", "status", "code", "param"] {
+        let value = match &error[key] {
+            Value::String(s) => s.chars().take(64).collect(),
+            Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        out += &format!(" {key}={value}");
+    }
+    out
 }
 
 /// A model served through a translated API: the request is translated on the way out and the
@@ -3050,7 +3074,7 @@ async fn chat_call(
     // What not every chat provider takes, the likelier refusal first. On a 400 or 422 one is left out and the request
     // sent again: the one the refusal names (OpenAI's o-series names `parallel_tool_calls`), else the first still
     // there, since not every refusal says (Gemini speaks of a "response mime type").
-    // shortcut: not remembered, so each such request is sent twice (up to four times with a PDF the provider refuses
+    // shortcut: not remembered, so each such request is sent twice (up to six times with a PDF the provider refuses
     // too); remember it per model if the audit log shows many.
     const OPTIONAL: [(&str, &str); 2] = [
         ("response_format", "output_config.format"),
@@ -3108,10 +3132,7 @@ async fn chat_call(
                 let credential = |n: &str| crate::auth::api_key(n);
                 request =
                     crate::upstream::prepare(r, &without, asked.1, &env, &credential, false).body;
-                let why = crate::translate::chat::error(status.as_u16(), &bytes);
-                let why = why["error"]["message"].as_str().unwrap_or_default();
-                let why: String = why.chars().take(300).collect();
-                record.refusal = Some(format!("{} {why}", status.as_u16()));
+                record.refusal = Some(refusal_of(status.as_u16(), &bytes));
                 // What was left out before this may have been refused over the file, so it goes back in.
                 left_out = vec!["documents"];
                 continue;
@@ -3402,6 +3423,57 @@ async fn spawn_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conversation_too_long_is_told_apart_from_a_file_that_is_refused() {
+        for said in [
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 200000 tokens.",
+            "Your input exceeds the context window of this model. Please adjust your input and try again.",
+            "The input token count exceeds the maximum number of tokens allowed (1048576).",
+            "request (5000 tokens) exceeds the available context size (4096 tokens), try increasing it",
+            "This model's maximum prompt length is 131072 but the request contains 140000 tokens.",
+            "Invalid request: Your request exceeded model token limit: 8192 (requested: 9000)",
+            "Range of input length should be [1, 129024]",
+            "Please reduce the length of the messages or completion.",
+            "Input is too long for requested model.",
+            "input length and `max_tokens` exceed context limit: 188000 + 32000 > 200000",
+        ] {
+            assert!(overflowed(said), "{said}");
+        }
+        for said in [
+            "invalid message format",
+            "No endpoint offers original file inputs for zero data retention requests.",
+            "The file exceeds the maximum size of 50 MB.",
+            // Claude Code keeps the files when it compacts on this one.
+            "prompt is too long: 214000 tokens > 200000 maximum",
+            // About length, but Claude Code does not compact on it.
+            "context window exceeded",
+        ] {
+            assert!(!overflowed(said), "{said}");
+        }
+    }
+
+    #[test]
+    fn the_audit_log_keeps_the_kind_of_a_refusal_and_none_of_its_words() {
+        for (body, kept) in [
+            (
+                r#"{"error":{"message":"you sent: hi","type":"invalid_request_error","code":"unsupported_file","param":"messages.0"}}"#,
+                "400 type=invalid_request_error code=unsupported_file param=messages.0",
+            ),
+            (
+                r#"{"error":{"message":"you sent: hi","status":"INVALID_ARGUMENT","code":400}}"#,
+                "400 status=INVALID_ARGUMENT code=400",
+            ),
+            (
+                r#"{"object":"error","message":"input: hi","type":"BadRequestError","code":400}"#,
+                "400 type=BadRequestError code=400",
+            ),
+            (r#"{"detail":"you sent: hi"}"#, "400"),
+            ("you sent: hi", "400"),
+        ] {
+            assert_eq!(refusal_of(400, body.as_bytes()), kept, "{body}");
+        }
+    }
 
     #[test]
     fn every_translator_is_told_the_tools() {

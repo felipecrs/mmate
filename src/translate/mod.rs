@@ -19,6 +19,7 @@ pub mod textcall;
 use crate::config::Api;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 /// Content blocks that can be left out of a request to another API: they are the record of something
 /// Anthropic ran on its own side, and the model it goes to never needs them.
@@ -57,6 +58,14 @@ fn filename(document: &Value) -> String {
         Some(title) => format!("{title}.pdf"),
         None => "document.pdf".into(),
     }
+}
+
+/// Whether [`unfold_documents`] has anything to do in a block, or in the tool result it is.
+fn holds_document(block: &Value) -> bool {
+    matches!(block["type"].as_str(), Some("document" | "search_result"))
+        || block["content"]
+            .as_array()
+            .is_some_and(|content| content.iter().any(holds_document))
 }
 
 /// Writes `document` and `search_result` blocks, those of tool results too, as what every API takes: text and images.
@@ -424,10 +433,12 @@ pub fn gaps(body: &Value, api: Api, cache_markers: bool) -> Gaps {
         Api::Gemini => "gemini",
         _ => "responses",
     };
-    // Checked as it is sent.
-    let mut sent = body.clone();
-    out.dropped = unfold_documents(&mut sent, api, true);
-    let body = &sent;
+    // Checked as it is sent, on a copy only when there is something to unfold.
+    let mut sent = Cow::Borrowed(body);
+    if blocks_of(body).any(holds_document) {
+        out.dropped = unfold_documents(sent.to_mut(), api, true);
+    }
+    let body: &Value = &sent;
     for b in blocks_of(body) {
         let kind = b["type"].as_str().unwrap_or("");
         if !kind.is_empty() && !CARRIED_BLOCKS.contains(&kind) && !SKIPPED_BLOCKS.contains(&kind) {
@@ -942,6 +953,10 @@ mod tests {
         for api in [Api::Chat, Api::Responses, Api::Gemini] {
             assert_eq!(gaps(&file, api, false).dropped, ["file documents"]);
         }
+        // What Claude Code's `Read` brings is inside a tool result.
+        let result = json!({ "type": "tool_result", "tool_use_id": "t", "content": url["messages"][0]["content"] });
+        let read = json!({ "messages": [{ "role": "user", "content": [result] }] });
+        assert_eq!(gaps(&read, Api::Chat, false).dropped, ["URL documents"]);
         let mut sent = url.clone();
         unfold_documents(&mut sent, Api::Responses, true);
         assert_eq!(
