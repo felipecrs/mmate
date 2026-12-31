@@ -111,10 +111,16 @@ through, [with your config applied](/harnesses/codex/).
 - **An output that does not follow its call** goes as user text marked as a tool's (`<tool_output>`): context Codex
   files as a tool's output, what a script reports later (`notify`), or the output of a `local_shell_call`.
   No translated API takes a result without its call.
-- **`tool_search` is not carried**, and is logged as `other tools`. Under `gpt-5.5` Codex reaches MCP tools
-  only through it, so a translated model has none of them there. Set Codex's own `model` to a name of yours,
-  such as `big`, and it sends them. Mapping `gpt-5.5` with `harnesses.codex.models` does not change what
-  Codex sends.
+- **`tool_search` is not carried**, and is logged as `other tools`. Codex puts MCP tools behind it. Its models
+  from `gpt-5.6` on run in code mode and reach them through `exec` as well, but under `gpt-5.5` a model reaches
+  them no other way. So [`mmate codex`](/harnesses/codex/#the-model-picker) turns `tool_search` off for each name
+  in its catalog that runs outside code mode and that a `messages`, `chat` or `gemini` provider answers. Codex
+  then declares your MCP tools and its other deferred tools to the model, all of them with every request. With a
+  ChatGPT sign-in those include the tools of your app connectors, so that provider is sent them too.
+- **A translated model can still have no MCP tools under `gpt-5.5`** in three cases: Codex reaches the router
+  without `mmate codex`; the session started in `native` mode, which gets no catalog, and was switched to `on`;
+  or you picked the model by an upstream id that Codex reads as `gpt-5.5`, such as `-m openai/gpt-5.5`, which is
+  not in the catalog (pick it by its name in your config instead).
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that

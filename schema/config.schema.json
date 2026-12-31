@@ -46,6 +46,11 @@
         "$ref": "#/$defs/Profile"
       }
     },
+    "antigravitySubagent": {
+      "description": "Lets Claude Code, Codex and Copilot CLI hand a task to the installed Antigravity CLI (`agy`), after\n`mmate install antigravity`. Antigravity's models are never among yours: its terms forbid that. Default: false.",
+      "type": "boolean",
+      "default": false
+    },
     "listen": {
       "description": "Where the router listens. The shim starts it on demand on the first session and reuses a\nrunning one, so a fixed port, not 0.",
       "$ref": "#/$defs/Listen"
@@ -188,7 +193,7 @@
           ]
         },
         "timeoutSeconds": {
-          "description": "Seconds to wait for the provider's reply to start: its headers, and for a request translated to a\nanother API its first token too, or the whole reply when it is not streamed (OpenRouter\nanswers at once and sends only comments while it waits for a host). After that the request ends as\na 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it\nstreams anything needs more.",
+          "description": "Seconds to wait for the provider's reply to start: its headers, and for a request translated to\nanother API its first token too, or the whole reply when it is not streamed (OpenRouter\nanswers at once and sends only comments while it waits for a host). After that the request ends as\na 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it\nstreams anything needs more.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0,

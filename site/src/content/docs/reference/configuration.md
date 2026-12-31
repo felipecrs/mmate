@@ -51,6 +51,7 @@ while the previous config keeps serving. `listen.host`, `listen.port` and `audit
 | `sources` | Where other models come from: `opencode` and `codex`. |
 | `harnesses` | What each harness adds on top of the shared models: `claude`, `codex`, `copilot`, `agy`, `vscode`. |
 | `profiles` | Named ways to open Claude Code on one of your models, with [`mmate run`](/harnesses/claude-code/#profiles). |
+| `antigravitySubagent` | `true` lets your harnesses [hand a task to Antigravity CLI](/guides/antigravity-subagent/). Default `false`. |
 | `listen` | `host` and `port` of the router. Default `127.0.0.1:8789`. `host` must be a loopback address. A fixed port, because the first session starts the router and later ones find it there. `allowedHosts` lists [more names the router answers to](/concepts/security/#what-it-listens-on), such as `["host.docker.internal"]`: bare names or addresses, on any port. Empty by default. |
 | `auditLog` | The path of the audit log (JSON lines, one per model request). Default `audit.jsonl` in the state folder; `""` turns it off. |
 | `cooldownSeconds` | How long later requests skip a model that just failed and go to [its fallback](/guides/fallback/#a-model-that-just-failed-is-skipped). Default 60; `0` turns it off. |
@@ -78,7 +79,7 @@ while the previous config keeps serving. `listen.host`, `listen.port` and `audit
 | `body` | Merged over every request body for this provider (provider quirks). |
 | `replace` | Text replaced in every string of the request body, after the rest is prepared. |
 | `instructions` | Text added at the end of the system prompt of a request that carries tools, for models that need telling how to work with a harness's tools. A model's own `instructions` replaces it; an empty one turns it off for that model. Not added to what Codex sends a `responses` provider, nor to a request that sets `tool_choice` to `none`. |
-| `timeoutSeconds` | Seconds to wait for the provider's reply to start: its headers, and for a request translated to a another API its first token too, or the whole reply when it is not streamed (OpenRouter answers at once and sends only comments while it waits for a host). After that the request ends as a 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it streams anything needs more. |
+| `timeoutSeconds` | Seconds to wait for the provider's reply to start: its headers, and for a request translated to another API its first token too, or the whole reply when it is not streamed (OpenRouter answers at once and sends only comments while it waits for a host). After that the request ends as a 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it streams anything needs more. |
 | `cacheControl` | Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API (OpenRouter takes them for Anthropic and Gemini models). Without it they are left out. |
 | `discover` | Ask the provider which models it has (`GET <baseUrl>/models`), at `mmate refresh` and every few hours. `false` for a provider with no such endpoint: list its models in `models`. |
 | `models` | Models of this provider by upstream id, as `provider/<provider>/<id>`. They add to the discovered ones, and what they set wins over what discovery found. |

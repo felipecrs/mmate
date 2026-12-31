@@ -265,7 +265,7 @@ pub(super) fn install(
             Target::Desktop => binary.as_deref(),
             Target::Plugin => from.as_deref(),
             Target::Vscode => vsix.as_deref(),
-            Target::Shims => None,
+            Target::Shims | Target::Antigravity => None,
         };
         let h = harness::named(t.name()).expect("every target is a harness");
         let outcomes = if installing {
