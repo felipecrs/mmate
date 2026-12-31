@@ -51,8 +51,8 @@ any plugin, and VS Code opens it in an editor tab.
 
 Use mmate when a harness does not offer the model you want:
 
-- Claude Code, in the CLI or Claude Desktop's Code tab, on another model, with the rest of Claude
-  untouched.
+- Claude Code, in the CLI, Claude Desktop's Code tab or Anthropic's VS Code extension, on another
+  model, with the rest of Claude untouched.
 - Codex, Copilot CLI or `agy` on models that are not OpenAI's, GitHub's or Google's.
 - VS Code chat, inline completions and next edit suggestions on a model you choose.
 - The same models, keys and fallbacks in every harness, defined once.

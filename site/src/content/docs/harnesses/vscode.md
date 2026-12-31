@@ -16,6 +16,9 @@ This downloads the `mmate.vsix` of your mmate's version, installs it in `code` a
 `code-insiders`, and lists it in `enable-proposed-api` of VS Code's `argv.json`. Restart VS Code
 once. Without it, next edit suggestions, VS Code's completion model menu and chat thinking are off;
 chat and inline completions work. `--vsix FILE` installs a file you already have.
+[`mmate install claude-vscode`](/harnesses/claude-code/#claude-code-extension-for-vs-code), for
+Anthropic's extension, installs it too, with inline completions and next edit suggestions off if you
+did not have it.
 
 The extension's commands are in the command palette under `mmate:`. The status bar item shows the
 completion model (`mmate completions off` when inline completions are off and next edits still run,

@@ -678,7 +678,10 @@ pub fn quick_checks(config: &Result<Config, String>) -> (Vec<Check>, Option<u64>
             text: c.text,
         })
         .collect();
-    checks.extend(claude::desktop_checks().into_iter().map(|c| Check {
+    let binaries = claude::desktop_checks()
+        .into_iter()
+        .chain(claude::extension::checks());
+    checks.extend(binaries.map(|c| Check {
         state: c.state,
         text: c.text,
     }));

@@ -73,7 +73,7 @@ pub enum Msg {
 }
 
 /// What the Setup tab connects mmate to: `mmate install <target>`, and what it does.
-pub const CONNECTIONS: [(&str, &str, &str); 5] = [
+pub const CONNECTIONS: [(&str, &str, &str); 6] = [
     (
         "desktop",
         "Claude Desktop",
@@ -88,6 +88,11 @@ pub const CONNECTIONS: [(&str, &str, &str); 5] = [
         "vscode",
         "VS Code extension",
         "Your models in VS Code's chat, inline completions and next edit suggestions, in the editor and the Agents window.",
+    ),
+    (
+        "claude-vscode",
+        "Claude Code extension",
+        "Replaces the Claude Code that Anthropic's VS Code extension runs with a shim that sends it to your models.",
     ),
     (
         "shims",
@@ -681,10 +686,17 @@ impl App {
             let found = CONNECTIONS
                 .iter()
                 .map(|(target, _, _)| {
-                    let checks = mmate::harness::named(target)
-                        .map(|h| h.doctor(config.as_ref()))
-                        .unwrap_or_default()
+                    // Its doctor leaves out whether it is routed, which `doctor` and `status` ask apart.
+                    let routed = (*target == "claude-vscode")
+                        .then(mmate::harness::claude::extension::checks);
+                    let checks = routed
                         .into_iter()
+                        .flatten()
+                        .chain(
+                            mmate::harness::named(target)
+                                .map(|h| h.doctor(config.as_ref()))
+                                .unwrap_or_default(),
+                        )
                         .map(|c| Check {
                             state: c.state,
                             text: c.text,

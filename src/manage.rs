@@ -231,6 +231,7 @@ pub(super) fn install(
     binary: Option<PathBuf>,
     from: Option<PathBuf>,
     vsix: Option<PathBuf>,
+    extensions_dir: Option<PathBuf>,
     installing: bool,
 ) -> Result<ExitCode, String> {
     let verb = if installing { "install" } else { "uninstall" };
@@ -238,6 +239,7 @@ pub(super) fn install(
         ("--binary", &binary, Target::Desktop),
         ("--from", &from, Target::Plugin),
         ("--vsix", &vsix, Target::Vscode),
+        ("--extensions-dir", &extensions_dir, Target::ClaudeVscode),
     ] {
         if path.is_some() && !targets.contains(&target) {
             return Ok(usage(&format!(
@@ -265,6 +267,7 @@ pub(super) fn install(
             Target::Desktop => binary.as_deref(),
             Target::Plugin => from.as_deref(),
             Target::Vscode => vsix.as_deref(),
+            Target::ClaudeVscode => extensions_dir.as_deref(),
             Target::Shims | Target::Antigravity => None,
         };
         let h = harness::named(t.name()).expect("every target is a harness");
@@ -326,6 +329,7 @@ pub(super) fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
         .into_iter()
         .filter(|b| !claude::shim::routes(b))
         .collect();
+    let extension = claude::extension::unrouted();
     let plugin = matches!(harness::plugin::installed(), Some(Ok(false)));
     let editors: Vec<&str> = harness::vscode::extension_in()
         .into_iter()
@@ -349,6 +353,12 @@ pub(super) fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
     for b in &desktop {
         plan.push(format!(
             "replace Claude Desktop's Claude Code with the shim: {}",
+            b.display()
+        ));
+    }
+    for b in &extension {
+        plan.push(format!(
+            "replace the Claude Code extension's binary with the shim: {}",
             b.display()
         ));
     }
@@ -413,10 +423,14 @@ pub(super) fn setup(yes: bool, dry_run: bool) -> Result<ExitCode, String> {
     if !editors.is_empty() {
         targets.push(Target::Vscode);
     }
+    if !extension.is_empty() {
+        targets.push(Target::ClaudeVscode);
+    }
     if !shims.is_empty() {
         targets.push(Target::Shims);
     }
-    if !targets.is_empty() && install(&targets, None, None, None, true)? != ExitCode::SUCCESS {
+    if !targets.is_empty() && install(&targets, None, None, None, None, true)? != ExitCode::SUCCESS
+    {
         code = ExitCode::FAILURE;
     }
     if with_opencode && refresh(false).is_err() {

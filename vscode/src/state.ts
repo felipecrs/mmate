@@ -7,6 +7,21 @@ export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.MMATE_STATE || join(homedir(), ".local", "state", "mmate")
 }
 
+/** `mmate install claude-vscode` installs this extension for someone who asked only for Claude Code, and says so with a
+ *  file in the state folder: then what would send code as you type is turned off, where you have not set it.
+ *  Done once in each editor. The file stays, as VS Code and VS Code Insiders each have settings of their own. */
+export async function leaveCompletionsOff(
+  settings: { inspect(key: string): { globalValue?: unknown } | undefined; update(key: string, value: string, global: true): PromiseLike<void> },
+  done: { get(key: string): unknown; update(key: string, value: boolean): PromiseLike<void> },
+  dir = stateDir(),
+): Promise<void> {
+  if (done.get("completionsLeftOff") || !existsSync(join(dir, "vscode-completions-off"))) return
+  for (const key of ["completions.mode", "nextEdit.mode"]) {
+    if (settings.inspect(key)?.globalValue === undefined) await settings.update(key, "off", true)
+  }
+  await done.update("completionsLeftOff", true)
+}
+
 /** Where `mmate install` recorded the program's own file. Starting that, and not a name on the PATH, matters on Windows:
  *  a tool manager's shim in the PATH runs another console program, which opens a console window of its own. */
 export function recordedBinary(dir = stateDir()): string | undefined {

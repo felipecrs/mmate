@@ -1,6 +1,6 @@
 ---
 title: Claude Code
-description: Run the claude CLI and Claude Desktop's Code tab on your own models, with everything else still on your Claude login.
+description: Run the claude CLI, Claude Desktop's Code tab and the Claude Code extension for VS Code on your own models, with everything else still on your Claude login.
 sidebar:
   order: 1
 ---
@@ -12,7 +12,7 @@ models, so a Claude Code update can break it, and `mmate doctor` tells you when 
 
 ```mermaid
 flowchart LR
-    D["claude, or Claude Desktop"] --> S["the mmate shim"]
+    D["claude, Claude Desktop<br/>or its VS Code extension"] --> S["the mmate shim"]
     S -->|"starts, with the router as its proxy"| C["the real Claude Code"]
     C --> R["router<br/>127.0.0.1:8789"]
     R -->|"one of your models"| P["Its provider"]
@@ -43,6 +43,8 @@ own, mmate adds no rows, because it does not rewrite your file.
 ```jsonc partial
 { "harnesses": { "claude": { "model": "big" } } }
 ```
+
+The [VS Code extension](#claude-code-extension-for-vs-code)'s model menu lists your models too.
 
 Claude Desktop's model picker lists Claude models only. `harnesses.claude.models` maps a Claude model to
 one of yours, so choosing it in the picker runs your model:
@@ -193,6 +195,58 @@ leaked one block each inside leaked none outside, and the same held in a real De
 - `install` is safe to repeat. When a running session still uses an old copy, it is moved aside to
   `.old` and removed once no session runs it: Windows can rename a running program but not replace
   it.
+
+## Claude Code extension for VS Code
+
+```sh
+mmate install claude-vscode
+```
+
+This is [Anthropic's extension](https://code.claude.com/docs/en/vs-code), not mmate's [VS Code
+extension](/harnesses/vscode/), which puts your models in VS Code's own chat.
+
+Anthropic's extension runs the Claude Code it ships with, not the one on your `PATH`. `install` puts
+the shim in that binary's place, in `.vscode`, `.vscode-insiders` and the VS Code Server folders
+under your home, and keeps the original beside it. It also installs mmate's VS Code extension when
+`code` is on your `PATH`, which [keeps the router running](#after-an-extension-update). Then start a
+new chat. The extension keeps all its features, its model menu lists your models, and none of its
+settings is changed, so a `claudeProcessWrapper` of your own still applies
+([ADR 0053](https://github.com/felipecrs/mmate/blob/master/docs/adr/0053-the-shim-goes-inside-the-claude-code-extension.md)).
+
+For mmate's extension, `install` does change VS Code: it lists the extension in
+`enable-proposed-api` of `argv.json`. If you did not have it, it also starts with inline completions
+and next edit suggestions off, so it sends nothing as you type: it writes
+`mmate.completions.mode` and `mmate.nextEdit.mode` as `off` in your settings, where you have not set
+them. Set them to `with-copilot` to turn them on.
+
+- When mmate cannot start, the chat shows why and no session starts. [`mmate mode`](#mode-on-native-or-off)
+  applies as in a terminal.
+- With `claudeCode.useTerminal` on, the extension opens a terminal and runs the `claude` on your
+  `PATH` instead. `mmate install shims` makes [that one](#the-claude-cli) run through mmate.
+- `mmate uninstall claude-vscode` puts the originals back. It leaves mmate's VS Code extension,
+  which `mmate uninstall vscode` removes.
+- For an extensions folder elsewhere (`--extensions-dir`, portable mode), name it:
+  `mmate install claude-vscode --extensions-dir DIR`.
+- Remote-SSH, WSL and dev containers run the extension on the other side: install mmate there.
+
+### After an extension update
+
+An update arrives in a new folder, without the shim. A running router puts it there within a few
+seconds, and you use the new version only after VS Code restarts its extensions.
+
+mmate's VS Code extension is what keeps a router running: it starts one when VS Code starts, with no
+chat open, and holds it until VS Code closes. These start none:
+
+- the extension disabled, or a window of another [VS Code
+  profile](https://code.visualstudio.com/docs/configure/profiles) than the default, where `install`
+  puts it;
+- its `mmate.mode` setting at `standalone`, or `mmate.url` naming a router.
+
+Then, or without the extension, an update installed while no router runs stays on your Claude
+subscription until something starts one.
+
+`mmate doctor` and `mmate status` fail when the extension is missing, and name a version that has no
+shim.
 
 ## The `claude` CLI
 

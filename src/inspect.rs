@@ -33,6 +33,7 @@ pub(super) fn status(
     problems.extend(
         claude::desktop_checks()
             .into_iter()
+            .chain(claude::extension::checks())
             .filter(|c| c.state == State::Fail)
             .map(|c| c.text),
     );
@@ -316,7 +317,7 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
     });
     checks.extend(tools);
     checks.extend(claude::shim::stale_record());
-    // `status` checks Desktop's binaries itself, so they stay out of what it reads back.
+    // `status` checks Desktop's and the extension's binaries itself, so they stay out of what it reads back.
     let problems: Vec<&str> = checks
         .iter()
         .filter(|c| c.state == State::Fail)
@@ -325,7 +326,12 @@ pub(super) fn doctor(with_models: bool, quiet: bool, json: bool) -> Result<ExitC
     let cache = json!({ "at": router::now_ms(), "problems": problems });
     let _ = std::fs::create_dir_all(state_dir())
         .and_then(|()| std::fs::write(cache_file(), cache.to_string()));
-    checks.splice(own..own, claude::desktop_checks());
+    checks.splice(
+        own..own,
+        claude::desktop_checks()
+            .into_iter()
+            .chain(claude::extension::checks()),
+    );
     // What a launch from here would refuse. It holds for this folder and shell, so `status` does not read it back.
     if let Some(cfg) = &cfg
         && !launch::bypassed("claude")

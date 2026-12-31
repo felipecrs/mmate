@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { recordedBinary, stateDir } from "../../src/state.ts"
+import { leaveCompletionsOff, recordedBinary, stateDir } from "../../src/state.ts"
 
 test("the state folder follows the program's own rules", () => {
   expect(stateDir({ MMATE_STATE: "/x" })).toBe("/x")
@@ -37,4 +37,29 @@ test("the PATH wins, except that a version manager's shim gives way to the recor
   expect(resolveBinary(undefined, null, "C:\\mise\\shims\\mmate.exe")).toBe("C:\\mise\\shims\\mmate.exe")
   expect(resolveBinary(undefined, "/rec", null)).toBe("/rec")
   expect(resolveBinary(undefined, null, null)).toBe("mmate")
+})
+
+test("installed for Claude Code only, what sends code as you type is turned off once, but not what you set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mmate-state-"))
+  const written: string[] = []
+  const settings = {
+    inspect: (key: string) => (key === "nextEdit.mode" ? { globalValue: "with-copilot" } : {}),
+    update: async (key: string, value: string) => void written.push(`${key}=${value}`),
+  }
+  const editor = () => {
+    const state = new Map<string, boolean>()
+    return { get: (key: string) => state.get(key), update: async (key: string, value: boolean) => void state.set(key, value) }
+  }
+  const code = editor()
+  // Without the file, nothing is touched.
+  await leaveCompletionsOff(settings, code, dir)
+  expect(written).toEqual([])
+  writeFileSync(join(dir, "vscode-completions-off"), "")
+  await leaveCompletionsOff(settings, code, dir)
+  // Turned on again from the status bar, which unsets it, it stays on.
+  await leaveCompletionsOff(settings, code, dir)
+  expect(written).toEqual(["completions.mode=off"])
+  // Another editor has settings of its own.
+  await leaveCompletionsOff(settings, editor(), dir)
+  expect(written).toEqual(["completions.mode=off", "completions.mode=off"])
 })

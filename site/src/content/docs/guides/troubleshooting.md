@@ -11,7 +11,7 @@ Start with the check:
 mmate doctor
 ```
 
-It checks the config, the router, the shim in each Claude Desktop binary, the band, the extension and
+It checks the config, the router, the shim in each Claude Desktop and Claude Code extension binary, the band, the extension and
 the shims. Each failing line ends with the command that repairs it, and a harness you do not have is
 a note, not a failure. `mmate doctor --models` also sends each model a short request.
 `mmate doctor --quiet` is for scripts: silent when the setup works, exit 1 when not. With `--models` it still
@@ -56,6 +56,7 @@ needed. The same files can be [replayed on another model](/guides/replay/).
 | A model fails with 401, or the key "is not set" | The key comes from `auth.env`, and the router was started without that variable (Claude Desktop and VS Code do not pass your shell's). Store it with `mmate auth add NAME` and use `"auth": { "credential": "NAME" }`. |
 | `no model "x"; did you mean y?` | A typo in a `--model`, `/model` or setting. `mmate models` lists the names. |
 | A Claude Desktop session runs without mmate | Desktop downloaded a new Claude Code. Run `mmate install desktop`, then start a new session. |
+| The Claude Code extension's chat runs without mmate | It updated while no router ran. Run `mmate install claude-vscode`, then start a new chat. It also installs mmate's VS Code extension, which [keeps a router running](/harnesses/claude-code/#after-an-extension-update). |
 | On Windows, `claude` in Git Bash or from a program runs without mmate | The shim is a `.cmd` from an older mmate. Run `mmate install shims`. |
 | `mmate install` says another program holds the file | Close Claude Desktop, or wait for your antivirus, and run it again. |
 | The port is in use by another program | Set `"listen": { "port": N }` in the config. |

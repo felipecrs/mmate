@@ -66,7 +66,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Point harnesses at the router: desktop, plugin (the band), vscode, shims, antigravity (default: all)
+    /// Point harnesses at the router: desktop, plugin (the band), vscode, claude-vscode, shims, antigravity (default: all)
     Install(InstallArgs),
     /// Undo 'install' (default: all)
     Uninstall(UninstallArgs),
@@ -309,6 +309,7 @@ enum Target {
     Desktop,
     Plugin,
     Vscode,
+    ClaudeVscode,
     Shims,
     Antigravity,
 }
@@ -317,6 +318,7 @@ impl Target {
     fn name(self) -> &'static str {
         match self {
             Target::Desktop => "desktop",
+            Target::ClaudeVscode => "claude-vscode",
             Target::Plugin => "plugin",
             Target::Vscode => "vscode",
             Target::Shims => "shims",
@@ -338,6 +340,9 @@ struct InstallArgs {
     /// vscode: install this .vsix instead of the release's
     #[arg(long, value_name = "FILE")]
     vsix: Option<PathBuf>,
+    /// claude-vscode: the VS Code extensions folder to use instead of the usual ones
+    #[arg(long, value_name = "DIR")]
+    extensions_dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -347,6 +352,9 @@ struct UninstallArgs {
     /// desktop: restore this Claude Code binary instead of the ones in Claude Desktop's folder
     #[arg(long, value_name = "FILE")]
     binary: Option<PathBuf>,
+    /// claude-vscode: the VS Code extensions folder to restore instead of the usual ones
+    #[arg(long, value_name = "DIR")]
+    extensions_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -657,7 +665,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Setup { yes, dry_run } => setup(yes, dry_run),
         Command::Install(a) => {
-            let code = install(&a.targets, a.binary, a.from, a.vsix, true)?;
+            let code = install(&a.targets, a.binary, a.from, a.vsix, a.extensions_dir, true)?;
             if (a.targets.is_empty() || a.targets.contains(&Target::Shims))
                 && let Some(step) = path_step()
             {
@@ -665,7 +673,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             }
             Ok(code)
         }
-        Command::Uninstall(a) => install(&a.targets, a.binary, None, None, false),
+        Command::Uninstall(a) => install(&a.targets, a.binary, None, None, a.extensions_dir, false),
         Command::Auth { command } => auth_command(command.unwrap_or(AuthCommand::List)),
         Command::Refresh { json } => refresh(json),
         Command::Opencode { action, json } => {
@@ -790,6 +798,7 @@ fn serve(on_demand: bool) -> ExitCode {
         let (router, state) = router::app(cfg);
         tokio::spawn(mmate::opencode::keep(state.clone()));
         tokio::spawn(mmate::discover::keep(state.clone()));
+        tokio::spawn(claude::extension::keep());
         mmate::mode::prune_sessions();
         tokio::spawn(adopt_keys());
         tokio::spawn(router::watch_config(
@@ -928,7 +937,11 @@ async fn answered_by_another(addr: std::net::SocketAddr) -> bool {
 /// The Claude Code to run: the one on the PATH, else the newest Claude Desktop downloaded. Exits 127 with none.
 fn real_claude() -> PathBuf {
     launch::find_real("claude")
-        .or_else(|| claude::shim::find_binaries().pop())
+        .or_else(|| {
+            claude::shim::find_binaries()
+                .into_iter()
+                .rfind(|b| b.is_file())
+        })
         .unwrap_or_else(|| {
             eprintln!("mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)");
             std::process::exit(127)

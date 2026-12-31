@@ -50,7 +50,8 @@ router does not have gets the 404, except that `agy`'s Gemini models are answere
 ## The shim
 
 The same program is the shim. For Claude Desktop, `mmate install desktop` replaces the Claude Code
-binary Desktop launches with a copy of mmate and keeps the original beside it. The shims that
+binary Desktop launches with a copy of mmate and keeps the original beside it, and
+`mmate install claude-vscode` does the same in Anthropic's VS Code extension. The shims that
 `mmate install shims` writes for `claude`, `codex`, `copilot` and `agy` do the same job on your `PATH`.
 When a session starts, the shim:
 
