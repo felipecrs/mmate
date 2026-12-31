@@ -232,10 +232,7 @@ pub fn response(r: &Value, model: &str) -> Value {
                 }
             }
             "function_call" => {
-                let input = serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                    .ok()
-                    .filter(|v: &Value| !v.is_null())
-                    .unwrap_or_else(|| json!({}));
+                let input = chat::input_of(&item["arguments"]);
                 content.push(json!({ "type": "tool_use", "id": item["call_id"], "name": item["name"], "input": input }));
             }
             _ => {}
@@ -637,6 +634,15 @@ mod tests {
         let m = response(&completed(&body).unwrap(), "m");
         assert_eq!(m["content"][0]["name"], "ls");
         assert_eq!(m["stop_reason"], "max_tokens");
+    }
+
+    #[test]
+    fn arguments_that_are_not_json_stay_the_text_they_are() {
+        let r = response(
+            &json!({ "output": [{ "type": "function_call", "call_id": "c1", "name": "ls", "arguments": "{\"p\"" }] }),
+            "m",
+        );
+        assert_eq!(r["content"][0]["input"], "{\"p\"");
     }
 
     #[test]

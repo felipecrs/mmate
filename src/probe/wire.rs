@@ -534,10 +534,11 @@ fn read_message(reply: &mut Reply, body: &[u8], api: Api, model: &str) {
             "tool_use" => Block::Tool {
                 id: b["id"].as_str().unwrap_or("").into(),
                 name: b["name"].as_str().unwrap_or("").into(),
-                args: if b["input"].is_null() {
-                    String::new()
-                } else {
-                    b["input"].to_string()
+                args: match &b["input"] {
+                    Value::Null => String::new(),
+                    // A translator keeps arguments that are not JSON as text.
+                    input if api != Api::Messages => crate::translate::chat::arguments_of(input),
+                    input => input.to_string(),
                 },
             },
             _ => Block::Text(b["text"].as_str().unwrap_or("").into()),
@@ -552,4 +553,18 @@ fn read_message(reply: &mut Reply, body: &[u8], api: Api, model: &str) {
         .filter(|i| *i > 0)
         .map(|i| i + cached.unwrap_or(0) + u["cache_creation_input_tokens"].as_u64().unwrap_or(0));
     reply.output_tokens = u["output_tokens"].as_u64().filter(|o| *o > 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_translated_reply_with_broken_arguments_has_no_input() {
+        let body = br#"{"choices":[{"message":{"tool_calls":[{"id":"c","function":{"name":"ls","arguments":"{\"a\""}}]},"finish_reason":"tool_calls"}]}"#;
+        let mut reply = Reply::default();
+        read_message(&mut reply, body, Api::Chat, "m");
+        let call = &reply.blocks[0];
+        assert!(call.input().is_none(), "{call:?}");
+    }
 }

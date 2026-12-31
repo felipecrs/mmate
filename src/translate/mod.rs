@@ -248,10 +248,37 @@ pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> Strin
     )
 }
 
+/// A call's arguments, as their text or as the value itself, as the `input` of a request, which is an object in every
+/// API: other text goes inside one, so nothing the model wrote is lost.
+pub fn object_input(arguments: &Value) -> Value {
+    let text = chat::arguments_of(arguments);
+    match serde_json::from_str(&text) {
+        Ok(input @ Value::Object(_)) => input,
+        Ok(Value::Null) => json!({}),
+        _ if text.trim().is_empty() => json!({}),
+        _ => json!({ "invalid_arguments": text }),
+    }
+}
+
+/// Gives every call in a request's history an object for `input`. A reply's arguments that are not one go to the
+/// harness as their text (`chat::input_of`), and a provider would refuse that, sent back, on every later turn.
+pub fn object_inputs(body: &mut Value) {
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    for message in messages.into_iter().flatten() {
+        let blocks = message.get_mut("content").and_then(Value::as_array_mut);
+        for block in blocks.into_iter().flatten() {
+            if block["type"] == "tool_use" && !block["input"].is_object() {
+                block["input"] = object_input(&block["input"]);
+            }
+        }
+    }
+}
+
 /// Makes a conversation that other models answered acceptable to Anthropic, which refuses thinking it did not
-/// sign (none, or one of mmate's own) and call ids such as `functions.Read:0`. Claude's own blocks stay as they
-/// are. Says what was left out.
+/// sign (none, or one of mmate's own), call ids such as `functions.Read:0` and an `input` that is no object.
+/// Claude's own blocks stay as they are. Says what was left out.
 pub fn for_anthropic(body: &mut Value) -> Vec<&'static str> {
+    object_inputs(body);
     let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return vec![];
     };
@@ -642,6 +669,18 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The router's way to Claude itself, which no `prepare` is on.
+    #[test]
+    fn claude_gets_an_object_for_a_calls_input() {
+        let mut body = json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "tool_use", "id": "t", "name": "n", "input": "{\"a" }] }] });
+        for_anthropic(&mut body);
+        assert_eq!(
+            body["messages"][0]["content"][0]["input"],
+            json!({ "invalid_arguments": "{\"a" })
+        );
+    }
 
     #[test]
     fn an_image_by_file_id_is_logged() {

@@ -3,6 +3,7 @@
 //! request for a chat provider is passed through as it is, and every other model is reached through this,
 //! with Anthropic as the pivot (ADR 0037).
 
+use super::chat::arguments_of;
 use super::codex::push;
 use serde_json::{Value, json};
 
@@ -74,6 +75,32 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
     )
 }
 
+/// A `file` part as a `document`. Chat Completions takes PDFs only
+/// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)). Any other file, and a `file_id`,
+/// whose file only OpenAI can read, leaves a note: the program sends it again with every turn, so a refusal would end
+/// the conversation (ADR 0018).
+fn file(part: &Value, dropped: &mut Vec<&'static str>) -> Value {
+    let file = &part["file"];
+    let data = file["file_data"].as_str().unwrap_or_default();
+    let pdf = match data.strip_prefix("data:").and_then(|d| d.split_once(',')) {
+        Some((meta, data)) => (meta.split(';').next() == Some("application/pdf")).then_some(data),
+        // Bare base64: `JVBER` is how a PDF's `%PDF` starts.
+        None => data.starts_with("JVBER").then_some(data),
+    };
+    let name = file["filename"].as_str().filter(|n| !n.is_empty());
+    let Some(data) = pdf else {
+        leave_out(dropped, "files");
+        let name = name.map_or(String::new(), |n| format!(" ({n})"));
+        let note = format!("[a file was here{name}; it cannot be sent to this model]");
+        return json!({ "type": "text", "text": note });
+    };
+    let mut block = json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": data } });
+    if let Some(name) = name {
+        block["title"] = json!(name);
+    }
+    block
+}
+
 /// JSON mode as an instruction: the Messages API has none without a schema.
 pub(super) const JSON_MODE: &str = "Reply with one JSON object and nothing else.";
 
@@ -85,7 +112,7 @@ pub(super) fn marked(mut block: Value, from: &Value) -> Value {
     block
 }
 
-/// The blocks of a message's content: a string, or text and image parts.
+/// The blocks of a message's content: a string, or text, image and file parts.
 fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>, String> {
     let text = |t: &str| json!({ "type": "text", "text": t });
     match content {
@@ -101,6 +128,7 @@ fn blocks(content: &Value, dropped: &mut Vec<&'static str>) -> Result<Vec<Value>
                     .map(|t| Ok(marked(text(t), p))),
                 "refusal" => p["refusal"].as_str().map(|t| Ok(marked(text(t), p))),
                 "image_url" => Some(image(p, dropped).map(|b| marked(b, p))),
+                "file" => Some(Ok(marked(file(p, dropped), p))),
                 other => Some(Err(format!(
                     "a \"{other}\" content part cannot be sent to this model"
                 ))),
@@ -116,13 +144,8 @@ fn tool_use(call: &Value) -> Result<Value, String> {
     if function["name"].as_str().is_none() {
         return Err("only function tool calls are supported".into());
     }
-    let arguments = function["arguments"].as_str().unwrap_or_default();
-    // Arguments a model got wrong are part of the conversation too: they go as text in the input.
-    let input = match serde_json::from_str::<Value>(arguments) {
-        Ok(v @ Value::Object(_)) => v,
-        _ if arguments.trim().is_empty() => json!({}),
-        _ => json!({ "invalid_arguments": arguments }),
-    };
+    // Arguments a model got wrong are part of the conversation too.
+    let input = super::object_input(&function["arguments"]);
     Ok(json!({ "type": "tool_use", "id": call["id"], "name": function["name"], "input": input }))
 }
 
@@ -398,7 +421,7 @@ pub fn message(m: &Value, model: &str, created: u64) -> Value {
             "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
             "thinking" => thinking.push_str(b["thinking"].as_str().unwrap_or_default()),
             "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
-                "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
+                "function": { "name": b["name"], "arguments": arguments_of(&b["input"]) } })),
             _ => {}
         }
     }
@@ -607,7 +630,8 @@ mod tests {
                     { "type": "image_url", "image_url": { "url": "data:image/png;base64,AA", "detail": "low" } }] },
                 { "role": "assistant", "content": null, "reasoning_content": "hm", "tool_calls": [
                     { "id": "c1", "type": "function", "function": { "name": "ls", "arguments": "{\"p\":\".\"}" } },
-                    { "id": "c2", "type": "function", "function": { "name": "ls", "arguments": "{oops" } }] },
+                    { "id": "c2", "type": "function", "function": { "name": "ls", "arguments": "{oops" } },
+                    { "id": "c3", "type": "function", "function": { "name": "ls", "arguments": { "p": ".." } } }] },
                 { "role": "tool", "tool_call_id": "c1", "content": "a.txt" },
                 { "role": "tool", "tool_call_id": "c2", "content": [{ "type": "text", "text": "no" }] },
                 { "role": "user", "content": "and?" } ] });
@@ -644,6 +668,7 @@ mod tests {
             r["messages"][1]["content"][1]["input"]["invalid_arguments"],
             "{oops"
         );
+        assert_eq!(r["messages"][1]["content"][2]["input"]["p"], "..");
         // Both results and the next words are one user message, results first.
         let after = &r["messages"][2]["content"];
         assert_eq!(after[0]["tool_use_id"], "c1");
@@ -830,6 +855,38 @@ mod tests {
         let last = &all[all.len() - 2];
         assert_eq!(last["choices"][0]["finish_reason"], "tool_calls");
         assert_eq!(all[all.len() - 1]["usage"]["total_tokens"], 12);
+    }
+
+    #[test]
+    fn a_whole_reply_keeps_arguments_that_are_not_json_as_they_are() {
+        let m = json!({ "content": [{ "type": "tool_use", "id": "t", "name": "ls", "input": "{\"a\"" }] });
+        let reply = message(&m, "m", 1);
+        let call = &reply["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(call["function"]["arguments"], "{\"a\"");
+    }
+
+    #[test]
+    fn a_pdf_part_is_carried_and_any_other_file_leaves_a_note() {
+        let parts = |file: Value| json!({ "messages": [{ "role": "user", "content": [{ "type": "file", "file": file }] }] });
+        for data in ["data:application/pdf;base64,JVBERi0x", "JVBERi0x"] {
+            let (r, dropped) =
+                request(&parts(json!({ "filename": "a.pdf", "file_data": data }))).unwrap();
+            assert_eq!(
+                r["messages"][0]["content"][0],
+                json!({ "type": "document", "title": "a.pdf", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBERi0x" } })
+            );
+            assert!(dropped.is_empty());
+        }
+        for file in [
+            json!({ "file_id": "file-1" }),
+            json!({ "filename": "a.txt", "file_data": "data:text/plain;base64,aGk=" }),
+            json!({ "file_data": "aGk=" }),
+        ] {
+            let (r, dropped) = request(&parts(file)).unwrap();
+            let text = r["messages"][0]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("cannot be sent"), "{text}");
+            assert_eq!(dropped, ["files"]);
+        }
     }
 
     #[test]

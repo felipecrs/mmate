@@ -308,9 +308,8 @@ impl Names {
         self.0.get(flat).is_some_and(|c| c.custom)
     }
 
-    /// The output item of a call. `arguments` is the JSON text the model wrote; a `custom` tool takes its `input`,
-    /// or all of it from a model that did not follow the schema (a `chat` reply that is not streamed has already
-    /// made `{}` of what is not JSON). A tool the request does not know keeps its name.
+    /// The output item of a call. `arguments` is the text the model wrote; a `custom` tool takes its `input`,
+    /// or all of it from a model that did not follow the schema. A tool the request does not know keeps its name.
     fn item(&self, id: &str, call_id: &str, flat: &str, arguments: &str) -> Value {
         let called = self.0.get(flat);
         let name = called.map_or(flat, |c| c.name.as_str());
@@ -589,16 +588,7 @@ fn left_out(body: &Value, target: &str, out: &mut Gaps) {
                     drop_once(out, "reasoning");
                 }
             }
-            // Arguments that are not JSON go as none.
-            "function_call" => {
-                let arguments = item["arguments"].as_str();
-                if arguments
-                    .is_some_and(|a| serde_json::from_str::<serde::de::IgnoredAny>(a).is_err())
-                {
-                    drop_once(out, "invalid arguments");
-                }
-            }
-            "custom_tool_call" | "additional_tools" => {}
+            "function_call" | "custom_tool_call" | "additional_tools" => {}
             kind @ ("function_call_output" | "custom_tool_call_output" | "agent_message") => {
                 let parts = &item[if kind == "agent_message" {
                     "content"
@@ -705,8 +695,7 @@ pub fn request(body: &Value) -> Value {
                 let input = if kind == "custom_tool_call" {
                     json!({ "input": item["input"] })
                 } else {
-                    serde_json::from_str(item["arguments"].as_str().unwrap_or("{}"))
-                        .unwrap_or_else(|_| json!({}))
+                    super::object_input(&item["arguments"])
                 };
                 let name = flat(
                     item["namespace"].as_str(),
@@ -833,7 +822,7 @@ fn item_of(block: &Value, n: usize, names: &Names) -> Option<Value> {
                 &format!("{}_{n}", names.prefix(flat)),
                 block["id"].as_str().unwrap_or(""),
                 flat,
-                &block["input"].to_string(),
+                &super::chat::arguments_of(&block["input"]),
             )
         }
         _ => return None,
@@ -1243,6 +1232,21 @@ mod tests {
     }
 
     #[test]
+    fn a_calls_arguments_that_are_no_object_stay_in_the_history() {
+        for arguments in ["[1,2]", "\"x\"", "{\"a"] {
+            let r = request(&json!({ "model": "m", "input": [
+                { "type": "function_call", "call_id": "c", "name": "ls", "arguments": arguments }] }));
+            assert_eq!(
+                r["messages"][0]["content"][0]["input"],
+                json!({ "invalid_arguments": arguments })
+            );
+        }
+        let r = request(&json!({ "model": "m", "input": [
+            { "type": "function_call", "call_id": "c", "name": "ls", "arguments": { "p": "." } }] }));
+        assert_eq!(r["messages"][0]["content"][0]["input"], json!({ "p": "." }));
+    }
+
+    #[test]
     fn a_request_sent_as_it_is_keeps_only_what_its_provider_made() {
         let of = |id: &str, enc: &str| json!({ "type": "reasoning", "id": id, "encrypted_content": enc });
         let said = |id: &str| json!({ "type": "message", "role": "assistant", "id": id });
@@ -1334,7 +1338,6 @@ mod tests {
             "verbosity",
             "reasoning effort",
             "image detail",
-            "invalid arguments",
             "description",
             "strict",
             "system images",
@@ -1727,5 +1730,14 @@ mod tests {
         assert_eq!(r["output"][0]["content"][0]["text"], "ok");
         assert_eq!(r["output"][1]["arguments"], "{\"a\":1}");
         assert_eq!(r["usage"]["total_tokens"], 5);
+    }
+
+    #[test]
+    fn a_whole_message_keeps_arguments_that_are_not_json_as_they_are() {
+        let m = json!({ "content": [{ "type": "tool_use", "id": "t", "name": "ls", "input": "{\"a\"" }] });
+        assert_eq!(
+            message(&m, &Names::default())["output"][0]["arguments"],
+            "{\"a\""
+        );
     }
 }

@@ -560,6 +560,7 @@ pub fn prepare(
     if reads_as_claude(p, m) {
         crate::translate::for_anthropic(&mut src);
     }
+    crate::translate::object_inputs(&mut src);
     // What could not be carried is in `translate::gaps`, which the router logs.
     if p.api.translated() {
         crate::translate::unfold_documents(&mut src, p.api, true);
@@ -1015,6 +1016,40 @@ mod tests {
         );
         // Another model behind the same provider may want its thinking back.
         assert_eq!(sent("g"), request["messages"][0]["content"]);
+    }
+
+    #[test]
+    fn every_api_gets_an_object_for_a_calls_input() {
+        let c = cfg(
+            r#"{ "messages": { "provider": "a", "id": "m" }, "chat": { "provider": "o", "id": "m" },
+                 "responses": { "provider": "r", "id": "m" }, "gemini": { "provider": "g", "id": "m" } }"#,
+            r#"}, "r": { "api": "responses", "baseUrl": "http://r/v1", "auth": { "env": "K" } }, "g": { "api": "gemini", "baseUrl": "http://g/v1beta", "auth": { "env": "K" }"#,
+        );
+        let sent = |model: &str, input: Value| {
+            let request = json!({ "model": "x", "messages": [{ "role": "assistant", "content": [
+                { "type": "tool_use", "id": "t", "name": "n", "input": input }] }] });
+            let r = c.resolve(model).unwrap();
+            let body = prepare(&r, &request, &HeaderMap::new(), &env, &no_credential, false).body;
+            let text = |v: &Value| serde_json::from_str::<Value>(v.as_str().unwrap()).unwrap();
+            match model {
+                "messages" => body["messages"][0]["content"][0]["input"].clone(),
+                "chat" => text(&body["messages"][0]["tool_calls"][0]["function"]["arguments"]),
+                "responses" => text(&body["input"][0]["arguments"]),
+                _ => body["contents"][0]["parts"][0]["functionCall"]["args"].clone(),
+            }
+        };
+        let cut = r#"{"path": "build"#;
+        for model in ["messages", "chat", "responses", "gemini"] {
+            for (input, want) in [
+                (json!(cut), json!({ "invalid_arguments": cut })),
+                (json!([1, 2]), json!({ "invalid_arguments": "[1,2]" })),
+                (json!(r#"{"a":1}"#), json!({ "a": 1 })),
+                (Value::Null, json!({})),
+                (json!({ "a": 1 }), json!({ "a": 1 })),
+            ] {
+                assert_eq!(sent(model, input), want, "{model}");
+            }
+        }
     }
 
     #[test]
