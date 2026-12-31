@@ -56,7 +56,7 @@ function blocksOf(content: Part[]): Block[] {
 }
 
 /** The most one image costs on Claude, whatever its size:
- *  https://platform.claude.com/docs/en/build-with-claude/vision#resolution-and-token-cost */
+ *  https://platform.claude.com/docs/en/build-with-claude/vision#evaluate-image-size */
 const IMAGE_TOKENS = 4784
 
 /** An estimate, at four characters a token. An image is not counted by its bytes, which would make it fill any window. */
