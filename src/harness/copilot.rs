@@ -25,6 +25,10 @@ pub fn doctor() -> Check {
 /// The provider name in the file mmate writes: Copilot names a model `mmate/<handle>`.
 const PROVIDER: &str = "mmate";
 
+/// The effort names Copilot 1.0.129 sends an `anthropic` provider as they are. It also knows `minimal`, which it
+/// sends as `high`, and `none`, which turns thinking off and names no effort.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
 /// One model of the router as Copilot's `providers.json` describes it. `family` is the tool-wide
 /// override, for models that set none of their own.
 fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
@@ -47,6 +51,22 @@ fn model_entry(handle: &str, m: &Model, family: Option<&String>) -> Value {
     entry["maxContextWindowTokens"] = c.into();
     if let Some(o) = m.max_output {
         entry["maxOutputTokens"] = o.into();
+    }
+    // A pinned effort is sent whatever Copilot asks for, so there is nothing to choose.
+    if let Some(r) = m.reasoning.as_ref().filter(|r| r.effort.is_none()) {
+        let levels: Vec<&str> = r
+            .levels
+            .iter()
+            .map(String::as_str)
+            .filter(|l| EFFORTS.contains(l))
+            .collect();
+        if !levels.is_empty() {
+            let supports = &mut entry["capabilities"]["supports"];
+            supports["reasoning_effort"] = json!(levels);
+            // Else a model Copilot does not know gets the choice as a thinking budget, which the router does not
+            // turn into an effort for a `chat`, `responses` or `gemini` provider.
+            supports["adaptive_thinking"] = json!("optional");
+        }
     }
     entry
 }
@@ -169,6 +189,30 @@ mod tests {
         assert_eq!(m["capabilities"]["supports"]["vision"], false);
         assert_eq!(models[1]["maxPromptTokens"], crate::config::ASSUMED_CONTEXT);
         assert_eq!(models[1]["name"], "GPT · n");
+    }
+
+    #[test]
+    fn copilot_offers_the_levels_of_a_model_that_it_can_send() {
+        let cfg = Config::parse(
+            r#"{ "sources": { "codex": false }, "providers": { "p": { "api": "chat", "baseUrl": "http://x" } }, "models": {
+                "a": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["none", "minimal", "low", "high", "max", "ultra"] } },
+                "b": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["low", "high"], "effort": "high" } },
+                "c": { "provider": "p", "id": "glm-5", "reasoning": { "levels": ["minimal"] } },
+                "d": { "provider": "p", "id": "glm-5" } } }"#,
+        )
+        .unwrap();
+        let file = providers("http://r", &cfg);
+        let supports = |i: usize| file["models"][i]["capabilities"]["supports"].clone();
+        assert_eq!(
+            supports(0)["reasoning_effort"],
+            json!(["low", "high", "max"])
+        );
+        assert_eq!(supports(0)["adaptive_thinking"], "optional");
+        // A pinned effort, no level Copilot can send, and none listed.
+        for i in 1..4 {
+            assert!(supports(i)["reasoning_effort"].is_null(), "{i}");
+            assert!(supports(i)["adaptive_thinking"].is_null(), "{i}");
+        }
     }
 
     #[test]
