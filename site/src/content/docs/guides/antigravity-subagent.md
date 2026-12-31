@@ -9,6 +9,8 @@ Claude Code, Codex and Copilot CLI can hand a task to [Antigravity CLI](https://
 Antigravity's [terms](https://antigravity.google/terms) (section 6) allow running `agy` as a tool of another harness
 and forbid using it as a model behind one, so mmate never lists Antigravity's models among yours.
 
+The other way round, to run `agy` itself on your models, is [Antigravity CLI](/harnesses/antigravity/).
+
 ## Set up
 
 1. [Install `agy`](https://antigravity.google/docs/install?tab=cli), version 1.6.2 or later, and sign in with
