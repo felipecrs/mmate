@@ -3309,15 +3309,22 @@ pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Durati
         tokio::time::sleep(every).await;
         let now = stamps();
         let edited = now[0] != seen[0];
-        // A file of Codex's caught half way says nothing yet: look again next time.
-        if now == seen || (!edited && !crate::chatgpt::whole()) {
+        // Only the model list changed, and it is caught half way: look again next time.
+        if now == seen || (now[..2] == seen[..2] && !crate::chatgpt::list_whole()) {
+            continue;
+        }
+        let loaded = Config::load(&path);
+        // Written while it was read: read it again next time.
+        if stamps() != now {
             continue;
         }
         seen = now;
-        match Config::load(&path) {
+        match loaded {
             // Codex also writes its files for a new token, and to note when it last asked for the list.
-            Ok(cfg) if !edited && cfg.codex_login == app.cfg().codex_login => {}
+            // After an error, whatever loads is new: it may hold an edit that did not load before.
+            Ok(cfg) if !edited && said.is_empty() && cfg.codex_login == app.cfg().codex_login => {}
             Ok(cfg) => {
+                said.clear();
                 app.reload(cfg);
                 eprintln!("mmate: reloaded {}", path.display());
             }

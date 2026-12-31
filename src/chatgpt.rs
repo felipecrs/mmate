@@ -17,12 +17,12 @@ pub fn files() -> [PathBuf; 2] {
     ["auth.json", "models_cache.json"].map(|name| codex_home().join(name))
 }
 
-/// Whether neither is half written: Codex rewrites them in place.
-pub fn whole() -> bool {
-    files().iter().all(|file| match std::fs::read(file) {
+/// Whether the model list is not half written: Codex rewrites it in place (its login it replaces whole).
+pub fn list_whole() -> bool {
+    match std::fs::read(files()[1].as_path()) {
         Ok(text) => serde_json::from_slice::<serde::de::IgnoredAny>(&text).is_ok(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    })
+    }
 }
 
 /// Whether Codex's login file holds a ChatGPT sign-in. It may hold an API key beside its tokens.
