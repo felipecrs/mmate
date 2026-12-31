@@ -3,7 +3,7 @@
 
 use super::{Check, Harness, Outcome, cli};
 use crate::config::{Config, default_config_path};
-use crate::mcp::{INSTALL_AGY, TIMEOUT};
+use crate::mcp::{INSTALL_AGY, TIMEOUT, recent_enough};
 use crate::{launch, process};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -184,6 +184,9 @@ impl Harness for Antigravity {
         } else {
             Check::fail("agy, the Antigravity CLI, says it is not signed in: run 'agy login'")
         }];
+        if let Err(why) = recent_enough(&agy) {
+            checks.push(Check::fail(why));
+        }
         checks.extend(found().map(|(program, var, name)| {
             if has(program, var) {
                 Check::ok(format!("{name} has the antigravity tools"))

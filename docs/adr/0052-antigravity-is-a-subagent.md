@@ -66,10 +66,23 @@ left a marker:
 The write that run asked for stayed refused, although a `PreToolUse` hook answered `auto_approve`: that decision
 honors explicit rules. The hook had already run a command, so both tools refuse the call.
 
+mmate looks up to the first folder that holds `.git`, which no commit can plant. Without one, up to a `.jj`
+[directory](https://antigravity.google/docs/customization-discovery): a `.jj` file or folder can be committed, and must
+not end the search below git's root.
+
 The list is what Antigravity's [Restricted Mode](https://antigravity.google/docs/workspace-trust) blocks: hooks, MCP
 servers, plugins, custom agents, workflows and `.gemini/config.json`, which sets environment variables (not tried). A
 key to allow a project is left out until someone needs it. An edit run can write such a file itself; the next call is
 refused, and whether a running `agy` loads it was not tried.
+
+### Only this server's own conversations are continued
+
+`--conversation` brings back the folder a conversation was made in. Tried with `agy` 1.6.7: a conversation from project
+A, continued from a clean project B under the read-only rules, ran the `PreToolUse` hook planted in A, although `agy`
+reported B as its `cwd`. The command it then asked for was refused. A conversation can also hold approvals the user gave
+it, which outrank `ask` rules
+([1.6.2](https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md)). So `conversation_id` must be one
+this server returned. It keeps them in memory: after a harness restarts, a new conversation starts.
 
 ### Cancelling ends the run at one stroke
 
@@ -77,7 +90,8 @@ On Windows each run gets a job object of its own, ended as a whole. `taskkill /T
 process first, so in 7 of 10 tries a script whose command it had ended ran its next line before its own turn came. A
 cancelled `build && deploy` could have deployed. On Unix `agy` starts commands in process groups of their own
 ([antigravity-cli#1458](https://github.com/google-antigravity/antigravity-cli/issues/1458)), so a signal to its group
-misses them: the server stops `agy` and each descendant that `ps` lists, then kills them. It does the same when it
+misses them: the server stops `agy` and each of its descendants, read from `/proc` (from `ps` on macOS), then kills
+them. It does the same when it
 gets SIGTERM, SIGINT or SIGHUP. A process that has left its parent is out of reach.
 
 ### Read-only is a set of rules, not `plan` mode
@@ -106,7 +120,8 @@ home whose settings allowed everything:
 `--settings` replaces each list it gives, which is why the rules are `ask`: the user's `deny` rules stay. The cost is
 that their own `ask` rules do not apply to a read-only run. A short line before the prompt tells `agy` it is
 read-only, so that it answers instead of running into a refusal. With exactly the rules above, and no such line,
-`agy` 1.6.7 refused a command and a file write. Refusal of MCP tools, browser actions and URL reads follows the
+`agy` 1.6.7 refused a command and a file write. Before 1.6.2 a saved `allow` rule beat an `ask` rule, so older versions
+are refused. Refusal of MCP tools, browser actions and URL reads follows the
 documented rules and was not tried (headless `agy` said it had no tool to read a URL). `read_url` is there because a
 user's `allow` for it would let a repository send what it reads in an address.
 
@@ -118,7 +133,8 @@ Codex gives up on a tool after 60 seconds by
 [default](https://learn.chatgpt.com/docs/extend/mcp), and `codex mcp add` has no flag for it, so mmate writes
 `tool_timeout_sec` into the table that command made. Copilot CLI takes `--timeout`. Claude Code ends a stdio call
 after [30 minutes without progress](https://code.claude.com/docs/en/mcp), so the server reports each step of `agy`, and
-every minute a quiet one. `agy` itself gets 55 minutes, so that its report arrives before the harness gives up.
+every minute a quiet one. `agy` itself gets 55 minutes, so that its report arrives before the harness gives up. A run
+with no result after 57 is ended, for an `agy` that hangs past its own limit.
 
 ## Consequences
 

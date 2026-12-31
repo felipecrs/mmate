@@ -11,7 +11,8 @@ and forbid using it as a model behind one, so mmate never lists Antigravity's mo
 
 ## Set up
 
-1. [Install `agy`](https://antigravity.google/docs/install?tab=cli) and sign in with `agy login`.
+1. [Install `agy`](https://antigravity.google/docs/install?tab=cli), version 1.6.2 or later, and sign in with
+   `agy login`.
 2. Turn it on in mmate's config:
 
    ```jsonc partial
@@ -37,7 +38,7 @@ Another harness can run `mmate mcp` as a stdio server.
 
 | Tool | What `agy` may do |
 |------|-------------------|
-| `antigravity` | Read. Writing files, running commands, MCP tools, browser actions and fetching URLs are refused. |
+| `antigravity` | Read. Writing files and running commands are refused. Its rules also refuse MCP tools, browser actions and URL fetches, which was not tried. |
 | `antigravity_edit` | Edit files, and run what your [`agy` permissions](https://antigravity.google/docs/permissions?tab=cli) allow: with `always-proceed`, it runs commands without asking. |
 
 They are two tools so that you can allow `antigravity` for good and still be asked before `antigravity_edit`. A
@@ -49,10 +50,15 @@ Both take:
 |----------|------------|
 | `prompt` | The task. `agy` sees nothing of your conversation. |
 | `model` | An id from `agy models`. Without one, `agy` chooses. |
-| `conversation_id` | Continues an earlier run. |
+| `conversation_id` | Continues a run that an earlier answer of the same session named. |
 
-The answer comes back with the conversation id and the tokens used. Cancelling the call, or closing the harness, ends
-`agy` and what it started. mmate never passes `--dangerously-skip-permissions`.
+The answer comes back with the conversation id and the tokens used. mmate never passes
+`--dangerously-skip-permissions`.
+
+Cancelling the call, or closing the harness, ends `agy` and the processes it started. On Linux and macOS, one that
+detached itself, as a daemon does, stays.
+
+A conversation from elsewhere cannot be continued: `agy` would bring back the folder it was made in, with its hooks.
 
 ## Projects mmate refuses
 
@@ -71,5 +77,6 @@ To use `agy` in such a project, run it in a terminal, where it asks first.
 ## Good to know
 
 - `agy` can take from a few seconds to over a minute to answer even a small task.
-- `agy` gets 55 minutes for a call. mmate raises the time Codex and Copilot CLI wait for the tool.
+- `agy` gets 55 minutes for a call, and a run with no answer after 57 is ended. mmate raises the time Codex and Copilot
+  CLI wait for the tool.
 - The harness may ask you to approve a tool before it runs.

@@ -24,6 +24,7 @@ impl Server {
         for sub in ["bin", "home", "project"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
+        std::fs::write(dir.join("bin").join("version"), "1.6.7\n").unwrap();
         let config = dir.join("config.jsonc");
         std::fs::write(
             &config,
@@ -37,7 +38,8 @@ impl Server {
             let _ = sh;
             let agy = dir.join("bin").join("agy.cmd");
             let cmd = cmd.replace('\n', "\r\n");
-            std::fs::write(&agy, format!("@echo off\r\n{cmd}\r\n")).unwrap();
+            let version = "if \"%~1\"==\"--version\" (type \"%~dp0version\" & exit /b 0)";
+            std::fs::write(&agy, format!("@echo off\r\n{version}\r\n{cmd}\r\n")).unwrap();
             agy
         };
         #[cfg(not(windows))]
@@ -45,7 +47,9 @@ impl Server {
             use std::os::unix::fs::PermissionsExt;
             let _ = cmd;
             let agy = dir.join("bin").join("agy");
-            std::fs::write(&agy, format!("#!/bin/sh\ndir=$(dirname \"$0\")\n{sh}\n")).unwrap();
+            let version = "[ \"$1\" = --version ] && exec cat \"$dir/version\"";
+            let script = format!("#!/bin/sh\ndir=$(dirname \"$0\")\n{version}\n{sh}\n");
+            std::fs::write(&agy, script).unwrap();
             std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
             agy
         };
@@ -236,6 +240,20 @@ fn a_task_reaches_agy_and_its_answer_comes_back() {
     );
     assert!(!args.contains("--settings"), "{args}");
     assert!(!server.wrote("stdin.txt").contains("read-only"));
+
+    // A conversation this server did not start: `agy` would bring its folder back.
+    let (text, failed) = server.call(
+        3,
+        "antigravity",
+        json!({"prompt": "go on", "conversation_id": "c-9"}),
+    );
+    assert!(failed && text.contains("conversation_id"), "{text}");
+    assert_eq!(server.wrote("args.txt"), args, "agy ran");
+
+    std::fs::write(server.dir.join("bin").join("version"), "1.6.1\n").unwrap();
+    let (text, failed) = server.call(4, "antigravity", json!({"prompt": "hello"}));
+    assert!(failed && text.contains("1.6.2 or later"), "{text}");
+    assert_eq!(server.wrote("args.txt"), args, "an old agy ran");
 }
 
 #[test]
@@ -287,11 +305,12 @@ fn a_run_that_fails_says_why() {
 }
 
 /// A server with a run that stays: `agy` starts a process that would leave a mark in 5 s, says it has begun, and
-/// waits. Outside Windows that process gets a group of its own, as `agy` gives its commands.
+/// waits. On Windows the shell that started that process is gone by then, so only the run's job still holds it.
+/// Elsewhere the process gets a group of its own, as `agy` gives its commands.
 fn staying(name: &str) -> Server {
     let step = r#"{"event":"step_update","step_update":{"step_index":0,"step_type":"tool"}}"#;
     let cmd = format!(
-        "findstr \"^\" > nul\n> \"%~dp0later.cmd\" echo @ping -n 6 127.0.0.1 ^>nul\n>> \"%~dp0later.cmd\" echo @echo x^> \"%~dp0mark\"\nstart \"\" /b cmd /c \"%~dp0later.cmd\"\necho {step}\nping -n 60 127.0.0.1 > nul"
+        "findstr \"^\" > nul\n> \"%~dp0later.cmd\" echo @ping -n 6 127.0.0.1 ^>nul\n>> \"%~dp0later.cmd\" echo @echo x^> \"%~dp0mark\"\ncmd /c start \"\" /b cmd /c \"%~dp0later.cmd\"\necho {step}\nping -n 60 127.0.0.1 > nul"
     );
     let sh = format!(
         "cat > /dev/null\nperl -e 'setpgrp; exec @ARGV' sh -c ': > \"$0.ready\"; sleep 5; echo x > \"$0\"' \"$dir/mark\" &\nuntil [ -e \"$dir/mark.ready\" ]; do sleep 0.1; done\necho '{step}'\nsleep 60"

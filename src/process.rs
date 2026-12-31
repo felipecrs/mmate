@@ -209,23 +209,52 @@ fn freeze_tree(root: u32) -> Vec<libc::pid_t> {
             unsafe { libc::kill(pid, libc::SIGSTOP) };
         }
         stopped = tree.len();
-        let Ok(listed) = Command::new("ps")
-            .args(["-A", "-o", "pid=", "-o", "ppid="])
-            .output()
-        else {
-            break;
+        let listed = match parents() {
+            Ok(listed) => listed,
+            Err(e) => {
+                eprintln!("mmate: cannot list processes, so agy's commands may live on: {e}");
+                break;
+            }
         };
-        for line in String::from_utf8_lossy(&listed.stdout).lines() {
-            let mut fields = line.split_whitespace().filter_map(|f| f.parse().ok());
-            if let (Some(pid), Some(parent)) = (fields.next(), fields.next())
-                && tree.contains(&parent)
-                && !tree.contains(&pid)
-            {
+        for (pid, parent) in listed {
+            if tree.contains(&parent) && !tree.contains(&pid) {
                 tree.push(pid);
             }
         }
     }
     tree
+}
+
+/// Every process with its parent, from `/proc`: `ps` is not on every Linux, as in a slim container.
+#[cfg(target_os = "linux")]
+fn parents() -> io::Result<Vec<(libc::pid_t, libc::pid_t)>> {
+    let entries = std::fs::read_dir("/proc")?.flatten();
+    Ok(entries
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            // "pid (name) state parent …", where the name may hold anything.
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            let after = stat.rsplit_once(')')?.1;
+            Some((pid, after.split_whitespace().nth(1)?.parse().ok()?))
+        })
+        .collect())
+}
+
+/// Every process with its parent.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parents() -> io::Result<Vec<(libc::pid_t, libc::pid_t)>> {
+    let listed = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()?;
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    Ok(listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map_while(|f| f.parse().ok());
+            Some((fields.next()?, fields.next()?))
+        })
+        .collect())
 }
 
 /// The listener a retiring router passed to this one. `None` when this process was started

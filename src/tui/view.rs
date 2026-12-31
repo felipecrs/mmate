@@ -1090,7 +1090,9 @@ fn setup(f: &mut Frame, area: Rect, app: &App, t: &Theme) {
         .iter()
         .map(|(target, title, _)| {
             let checks = app.setup.get(target).map(Vec::as_slice);
-            Row::new([Cell::from(mark(checks.and_then(worst))), Cell::from(*title)])
+            // A connection that is off has nothing to check: it is not still loading.
+            let found = checks.map(|c| worst(c).unwrap_or(State::Info));
+            Row::new([Cell::from(mark(found)), Cell::from(*title)])
         })
         .collect();
     let mut state = TableState::default();
@@ -1358,6 +1360,7 @@ mod tests {
             "Claude Code plugin",
             "VS Code extension",
             "Shims on the PATH",
+            "Antigravity subagent",
             "argv.json does not list",
             "apply the recommended settings",
         ] {

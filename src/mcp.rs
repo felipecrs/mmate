@@ -6,7 +6,7 @@
 
 use crate::{launch, process};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +21,18 @@ const PRINT_TIMEOUT: Duration = Duration::from_secs(55 * 60);
 
 /// A progress message at least this often: Claude Code ends a stdio call after 30 minutes without one.
 const HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// A run is ended here without a result: past `agy`'s own limit, and before the harness gives up.
+const DEADLINE: Duration = Duration::from_secs(57 * 60);
+
+/// Before 1.6.2 a saved `allow` rule beat the `ask` rules of a read-only run
+/// (<https://github.com/google-antigravity/antigravity-cli/blob/main/CHANGELOG.md>).
+const OLDEST_AGY: [u32; 3] = [1, 6, 2];
+
+/// The conversations this server started. A run may continue only these: `agy` brings back the folder a conversation
+/// was made in, with its hooks, which `runs_code` never sees; and what the user approved in a conversation outranks
+/// the read-only rules.
+static STARTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Where to get `agy`.
 pub const INSTALL_AGY: &str = "https://antigravity.google/docs/install?tab=cli";
@@ -57,6 +69,11 @@ struct Run {
 impl Run {
     fn stop(&mut self) {
         self.cancelled = true;
+        self.end();
+    }
+
+    /// Ends `agy` and what it started.
+    fn end(&mut self) {
         if let Some(child) = &mut self.child {
             process::end(child, self.group.as_ref());
         }
@@ -218,7 +235,7 @@ fn tools() -> Vec<Value> {
                     },
                     "conversation_id": {
                         "type": "string",
-                        "description": "Continues an earlier agy conversation, named by an earlier result.",
+                        "description": "Continues an agy conversation that an earlier result of this session named.",
                     },
                 },
                 "required": ["prompt"],
@@ -249,9 +266,10 @@ fn tools() -> Vec<Value> {
 // TODO: remove once headless agy asks for trust, or skips an untrusted project's hooks and MCP servers, and that
 // version is released: https://github.com/google-antigravity/antigravity-cli/issues/2076
 fn runs_code(folder: &Path) -> Option<PathBuf> {
-    let root = folder
-        .ancestors()
-        .position(|dir| dir.join(".git").exists() || dir.join(".jj").exists());
+    let up_to = |marked: fn(&Path) -> bool| folder.ancestors().position(marked);
+    // A commit can plant a `.jj` folder and never a `.git`, so git's root wins: a `.jj` below it stops nothing.
+    let root =
+        up_to(|dir| dir.join(".git").exists()).or_else(|| up_to(|dir| dir.join(".jj").is_dir()));
     let entry = |folder: PathBuf, wanted: fn(&Path) -> bool| {
         let mut entries = std::fs::read_dir(folder).ok()?.flatten();
         entries.find_map(|e| Some(e.path()).filter(|path| wanted(path)))
@@ -390,6 +408,12 @@ impl Task {
                 path.display()
             ));
         }
+        if let Some(id) = &self.conversation
+            && !lock(&STARTED).contains(id)
+        {
+            return Err("Not run: no earlier result of this session named that conversation_id. agy would bring back the folder it was made in, hooks included. Leave conversation_id out to start a new one.".into());
+        }
+        recent_enough(&agy)?;
         let mut command = process::hidden(self.command(&agy));
         command
             .stdin(Stdio::piped())
@@ -448,37 +472,8 @@ impl Task {
                 }
             }
         });
-        let (mut result, mut step, mut said, mut told) = (None, None, 0u64, Instant::now());
-        // shortcut: a process `agy` leaves behind holding this pipe keeps a run that printed no result open until the
-        // harness cancels it; wait on the child and the pipe together if one ever does.
-        loop {
-            let line = lines.recv_timeout(HEARTBEAT.saturating_sub(told.elapsed()));
-            if line == Err(mpsc::RecvTimeoutError::Disconnected) {
-                break;
-            }
-            let mut what = None;
-            if let Ok(line) = line
-                && let Ok(mut event) = serde_json::from_slice::<Value>(&line)
-            {
-                if event["event"] == "result" {
-                    result = Some(event["result"].take());
-                    break;
-                }
-                let update = &event["step_update"];
-                let index = update["step_index"].as_u64();
-                if index.is_some() && index != step {
-                    step = index;
-                    let name = update["tool_name"]
-                        .as_str()
-                        .or_else(|| update["step_type"].as_str());
-                    what = Some(name.unwrap_or("working").to_string());
-                }
-            }
-            if told.elapsed() >= HEARTBEAT {
-                what.get_or_insert_with(|| "working".into());
-            }
-            let Some(what) = what else { continue };
-            told = Instant::now();
+        let (started, mut said) = (Instant::now(), 0u64);
+        let result = follow(&lines, DEADLINE, |what| {
             // Under the lock: once a cancellation has been read, no more progress goes out.
             let run = lock(run);
             if !progress.is_null() && !run.cancelled {
@@ -489,10 +484,23 @@ impl Task {
                     "params": {"progressToken": progress, "progress": said, "message": format!("agy: {what}")},
                 }));
             }
+        });
+        let late = result.is_none() && started.elapsed() >= DEADLINE;
+        if late {
+            lock(run).end();
         }
         let exit = finish(run);
         match result {
-            Some(result) => report(&result, self.accept_edits),
+            Some(result) => {
+                if let Some(id) = result["conversation_id"].as_str() {
+                    lock(&STARTED).insert(id.to_string());
+                }
+                report(&result, self.accept_edits)
+            }
+            None if late => Err(format!(
+                "agy gave no answer in {} minutes, so it was ended",
+                DEADLINE.as_secs() / 60
+            )),
             None => {
                 let errors = errors
                     .recv_timeout(Duration::from_secs(2))
@@ -507,6 +515,66 @@ impl Task {
             }
         }
     }
+}
+
+/// `Err` says why this `agy` cannot be used: it is older than `OLDEST_AGY`, or does not say what it is.
+pub fn recent_enough(agy: &Path) -> Result<(), String> {
+    let mut command = Command::new(agy);
+    command.arg("--version").stdin(Stdio::null());
+    let out = process::hidden(command)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", agy.display()))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    let said = said.trim();
+    let numbers: Vec<u32> = said.split('.').map_while(|n| n.parse().ok()).collect();
+    if numbers.len() == 3 && numbers[..] >= OLDEST_AGY[..] {
+        return Ok(());
+    }
+    Err(format!(
+        "agy says its version is \"{said}\", and mmate needs 1.6.2 or later: run `agy update`"
+    ))
+}
+
+/// Reads `agy`'s lines up to its result, and tells `say` what it is at: each new step, and once a `HEARTBEAT` that it is
+/// still at it. `None` when `agy` closes its output, or `limit` passes, without a result.
+fn follow(
+    lines: &mpsc::Receiver<Vec<u8>>,
+    limit: Duration,
+    mut say: impl FnMut(&str),
+) -> Option<Value> {
+    let started = Instant::now();
+    let (mut step, mut told) = (None, started);
+    while let Some(left) = limit.checked_sub(started.elapsed()) {
+        let line = lines.recv_timeout(HEARTBEAT.saturating_sub(told.elapsed()).min(left));
+        if line == Err(mpsc::RecvTimeoutError::Disconnected) {
+            break;
+        }
+        let mut what = None;
+        if let Ok(line) = line
+            && let Ok(mut event) = serde_json::from_slice::<Value>(&line)
+        {
+            if event["event"] == "result" {
+                return Some(event["result"].take());
+            }
+            let update = &event["step_update"];
+            let index = update["step_index"].as_u64();
+            if index.is_some() && index != step {
+                step = index;
+                let name = update["tool_name"]
+                    .as_str()
+                    .or_else(|| update["step_type"].as_str());
+                what = Some(name.unwrap_or("working").to_string());
+            }
+        }
+        if told.elapsed() >= HEARTBEAT {
+            what.get_or_insert_with(|| "working".into());
+        }
+        if let Some(what) = what {
+            told = Instant::now();
+            say(&what);
+        }
+    }
+    None
 }
 
 /// Waits a moment for `agy` to end by itself (it saves the conversation after its last line), then ends it.
@@ -603,7 +671,62 @@ fn send(message: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::runs_code;
+    use super::{Task, follow, runs_code};
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn each_tool_runs_agy_with_exactly_these_arguments() {
+        let arguments = json!({"prompt": "p", "model": "m", "conversation_id": "c"});
+        let args = |accept_edits| {
+            let task = Task::new(&arguments, accept_edits).unwrap();
+            let command = task.command(Path::new("agy"));
+            let args = command.get_args().map(|a| a.to_string_lossy().into_owned());
+            args.collect::<Vec<_>>()
+        };
+        let mut expected = vec![
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--no-server",
+            "--mode",
+            "accept-edits",
+            "--print-timeout=3300s",
+            "--model=m",
+            "--conversation=c",
+        ];
+        assert_eq!(args(true), expected);
+        expected.insert(
+            9,
+            r#"--settings={"toolPermission":"request-review","permissions":{"ask":["write_file(*)","command(*)","mcp(*)","execute_url(*)","download_url(*)","read_url(*)"]}}"#,
+        );
+        assert_eq!(args(false), expected);
+    }
+
+    #[test]
+    fn a_run_without_a_result_is_left_at_the_deadline() {
+        let limit = Duration::from_millis(200);
+        let left_at_it = |lines: &mpsc::Receiver<Vec<u8>>| {
+            let started = Instant::now();
+            assert_eq!(follow(lines, limit, |_| {}), None);
+            let took = started.elapsed();
+            assert!(took >= limit && took < Duration::from_secs(10), "{took:?}");
+        };
+        // An `agy` that says nothing, and one that never stops.
+        let (_open, silent) = mpsc::channel();
+        left_at_it(&silent);
+        let (sent, chatty) = mpsc::channel();
+        std::thread::spawn(move || {
+            while sent.send(br#"{"event":"step_update"}"#.to_vec()).is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        left_at_it(&chatty);
+    }
 
     #[test]
     fn project_files_that_run_code_are_found_where_agy_looks() {
@@ -647,6 +770,25 @@ mod tests {
             ".agents/hooks.json",
         ] {
             assert_eq!(planted(ignored), None, "{ignored}");
+        }
+        // A `.jj` that a commit brought does not end the search below git's root: neither a file nor a folder.
+        for planted_marker in ["repo/sub/.jj", "repo/sub/.jj/x"] {
+            let _ = planted(planted_marker);
+            std::fs::create_dir_all(root.join("repo").join(".agents")).unwrap();
+            std::fs::write(root.join("repo/.agents/hooks.json"), "{}").unwrap();
+            assert!(runs_code(&start).is_some(), "{planted_marker}");
+        }
+        // Without git, a `.jj` folder is the root, and a `.jj` file is nothing.
+        for (marker, found) in [("jj/sub/.jj/repo", true), ("jj/sub/.jj", false)] {
+            let _ = std::fs::remove_dir_all(&root);
+            let sub = root.join("jj").join("sub").join("deep");
+            std::fs::create_dir_all(&sub).unwrap();
+            let marker = root.join(marker);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(&marker, "").unwrap();
+            std::fs::create_dir_all(root.join("jj/sub/.agents")).unwrap();
+            std::fs::write(root.join("jj/sub/.agents/hooks.json"), "{}").unwrap();
+            assert_eq!(runs_code(&sub).is_some(), found, "{}", marker.display());
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
