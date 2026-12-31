@@ -248,14 +248,15 @@ pub fn only_server_tools(tools: &[&Value], target: &str, instead: &str) -> Strin
     )
 }
 
-/// A call's argument text as the `input` of a request, which is an object in every API: other text goes inside one,
-/// so nothing the model wrote is lost.
-pub fn object_input(arguments: &str) -> Value {
-    match serde_json::from_str(arguments) {
+/// A call's arguments, as their text or as the value itself, as the `input` of a request, which is an object in every
+/// API: other text goes inside one, so nothing the model wrote is lost.
+pub fn object_input(arguments: &Value) -> Value {
+    let text = chat::arguments_of(arguments);
+    match serde_json::from_str(&text) {
         Ok(input @ Value::Object(_)) => input,
         Ok(Value::Null) => json!({}),
-        _ if arguments.trim().is_empty() => json!({}),
-        _ => json!({ "invalid_arguments": arguments }),
+        _ if text.trim().is_empty() => json!({}),
+        _ => json!({ "invalid_arguments": text }),
     }
 }
 
@@ -267,7 +268,7 @@ pub fn object_inputs(body: &mut Value) {
         let blocks = message.get_mut("content").and_then(Value::as_array_mut);
         for block in blocks.into_iter().flatten() {
             if block["type"] == "tool_use" && !block["input"].is_object() {
-                block["input"] = object_input(&chat::arguments_of(&block["input"]));
+                block["input"] = object_input(&block["input"]);
             }
         }
     }

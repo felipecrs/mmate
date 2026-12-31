@@ -695,7 +695,7 @@ pub fn request(body: &Value) -> Value {
                 let input = if kind == "custom_tool_call" {
                     json!({ "input": item["input"] })
                 } else {
-                    super::object_input(item["arguments"].as_str().unwrap_or_default())
+                    super::object_input(&item["arguments"])
                 };
                 let name = flat(
                     item["namespace"].as_str(),
@@ -1241,6 +1241,9 @@ mod tests {
                 json!({ "invalid_arguments": arguments })
             );
         }
+        let r = request(&json!({ "model": "m", "input": [
+            { "type": "function_call", "call_id": "c", "name": "ls", "arguments": { "p": "." } }] }));
+        assert_eq!(r["messages"][0]["content"][0]["input"], json!({ "p": "." }));
     }
 
     #[test]

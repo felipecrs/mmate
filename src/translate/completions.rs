@@ -145,7 +145,7 @@ fn tool_use(call: &Value) -> Result<Value, String> {
         return Err("only function tool calls are supported".into());
     }
     // Arguments a model got wrong are part of the conversation too.
-    let input = super::object_input(function["arguments"].as_str().unwrap_or_default());
+    let input = super::object_input(&function["arguments"]);
     Ok(json!({ "type": "tool_use", "id": call["id"], "name": function["name"], "input": input }))
 }
 
@@ -630,7 +630,8 @@ mod tests {
                     { "type": "image_url", "image_url": { "url": "data:image/png;base64,AA", "detail": "low" } }] },
                 { "role": "assistant", "content": null, "reasoning_content": "hm", "tool_calls": [
                     { "id": "c1", "type": "function", "function": { "name": "ls", "arguments": "{\"p\":\".\"}" } },
-                    { "id": "c2", "type": "function", "function": { "name": "ls", "arguments": "{oops" } }] },
+                    { "id": "c2", "type": "function", "function": { "name": "ls", "arguments": "{oops" } },
+                    { "id": "c3", "type": "function", "function": { "name": "ls", "arguments": { "p": ".." } } }] },
                 { "role": "tool", "tool_call_id": "c1", "content": "a.txt" },
                 { "role": "tool", "tool_call_id": "c2", "content": [{ "type": "text", "text": "no" }] },
                 { "role": "user", "content": "and?" } ] });
@@ -667,6 +668,7 @@ mod tests {
             r["messages"][1]["content"][1]["input"]["invalid_arguments"],
             "{oops"
         );
+        assert_eq!(r["messages"][1]["content"][2]["input"]["p"], "..");
         // Both results and the next words are one user message, results first.
         let after = &r["messages"][2]["content"];
         assert_eq!(after[0]["tool_use_id"], "c1");
