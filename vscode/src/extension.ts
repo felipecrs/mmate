@@ -71,7 +71,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     (m) => log.error(m),
     () => showStatus(),
   )
-  const models = new ModelProvider(backend)
+  const models = new ModelProvider(backend, (m) => log.warn(m))
   const completions = new CompletionProvider(backend, health)
   const nextEdits = new NextEditProvider(backend, health)
 

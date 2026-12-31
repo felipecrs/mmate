@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { countTokens, request, stream, type Event } from "../../src/convert.ts"
+import { countTokens, refusedThinking, request, stream, withoutThinking, type Event } from "../../src/convert.ts"
 
 const MODEL = { id: "m", maxOutputTokens: 32_000 }
 const sse = (...events: object[]) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")
@@ -48,6 +48,7 @@ test("an SSE stream becomes text, thinking and whole tool calls, even in odd chu
   const events = sse(
     { type: "content_block_start", index: 0, content_block: { type: "thinking" } },
     { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hm" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "SIG" } },
     { type: "content_block_stop", index: 0 },
     { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "ok" } },
     { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "t", name: "ls" } },
@@ -58,7 +59,13 @@ test("an SSE stream becomes text, thinking and whole tool calls, even in odd chu
   )
   for (let i = 0; i < events.length; i += 7) feed(events.slice(i, i + 7))
   feed()
-  expect(got).toEqual([{ thinking: "hm" }, { thinking: "", done: true }, { text: "ok" }, { call: { id: "t", name: "ls", input: { a: 1 } } }])
+  expect(got).toEqual([
+    { thinking: "hm", id: "mmate-0" },
+    { thinking: "", id: "mmate-0", metadata: { signature: "SIG", _completeThinking: "hm" } },
+    { thinking: "", done: true },
+    { text: "ok" },
+    { call: { id: "t", name: "ls", input: { a: 1 } } },
+  ])
   expect(() => stream(() => {})('data: {"type":"error","error":{"message":"boom"}}\n')).toThrow("boom")
 })
 
@@ -133,4 +140,64 @@ test("no call is lost when a stream interleaves its blocks", () => {
   feed(sse(block(0), block(1), { type: "content_block_stop", index: 0 }, { type: "content_block_stop", index: 1 }, { type: "message_stop" }))
   feed()
   expect(got.map((e) => "call" in e && e.call.id)).toEqual(["t0", "t1"])
+})
+
+test("thinking goes back as thinking, with what its provider signed it with, never as the answer", () => {
+  const signed = (signature: string, _completeThinking?: string) => ({ signature, ...(_completeThinking && { _completeThinking }) })
+  const body = request(MODEL, [
+    {
+      role: 2,
+      content: [
+        // Piece by piece, then the signed part with the whole of it, then the end marker.
+        { value: "h", metadata: undefined },
+        { value: "m", metadata: undefined },
+        { value: "", metadata: signed("S1", "hm") },
+        { value: "", metadata: { vscode_reasoning_done: true } },
+        // As the agent host hands a block back: the text as a list.
+        { value: ["so"], metadata: signed("S2", "so") },
+        { value: "", metadata: signed("S3") },
+        { value: "", metadata: { redactedData: "R" } },
+        { value: ["unsigned"], metadata: {} },
+        { value: "answer" },
+      ],
+    },
+  ])
+  expect(body.messages[0]!.content).toEqual([
+    { type: "thinking", thinking: "hm", signature: "S1" },
+    { type: "thinking", thinking: "so", signature: "S2" },
+    { type: "thinking", thinking: "", signature: "S3" },
+    { type: "redacted_thinking", data: "R" },
+    { type: "thinking", thinking: "unsigned", signature: "" },
+    { type: "text", text: "answer" },
+  ])
+})
+
+test("data parts are sent or said to be left out, in a message and in a tool's result", () => {
+  const data = (mimeType: string, text: string) => ({ mimeType, data: new TextEncoder().encode(text) })
+  const content = [data("text/x-json", '{"a":1}'), data("text/markdown", "# hi"), data("application/pdf", "%PDF"), data("application/zip", "PK"), data("stateful_marker", "m\\r"), data("cache_control", "ephemeral"), { value: { node: 1 } }]
+  const sent = [
+    { type: "text", text: '{"a":1}' },
+    { type: "text", text: "# hi" },
+    { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERg==" } },
+    { type: "text", text: "[an attachment was here (application/zip); it cannot be sent to this model]" },
+    { type: "text", text: '{"node":1}' },
+  ]
+  const lost: string[] = []
+  const body = request(MODEL, [{ role: 1, content }, { role: 1, content: [{ callId: "c1", content }] }], {}, (what) => lost.push(what))
+  expect(body.messages[0]!.content.slice(0, 5)).toEqual(sent)
+  expect(body.messages[0]!.content[5]!.content).toEqual(sent)
+  expect(lost).toEqual(["an attachment (application/zip)", "an attachment (application/zip)"])
+})
+
+test("a request refused over its thinking goes again without any", () => {
+  expect(refusedThinking('mmate: 400 {"error":{"message":"Invalid `signature` in `thinking` block. The block is bound to a different conversation."}}')).toBe(true)
+  expect(refusedThinking("mmate: 400 reasoning_content is not supported in input messages")).toBe(true)
+  expect(refusedThinking("mmate: 529 thinking is overloaded")).toBe(false)
+  const body = request(MODEL, [
+    { role: 1, content: [{ value: "hi" }] },
+    { role: 2, content: [{ value: "only thought", metadata: undefined }] },
+    { role: 2, content: [] },
+    { role: 1, content: [{ value: "again" }] },
+  ])
+  expect(withoutThinking(body).messages.map((m) => m.role)).toEqual(["user", "user"])
 })

@@ -5,8 +5,9 @@
 const USER = 1
 const SYSTEM = 3
 
-/** What a message part looks like, by its shape: these are classes in VS Code, plain objects in tests. */
-type Part = { value?: string; callId?: string; name?: string; input?: unknown; content?: Part[]; mimeType?: string; data?: Uint8Array }
+/** What a message part looks like, by its shape: these are classes in VS Code, plain objects in tests. Only a thinking
+ *  part has `metadata`, set or not. */
+type Part = { value?: string | string[] | object; callId?: string; name?: string; input?: unknown; content?: Part[]; mimeType?: string; data?: Uint8Array; metadata?: { [name: string]: unknown } }
 
 export interface ChatMessage {
   role: number
@@ -24,6 +25,7 @@ export interface ChatOptions {
 
 type Block = Record<string, unknown>
 
+const isThinking = (p: Part) => "metadata" in p
 const isText = (p: Part) => typeof p.value === "string"
 const isToolCall = (p: Part) => typeof p.callId === "string" && typeof p.name === "string" && "input" in p
 const isToolResult = (p: Part) => typeof p.callId === "string" && Array.isArray(p.content)
@@ -36,22 +38,62 @@ function base64(data: Uint8Array): string {
   return btoa(chars)
 }
 
-function blocksOf(content: Part[]): Block[] {
+/** The data parts that read as text, by MIME type. */
+const TEXT_DATA = /^text\/|[/+](json|xml|yaml)$/
+
+/** `lost` hears of what cannot be sent. */
+function blocksOf(content: Part[], lost: (what: string) => void): Block[] {
   const blocks: Block[] = []
+  // Thinking not yet in a block. A thinking part comes in pieces, and the signed one that ends them may hold the whole.
+  let thought = ""
+  const flush = (signature: unknown = "", whole: unknown = thought) => {
+    if (whole || signature) blocks.push({ type: "thinking", thinking: whole, signature })
+    thought = ""
+  }
   for (const p of content) {
+    if (isThinking(p)) {
+      // The names Copilot Chat's own Claude provider uses, and the only ones its agent host keeps:
+      // https://github.com/microsoft/vscode/blob/1.151.1/src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.ts
+      const { signature, _completeThinking, redactedData } = p.metadata ?? {}
+      if (redactedData) {
+        flush()
+        blocks.push({ type: "redacted_thinking", data: redactedData })
+      } else {
+        // The agent host hands `value` back as a list.
+        thought += [p.value].flat().join("")
+        if (signature) flush(signature, _completeThinking ?? thought)
+      }
+      continue
+    }
+    flush()
+    const mime = p.mimeType?.split(";")[0]
     if (isToolResult(p)) {
       // Text and images, as the tool returned them. For a model with `vision: false` the router hands them to its
       // `imageModel`, or puts a note in their place (Copilot Chat does that itself for a model with no `imageModel`).
-      const inner = blocksOf(p.content ?? [])
+      const inner = blocksOf(p.content ?? [], lost)
       blocks.push({ type: "tool_result", tool_use_id: p.callId, content: inner.length ? inner : [{ type: "text", text: "" }] })
     } else if (isToolCall(p)) {
       blocks.push({ type: "tool_use", id: p.callId, name: p.name, input: p.input ?? {} })
     } else if (isImage(p)) {
       blocks.push({ type: "image", source: { type: "base64", media_type: p.mimeType, data: base64(p.data!) } })
-    } else if (isText(p) && p.value) {
-      blocks.push({ type: "text", text: p.value })
+    } else if (p.data && mime?.includes("/")) {
+      // Without a slash it is Copilot Chat's own record (`cache_control`, `stateful_marker`), not something said.
+      if (mime === "application/pdf") blocks.push({ type: "document", source: { type: "base64", media_type: mime, data: base64(p.data) } })
+      else if (TEXT_DATA.test(mime)) {
+        const text = new TextDecoder().decode(p.data)
+        if (text) blocks.push({ type: "text", text })
+      } else {
+        lost(`an attachment (${mime})`)
+        blocks.push({ type: "text", text: `[an attachment was here (${mime}); it cannot be sent to this model]` })
+      }
+    } else if (isText(p)) {
+      if (p.value) blocks.push({ type: "text", text: p.value })
+    } else if (p.value) {
+      // A `LanguageModelPromptTsxPart`: a tree of prompt elements, which only reads as text.
+      blocks.push({ type: "text", text: JSON.stringify(p.value) })
     }
   }
+  flush()
   return blocks
 }
 
@@ -64,21 +106,23 @@ export function countTokens(content: string | Part[]): number {
   if (typeof content === "string") return Math.ceil(content.length / 4)
   return content.reduce((sum, p) => {
     if (p.mimeType?.startsWith("image/")) return sum + IMAGE_TOKENS
+    // Its metadata repeats the text, and holds a signature.
+    if (isThinking(p)) return sum + countTokens([p.value].flat().join(""))
     return sum + (isToolResult(p) ? countTokens(p.content!) : countTokens(JSON.stringify(p)))
   }, 0)
 }
 
 /** The request body for `/v1/messages`. */
-export function request(model: { id: string; maxOutputTokens: number }, messages: readonly ChatMessage[], options?: ChatOptions) {
+export function request(model: { id: string; maxOutputTokens: number }, messages: readonly ChatMessage[], options?: ChatOptions, lost: (what: string) => void = () => {}) {
   const out: { role: string; content: Block[] }[] = []
   const system: Block[] = []
   for (const m of messages) {
     if (m.role === SYSTEM) {
-      system.push(...blocksOf(m.content).filter((b) => b.type === "text"))
+      system.push(...blocksOf(m.content, lost).filter((b) => b.type === "text"))
       continue
     }
     const role = m.role === USER ? "user" : "assistant"
-    const content = blocksOf(m.content)
+    const content = blocksOf(m.content, lost)
     if (!content.length) continue
     const last = out.at(-1)
     if (last?.role === role) last.content.push(...content)
@@ -101,9 +145,21 @@ export function request(model: { id: string; maxOutputTokens: number }, messages
   }
 }
 
+/** Whether a provider refused the request over the thinking of earlier turns. A Claude from 5 on does once anything
+ *  before that thinking changed (a tool added, the history summarized), which would end the chat for good:
+ *  https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks */
+export const refusedThinking = (error: string) => /^mmate: (400|422) [\s\S]*(thinking|reasoning)/.test(error)
+
+/** The request with no thinking at all, which every provider of Claude takes. */
+export function withoutThinking(body: ReturnType<typeof request>): ReturnType<typeof request> {
+  const messages = body.messages.map((m) => ({ ...m, content: m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking") }))
+  return { ...body, messages: messages.filter((m) => m.content.length) }
+}
+
 export type Event =
   | { text: string }
-  | { thinking: string; done?: boolean }
+  /** Each block has its own `id`, or the agent host would join two and keep the last one's signature only. */
+  | { thinking: string; id?: string; metadata?: { [name: string]: string }; done?: boolean }
   | { call: { id: string; name: string; input: object } }
 
 /** Why the model stopped before its answer ended. VS Code has no stop reason to hand on, so the user hears it as an error. */
@@ -117,7 +173,7 @@ const CUT: Record<string, string> = {
 export function stream(emit: (e: Event) => void): (chunk?: string) => void {
   let buffer = ""
   const tools = new Map<number, { id: string; name: string; json: string }>()
-  const thinking = new Set<number>()
+  const thinking = new Map<number, { text: string; signature: string }>()
   // A finished tool call waits for what follows it: the call a model was writing when it reached its limit shows as cut
   // only at the end of the message, even when what arrived of it reads as JSON.
   let held: { id: string; name: string; json: string } | undefined
@@ -156,12 +212,19 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
       if (e.type === "content_block_start") {
         release()
         if (e.content_block?.type === "tool_use") tools.set(e.index, { id: e.content_block.id, name: e.content_block.name, json: "" })
-        else if (e.content_block?.type === "thinking") thinking.add(e.index)
+        else if (e.content_block?.type === "thinking") thinking.set(e.index, { text: "", signature: "" })
+        else if (e.content_block?.type === "redacted_thinking") emit({ thinking: "", id: `mmate-${e.index}`, metadata: { redactedData: e.content_block.data } })
       } else if (e.type === "content_block_delta") {
         const d = e.delta
         if (d?.type === "text_delta") emit({ text: d.text })
-        else if (d?.type === "thinking_delta") emit({ thinking: d.thinking })
-        else if (d?.type === "input_json_delta") {
+        else if (d?.type === "thinking_delta") {
+          const t = thinking.get(e.index)
+          if (t) t.text += d.thinking
+          emit({ thinking: d.thinking, id: `mmate-${e.index}` })
+        } else if (d?.type === "signature_delta") {
+          const t = thinking.get(e.index)
+          if (t) t.signature += d.signature
+        } else if (d?.type === "input_json_delta") {
           const t = tools.get(e.index)
           if (t) t.json += d.partial_json
         }
@@ -171,7 +234,14 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
           tools.delete(e.index)
           release()
           held = t
-        } else if (thinking.delete(e.index)) emit({ thinking: "", done: true })
+        }
+        const block = thinking.get(e.index)
+        if (block) {
+          thinking.delete(e.index)
+          // What the provider asks to get back with this thinking, kept in the chat history.
+          if (block.signature) emit({ thinking: "", id: `mmate-${e.index}`, metadata: { signature: block.signature, _completeThinking: block.text } })
+          emit({ thinking: "", done: true })
+        }
       } else if (e.type === "message_delta" || e.type === "message_stop") {
         closed = true
         const cut = CUT[e.delta?.stop_reason]
