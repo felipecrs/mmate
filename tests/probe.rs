@@ -683,10 +683,8 @@ async fn a_base_url_without_its_v1_is_found() {
 
 #[tokio::test]
 async fn a_server_nothing_listens_on_is_told_so() {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    let cfg = config(&format!("http://127.0.0.1:{port}/v1"), "");
+    // Not a port bound and freed, which another test's server could be given.
+    let cfg = config("http://127.0.0.1:1/v1", "");
     let r = probe::battery(cfg, "m", &quick(), &mut |_: probe::Event| {}).await;
     assert_eq!(r.findings.len(), 1);
     let f = find(&r, "reach");

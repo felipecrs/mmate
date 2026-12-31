@@ -38,12 +38,9 @@ impl Env {
                 .await
                 .unwrap()
         });
-        // `doctor` asks the router on `listen.port`: a free one, never yours.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // `doctor` asks the router on `listen.port`: one where none listens, never yours. Not one bound and freed,
+        // which another test's server could be given.
+        let port = 1;
         let dir = std::env::temp_dir().join(format!("mmate-check-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let config = json!({ "listen": { "port": port }, "auditLog": "", "sources": { "codex": false },

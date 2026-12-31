@@ -596,11 +596,8 @@ async fn a_key_in_a_providers_url_never_reaches_the_log_a_dump_or_the_client() {
             .await
             .unwrap()
     });
-    // A port nothing listens on.
-    let dead = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // A port nothing listens on. Not one bound and freed, which another test's server could be given.
+    let dead = "127.0.0.1:1";
     let cfg = Config::parse(
         &json!({ "listen": { "port": 0 }, "auditLog": log, "sources": { "codex": false },
             "providers": {
