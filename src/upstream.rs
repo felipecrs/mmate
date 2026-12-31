@@ -212,6 +212,9 @@ fn set_header(headers: &mut HeaderMap, name: &str, value: &str) {
 /// Whether the request's last message is the agent's own loop (a tool result) and not the user's words. In a
 /// Responses request a tool's output is an item of `input` with no role, and Codex adds a hook's context as a
 /// `developer` message after it or after the prompt.
+///
+/// shortcut: what an agent writes as the user's own message counts as the user's, as Codex's compaction prompt,
+/// its summary and its sub-agent notices do; tell them apart only if a provider bills by it and it shows.
 fn last_message_is_tool_result(request: &Value) -> bool {
     let last = request["messages"].as_array().and_then(|m| m.last());
     let Some(last) = last.or_else(|| {
