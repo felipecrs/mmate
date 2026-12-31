@@ -91,8 +91,9 @@ Their requests are translated for a `chat`, `messages` or `gemini` model; a `res
 - **`tool_search` is not carried**, and is logged as `other tools`. Codex puts MCP tools behind it, and under
   `gpt-5.5` a model reaches them no other way. So [`mmate codex`](/harnesses/codex/#the-model-picker) turns it off
   for every name that a `messages`, `chat` or `gemini` provider answers, and Codex declares your MCP tools and its
-  other deferred tools to the model, all of them with every request. A Codex that reaches the router without
-  `mmate codex` keeps it: under `gpt-5.5` a translated model then has no MCP tools.
+  other deferred tools to the model, all of them with every request. With a ChatGPT sign-in those include the
+  tools of your app connectors, so that provider is sent them too. A Codex that reaches the router without
+  `mmate codex` keeps `tool_search`: under `gpt-5.5` a translated model then has no MCP tools.
 - **Whatever else is not translated** is logged by name: fields such as `client_metadata` (Codex sends it
   with every request), `verbosity` or `previous_response_id`; past items such as `tool_search_call`;
   content such as `input_file`, an image given by `file_id` or an image's `detail`; and `reasoning` that

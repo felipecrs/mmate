@@ -85,8 +85,8 @@ and levels, but never more than Codex gives it: in `native` mode Codex's own mod
 your ChatGPT plan that the plain name already picks is listed once, under that name.
 
 A name that a `messages`, `chat` or `gemini` provider answers has Codex's `tool_search` turned off, so the model
-is given your MCP tools directly. Without that, under `gpt-5.5` it would have none
-([translation](/reference/translation/)).
+is given your MCP tools directly, and with a ChatGPT sign-in your app connectors' tools too. Without that, under
+`gpt-5.5` it would have none ([translation](/reference/translation/)).
 
 `mmate codex` writes the list to `codex-models.json` in its state folder and names it with
 [`-c model_catalog_json`](https://learn.chatgpt.com/codex/model-catalogs), with Codex's own models taken from
