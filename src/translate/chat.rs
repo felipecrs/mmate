@@ -43,7 +43,8 @@ fn text_of(content: &Value) -> String {
     }
 }
 
-fn image_url(block: &Value) -> Option<Value> {
+/// An image, or a document's file, as a chat part.
+fn media_part(block: &Value) -> Option<Value> {
     let src = &block["source"];
     let url = match src["type"].as_str()? {
         "base64" => format!(
@@ -54,7 +55,13 @@ fn image_url(block: &Value) -> Option<Value> {
         "url" => src["url"].as_str()?.to_string(),
         _ => return None,
     };
-    Some(json!({ "type": "image_url", "image_url": { "url": url } }))
+    // Only a base64 one is left a `document` for chat (`unfold_documents`).
+    Some(match block["type"].as_str() {
+        Some("document") => {
+            json!({ "type": "file", "file": { "filename": super::filename(block), "file_data": url } })
+        }
+        _ => json!({ "type": "image_url", "image_url": { "url": url } }),
+    })
 }
 
 /// `part` with the cache marker of `from`, when the provider takes it (`cacheControl`).
@@ -70,22 +77,32 @@ fn text_part(block: &Value, cache: bool) -> Value {
     )
 }
 
-/// The images inside a tool result, as chat image parts. The `tool` role takes text only.
-fn result_images(content: &Value, cache: bool) -> Vec<Value> {
+/// The images and files inside a tool result, as chat parts. The `tool` role takes text only.
+fn result_media(content: &Value, cache: bool) -> Vec<Value> {
     content
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|p| p["type"] == "image")
-        .filter_map(|p| image_url(p).map(|url| with_marker(url, p, cache)))
+        .filter(|p| super::is_media(p))
+        .filter_map(|p| media_part(p).map(|part| with_marker(part, p, cache)))
         .collect()
 }
 
-/// What the `tool` message of a result says: its text, or where its image went.
-fn result_text(result: &Value, has_images: bool) -> String {
+/// `file` when `parts` hold one, else `image`.
+fn media_noun(parts: &[Value]) -> &'static str {
+    match parts.iter().any(|p| p["type"] == "file") {
+        true => "file",
+        false => "image",
+    }
+}
+
+/// What the `tool` message of a result says: its text, or where its image or file went.
+fn result_text(result: &Value, media: &[Value]) -> String {
     let mut content = text_of(&result["content"]);
-    if content.is_empty() && has_images {
-        content = "(the result is an image, in the next message)".into();
+    if content.is_empty() && !media.is_empty() {
+        let what = media_noun(media);
+        let article = if what == "image" { "an" } else { "a" };
+        content = format!("(the result is {article} {what}, in the next message)");
     }
     if result["is_error"] == true && !content.starts_with("Error") {
         content = format!("Error: {content}");
@@ -93,11 +110,11 @@ fn result_text(result: &Value, has_images: bool) -> String {
     content
 }
 
-/// The marker the one text part of a result takes: its own, or that of a part of it that is not an image.
+/// The marker the one text part of a result takes: its own, or that of a part of it that is not an image or a file.
 fn result_mark(result: &Value) -> Option<&Value> {
     std::iter::once(result)
         .chain(result["content"].as_array().into_iter().flatten())
-        .find(|p| p["type"] != "image" && !p["cache_control"].is_null())
+        .find(|p| !super::is_media(p) && !p["cache_control"].is_null())
 }
 
 /// Whether a `cache_control` marker of the request has no place in the chat one: on a tool call or another kind of
@@ -110,18 +127,18 @@ pub(super) fn loses_a_marker(body: &Value) -> bool {
     let tool_lost =
         |t: &Value| marked(t) && !sent.iter().any(|s| s["name"] == t["name"] && marked(s));
     // A `file` source has no chat form.
-    let image_lost = |b: &Value| b["type"] == "image" && marked(b) && image_url(b).is_none();
+    let media_lost = |b: &Value| super::is_media(b) && marked(b) && media_part(b).is_none();
     super::blocks_of(body).any(|b| match b["type"].as_str() {
         Some("text") => false,
-        Some("image") => image_lost(b),
+        Some("image" | "document") => media_lost(b),
         Some("tool_result") => {
-            let images = || !result_images(&b["content"], false).is_empty();
-            result_mark(b).is_some() && result_text(b, images()).is_empty()
+            let media = result_media(&b["content"], false);
+            result_mark(b).is_some() && result_text(b, &media).is_empty()
                 || b["content"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(image_lost)
+                    .any(media_lost)
         }
         Some("tool_addition") => marked(b) || tool_lost(&b["tool"]["definition"]),
         _ => marked(b),
@@ -132,10 +149,16 @@ pub(super) fn loses_a_marker(body: &Value) -> bool {
         .any(tool_lost)
 }
 
-/// The user message that carries the images of tool results, which a `tool` message cannot.
-fn images_message(images: Vec<Value>) -> Value {
-    let mut parts = vec![json!({ "type": "text", "text": "Image from the tool result above:" })];
-    parts.extend(images);
+/// The user message that carries the images and files of tool results, which a `tool` message cannot.
+fn media_message(media: Vec<Value>) -> Value {
+    let what = if media_noun(&media) == "file" {
+        "File"
+    } else {
+        "Image"
+    };
+    let mut parts =
+        vec![json!({ "type": "text", "text": format!("{what} from the tool result above:") })];
+    parts.extend(media);
     json!({ "role": "user", "content": parts })
 }
 
@@ -168,7 +191,7 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         };
         let (mut tools, mut text, mut parts, mut calls, mut reasoning) =
             (vec![], vec![], vec![], vec![], String::new());
-        let mut result_images_of_message = vec![];
+        let mut result_media_of_message = vec![];
         let mut cached = false;
         for b in blocks {
             match b["type"].as_str().unwrap_or("") {
@@ -177,14 +200,16 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
                     cached |= cache && !b["cache_control"].is_null();
                     parts.push(text_part(b, cache));
                 }
-                "image" => parts.extend(image_url(b).map(|url| with_marker(url, b, cache))),
+                "image" | "document" => {
+                    parts.extend(media_part(b).map(|part| with_marker(part, b, cache)))
+                }
                 "thinking" => reasoning.push_str(b["thinking"].as_str().unwrap_or("")),
                 "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
                     "function": { "name": super::short_name(b["name"].as_str().unwrap_or_default()), "arguments": b["input"].to_string() } })),
                 "tool_result" => {
-                    let images = result_images(&b["content"], cache);
-                    let said = result_text(b, !images.is_empty());
-                    result_images_of_message.extend(images);
+                    let media = result_media(&b["content"], cache);
+                    let said = result_text(b, &media);
+                    result_media_of_message.extend(media);
                     let content = match result_mark(b) {
                         Some(from) if cache && !said.is_empty() => {
                             json!([marked(json!({ "type": "text", "text": said }), from)])
@@ -198,18 +223,18 @@ pub fn request(body: &Value, model: &str, cache: bool) -> Value {
         }
         // Tool results come first: they answer the assistant message just before.
         messages.extend(tools);
-        if !result_images_of_message.is_empty() {
-            messages.push(images_message(result_images_of_message));
+        if !result_media_of_message.is_empty() {
+            messages.push(media_message(result_media_of_message));
         }
         if text.is_empty() && parts.is_empty() && calls.is_empty() {
             continue;
         }
-        let has_image = parts.iter().any(|p| p["type"] == "image_url") || cached;
+        let needs_parts = parts.iter().any(|p| p["type"] != "text") || cached;
         let mut msg = Map::new();
         msg.insert("role".into(), json!(role));
         msg.insert(
             "content".into(),
-            if has_image {
+            if needs_parts {
                 Value::Array(parts)
             } else {
                 json!(text.join("\n"))

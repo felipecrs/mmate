@@ -23,7 +23,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Server tools (web search and the like) | Left out and logged; refused when that leaves no tool | Same | Same |
 | `temperature`, `top_p`, `stop_sequences` | Carried | Left out and logged | Carried |
 | `redacted_thinking` and Anthropic's own server-side results | Skipped: they only record work Anthropic did | Same | Same |
-| Documents, search results, any other block type | Refused | Refused | Refused |
+| PDFs (`document` blocks) | Carried as a `file` part | Carried as `input_file` | Carried as `inlineData` |
+| Text documents and search results | Emulated: sent as text, with title and source | Same | Same |
+| Any other block type | Refused | Refused | Refused |
 
 - **`cache_control` markers** on a `chat` provider with `cacheControl: true` go on text, images, tool
   results, tool definitions and the request's own field. A marker on a tool call, on an empty result, or
@@ -34,9 +36,29 @@ translated request, and no feature is dropped silently. Each has one of four fat
   under `dropped`. The exception is a JSON schema or the one-tool-call limit a `chat` provider refuses
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
   use than the error.
-- **Refused** is a 400 that names what it refuses, and nothing is sent to the provider. A conversation
-  with a PDF stops on a `chat` provider instead of losing the PDF. Use a model on the `messages` API
-  for it.
+- **Refused** is a 400 that names what it refuses, and nothing is sent to the provider.
+- **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
+  answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
+  refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
+  under `dropped` and the refusal's status, type, code and parameter under `refusal`, not its message.
+  The refusal may not say why, so any refusal counts: a PDF too large for a provider is left out the same
+  way. Nor does it say which PDF, so one a provider cannot take hides every PDF in the conversation, on
+  every turn. The model knows a file was there and can say it cannot read it. The PDF is tried first every
+  time, so each turn of such a conversation is sent twice, or up to six times when it also asks for a JSON
+  schema and one tool call at a time. A provider that takes the file and ignores it cannot be told apart
+  from one that reads it.
+- **A conversation too long for the model** keeps its PDFs when the refusal is worded as
+  OpenAI, Gemini, llama.cpp, xAI, Moonshot,
+  Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the
+  conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for less output.
+  Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
+  summary request then, so mmate leaves them out as above.
+- **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
+  [no file URL](https://developers.openai.com/api/docs/guides/file-inputs), so a `chat` model gets the URL
+  as text (`URL documents`). One given by `file_id` is in Anthropic's file store, out of reach:
+  `file documents`.
+- **Citations** asked of a document or a search result are not something a translated reply carries, and
+  are logged as `citations`.
 - **Server tools** are those with a `type` of Anthropic's or OpenAI's (`web_search`, `web_fetch`,
   `bash`, `memory` and so on), as none has a translation. A request with nothing but the advisor is
   answered without it.
@@ -118,4 +140,4 @@ Anthropic and OpenAI run web search on their own servers, and a translated reque
   own, and refused when it has none, for a model that is not on a `chat` provider. A `chat` provider
   gets the request as it is.
 
-Documents and web search are not emulated yet.
+Web search is not emulated yet.
