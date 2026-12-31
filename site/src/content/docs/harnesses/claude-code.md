@@ -212,7 +212,7 @@ its features, its model menu lists your models, and no VS Code setting is change
 `claudeProcessWrapper` of your own still applies
 ([ADR 0053](https://github.com/felipecrs/mmate/blob/master/docs/adr/0053-the-shim-goes-inside-the-claude-code-extension.md)).
 
-- When mmate cannot start, the chat shows why and no session starts. [`mmate mode`](#mode)
+- When mmate cannot start, the chat shows why and no session starts. [`mmate mode`](#mode-on-native-or-off)
   applies as in a terminal.
 - An extension update arrives in a new folder, without the shim. The router puts it there within a
   few seconds, while it runs. mmate's VS Code extension (`mmate install vscode`) keeps it running as
