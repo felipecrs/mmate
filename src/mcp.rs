@@ -518,6 +518,7 @@ impl Task {
 }
 
 /// `Err` says why this `agy` cannot be used: it is older than `OLDEST_AGY`, or does not say what it is.
+// shortcut: no time limit here, since `agy` prints its version without a session; bound it if one is seen to hang.
 pub fn recent_enough(agy: &Path) -> Result<(), String> {
     let mut command = Command::new(agy);
     command.arg("--version").stdin(Stdio::null());
