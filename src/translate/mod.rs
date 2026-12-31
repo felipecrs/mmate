@@ -669,6 +669,18 @@ pub fn features(api: Api, cache_markers: bool) -> Vec<(&'static str, &'static st
 mod tests {
     use super::*;
 
+    // The router's way to Claude itself, which no `prepare` is on.
+    #[test]
+    fn claude_gets_an_object_for_a_calls_input() {
+        let mut body = json!({ "messages": [{ "role": "assistant", "content": [
+            { "type": "tool_use", "id": "t", "name": "n", "input": "{\"a" }] }] });
+        for_anthropic(&mut body);
+        assert_eq!(
+            body["messages"][0]["content"][0]["input"],
+            json!({ "invalid_arguments": "{\"a" })
+        );
+    }
+
     #[test]
     fn an_image_by_file_id_is_logged() {
         let file = json!({ "type": "image", "source": { "type": "file", "file_id": "f" } });
