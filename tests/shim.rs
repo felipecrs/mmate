@@ -842,3 +842,67 @@ mod store {
         );
     }
 }
+
+/// The Claude Code extension for VS Code: the router puts the shim in the folder an update adds, until `uninstall`.
+#[test]
+fn the_router_keeps_the_claude_code_extension_routed() {
+    let setup = Setup::new();
+    let extensions = setup.dir.join("extensions");
+    let version = |v: &str| {
+        let dir = extensions.join(format!(
+            "anthropic.claude-code-{v}-x64/resources/native-binary"
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&setup.binary, dir.join(name())).unwrap();
+        dir.join(name())
+    };
+    let kept = |binary: &PathBuf| PathBuf::from(format!("{}.real", binary.display()));
+    let config = setup.dir.join("config.jsonc");
+    std::fs::write(
+        &config,
+        r#"{ "sources": { "codex": false, "opencode": false }, "listen": { "port": 0 } }"#,
+    )
+    .unwrap();
+    let mmate = |args: &[&str]| {
+        let mut command = Command::new(MMATE);
+        command
+            .args(args)
+            .env("MMATE_STATE", &setup.state)
+            .env("MMATE_CONFIG", &config)
+            .env("MMATE_KEYCHAIN", "off");
+        command
+    };
+    let on_extension = |verb: &str| {
+        let mut command = mmate(&[verb, "claude-vscode", "--extensions-dir"]);
+        command.arg(&extensions).output().unwrap()
+    };
+
+    let first = version("1.0.0");
+    let installed = on_extension("install");
+    assert!(installed.status.success(), "{}", report(&installed));
+    assert!(kept(&first).is_file(), "{}", report(&installed));
+
+    let mut router = mmate(&["serve"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let update = version("2.0.0");
+    let started = std::time::Instant::now();
+    while !kept(&update).is_file() && started.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let routed = kept(&update).is_file();
+    let restored = on_extension("uninstall");
+    let after = version("3.0.0");
+    // Longer than the router's five seconds between looks.
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    let _ = router.kill();
+    let _ = router.wait();
+
+    assert!(routed, "the router did not put the shim in the update");
+    assert!(restored.status.success(), "{}", report(&restored));
+    for binary in [first, update, after] {
+        assert!(!kept(&binary).exists(), "{}", report(&restored));
+    }
+}

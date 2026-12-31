@@ -467,7 +467,7 @@ pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>
 
 /// Claude Code's subcommands, which take no `--model`.
 // Not `agents`: it takes a `--model` of its own, and one in front of it was accepted before.
-const CLAUDE_SUBCOMMANDS: [&str; 29] = [
+const CLAUDE_SUBCOMMANDS: [&str; 30] = [
     "accept-program",
     "attach",
     "auth",
@@ -497,6 +497,7 @@ const CLAUDE_SUBCOMMANDS: [&str; 29] = [
     "ultrareview",
     "update",
     "upgrade",
+    "workspace-trust",
 ];
 
 /// Read as subcommands only as the first argument: with an option in front, `stop abc` is a prompt and
@@ -832,6 +833,7 @@ mod tests {
             &["--debug", "agents"],
             &["--desktop"],
             &["--initialize-fields=settings"],
+            &["--setting-sources", "user", "workspace-trust", "--json"],
         ] {
             assert!(!opens_session(&args(a)), "{a:?}");
         }

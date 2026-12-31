@@ -91,12 +91,17 @@ It does the same when something would take the session around mmate: a cloud pro
 of a settings file, `~/.claude.json` or `--settings`, or a cloud switch in your shell
 ([Safeguards](/harnesses/claude-code/#safeguards)).
 
-## The shim in Claude Desktop
+## The shim in Claude Desktop and VS Code
 
 `mmate install desktop` replaces the Claude Code binary that Claude Desktop launches with a copy of
 mmate, keeps the original beside it, and records the copy's size in Desktop's `.payload` file so
 Desktop does not download Claude Code over it ([ADR 0011](https://github.com/felipecrs/mmate/blob/master/docs/adr/0011-desktop-payload-records-the-shim.md)).
 This is the same change you could make by hand. `mmate uninstall desktop` puts both back.
+
+`mmate install claude-vscode` does the same to the binary inside Anthropic's Claude Code extension
+for VS Code, and the router repeats it in each version an update adds
+([ADR 0053](https://github.com/felipecrs/mmate/blob/master/docs/adr/0053-the-shim-goes-inside-the-claude-code-extension.md)).
+`mmate uninstall claude-vscode` puts the originals back and stops the router from doing it.
 
 ## The VS Code extension
 

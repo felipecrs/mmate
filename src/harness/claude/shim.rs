@@ -112,7 +112,7 @@ pub fn stale_record() -> Option<crate::harness::Check> {
     let bin = record()?;
     let version = older_program(&bin, VERSION)?;
     Some(crate::harness::Check::fail(format!(
-        "`mmate install` recorded {}, which is mmate {version}, older than this one ({VERSION}). Fix: run 'mmate install' naming what you use: desktop, plugin, vscode or shims",
+        "`mmate install` recorded {}, which is mmate {version}, older than this one ({VERSION}). Fix: run 'mmate install' naming what you use: desktop, plugin, vscode, claude-vscode or shims",
         bin.display()
     )))
 }
@@ -243,7 +243,7 @@ fn not_outdated(host_port: &str, router: &serde_json::Value, mine: &str) -> Resu
         return Ok(());
     }
     Err(format!(
-        "the router on {host_port} is an older mmate{} than this one ({mine}); run `mmate install` naming what you use (desktop, plugin, vscode or shims), then `mmate restart`",
+        "the router on {host_port} is an older mmate{} than this one ({mine}); run `mmate install` naming what you use (desktop, plugin, vscode, claude-vscode or shims), then `mmate restart`",
         theirs.map(|v| format!(" ({v})")).unwrap_or_default()
     ))
 }
@@ -504,8 +504,8 @@ fn start(
         let profile = profile.map(|(_, profile)| profile);
         // Before the picker's `--settings` goes in front of the command.
         let asks_a_model = !crate::launch::asks_no_model(&rest);
-        // Claude Desktop's picker is a list of its own.
-        if !shim
+        // Claude Desktop's picker is a list of its own; the VS Code extension's comes from Claude Code.
+        if (!shim || env("CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("claude-vscode"))
             && crate::launch::opens_session(&rest)
             && let Err(e) = picker::add_rows(&mut rest, &cfg, &claude_dir(), &state_dir())
         {
@@ -1079,7 +1079,7 @@ pub fn is_shim(path: &Path) -> bool {
             return false;
         }
         let end = kept + n;
-        if buf[..end].windows(marker.len()).any(|w| w == marker) {
+        if memchr::memmem::find(&buf[..end], marker).is_some() {
             return true;
         }
         // Keep the tail, so a marker split between two chunks is still found.

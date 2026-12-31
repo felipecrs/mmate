@@ -4,6 +4,7 @@
 pub mod cases;
 pub mod claims;
 pub mod classifier;
+pub mod extension;
 pub mod fit;
 mod picker;
 pub mod profile;
@@ -73,22 +74,9 @@ impl Harness for Claude {
                 "Claude Desktop: no Claude Code under its folder (Desktop is not installed, or its Code tab was never opened)",
             ));
         }
-        for b in binaries.iter().filter(|b| shim::routes(b)) {
-            if let Ok(bytes) = std::fs::read(shim::original_of(b)) {
-                let gone: Vec<&str> = shim::ENV_NAMES
-                    .into_iter()
-                    // Hundreds of MB: `windows().any()` takes over a second here.
-                    .filter(|name| memchr::memmem::find(&bytes, name.as_bytes()).is_none())
-                    .collect();
-                if !gone.is_empty() {
-                    out.push(Check::fail(format!(
-                        "Desktop's Claude Code {} no longer reads {}, so mmate cannot choose its models. Fix: update mmate",
-                        shim::version_of(b),
-                        gone.join(", ")
-                    )));
-                }
-            }
-        }
+        out.extend(binaries.iter().filter(|b| shim::routes(b)).filter_map(|b| {
+            env_check(b, &format!("Desktop's Claude Code {}", shim::version_of(b)))
+        }));
         if let Some(cfg) = cfg {
             out.push(Check::info(format!(
                 "Claude Code route {} (set with 'mmate mode'; sessions may override)",
@@ -105,6 +93,22 @@ impl Harness for Claude {
         }
         out
     }
+}
+
+/// Whether the original behind a shim still reads every variable mmate sets.
+fn env_check(binary: &Path, label: &str) -> Option<Check> {
+    let bytes = std::fs::read(shim::original_of(binary)).ok()?;
+    let gone: Vec<&str> = shim::ENV_NAMES
+        .into_iter()
+        // Hundreds of MB: `windows().any()` takes over a second here.
+        .filter(|name| memchr::memmem::find(&bytes, name.as_bytes()).is_none())
+        .collect();
+    (!gone.is_empty()).then(|| {
+        Check::fail(format!(
+            "{label} no longer reads {}, so mmate cannot choose its models. Fix: update mmate",
+            gone.join(", ")
+        ))
+    })
 }
 
 /// Whether each of Desktop's Claude Code binaries runs through mmate: two `stat`s each, so cheap
