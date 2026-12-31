@@ -10,7 +10,7 @@ use crate::outside;
 use crate::process;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(unix)]
@@ -176,10 +176,7 @@ fn shared_router_by(
                     // Something else holds the port, whether it says something else, closes, or says nothing for the
                     // whole wait: the router started now could never bind it. A router that exits closes its listener
                     // before its connections, so a port that no longer accepts is free for the next round to take.
-                    None if !started
-                        && refused.is_none()
-                        && TcpStream::connect(&host_port).is_ok() =>
-                    {
+                    None if !started && refused.is_none() && connect(&host_port).is_ok() => {
                         return Err(port_taken(cfg.listen.port));
                     }
                     None => {}
@@ -199,7 +196,9 @@ fn shared_router_by(
             }
             None => {}
         }
-        std::thread::sleep(Duration::from_millis(250));
+        // A router started now listens within tens of milliseconds, so it is first asked sooner.
+        let pause = if started && waits == 0 { 100 } else { 250 };
+        std::thread::sleep(Duration::from_millis(pause));
         waits += 1;
     }
     Err(refused.unwrap_or_else(|| {
@@ -297,10 +296,23 @@ pub fn get(host_port: &str, path: &str) -> Option<serde_json::Value> {
     json(&ask(host_port, path, Duration::from_secs(1))?)
 }
 
+/// `TcpStream::connect`, giving up on each address after 250 ms: on Windows a connect that loopback refuses is tried
+/// again for 2 s. A port that listens is connected to at once, however busy its program is.
+pub fn connect(host_port: &str) -> std::io::Result<TcpStream> {
+    let mut failed = std::io::Error::from(std::io::ErrorKind::AddrNotAvailable);
+    for address in host_port.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, Duration::from_millis(250)) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
 /// What comes back from one tiny blocking GET that reads only 4 KiB: empty when nothing is said within `patience`,
 /// `None` when nothing listens.
 fn ask(host_port: &str, path: &str, patience: Duration) -> Option<Vec<u8>> {
-    let mut stream = TcpStream::connect(host_port).ok()?;
+    let mut stream = connect(host_port).ok()?;
     let _ = stream.set_read_timeout(Some(patience));
     let request = format!("GET {path} HTTP/1.1\r\nhost: {host_port}\r\nconnection: close\r\n\r\n");
     let mut reply = Vec::new();
@@ -330,7 +342,7 @@ pub fn register(host_port: &str) {
     std::thread::spawn(move || {
         let request = format!("GET /__register HTTP/1.1\r\nhost: {host_port}\r\n\r\n");
         loop {
-            if let Ok(mut stream) = TcpStream::connect(&host_port)
+            if let Ok(mut stream) = connect(&host_port)
                 && stream.write_all(request.as_bytes()).is_ok()
             {
                 let mut buf = [0u8; 64];
@@ -1369,6 +1381,22 @@ mod tests {
         let dead_port = dead.local_addr().unwrap().port();
         drop(dead);
         assert_eq!(router_pid(&format!("127.0.0.1:{dead_port}")), None);
+    }
+
+    #[test]
+    fn a_connect_to_nothing_is_given_up_on_soon_and_localhost_finds_its_listener() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(connect(&format!("localhost:{port}")).is_ok());
+        drop(listener);
+        let asked = Instant::now();
+        assert!(connect(&format!("127.0.0.1:{port}")).is_err());
+        // Windows itself would try for 2 s.
+        assert!(
+            asked.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            asked.elapsed()
+        );
     }
 
     /// A newer launcher once reused a 0.14.0 router, which forwarded only the last message of a thread.

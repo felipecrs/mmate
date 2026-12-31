@@ -1007,7 +1007,7 @@ fn stop() -> Result<ExitCode, String> {
     let cfg = load()?;
     let host_port = format!("{}:{}", cfg.listen.host, cfg.listen.port);
     let Some(running) = claude::shim::router_pid(&host_port) else {
-        if std::net::TcpStream::connect(&host_port).is_ok() {
+        if claude::shim::connect(&host_port).is_ok() {
             return Err(claude::shim::port_taken(cfg.listen.port));
         }
         println!("no router runs on {host_port}");
