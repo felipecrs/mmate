@@ -3,6 +3,7 @@
 //! request for a chat provider is passed through as it is, and every other model is reached through this,
 //! with Anthropic as the pivot (ADR 0037).
 
+use super::chat::arguments_of;
 use super::codex::push;
 use serde_json::{Value, json};
 
@@ -398,7 +399,7 @@ pub fn message(m: &Value, model: &str, created: u64) -> Value {
             "text" => text.push_str(b["text"].as_str().unwrap_or_default()),
             "thinking" => thinking.push_str(b["thinking"].as_str().unwrap_or_default()),
             "tool_use" => calls.push(json!({ "id": b["id"], "type": "function",
-                "function": { "name": b["name"], "arguments": b["input"].to_string() } })),
+                "function": { "name": b["name"], "arguments": arguments_of(&b["input"]) } })),
             _ => {}
         }
     }
@@ -830,6 +831,14 @@ mod tests {
         let last = &all[all.len() - 2];
         assert_eq!(last["choices"][0]["finish_reason"], "tool_calls");
         assert_eq!(all[all.len() - 1]["usage"]["total_tokens"], 12);
+    }
+
+    #[test]
+    fn a_whole_reply_keeps_arguments_that_are_not_json_as_they_are() {
+        let m = json!({ "content": [{ "type": "tool_use", "id": "t", "name": "ls", "input": "{\"a\"" }] });
+        let reply = message(&m, "m", 1);
+        let call = &reply["choices"][0]["message"]["tool_calls"][0];
+        assert_eq!(call["function"]["arguments"], "{\"a\"");
     }
 
     #[test]

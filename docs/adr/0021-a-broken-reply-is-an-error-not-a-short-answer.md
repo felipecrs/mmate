@@ -38,3 +38,20 @@ reset, error chunk, garbage, empty, HTML, a `200` that holds an error). Before t
   has started to answer: the client already holds part of the reply.
 - The error text of a failed request names the cause (`connection refused`, `timed out`) but never
   the URL, since a `baseUrl` can carry a key; debug dumps show the URL with its secrets hidden.
+
+## Addendum, 2026-12-31
+
+A reply that was not streamed still turned arguments that are not JSON into `{}`, on the chat and Responses
+translations. They are now the call's `input` as the string they are. The Messages API types `input` as an object, but
+there is no object to give that the model wrote. Claude Code 2.1.358 against a stand-in, with a tool whose arguments are
+all optional:
+
+| Reply holding `{"path": "build` | The tool | What Claude Code sends back |
+|---|---|---|
+| streamed, as `input_json_delta` | not run | `InputValidationError: ... could not be parsed as JSON` |
+| not streamed, `"input": {}` (before) | run with `{}` | its result |
+| not streamed, `"input": "<the text>"` | not run | the same error as streamed |
+| not streamed, `"input": {"invalid_arguments": "<the text>"}` | run with that object | its result |
+
+The wrapper is how a chat client's history keeps such arguments (`translate::completions`), and is wrong in a reply. A
+chat or Codex client gets the text back as its `arguments`, and the judge reads it as `Null`, as for a stream.
