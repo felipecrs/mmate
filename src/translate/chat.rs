@@ -38,8 +38,9 @@ pub fn tool_uses_of(message: &Value) -> Vec<PendingCall> {
 /// they are: `{}` in their place would run the tool with no input. Claude Code parses that text as it does a streamed
 /// call's, and refuses it the same way (ADR 0021).
 pub(super) fn input_of(arguments: &Value) -> Value {
-    let text = arguments.as_str().unwrap_or_default();
-    match serde_json::from_str(text) {
+    // Some providers send the object itself, not its text.
+    let text = arguments_of(arguments);
+    match serde_json::from_str(&text) {
         Ok(input @ Value::Object(_)) => input,
         Ok(Value::Null) => json!({}),
         _ if text.trim().is_empty() => json!({}),
@@ -896,8 +897,12 @@ impl Stream {
                     i
                 }
             };
-            if let Some(args) = c["function"]["arguments"]
+            let arguments = &c["function"]["arguments"];
+            // Some providers send the object itself, not its text.
+            let object = arguments.is_object().then(|| arguments.to_string());
+            if let Some(args) = arguments
                 .as_str()
+                .or(object.as_deref())
                 .filter(|a| !a.is_empty())
             {
                 let call = self.calls.iter_mut().rev().find(|c| c.n == n);
@@ -1787,6 +1792,20 @@ mod tests {
 
 "#);
         assert_eq!(s.pending()[0].input, Value::Null);
+    }
+
+    #[test]
+    fn arguments_sent_as_an_object_are_carried() {
+        let call = json!({ "id": "c", "function": { "name": "ls", "arguments": { "path": "a" } } });
+        let reply = response(
+            &json!({ "choices": [{ "message": { "tool_calls": [call] }, "finish_reason": "tool_calls" }] }),
+            "m",
+        );
+        assert_eq!(reply["content"][0]["input"], json!({ "path": "a" }));
+        let mut s = Stream::new("m", false);
+        let delta = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": call["function"] }] } }] });
+        s.feed(format!("data: {delta}\n\n").as_bytes());
+        assert_eq!(s.pending()[0].input, json!({ "path": "a" }));
     }
 
     #[test]
