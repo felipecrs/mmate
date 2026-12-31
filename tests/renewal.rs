@@ -3,28 +3,41 @@
 //! stand-in programs are set for the whole process.
 
 use axum::Router;
+use axum::extract::Request;
 use mmate::config::Config;
 use mmate::router;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A `name` program that notes each start, takes three seconds and renews nothing, as when signed out or offline.
-fn stand_in(dir: &Path, name: &str) -> PathBuf {
+/// A `name` program that notes each start and takes three seconds. Then it copies `renews.0` over the login
+/// `renews.1`, or with none renews nothing, as when signed out or offline.
+fn stand_in(dir: &Path, name: &str, renews: Option<(&Path, &Path)>) -> PathBuf {
     let starts = dir.join(format!("{name}-starts"));
     let starts = starts.display();
     #[cfg(windows)]
-    let (file, script) = (
-        dir.join(format!("{name}.cmd")),
-        format!(
-            "@echo start>>\"{starts}\"\r\n@%SystemRoot%\\System32\\ping.exe -n 4 127.0.0.1 >nul\r\n@exit /b 1\r\n"
-        ),
-    );
+    let (file, script) = {
+        let then = renews.map_or("@exit /b 1".into(), |(from, to)| {
+            format!("@copy /y \"{}\" \"{}\" >nul", from.display(), to.display())
+        });
+        (
+            dir.join(format!("{name}.cmd")),
+            format!(
+                "@echo start>>\"{starts}\"\r\n@%SystemRoot%\\System32\\ping.exe -n 4 127.0.0.1 >nul\r\n{then}\r\n"
+            ),
+        )
+    };
     #[cfg(unix)]
-    let (file, script) = (
-        dir.join(name),
-        format!("#!/bin/sh\necho start >> '{starts}'\nsleep 3\nexit 1\n"),
-    );
+    let (file, script) = {
+        let then = renews.map_or("exit 1".into(), |(from, to)| {
+            format!("cp '{}' '{}'", from.display(), to.display())
+        });
+        (
+            dir.join(name),
+            format!("#!/bin/sh\necho start >> '{starts}'\nsleep 3\n{then}\n"),
+        )
+    };
     std::fs::write(&file, script).unwrap();
     #[cfg(unix)]
     {
@@ -39,7 +52,11 @@ async fn a_burst_on_an_ended_login_renews_it_once() {
     let home = std::env::temp_dir().join(format!("mmate-renewal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
-    let (codex, claude) = (stand_in(&home, "codex"), stand_in(&home, "claude"));
+    // Codex renews, to a token that ends in 2100; Claude Code does not.
+    let new_token = "x.eyJleHAiOjQxMDI0NDQ4MDB9.y";
+    let (renewed, auth) = (home.join("renewed.json"), home.join("auth.json"));
+    let codex = stand_in(&home, "codex", Some((&renewed, &auth)));
+    let claude = stand_in(&home, "claude", None);
     // SAFETY: the only test of this binary, before anything reads the environment.
     unsafe {
         std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -60,11 +77,24 @@ async fn a_burst_on_an_ended_login_renews_it_once() {
         json!({ "tokens": { "access_token": "x.eyJleHAiOjF9.y" } }),
     );
     write(
+        "renewed.json",
+        json!({ "tokens": { "access_token": new_token } }),
+    );
+    write(
         ".credentials.json",
         json!({ "claudeAiOauth": { "accessToken": "old", "expiresAt": 1 } }),
     );
 
-    let upstream = Router::new().fallback(|| async { "{}" });
+    // What reached the Codex login's provider as `authorization`.
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let upstream = Router::new().fallback(move |request: Request| async move {
+        if request.uri().path() == "/v1/responses" {
+            let token = request.headers()["authorization"].to_str().unwrap();
+            seen.lock().unwrap().push(token.to_owned());
+        }
+        "{}"
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, upstream).await });
@@ -112,7 +142,7 @@ async fn a_burst_on_an_ended_login_renews_it_once() {
     for request in burst {
         request.await.unwrap();
     }
-    // The renewal failed, so the next ones do not try again for a minute.
+    // Codex's login is renewed. Claude Code's renewal failed, so the next request does not try for a minute.
     ask("o").await;
     ask("a").await;
 
@@ -120,5 +150,9 @@ async fn a_burst_on_an_ended_login_renews_it_once() {
         let starts = std::fs::read_to_string(home.join(format!("{name}-starts"))).unwrap();
         assert_eq!(starts.lines().count(), 1, "{name} started: {starts:?}");
     }
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![format!("Bearer {new_token}"); 9]
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -69,8 +69,11 @@ pub fn hidden(mut command: Command) -> Command {
     command
 }
 
-/// Ends a child and everything it started (a launcher that starts the real program, as a version
+/// Ends a child and what it started (a launcher that starts the real program, as a version
 /// manager's shim does, would otherwise leave the program running).
+///
+/// shortcut: on Unix that is the child's process group. What starts a group of its own stays, as each stdio MCP
+/// server of Codex does, with only its closed input to end it; walk the process tree if one is seen to stay.
 pub fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
@@ -92,7 +95,7 @@ pub fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Runs a [`hidden`] child whose output nobody reads, and ends it, with all it started, after `limit`.
+/// Runs a [`hidden`] child whose output nobody reads, and ends it ([`kill_tree`]) after `limit`.
 pub fn run_within(command: Command, limit: std::time::Duration) {
     use std::process::Stdio;
     // No pipes: what the child starts could hold them open after it.
