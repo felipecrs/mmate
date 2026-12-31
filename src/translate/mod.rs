@@ -68,11 +68,15 @@ pub fn drop_audio(body: &mut Value) -> bool {
     })
 }
 
-/// Writes a note where each `file` part of a chat request was, for a provider that refused the request with it. False
-/// when there was none.
-pub fn drop_files(body: &mut Value) -> bool {
+/// Writes a note where a `file` part of a chat request was, for a provider that refused the request with it: with
+/// `pdfs` the PDFs, else those whose data shows they are none. False when there was none of them.
+pub fn drop_files(body: &mut Value, pdfs: bool) -> bool {
     replace_blocks(body, &|b| {
-        (b["type"] == "file").then(|| {
+        let data = b["file"]["file_data"].as_str();
+        // What a URL or a `file_id` names may be a PDF.
+        let other =
+            data.is_some_and(|d| !d.starts_with("http") && completions::pdf_data(d).is_none());
+        (b["type"] == "file" && other != pdfs).then(|| {
             let name = b["file"]["filename"].as_str();
             let what = name.map_or("a file".into(), |n| format!("the file {n}"));
             format!(

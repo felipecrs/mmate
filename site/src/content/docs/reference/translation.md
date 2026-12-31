@@ -59,8 +59,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   and Claude Code compacts the conversation. So does Anthropic's "exceed context limit", on which Claude Code asks for
   less output. Anthropic's "prompt is too long: N tokens > M" is the exception: Claude Code keeps the PDFs in the
   summary request then, so mmate leaves them out as above. A program on
-  [`/v1/chat/completions`](/harnesses/chat-completions/) also gets GitHub Copilot's, LM Studio's, LiteLLM's and z.ai's
-  other wordings as they are, which Claude Code only shows.
+  [`/v1/chat/completions`](/harnesses/chat-completions/) gets that one as it is too, and any refusal that speaks of the
+  context, the input length or too many tokens.
 - **A PDF given by URL** goes to a `responses` or `gemini` provider as its URL. Chat Completions takes
   [no file URL](https://developers.openai.com/api/docs/guides/file-inputs), so a `chat` model gets the URL
   as text (`URL documents`). One given by `file_id` is in Anthropic's file store, out of reach:

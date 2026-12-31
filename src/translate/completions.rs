@@ -75,6 +75,15 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
     )
 }
 
+/// The base64 of a `file_data` that holds a PDF.
+pub(super) fn pdf_data(data: &str) -> Option<&str> {
+    match data.strip_prefix("data:").and_then(|d| d.split_once(',')) {
+        Some((meta, data)) => (meta.split(';').next() == Some("application/pdf")).then_some(data),
+        // Bare base64: `JVBER` is how a PDF's `%PDF` starts.
+        None => data.starts_with("JVBER").then_some(data),
+    }
+}
+
 /// A `file` part as a `document`. Chat Completions takes PDFs only
 /// ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)). Any other file, and a `file_id`,
 /// whose file only OpenAI can read, leaves a note: the program sends it again with every turn, so a refusal would end
@@ -82,13 +91,8 @@ fn image(part: &Value, dropped: &mut Vec<&'static str>) -> Result<Value, String>
 fn file(part: &Value, dropped: &mut Vec<&'static str>) -> Value {
     let file = &part["file"];
     let data = file["file_data"].as_str().unwrap_or_default();
-    let pdf = match data.strip_prefix("data:").and_then(|d| d.split_once(',')) {
-        Some((meta, data)) => (meta.split(';').next() == Some("application/pdf")).then_some(data),
-        // Bare base64: `JVBER` is how a PDF's `%PDF` starts.
-        None => data.starts_with("JVBER").then_some(data),
-    };
     let name = file["filename"].as_str().filter(|n| !n.is_empty());
-    let Some(data) = pdf else {
+    let Some(data) = pdf_data(data) else {
         leave_out(dropped, "files");
         let name = name.map_or(String::new(), |n| format!(" ({n})"));
         let note = format!("[a file was here{name}; it cannot be sent to this model]");

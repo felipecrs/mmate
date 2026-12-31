@@ -26,7 +26,12 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
     // `/deaf` takes no audio, `/bare` neither that nor files, `/shut` nothing. `/llama` and `/openrouter` refuse audio
     // as those do, `/long` says the conversation is too long (in GitHub Copilot's words) and `/broken` is down.
     // `/nofiles` takes no file, `/nodocs` no `document` block (DeepSeek's Messages API), and `/llamacpp` and `/router`
-    // neither chat `file` parts nor audio, as those say it.
+    // neither chat `file` parts nor audio, as those say it. `/pdfonly` takes no other file, `/huge` says the prompt is
+    // too long as Anthropic does, and `/stalls` sends an error whose body never comes.
+    if path.starts_with("/stalls") {
+        let body = Body::from_stream(futures_util::stream::pending::<std::io::Result<String>>());
+        return Response::builder().status(500).body(body).unwrap();
+    }
     let holds = |what: &str| body.to_string().contains(what);
     let audio = holds("input_audio");
     let file = holds(r#""type":"file""#);
@@ -45,6 +50,8 @@ async fn upstream(State(log): State<Log>, req: Request<Body>) -> Response<Body> 
         "llama" if audio => Some((500, "audio input is not supported")),
         "openrouter" if audio => Some((404, "No endpoints found that support input audio")),
         "long" => Some((400, "prompt token count of 9 exceeds the limit of 8")),
+        "pdfonly" if holds("data:text/plain") => Some((400, "no")),
+        "huge" => Some((400, "prompt is too long: 9 tokens > 8 maximum")),
         "broken" => Some((500, "boom")),
         _ => None,
     };
@@ -559,6 +566,10 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         ("broken", "chat", "broken"),
         ("long", "chat", "long"),
         ("shut", "chat", "shut"),
+        ("pdfonly", "chat", "pdfonly"),
+        ("closed", "messages", "shut"),
+        ("huge", "messages", "huge"),
+        ("stalls", "chat", "stalls"),
     ];
     let providers = apis
         .map(|(name, api, path)| {
@@ -569,10 +580,10 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         .join(", ");
     let models = apis
         .map(|(name, ..)| {
-            let fallback = if name == "broken" {
-                r#", "fallback": ["takes"]"#
-            } else {
-                ""
+            let fallback = match name {
+                "broken" => r#", "fallback": ["takes"]"#,
+                "stalls" => r#", "timeoutSeconds": 1, "fallback": ["takes"]"#,
+                _ => "",
             };
             format!(r#""{name}": {{ "provider": "{name}", "id": "{name}"{fallback} }}"#)
         })
@@ -584,9 +595,15 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
     ))
     .unwrap();
     let (router, _handle) = router::spawn(cfg).await.unwrap();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    // A request that hangs fails the test instead of holding it.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap();
     let pdf = json!({ "type": "file", "file": { "filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBE" } });
     let clip = json!({ "type": "input_audio", "input_audio": { "data": "UklG", "format": "wav" } });
+    let txt = json!({ "type": "file", "file": { "filename": "a.txt", "file_data": "data:text/plain;base64,aGk=" } });
     let ask = async |model: &str, content: &[&Value]| {
         // A later turn, the attachments still in its history.
         let body = json!({ "model": model, "messages": [{ "role": "user", "content": content },
@@ -614,6 +631,8 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
     let no_file =
         "[the file a.pdf was here; the provider refused the request with it, so it was left out]";
     let no_pdf = "[a PDF was here; the provider refused the request with it, so it was left out]";
+    let no_txt =
+        "[the file a.txt was here; the provider refused the request with it, so it was left out]";
     // Each model, what the message holds, the requests the providers get and what the last one holds.
     let both = [&clip, &pdf];
     for (model, content, requests, want) in [
@@ -671,6 +690,15 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         ),
         // A 500 that is not about the attachments is for the fallback, which gets them.
         ("broken", &both[..], 2, json!([clip, pdf])),
+        // Another file goes before the PDF.
+        (
+            "pdfonly",
+            &[&txt, &pdf][..],
+            2,
+            json!([text("text", no_txt), pdf]),
+        ),
+        // An error that never ends is timed out, and the fallback asked.
+        ("stalls", &both[..], 2, json!([clip, pdf])),
     ] {
         let (status, got, parts, _) = ask(model, content).await;
         assert_eq!((status, got, parts), (200, requests, want), "{model}");
@@ -679,11 +707,16 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
     let (status, requests, parts, reply) = ask("long", &both[1..]).await;
     assert_eq!((status, requests, parts), (400, 1, json!([pdf])));
     assert!(reply.contains("exceeds the limit of"), "{reply}");
+    let (status, requests, _, reply) = ask("huge", &both[1..]).await;
+    assert_eq!((status, requests), (400, 1));
+    assert!(reply.contains("prompt is too long"), "{reply}");
     // With nothing more to leave out, the refusal is the reply.
     let (status, requests, ..) = ask("shut", &both[1..]).await;
     assert_eq!((status, requests), (400, 2));
     let (status, requests, ..) = ask("shut", &both[..]).await;
     assert_eq!((status, requests), (400, 4));
+    let (status, requests, ..) = ask("closed", &both[1..]).await;
+    assert_eq!((status, requests), (400, 2));
     // Only what a provider then accepted the request without is logged as left out.
     let documents = json!(["documents"]);
     let both_gone = json!(["audio", "documents"]);
@@ -701,27 +734,42 @@ async fn a_refused_file_is_noted_and_costs_no_other_attachment() {
         // The `messages` one's refused request, then the one without the document.
         Value::Null,
         documents,
-        // The one that was down, then its fallback, the long one and the shut ones.
+        // The one that was down, then its fallback.
+        Value::Null,
+        Value::Null,
+        json!(["files"]),
+        // The one that stalled, then its fallback.
+        Value::Null,
+        Value::Null,
+        // The long ones, the shut ones, and the two requests of the closed one.
+        Value::Null,
         Value::Null,
         Value::Null,
         Value::Null,
         Value::Null,
         Value::Null,
     ];
-    let mut dropped = vec![];
+    let mut lines = vec![];
     for _ in 0..50 {
-        dropped = std::fs::read_to_string(&audit)
+        lines = std::fs::read_to_string(&audit)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .map(|l| l["dropped"].clone())
             .collect();
-        if dropped.len() == want.len() {
+        if lines.len() == want.len() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    let dropped: Vec<Value> = lines.iter().map(|l| l["dropped"].clone()).collect();
     assert_eq!(dropped, want);
+    // The retry of a `messages` provider says what it was refused for.
+    let refusals: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["handle"] == "messages")
+        .map(|l| &l["refusal"])
+        .collect();
+    assert_eq!(refusals, [&Value::Null, &json!("400")]);
     let _ = std::fs::remove_file(&audit);
 }
 
