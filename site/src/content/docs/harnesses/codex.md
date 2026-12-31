@@ -14,11 +14,14 @@ Everything after `mmate codex` goes to Codex untouched. After `mmate install shi
 `codex` does the same ([The `claude` CLI](/harnesses/claude-code/#the-claude-cli) has the details), and
 `MMATE_BYPASS=1 codex` runs the real harness without mmate.
 
-Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets the
-request as it is; any other model's request is translated, and the reply comes back as Responses
-events, thinking included. In `on` mode Codex only reaches the router for mmate's models: a model the
-router does not have gets a 404, never a pass-through to OpenAI. [Native](#native-codex-on-its-own-login)
-is the way to use Codex's own models.
+Codex speaks OpenAI Responses to the router. A model whose provider speaks Responses gets Codex's
+request with only your config applied: its id, `body`, `drop`, `replace`, `maxOutput`, `vision: false`,
+`imageModel` and a pinned `effort` (not `instructions`). Codex's `prompt_cache_key` stays its own. `maxOutput`
+only lowers a `max_output_tokens` the request has, and Codex 0.180.0 sends none, so it caps nothing for Codex.
+
+Any other model's request is translated, and the reply comes back as Responses events, thinking included. In `on`
+mode Codex only reaches the router for mmate's models: a model the router does not have gets a 404, never a
+pass-through to OpenAI. [Native](#native-codex-on-its-own-login) is the way to use Codex's own models.
 
 Codex marks nothing for [Anthropic's prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), so the router marks each request to a `messages`
 provider, or to a `chat` provider with `cacheControl: true`. On a Claude model that caches the instructions

@@ -71,9 +71,9 @@ pub fn has_new_image(request: &Value) -> bool {
     })
 }
 
-/// The `type` of an image block of the Messages API, or of an image part of a chat request.
+/// The `type` of an image block of the Messages API, or of an image part of a chat or Responses request.
 fn is_image(kind: &Value) -> bool {
-    kind == "image" || kind == "image_url"
+    kind == "image" || kind == "image_url" || kind == "input_image"
 }
 
 fn strip_images(v: &mut Value) {
@@ -81,7 +81,12 @@ fn strip_images(v: &mut Value) {
         Value::Array(items) => {
             for item in items.iter_mut() {
                 if is_image(&item["type"]) {
-                    let mut note = json!({ "type": "text", "text": "[an image was here; this model cannot read images]" });
+                    let text = if item["type"] == "input_image" {
+                        "input_text"
+                    } else {
+                        "text"
+                    };
+                    let mut note = json!({ "type": text, "text": "[an image was here; this model cannot read images]" });
                     // The client's cache marker stays where the image was.
                     if let Some(mark) = item.get("cache_control") {
                         note["cache_control"] = mark.clone();
@@ -204,9 +209,20 @@ fn set_header(headers: &mut HeaderMap, name: &str, value: &str) {
     }
 }
 
-/// Whether the request's last message is the agent's own loop (a tool result) and not the user's words.
+/// Whether the request's last message is the agent's own loop (a tool result) and not the user's words. In a
+/// Responses request a tool's output is an item of `input` with no role, and Codex adds a hook's context as a
+/// `developer` message after it or after the prompt.
+///
+/// shortcut: what an agent writes as the user's own message counts as the user's, as Codex's compaction prompt,
+/// its summary and its sub-agent notices do; tell them apart only if a provider bills by it and it shows.
 fn last_message_is_tool_result(request: &Value) -> bool {
-    let Some(last) = request["messages"].as_array().and_then(|m| m.last()) else {
+    let last = request["messages"].as_array().and_then(|m| m.last());
+    let Some(last) = last.or_else(|| {
+        let input = request["input"].as_array()?;
+        input
+            .iter()
+            .rfind(|i| i["role"] != "developer" && i["role"] != "system")
+    }) else {
         return false;
     };
     last["role"] != "user"
@@ -224,7 +240,7 @@ fn has_image(request: &Value) -> bool {
             _ => false,
         }
     }
-    any(&request["messages"])
+    any(&request["messages"]) || any(&request["input"])
 }
 
 /// The body as the provider takes it: compressed when the provider asks for it, with the header that says so.
@@ -715,6 +731,50 @@ pub fn prepare_chat(
         headers,
         body,
         api: Api::Chat,
+    }
+}
+
+/// What a Responses provider is sent for a Responses client's request: the client's own body, with what the config
+/// sets for the model and its provider. `instructions` is not added (ADR 0024).
+pub fn prepare_responses(
+    r: &Resolved,
+    mut body: Value,
+    client: &HeaderMap,
+    env: &dyn Fn(&str) -> Option<String>,
+    credential: &dyn Fn(&str) -> Option<String>,
+) -> Prepared {
+    let (p, m) = (r.provider, r.model);
+    let session = session_of(client, Some(&body));
+    let mut headers = headers(client, session.as_deref(), p, env, credential);
+    mark(p, &mut headers, &body);
+    body["model"] = json!(m.id);
+    if !m.vision {
+        strip_images(&mut body);
+    }
+    if let Some(cap) = m.max_output
+        && body["max_output_tokens"].as_u64().is_some_and(|n| n > cap)
+    {
+        body["max_output_tokens"] = json!(cap);
+    }
+    // The client's effort goes as it is; a pinned one wins over it.
+    if let Some(rs) = &m.reasoning
+        && let Some(level) = rs.effort.as_deref()
+        && !(level == "off" && rs.off.is_none())
+    {
+        if let Some(asked) = body.get_mut("reasoning").and_then(Value::as_object_mut) {
+            asked.remove("effort");
+        }
+        apply_reasoning(&mut body, rs, Api::Responses, Some(level));
+    }
+    // Codex chooses its `prompt_cache_key`, or none, apart from its `session-id` header (a reviewer's, a fork's).
+    let own_key = p.session_body.as_deref() == Some("prompt_cache_key");
+    let session = session.filter(|_| !own_key);
+    configure(p, m, &mut body, session.as_deref());
+    Prepared {
+        url: p.url("/responses"),
+        headers,
+        body,
+        api: Api::Responses,
     }
 }
 

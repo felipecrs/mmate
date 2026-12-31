@@ -90,7 +90,8 @@ turn.
 
 ## Codex and other Responses clients
 
-Their requests are translated for a `chat`, `messages` or `gemini` model; a `responses` model gets them as they are.
+Their requests are translated for a `chat`, `messages` or `gemini` model. A `responses` model gets them passed
+through, [with your config applied](/harnesses/codex/).
 
 - **A developer or system message after the model has answered** goes where it was said, as a user message.
   Added to the system prompt, it would make Claude refuse its own earlier thinking.

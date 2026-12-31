@@ -111,7 +111,9 @@ yourself in `auth.header`, `headers` or `systemPrefix` wins. When the token has 
 `claude -p` once so that Claude Code renews it. opencode's Claude Agent models use this credential.
 
 mmate looks up and runs `claude` and `codex` for a renewal from your home folder, so a version that
-only a project pins is not used, also in a shell with `mise activate`.
+only a project pins is not used, also in a shell with `mise activate`. A renewal is a request on your
+plan, so one runs at a time, it is stopped after a minute, and after one that renews nothing mmate
+waits a minute before the next.
 
 ```jsonc
 {
