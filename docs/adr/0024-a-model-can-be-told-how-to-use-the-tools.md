@@ -82,4 +82,5 @@ OpenRouter's `data_collection: deny`, a `replace` rule that redacts, `drop`, `vi
 (`visionHeader`) was not told. All of them apply now, except that a `sessionBody` of `prompt_cache_key` leaves Codex's
 own key, or its absence: Codex 0.180.0 picks it apart from the `session-id` header (a guardian's review, an ephemeral
 fork, a host's own policy). `instructions` is still not added: Codex's prompt was never
-measured with it.
+measured with it. `maxOutput` only lowers a limit that is sent: the Codex login's provider drops
+`max_output_tokens` ([chatgpt.rs](../../src/chatgpt.rs)), and Codex 0.180.0 sends none.
