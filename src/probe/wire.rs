@@ -121,7 +121,7 @@ impl Reply {
     pub fn tokens_per_sec(&self) -> Option<f64> {
         let (out, first) = (self.output_tokens?, self.first_ms?);
         let seconds = self.total_ms.saturating_sub(first) as f64 / 1000.0;
-        (out >= 8 && seconds > 0.2).then(|| out as f64 / seconds)
+        (out >= 8 && seconds > 0.2).then_some(out as f64 / seconds)
     }
 }
 
