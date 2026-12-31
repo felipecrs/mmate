@@ -233,4 +233,14 @@ session store of the router. A feature that needs memory gets an ADR first.
 - Codex 0.180.0 sends no file:
   [`ContentItem`](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) has no
   `input_file`. One from another Responses client is still left out and logged.
-
+- A reply that only mentioned `<tool_call`, `<arg_key>` or `<arg_value>` was taken for a leaked call, so an answer
+  about Qwen's or GLM's format was an error that the harness retried and paid for again. A call let through is lost
+  and a false error is only retried, so such a reply is cleared only when every tag in it is a mention: quoted on its
+  own, named as one (`<tool_call> tag,`), or in code (backticks or a closed fence) whose tags are all paired, or a
+  fence that holds a bare `<tool_call>`. Nothing is flagged that was not before.
+- Rejected: telling a mention from a call by what follows an unquoted tag, or taking all code for a mention; both let
+  cut calls through. Rejected too: judging what is left after hiding mentions by the old rule. That rule looks at the
+  last `<tool_call`, so in a call cut in a parser's source, hiding a later mention made an earlier, closed tag the
+  last one.
+- Gaps: a call that lost its opening and closing tags and holds only mentions passes. The old rule already passed a
+  whole call inside a code fence, and a call cut after an argument that holds `</tool_call>`.
