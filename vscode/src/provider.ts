@@ -1,5 +1,5 @@
 import * as vscode from "vscode"
-import { countTokens, request, stream } from "./convert.ts"
+import { countTokens, request, resend, stream } from "./convert.ts"
 import type { Backend, ModelInfo } from "./mmate.ts"
 
 // The thinking part is a proposed API: without it enabled, thinking is simply not shown.
@@ -47,7 +47,10 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
   readonly onDidChangeLanguageModelChatInformation = this.#changed.event
   models: ModelInfo[] = []
 
-  constructor(readonly router: Backend) {}
+  constructor(
+    readonly router: Backend,
+    readonly warn: (message: string) => void,
+  ) {}
 
   refresh() {
     this.#changed.fire()
@@ -72,11 +75,19 @@ export class ModelProvider implements vscode.LanguageModelChatProvider {
   ): Promise<void> {
     const abort = new AbortController()
     token.onCancellationRequested(() => abort.abort())
-    const res = await this.router.messages(request(model, messages as never, options as never), abort.signal)
+    const body = request(model, messages as never, options as never, (what) => this.warn(`Left out of the request to ${model.id}: ${what}`))
+    const send = (sent: typeof body): Promise<Response> =>
+      this.router.messages(sent, abort.signal).catch((e: Error) => {
+        const again = resend(sent, e.message)
+        if (!again) throw e
+        this.warn(`Sending again to ${model.id} ${again[1]}, after: ${e.message}`)
+        return send(again[0])
+      })
+    const res = await send(body)
     const feed = stream((e) => {
       if ("text" in e) progress.report(new vscode.LanguageModelTextPart(e.text))
       else if ("call" in e) progress.report(new vscode.LanguageModelToolCallPart(e.call.id, e.call.name, e.call.input))
-      else if (ThinkingPart) progress.report(e.done ? new ThinkingPart("", "", { vscode_reasoning_done: true }) : new ThinkingPart(e.thinking))
+      else if (ThinkingPart) progress.report(e.done ? new ThinkingPart("", "", { vscode_reasoning_done: true }) : new ThinkingPart(e.thinking, e.id, e.metadata))
     })
     for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) feed(chunk)
     feed()

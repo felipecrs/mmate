@@ -3220,6 +3220,20 @@ fn refusal_of(status: u16, body: &[u8]) -> String {
     out
 }
 
+/// Takes out of a translated request the reasoning its provider's refusal says it cannot read. False when the
+/// refusal is not that, or nothing was there to take out.
+fn forget_reasoning(api: Api, request: &mut Value, refusal: &str) -> bool {
+    use crate::translate::{codex, gemini};
+    match api {
+        Api::Responses => {
+            codex::unreadable_reasoning(refusal.as_bytes())
+                && !codex::only_its_own(request, true).is_empty()
+        }
+        Api::Gemini => gemini::unreadable_signature(refusal) && gemini::unsign(request),
+        _ => false,
+    }
+}
+
 /// A model served through a translated API: the request is translated on the way out and the
 /// reply on the way back, so Claude Code sees an Anthropic upstream.
 async fn chat_call(
@@ -3282,6 +3296,13 @@ async fn chat_call(
         let wait = res.headers().get("retry-after").cloned();
         let bytes = res.bytes().await.unwrap_or_default();
         let said = String::from_utf8_lossy(&bytes);
+        // Reasoning another model, provider or account signed is unreadable here, and the history is sent again every
+        // turn: the request goes without it. Not remembered, so each later turn is sent twice.
+        if status == StatusCode::BAD_REQUEST && forget_reasoning(p.api, &mut request, &said) {
+            record.refusal = Some(refusal_of(status.as_u16(), &bytes));
+            left_out.push("another model's thinking");
+            continue;
+        }
         // A conversation that is too long is not for mmate to mend: the harness shortens it.
         let long = overflowed(&said);
         let optional = OPTIONAL

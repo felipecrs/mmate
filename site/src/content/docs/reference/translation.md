@@ -17,7 +17,7 @@ translated request, and no feature is dropped silently. Each has one of four fat
 | Images inside a tool result | Emulated: sent in a user message after the result | Same | Carried, which Gemini 3 and later take |
 | Images given by `file_id` | Left out and logged | Same | Same |
 | Images given by URL | Carried | Carried | Carried when the URL ends in `.png`, `.jpg`, `.jpeg` or `.webp`, else left out and logged |
-| Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature | Carried as [thought signatures](#gemini); another model's thinking is left out and logged |
+| Thinking history | Emulated: sent as reasoning text, with no signature | Carried: encrypted reasoning travels in the thinking block's signature; another model's thinking is left out and logged | Carried as [thought signatures](#gemini); another model's thinking is left out and logged |
 | `cache_control` markers | Carried with `cacheControl: true`, else left out and logged | Left out and logged | Same |
 | `top_k` | Left out and logged | Left out and logged | Carried |
 | Server tools (web search and the like) | Left out and logged; refused when that leaves no tool | Same | Same |
@@ -37,6 +37,9 @@ translated request, and no feature is dropped silently. Each has one of four fat
   with a 400 (DeepSeek takes no schema): the request is sent again without it, as the reply is more
   use than the error.
 - **Refused** is a 400 that names what it refuses, and nothing is sent to the provider.
+- **Reasoning another provider or account signed** (you switched in the middle of a conversation) gets a 400 from a
+  `responses` provider (`encrypted content`) or a `gemini` one (`thought signature`). mmate sends the request again
+  without it and logs `another model's thinking` under `dropped`.
 - **A provider that takes no files** ([Ollama](https://docs.ollama.com/api/openai-compatibility), for one)
   answers a PDF with an error, and the PDF is sent again with every turn. So when a request with one is
   refused (400, 413, 415 or 422), mmate sends it again with a note where the PDF was, logs `documents`
@@ -47,6 +50,8 @@ translated request, and no feature is dropped silently. Each has one of four fat
   time, so each turn of such a conversation is sent twice, or up to six times when it also asks for a JSON
   schema and one tool call at a time. A provider that takes the file and ignores it cannot be told apart
   from one that reads it.
+- **The VS Code extension** sends a refused PDF again as a note too, for a `messages` provider and without a router,
+  and leaves out earlier thinking a provider refuses. Both are logged in its output channel.
 - **A conversation too long for the model** keeps its PDFs when the refusal is worded as
   OpenAI, Gemini, llama.cpp, xAI, Moonshot,
   Alibaba, Groq or Amazon Bedrock word it: it reaches the harness as it is, and Claude Code compacts the
@@ -158,10 +163,10 @@ included.
 
 Anthropic and OpenAI run web search on their own servers, and a translated request cannot carry it.
 
-- **Claude Code's `WebSearch` fails** on a `chat`, `responses` or `gemini` model, with the reason in the tool
-  result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
+- **Claude Code's `WebSearch` fails** when its search reaches a `chat`, `responses` or `gemini` model, with the reason
+  in the tool result. Claude Code asks for a search in a request of its own, whose only tool is Anthropic's.
   Without that tool the model answers from memory and Claude Code takes the answer for search results.
-  To search, use a model on the `messages` API whose provider runs it, or a search tool of your own
+  To search, [name the model that searches](/harnesses/claude-code/#web-search), or use a search tool of your own
   (an MCP server). A `fallback` list does not help: the refusal does not move to the next model, and a
   fallback on another API refuses the search in place of the first model's error.
 - **Codex's `web_search`** goes with its own tools, so it is left out and logged. A request with no

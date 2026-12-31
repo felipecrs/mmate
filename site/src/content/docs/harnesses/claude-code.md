@@ -83,7 +83,7 @@ profiles. `mmate run` adds `--model` for the profile's `model` (unless you name 
 
 - The profile's model answers every Claude model the session asks for, including the ones Claude Code picks by itself:
   subagents, agent definitions that name a full Claude id, background requests and web search (which fails on a model
-  that is not on the `messages` API, see [Web search](/reference/translation/#web-search)). `models` lists the
+  that is not on the `messages` API, see [Web search](#web-search)). `models` lists the
   exceptions, by alias (`haiku`, `sonnet`, `opus`, `fable`) or Claude model id. Names of your models stay as asked, so `/model`
   can still switch to another of them. A name that starts with `claude-` counts as a Claude id even when it is a key of
   `models`, unless `profiles.<name>.models` lists it.
@@ -283,6 +283,31 @@ running session to `native` does not widen it, so start a new session to get the
 of yours takes its window from the same model of its provider when discovery or opencode lists it (Anthropic,
 OpenRouter and Gemini report it). One nobody knows is assumed to have 128,000 tokens (`mmate models`
 shows it as `~128000`): set `context` on it if it has more.
+
+## Web search
+
+Claude Code's `WebSearch` is a request of its own, whose only tool is Anthropic's search. By default it goes to the
+model that asked for the search, or to Claude Haiku: a flag Anthropic sets from its servers decides which. A model on a
+`chat`, `responses` or `gemini` API cannot run it, so the search fails ([why](/reference/translation/#web-search)).
+
+To be sure where it goes, name the model that searches with
+[`CLAUDE_CODE_WEB_SEARCH_MODEL`](https://code.claude.com/docs/en/env-vars) (Claude Code 2.1.349 and later), in your
+shell or in `settings.json`:
+
+```json
+{ "env": { "CLAUDE_CODE_WEB_SEARCH_MODEL": "haiku" } }
+```
+
+- A Claude name (`haiku`, `sonnet`, a full id), the default Haiku included, goes to Claude and spends your Claude
+  account. When `claude.models` maps that family, or in a [`mmate run`](#profiles) session, it goes to your model
+  instead, which has to be able to search.
+- A name of your own [models](/models/), on a `messages` provider that runs the search, goes to that provider, in a
+  profile session too.
+- `inherit` keeps the search on the model that asked for it, never on the default Haiku. Use it when that model can
+  search.
+
+Claude Code ignores a model that your
+[`availableModels`](https://code.claude.com/docs/en/model-config#restrict-model-selection) setting blocks.
 
 ## The band
 
