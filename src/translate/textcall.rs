@@ -71,6 +71,33 @@ pub fn opening(text: &str, from: usize) -> Option<usize> {
         })
 }
 
+/// Whether the tag at `at` in `text` is code the model shows, not one it wrote: in a fenced block, or in a
+/// [code span](https://spec.commonmark.org/0.31.2/#code-spans) of its line. A fence the reply leaves open hides
+/// nothing: a call cut short after a stray one would pass.
+pub(super) fn shown_as_code(text: &str, at: usize) -> bool {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let line = text[start..].split('\n').next().unwrap_or_default();
+    let mut runs: Vec<std::ops::Range<usize>> = vec![];
+    for (i, _) in line.match_indices('`') {
+        match runs.last_mut().filter(|run| run.end == i) {
+            Some(run) => run.end += 1,
+            None => runs.push(i..i + 1),
+        }
+    }
+    // A run opens a span that the next run of its length closes; with none, it is only backticks.
+    let mut next = 0;
+    while let Some(open) = runs.get(next) {
+        next += 1;
+        if let Some(n) = runs[next..].iter().position(|r| r.len() == open.len()) {
+            if (open.end..runs[next + n].start).contains(&(at - start)) {
+                return true;
+            }
+            next += n + 1;
+        }
+    }
+    in_fence(&text[..at]) && !in_fence(text)
+}
+
 /// Whether `before` ends inside a [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks): only
 /// its own character, at least as many of them and nothing else, closes one.
 fn in_fence(before: &str) -> bool {

@@ -195,3 +195,13 @@ session store of the router. A feature that needs memory gets an ADR first.
   - It is decided on the body as it is sent, after the config's `body` and `drop`. A `thinking` of the config's, or of a
     reasoning setup, keeps its type and gets the `display` if it has none. `disabled` and `between_tools` refuse one, so
     the summary is logged instead, as it is with `"drop": ["thinking"]`.
+
+## Addendum, 2026-12-31
+
+- A reply that only mentioned `<tool_call`, `<arg_key>` or `<arg_value>` was taken for a leaked call, inside a code
+  fence too, so an answer about Qwen's or GLM's format was an error that the harness retried and paid for again. A tag
+  in a closed code fence or a code span is now a mention, and so is one followed by prose. An unclosed `<tool_call`
+  counts when the reply is cut at it, or JSON, a tag or a tool's name glued to it follows; an argument tag with no
+  `<tool_call` before it, when more of a call or the end of the reply follows. A reply that ends in `</tool_call>` is
+  still a leak. Code formatting inside a call's own arguments does not count. A fence that is never closed hides
+  nothing, since a call cut short after a stray one would otherwise pass.
