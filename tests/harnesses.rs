@@ -108,7 +108,7 @@ struct Harness {
 
 fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
     let path = |p: &str| dir.join(p).display().to_string();
-    for sub in ["claude", "codex", "copilot"] {
+    for sub in ["claude", "codex", "copilot", "agy"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     // The file `mmate copilot` writes for Copilot CLI, with the address of the router.
@@ -119,6 +119,10 @@ fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
             "maxPromptTokens": 200000, "maxContextWindowTokens": 200000 }],
     });
     std::fs::write(dir.join("providers.json"), providers.to_string()).unwrap();
+    // The settings `mmate agy` adds for a model of yours.
+    let agy = json!({ "modelProvider": "gemini", "customModelsConfig": { "customModels": { "standin": {
+        "modelName": "gemini-api://standin", "label": "standin", "maxTokens": 200000,
+        "toolFormatterType": "TOOL_FORMATTER_TYPE_NONE" } } } });
     let codex = |kv: &str| vec!["-c".to_string(), kv.to_string()];
     vec![
         Harness {
@@ -168,6 +172,32 @@ fn harnesses(url: &str, dir: &Path) -> Vec<Harness> {
             env: vec![
                 ("COPILOT_HOME", path("copilot")),
                 ("COPILOT_PROVIDERS_CONFIG", path("providers.json")),
+            ],
+        },
+        Harness {
+            name: "agy",
+            command: "agy",
+            args: [
+                "--no-server",
+                "--settings",
+                &agy.to_string(),
+                "--model",
+                "standin",
+                "-p",
+                "say ok",
+            ]
+            .map(String::from)
+            .to_vec(),
+            // Its own home, so no sign-in or setting of yours is read.
+            env: vec![
+                ("GEMINI_API_KEY", "harness".into()),
+                ("GOOGLE_GEMINI_BASE_URL", url.to_string()),
+                // Else `agy` replaces itself in your install, even from another home.
+                ("AGY_CLI_DISABLE_AUTO_UPDATE", "true".into()),
+                ("HOME", path("agy")),
+                ("USERPROFILE", path("agy")),
+                ("APPDATA", path("agy")),
+                ("LOCALAPPDATA", path("agy")),
             ],
         },
     ]

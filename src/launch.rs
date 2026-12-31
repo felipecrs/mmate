@@ -196,7 +196,7 @@ pub fn bypass_env() -> bool {
 }
 
 /// The harnesses a PATH shim can stand in for.
-pub const SHIM_TOOLS: [&str; 3] = ["claude", "codex", "copilot"];
+pub const SHIM_TOOLS: [&str; 4] = ["claude", "codex", "copilot", "agy"];
 
 /// Where the launcher for `harness` is. On Windows it is a program: Git Bash and a program that starts `claude` pass
 /// over a `.cmd`, and cmd.exe reads a `.cmd`'s arguments as batch text (ADR 0042).
@@ -287,7 +287,7 @@ pub fn missing_shims() -> Vec<&'static str> {
         .collect()
 }
 
-/// PATH shims, so typing `claude`, `codex` or `copilot` runs it under mmate.
+/// PATH shims, so typing `claude`, `codex`, `copilot` or `agy` runs it under mmate.
 pub struct Shims;
 
 impl crate::harness::Harness for Shims {
@@ -303,7 +303,7 @@ impl crate::harness::Harness for Shims {
         if found.is_empty() {
             return vec![crate::harness::Outcome {
                 target: "shims".into(),
-                result: Err("none of claude, codex and copilot is on the PATH".into()),
+                result: Err("none of claude, codex, copilot and agy is on the PATH".into()),
             }];
         }
         found
@@ -437,7 +437,10 @@ pub fn start(harness: &str) -> (PathBuf, Option<(crate::config::Config, String)>
         );
         std::process::exit(127)
     };
-    if bypassed(harness) {
+    // `agy`'s native route is its own Google sign-in, which needs nothing from mmate: it runs as it is.
+    if bypassed(harness)
+        || harness == "agy" && crate::mode::at_launch(harness) == crate::mode::Mode::Native
+    {
         return (real, None);
     }
     // A harness without a native route fails with the reason, not by running on your models.

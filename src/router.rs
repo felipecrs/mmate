@@ -1689,6 +1689,10 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     // Through the proxy to api.anthropic.com, these are Anthropic's to answer.
     if req.uri().host() != Some("api.anthropic.com") {
+        // Google's Gemini API, which `agy` speaks. All of it: passed on, the request would take its key to Anthropic.
+        if path == "/v1beta" || path.starts_with("/v1beta/") {
+            return gemini_call(app, req).await;
+        }
         let bare = path.trim_end_matches('/');
         // Every method: a browser's preflight must not be passed on to Anthropic, which might allow it.
         if matches!(bare, "/v1/chat/completions" | "/chat/completions") {
@@ -1897,6 +1901,11 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
     }
     let mut record = Record::new(&app, &parts.method, &path, model.clone());
     record.harness = harness_of(&parts.headers, false);
+    // `agy`'s own model name, which the request no longer holds.
+    if let Some(FromGemini(asked)) = parts.extensions.get() {
+        record.harness = Some("agy");
+        record.model = Some(asked.clone());
+    }
     record.moves = parts.extensions.get::<limit::Moves>().is_some();
     record.session = claude_session(&parts.headers);
     record.effort = parsed["output_config"]["effort"]
@@ -2027,6 +2036,16 @@ async fn serve(State(app): State<Arc<App>>, req: Request<Body>) -> Response<Body
         }
         record.dropped = gaps.dropped;
         record.dropped.extend(client.dropped);
+        if parts.extensions.get::<FromGemini>().is_some() && effort_lost(&parsed, &r) {
+            record.dropped.push("reasoning_effort");
+        }
+    }
+    // `agy` always asks for 65,536 tokens, which a provider may refuse when nothing says its model writes that many.
+    if parts.extensions.get::<FromGemini>().is_some()
+        && r.model.max_output.is_none()
+        && parsed["max_tokens"].as_u64() > Some(DEFAULT_MAX_TOKENS)
+    {
+        parsed["max_tokens"] = json!(DEFAULT_MAX_TOKENS);
     }
     if crate::upstream::reads_as_claude(r.provider, r.model) {
         record
@@ -2603,6 +2622,135 @@ struct Unmarked;
 #[derive(Clone)]
 struct Summarized;
 
+/// The output limit asked for an `agy` request when nothing says what its model takes: what Claude Code asks for, and
+/// what the Codex and chat fronts send when their client gives none.
+const DEFAULT_MAX_TOKENS: u64 = 32_000;
+
+/// A request translated from a Gemini one, with the model name it asked for.
+#[derive(Clone)]
+struct FromGemini(String);
+
+/// A Gemini `generateContent` call, as `agy` makes it: it goes through the Messages path, whatever the model's
+/// provider speaks, and the reply comes back as Gemini's (ADR 0051).
+async fn gemini_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
+    use crate::translate::generate_content as gemini;
+    let (parts, body) = req.into_parts();
+    let fail = |status: StatusCode, message: &str| {
+        let message = format!("mmate: {message}");
+        json_response(status, &gemini::error(status.as_u16(), &message))
+    };
+    let call = parts
+        .uri
+        .path()
+        .strip_prefix("/v1beta/models/")
+        .and_then(|p| p.rsplit_once(':'))
+        .filter(|(_, action)| matches!(*action, "generateContent" | "streamGenerateContent"));
+    let Some((asked, action)) = call.filter(|_| parts.method == Method::POST) else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not served here; POST /v1beta/models/<model>:generateContent or :streamGenerateContent",
+        );
+    };
+    let asked = crate::auth::unescape(asked);
+    let streaming = action == "streamGenerateContent";
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return fail(StatusCode::BAD_REQUEST, "cannot read the request body");
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return fail(StatusCode::BAD_REQUEST, "request body is not JSON");
+    };
+    let cfg = app.cfg();
+    let settings = &cfg.harnesses.agy;
+    let model = settings
+        .models
+        .get(&asked)
+        .map(String::as_str)
+        // `agy` asks for Gemini models of its own: for a subagent, or with no `--model`. A provider's model with
+        // the same upstream id does not take them: only a handle of that very name does.
+        .or_else(|| match asked.starts_with("gemini-") {
+            true => cfg
+                .canonical(&asked)
+                .or_else(|| cfg.default_for(settings.model.as_ref())),
+            false => cfg.resolve(&asked).map(|r| r.handle),
+        });
+    let Some(r) = model.and_then(|m| cfg.resolve(m)) else {
+        return fail(
+            StatusCode::NOT_FOUND,
+            &cfg.no_model(model.unwrap_or(&asked)),
+        );
+    };
+    let (name, thoughts) = (r.handle.to_string(), gemini::wants_thoughts(&parsed));
+    let (mut anthropic, left) = gemini::request(&parsed, r.provider.api);
+    anthropic["model"] = json!(name);
+    anthropic["stream"] = json!(streaming);
+    let mut inner = Request::builder().method(Method::POST).uri("/v1/messages");
+    for (k, v) in &parts.headers {
+        // The client's key is this router's stand-in, not a provider's.
+        if !matches!(
+            k.as_str(),
+            "host" | "content-length" | "content-type" | "x-goog-api-key" | "x-goog-api-client"
+        ) {
+            inner = inner.header(k, v);
+        }
+    }
+    let inner = inner
+        .header("content-type", "application/json")
+        .extension(left)
+        .extension(Unmarked)
+        .extension(FromGemini(asked));
+    let inner = match thoughts {
+        true => inner.extension(Summarized),
+        false => inner,
+    }
+    .body(Body::from(anthropic.to_string()))
+    .expect("request");
+    let res = Box::pin(handle(State(app.clone()), inner)).await;
+    let (head, body) = res.into_parts();
+    if !head.status.is_success() {
+        let bytes = axum::body::to_bytes(body, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        // Google's clients retry a 503, not Anthropic's 529.
+        let status = match head.status.as_u16() {
+            529 => StatusCode::SERVICE_UNAVAILABLE,
+            _ => head.status,
+        };
+        let message = v["error"]["message"].as_str().unwrap_or("the model failed");
+        let mut res = json_response(status, &gemini::error(status.as_u16(), message));
+        for name in ["retry-after", "x-mmate-model"] {
+            if let Some(v) = head.headers.get(name) {
+                res.headers_mut().insert(name, v.clone());
+            }
+        }
+        return res;
+    }
+    if !streaming {
+        let bytes = axum::body::to_bytes(body, MAX_BODY)
+            .await
+            .unwrap_or_default();
+        return match serde_json::from_slice::<Value>(&bytes) {
+            Ok(m) => json_response(StatusCode::OK, &gemini::message(&m, &name, thoughts)),
+            Err(_) => fail(StatusCode::BAD_GATEWAY, "the model sent no JSON"),
+        };
+    }
+    use futures_util::StreamExt;
+    let translator = Arc::new(Mutex::new(gemini::Stream::new(&name, thoughts)));
+    let last = translator.clone();
+    // `agy` takes a stream that only stops for a whole answer: every end without `message_stop` is said.
+    let chunks = body.into_data_stream().map(move |chunk| {
+        let mut translator = translator.lock().unwrap();
+        Ok::<Bytes, axum::Error>(Bytes::from(match chunk {
+            Ok(bytes) => translator.feed(&bytes),
+            Err(_) => translator.finish(),
+        }))
+    });
+    let tail = futures_util::stream::once(async move {
+        Ok::<Bytes, axum::Error>(Bytes::from(last.lock().unwrap().finish()))
+    });
+    event_stream(Body::from_stream(chunks.chain(tail)))
+}
+
 /// A chat client (Opensky and the like) asks for a configured model. A chat provider is sent the request as
 /// it is, with the model's quirks; every other model answers through the Messages path (ADR 0037).
 async fn completions_call(app: Arc<App>, req: Request<Body>) -> Response<Body> {
@@ -2826,6 +2974,17 @@ fn strip_sampling(body: &mut Value, refusal: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether the effort of a request translated from another API cannot reach `r`, so it is logged as dropped.
+fn effort_lost(anthropic: &Value, r: &crate::config::Resolved) -> bool {
+    match anthropic["output_config"]["effort"].as_str() {
+        // No way to turn reasoning off.
+        Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
+        // With no reasoning setup, only the Messages API is sent one.
+        Some(_) => r.provider.api != Api::Messages && r.model.reasoning.is_none(),
+        None => false,
+    }
+}
+
 /// The request of a chat client for a model on another API: asked of the router as an Anthropic one, and the
 /// reply turned back into a chat completion.
 async fn completions_pivot(
@@ -2841,16 +3000,7 @@ async fn completions_pivot(
     anthropic["model"] = json!(r.handle);
     let streaming = body["stream"] == true;
     anthropic["stream"] = json!(streaming);
-    let lost = match anthropic["output_config"]["effort"].as_str() {
-        // No way to turn reasoning off.
-        Some("off") => r.model.reasoning.as_ref().is_none_or(|rs| rs.off.is_none()),
-        // A Responses model with no reasoning setup is not sent the setting.
-        Some(_) => {
-            matches!(r.provider.api, Api::Responses | Api::Gemini) && r.model.reasoning.is_none()
-        }
-        None => false,
-    };
-    if lost {
+    if effort_lost(&anthropic, r) {
         dropped.push("reasoning_effort");
     }
     let mut headers = parts.headers.clone();
