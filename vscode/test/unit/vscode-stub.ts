@@ -9,6 +9,7 @@ export const settings: Record<string, unknown> = {}
 /** The open documents, and the listeners of their changes and of the settings'. */
 export const textDocuments: unknown[] = []
 export const changed: ((e: unknown) => void)[] = []
+export const closed: ((d: unknown) => void)[] = []
 export const configured: ((e: { affectsConfiguration: (key: string) => boolean }) => void)[] = []
 
 export class Position {
@@ -41,7 +42,7 @@ export const install = () =>
       textDocuments,
       asRelativePath: (uri: { toString(): string }) => uri.toString(),
       onDidOpenTextDocument: () => ({ dispose() {} }),
-      onDidCloseTextDocument: () => ({ dispose() {} }),
+      onDidCloseTextDocument: (listener: (d: unknown) => void) => (closed.push(listener), { dispose() {} }),
       onDidChangeTextDocument: (listener: (e: unknown) => void) => (changed.push(listener), { dispose() {} }),
       onDidChangeConfiguration: (listener: (typeof configured)[number]) => (configured.push(listener), { dispose() {} }),
     },

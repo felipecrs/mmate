@@ -40,8 +40,8 @@ function blocksOf(content: Part[]): Block[] {
   const blocks: Block[] = []
   for (const p of content) {
     if (isToolResult(p)) {
-      // Text and images, as the tool returned them. The router puts a note in place of an image for a model that cannot
-      // see it, or hands the request to the model's `imageModel`.
+      // Text and images, as the tool returned them. For a model with `vision: false` the router hands them to its
+      // `imageModel`, or puts a note in their place (Copilot Chat does that itself for a model with no `imageModel`).
       const inner = blocksOf(p.content ?? [])
       blocks.push({ type: "tool_result", tool_use_id: p.callId, content: inner.length ? inner : [{ type: "text", text: "" }] })
     } else if (isToolCall(p)) {
@@ -100,7 +100,7 @@ const CUT: Record<string, string> = {
 }
 
 /** Turns SSE text into events. Returns the function to feed chunks into, and to call with nothing once the stream has
- *  ended. It throws on an error event, when the model was cut off, and on a tool call that is not JSON. */
+ *  ended. It throws on an error event, when the model or the stream was cut off, and on a tool call that is not JSON. */
 export function stream(emit: (e: Event) => void): (chunk?: string) => void {
   let buffer = ""
   const tools = new Map<number, { id: string; name: string; json: string }>()
@@ -121,7 +121,11 @@ export function stream(emit: (e: Event) => void): (chunk?: string) => void {
     emit({ call: { id, name, input } })
   }
   return (chunk) => {
-    if (chunk === undefined) return release()
+    if (chunk === undefined) {
+      // Ended in the middle of a call: a `messages` provider's stream reaches us as it is, cut or not.
+      if (tools.size) throw new Error("mmate: the provider's stream ended before the model finished")
+      return release()
+    }
     buffer += chunk
     let at: number
     while ((at = buffer.indexOf("\n")) >= 0) {

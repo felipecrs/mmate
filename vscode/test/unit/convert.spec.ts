@@ -81,6 +81,14 @@ test("a tool's image stays in its result", () => {
   expect((image!.source as { data: string }).data).toBe(Buffer.from(data).toString("base64"))
 })
 
+test("a stream that ends in the middle of a call is an error", () => {
+  const got: unknown[] = []
+  const feed = stream((e) => got.push(e))
+  feed(sse({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "c1", name: "ls" } }, { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"p":' } }))
+  expect(() => feed()).toThrow("ended before the model finished")
+  expect(got).toEqual([])
+})
+
 test("a call the model was writing when it was cut off is an error, not a call", () => {
   // Cut in the middle of the JSON, and cut where what arrived still reads as a whole input.
   for (const [reason, json] of [["max_tokens", '{"content":"export const'], ["max_tokens", ""], ["model_context_window_exceeded", "{}"]] as const) {

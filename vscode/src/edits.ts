@@ -72,7 +72,11 @@ export class NextEditProvider implements vscode.InlineCompletionItemProvider {
     vscode.workspace.textDocuments.forEach(remember)
     return vscode.Disposable.from(
       vscode.workspace.onDidOpenTextDocument(remember),
-      vscode.workspace.onDidCloseTextDocument((d) => this.#snapshots.delete(d.uri.toString())),
+      vscode.workspace.onDidCloseTextDocument((d) => {
+        this.#snapshots.delete(d.uri.toString())
+        // An untitled document may have been saved as a file that is left out (`.env`): what was typed in it goes too.
+        if (d.uri.scheme === "untitled") this.history.clear(vscode.workspace.asRelativePath(d.uri))
+      }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (!e.affectsConfiguration("mmate.exclude")) return
         // What was recorded or remembered may be of a file that is left out now.

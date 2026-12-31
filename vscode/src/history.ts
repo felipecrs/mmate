@@ -25,7 +25,7 @@ export function lineChange(path: string, prev: string, next: string, offset: num
 
 /** The last edits, newest last. Typing on one line is one edit: it keeps the line as it was first and as it is now. */
 export class History {
-  readonly #changes: LineChange[] = []
+  #changes: LineChange[] = []
 
   constructor(readonly limit = 20) {}
 
@@ -45,8 +45,9 @@ export class History {
     return this.#changes.slice(-count).map((c) => ({ ...c }))
   }
 
-  clear() {
-    this.#changes.length = 0
+  /** Forgets the changes of one file, or of all of them. */
+  clear(path?: string) {
+    this.#changes = path === undefined ? [] : this.#changes.filter((c) => c.path !== path)
   }
 
   get size() {

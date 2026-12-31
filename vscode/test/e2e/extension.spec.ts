@@ -249,6 +249,15 @@ suite("mmate", () => {
       "Code/User/profiles/abc/settings.json",
       "data/Machine/settings.json",
       "app.code-workspace",
+      "infra/prod.tfvars",
+      ".ssh/keys/deploy",
+      ".codex/auth.json",
+      ".claude/settings.local.json",
+      ".vscode/launch.json",
+      ".ENV",
+      "certs/Server.PFX",
+      "appsettings.Secrets.json",
+      ".VSCode/Settings.json",
     ]
     const sent = ["src/env.ts", "src/credentials.ts", "config/settings.json", "package.json"]
     for (const [paths, requests] of [[left, 0], [sent, 1]] as const)
@@ -259,15 +268,26 @@ suite("mmate", () => {
         assert.equal(asked().length - before, requests, path)
       }
 
-    // The setting turns a default off, and keeps the others.
+    // What was typed in an untitled document, which may be saved as a file that is left out, goes when it closes, as
+    // saving does. VS Code empties it first, which of more than one line is another edit that holds the whole text.
+    const scratch = await vscode.workspace.openTextDocument(vscode.Uri.file(join(dir, "scratch.txt")).with({ scheme: "untitled" }))
+    await type(scratch, "sk-scratch\nmore\n")
+    assert.ok(api.nextEdits.history.recent().some((c) => c.after.includes("sk-scratch")))
+    const closed = new Promise<void>((resolve) => vscode.workspace.onDidCloseTextDocument((d) => d === scratch && resolve()))
+    await scratch.save()
+    await closed
+    assert.doesNotMatch(JSON.stringify(api.nextEdits.history.recent()), /sk-scratch/)
+
+    // The setting turns a default off, and keeps the others, and a glob with no `/` names a file anywhere.
     const settings = vscode.workspace.getConfiguration("mmate")
-    await settings.update("exclude", { "**/{.env*,*.env}": false }, vscode.ConfigurationTarget.Global)
+    await settings.update("exclude", { "**/{.env*,*.env}": false, "*.tfstate": true }, vscode.ConfigurationTarget.Global)
     try {
       let before = asked().length
       await complete(env)
       assert.equal(asked().length - before, 1)
       before = asked().length
       await complete(await vscode.workspace.openTextDocument(vscode.Uri.file(join(dir, ".vscode", "settings.json"))))
+      await complete(await vscode.workspace.openTextDocument(vscode.Uri.from({ scheme: "untitled", path: "/w/infra/terraform.tfstate" })))
       assert.equal(asked().length - before, 0)
     } finally {
       await settings.update("exclude", undefined, vscode.ConfigurationTarget.Global)

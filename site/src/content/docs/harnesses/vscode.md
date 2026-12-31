@@ -40,9 +40,10 @@ more than half the context window). A model that reaches it ends the turn with a
 call it was writing then does not run. An extension that asks the model through VS Code can set its
 own limit with `max_tokens` in `modelOptions`.
 
-An image a tool returns, such as a screenshot, reaches a model that sees images. For one with
-`vision: false` the router puts a note in its place, or hands the request to the model's
-[`imageModel`](/models/custom/#limits-and-vision).
+An image a tool returns, such as a screenshot, reaches a model that sees images. A model with
+`vision: false` and an [`imageModel`](/models/custom/#limits-and-vision) counts as one: the router hands
+a request whose current turn has an image to that model (without the router, a note takes the image's
+place). With no `imageModel`, Copilot Chat leaves the image out and says so to the model.
 
 VS Code marks nothing for [Anthropic's prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
 so chats are marked for it, with the router or without: on a `messages` provider, or a `chat` provider with
@@ -74,18 +75,20 @@ suggestions need mmate in `argv.json` (see the top of this page).
 
 ## Files left out
 
-Inline completions and next edit suggestions leave out files that hold secrets: `.env` files, private
-keys and certificates, credential files such as `.npmrc` or `credentials.json`, VS Code's settings and
-`mcp.json`, and `.code-workspace` files. They get no suggestions, and neither their text nor your edits
-to them go to a model with a request for another file.
+Inline completions and next edit suggestions leave out files that hold secrets: `.env` and `.tfvars`
+files, private keys, certificates and everything under `.ssh/`, credential files such as `.npmrc`,
+`credentials.json` or `.codex/auth.json`, the settings of VS Code and Claude Code, `mcp.json`,
+`launch.json` and `.code-workspace` files. They get no suggestions, and neither their text nor your
+edits to them go to a model with a request for another file.
 
-The setting `mmate.exclude` lists the globs, matched against a file's full path. Your entries add to
-the defaults, and `false` turns a default off:
+The setting `mmate.exclude` lists the globs, matched against a file's full path, ignoring case. One with
+no `/`, such as `*.tfstate`, names a file wherever it is. Your entries add to the defaults, and `false`
+turns a default off:
 
 ```jsonc partial
 {
   "mmate.exclude": {
-    "**/*.tfvars": true,
+    "*.tfstate": true,
     "**/{.env*,*.env}": false
   }
 }
