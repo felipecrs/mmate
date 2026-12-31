@@ -573,6 +573,10 @@ pub struct Config {
     #[serde(skip)]
     #[schemars(skip)]
     pub models: BTreeMap<String, Model>,
+    /// What was taken from Codex's files. The router reloads when this changes, not each time Codex writes them.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub codex_login: Value,
     /// Where models come from besides your own.
     #[serde(default)]
     pub sources: Sources,

@@ -3291,28 +3291,53 @@ fn serve_with(state: Arc<App>) -> (Router, Arc<App>) {
     )
 }
 
-/// Reloads the config whenever the file at `path` changes (checked every `every`). A file that
-/// no longer parses is reported once and ignored: the router keeps serving the config it has.
+/// Reloads the config whenever the file at `path` changes, or what it takes from Codex's files does: a sign-in, or
+/// the account's model list (checked every `every`). A file that no longer parses is reported once and ignored: the
+/// router keeps serving the config it has.
 pub async fn watch_config(app: Arc<App>, path: std::path::PathBuf, every: Duration) {
-    let stamp = || {
-        std::fs::metadata(&path)
-            .ok()
-            .map(|m| (m.modified().ok(), m.len()))
+    let [auth, models] = crate::chatgpt::files();
+    let stamps = || {
+        [&path, &auth, &models].map(|file| {
+            std::fs::metadata(file)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()))
+        })
     };
-    let mut seen = stamp();
+    let mut seen = stamps();
+    let mut last = seen;
+    let mut said = String::new();
     loop {
         tokio::time::sleep(every).await;
-        let now = stamp();
-        if now == seen {
+        let now = stamps();
+        let writing = now[2] != last[2];
+        last = now;
+        let edited = now[0] != seen[0];
+        // A model list caught half way says nothing yet: look again next time. One left that way holds up no edit
+        // and no sign-out.
+        if now == seen || (!crate::chatgpt::list_whole() && (writing || now[..2] == seen[..2])) {
+            continue;
+        }
+        let loaded = Config::load(&path);
+        // Written while it was read: read it again next time.
+        if stamps() != now {
             continue;
         }
         seen = now;
-        match Config::load(&path) {
+        match loaded {
+            // Codex also writes its files for a new token, and to note when it last asked for the list.
+            // After an error, whatever loads is new: it may hold an edit that did not load before.
+            Ok(cfg) if !edited && said.is_empty() && cfg.codex_login == app.cfg().codex_login => {}
             Ok(cfg) => {
+                said.clear();
                 app.reload(cfg);
                 eprintln!("mmate: reloaded {}", path.display());
             }
-            Err(e) => eprintln!("mmate: keeping the previous config, {e}"),
+            // Codex writing again does not repeat what an edit already said.
+            Err(e) if edited || e != said => {
+                eprintln!("mmate: keeping the previous config, {e}");
+                said = e;
+            }
+            Err(_) => {}
         }
     }
 }
