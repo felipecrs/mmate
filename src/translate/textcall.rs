@@ -10,6 +10,7 @@
 //! every argument that tool requires and none it does not declare.
 
 use serde_json::{Map, Value};
+use std::ops::Range;
 
 /// What a block of calls opens with.
 const OPENERS: [&str; 5] = [
@@ -71,11 +72,15 @@ pub fn opening(text: &str, from: usize) -> Option<usize> {
         })
 }
 
-/// Whether `before` ends inside a [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks): only
-/// its own character, at least as many of them and nothing else, closes one.
-fn in_fence(before: &str) -> bool {
-    let mut open = None;
-    for line in before.lines().map(str::trim_start) {
+/// The content of each closed [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks) of `text`,
+/// and whether one is left open. Only its own character, at least as many of them and nothing else, closes one.
+pub(super) fn fences(text: &str) -> (Vec<Range<usize>>, bool) {
+    // Where the next line starts, and the open fence: its character, length and where its content starts.
+    let (mut closed, mut at, mut open) = (vec![], 0, None);
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let line = line.trim_start();
         let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
             continue;
         };
@@ -83,12 +88,20 @@ fn in_fence(before: &str) -> bool {
         let n = line.len() - rest.len();
         match open {
             // ```` ```ls``` ```` on a line is code within it.
-            None if n >= 3 && !(mark == '`' && rest.contains('`')) => open = Some((mark, n)),
-            Some((m, len)) if m == mark && n >= len && rest.trim().is_empty() => open = None,
+            None if n >= 3 && !(mark == '`' && rest.contains('`')) => open = Some((mark, n, at)),
+            Some((m, len, content)) if m == mark && n >= len && rest.trim().is_empty() => {
+                open = None;
+                closed.push(content..start);
+            }
             _ => {}
         }
     }
-    open.is_some()
+    (closed, open.is_some())
+}
+
+/// Whether `before` ends inside a fenced code block.
+fn in_fence(before: &str) -> bool {
+    fences(before).1
 }
 
 /// What closes a call or its last argument, plain or with DeepSeek's marker (and MiniMax's wrapper).

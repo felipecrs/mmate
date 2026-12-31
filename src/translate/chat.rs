@@ -327,11 +327,16 @@ pub const LEAKED_TOOL_CALL: &str = "mmate: the model wrote a tool call into its 
 const ARG_MARKERS: [&str; 4] = ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>"];
 
 /// Some open chat models leave a Qwen-style `<tool_call>` tag in their text instead of calling the tool. Ended as a
-/// normal turn, the harness stops with no error to read. A tag the reply only talks about is not that. A mention
-/// can only clear a reply: nothing is flagged that the tags as written do not flag. A call let through is lost, and
-/// a false error is only retried, so a mention is what no call, cut or whole, looks like.
+/// normal turn, the harness stops with no error to read. A reply whose tags are all [`mentioned`] or examples is not
+/// that. A call let through is lost, and a false error is only retried, so one tag left keeps what [`tags_left`]
+/// found. Judging what is left by it instead would not do: in a call cut in a parser's source, hiding a later
+/// mention makes an earlier, closed tag the last one.
 pub fn leaked_call(text: &str) -> bool {
-    tags_left(text) && tags_left(&without_mentions(text))
+    tags_left(text) && {
+        let left = without_mentions(text);
+        let mut tags = ["<tool_call", "</tool_call>"].iter().chain(&ARG_MARKERS);
+        tags.any(|tag| left.contains(tag))
+    }
 }
 
 /// A tag that closes the text, or never closes, is a leak; one followed by more prose is not. So is a call whose head
@@ -359,41 +364,23 @@ fn without_mentions(text: &str) -> String {
             }
         }
     };
-    // Where the next line starts, and the open fence: its character, length and where its content starts.
-    let (mut at, mut fence) = (0, None);
+    // An example is code whose tags are all paired. A call that was cut, or lost its head, never is.
+    let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        // What stands between two backticks of a line.
-        let mut ticks = line.match_indices('`').map(|(i, _)| start + i);
-        if let Some(mut open) = ticks.next() {
-            for close in ticks {
-                // An example is code whose tags are all paired. A call that was cut, or lost its head, never is.
-                if all_paired(text, open + 1..close) {
-                    hide(open + 1..close);
-                }
-                open = close;
+        // The first backtick of a line with the second, the third with the fourth.
+        let mut ticks = line.match_indices('`').map(|(i, _)| at + i);
+        while let (Some(open), Some(close)) = (ticks.next(), ticks.next()) {
+            if all_paired(text, open + 1..close) {
+                hide(open + 1..close);
             }
         }
-        // A [fenced code block](https://spec.commonmark.org/0.31.2/#fenced-code-blocks) that is closed.
-        let line = line.trim();
-        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
-            continue;
-        };
-        let rest = line.trim_start_matches(mark);
-        let n = line.len() - rest.len();
-        match fence {
-            // ```` ```ls``` ```` on a line is code within it.
-            None if n >= 3 && !(mark == '`' && rest.contains('`')) => fence = Some((mark, n, at)),
-            Some((m, len, content)) if m == mark && n >= len && rest.is_empty() => {
-                fence = None;
-                // The tag alone in a fence is the tag being shown: a call has a name or JSON to go with it.
-                let alone = matches!(text[content..start].trim(), "<tool_call>" | "<tool_calls>");
-                if alone || all_paired(text, content..start) {
-                    hide(content..start);
-                }
-            }
-            _ => {}
+        at += line.len();
+    }
+    for code in super::textcall::fences(text).0 {
+        // The tag alone in a fence is the tag being shown: a call has a name or JSON to go with it.
+        let alone = matches!(text[code.clone()].trim(), "<tool_call>" | "<tool_calls>");
+        if alone || all_paired(text, code.clone()) {
+            hide(code);
         }
     }
     for (i, _) in text.match_indices('<') {
@@ -435,8 +422,8 @@ fn all_paired(text: &str, code: std::ops::Range<usize>) -> bool {
 fn mentioned(text: &str, at: usize) -> bool {
     let name = text[at + 1..].trim_start_matches(|c: char| matches!(c, 'a'..='z' | '_' | '/'));
     let tag = &text[at + 1..text.len() - name.len()];
-    // `<tool_call_id>` is another tag.
-    if tag.starts_with("tool_call_") && name.starts_with('>') {
+    // Another tag, unlike `<tool_call_begin>`, which some templates open a call with.
+    if tag == "tool_call_id" && name.starts_with('>') {
         return true;
     }
     let call_tags = ["tool_call", "tool_calls", "arg_key", "arg_value"];
@@ -1347,6 +1334,7 @@ mod tests {
             "Each argument is `<arg_key>name</arg_key>` then `<arg_value>value</arg_value>`.",
             "Parse `<arg_key>k</arg_key><arg_value>v</arg_value>` first",
             "A field such as <tool_call_id> names the call.",
+            "`a` and `<arg_key>k</arg_key>` are both code.",
             "```\n<arg_key>k</arg_key><arg_value>v</arg_value>\n```",
             "~~~xml\n<arg_key>k</arg_key>\n<arg_value>v</arg_value>\n~~~\nThat is a pair.",
             "```python\nif line.startswith('<tool_call>'):\n    key = line.split('<arg_key>')[1]\n```\nThat reads it.",
@@ -1387,6 +1375,14 @@ mod tests {
             "Now.<arg_value> tag -a v1",
             "Now.`<arg_value>`date",
             "Run `ls`<tool_call>`true`",
+            "Now.<tool_call_begin>Bash{\"command\": \"ls\"",
+            "Now.<tool_call_start>Bash",
+            // What stands between two code spans is not in one.
+            "`a` <arg_value>v</arg_value> `b`",
+            // Cut in a parser's source, after the tags it matches.
+            "Now.<tool_call>Write<arg_key>content</arg_key><arg_value>RE = r\"<tool_call>(.*?)</tool_call>\"\nif \"<tool_call>\" in s:\n",
+            "<tool_call>\n{\"name\": \"Write\", \"arguments\": {\"content\": \"re = r'<tool_call>(.*)</tool_call>'\\nif '<tool_call>' in s",
+            "<tool_call>\n<function=write>\n<parameter=content>\nRE = r\"<tool_call>(.*?)</tool_call>\"\nif \"<tool_call>\" in s:\n",
             // Backticks and fences in the prose or in a call's own argument hide nothing.
             "Press ` then.<tool_call>Bash<arg_key>command</arg_key><arg_value>echo `date`",
             "Don`t stop.<tool_call>Bash<arg_key>command</arg_key><arg_value>echo `date`",
@@ -1423,6 +1419,8 @@ mod tests {
             "Now.<arg_value>ls</arg_value>\n</function_calls>",
             "Now.<arg_value>ls</arg_value>\nDone.",
             "Now.ls</arg_value></tool_c",
+            "Now.ls</tool_call>",
+            "Now.grep '<tool_call>' src</tool_call>",
             "Qwen has a <tool_call> tag. ls</arg_value>",
         ] {
             assert!(leaked_call(leaked), "{leaked}");
