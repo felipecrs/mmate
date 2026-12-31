@@ -194,11 +194,18 @@ export async function activate(context: vscode.ExtensionContext): Promise<Api> {
     },
   }
 
+  // Settings that cannot be written leave them unregistered for this run: no code goes out that was not asked for.
+  const unasked = await desktop?.leaveCompletionsOff(config(), context.globalState).then(
+    () => false,
+    (e: Error) => {
+      log.warn(`Inline completions and next edit suggestions are not started: they could not be turned off in your settings: ${e.message}`)
+      return true
+    },
+  )
   context.subscriptions.push(
     log,
     vscode.lm.registerLanguageModelChatProvider("mmate", models),
-    registerCompletions(backend, completions),
-    registerNextEdits(nextEdits),
+    ...(unasked ? [] : [registerCompletions(backend, completions), registerNextEdits(nextEdits)]),
     status,
     { dispose: () => backend.dispose() },
     ...Object.entries(commands).map(([name, run]) => vscode.commands.registerCommand(name, run)),

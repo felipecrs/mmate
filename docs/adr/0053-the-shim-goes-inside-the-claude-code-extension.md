@@ -35,7 +35,7 @@ stand-in providers; the extension's code read for what the runs could not show.
 - **Shim in place of the bundled binary:** the extension runs the same path and passes no
   permission mode, as without mmate. The request carried the same 16 tools. `on`, `native` and
   `off` worked, the model menu listed the config's models, and with a broken config the chat showed
-  the shim's reason (exit 78) instead of starting a session. No VS Code setting is written.
+  the shim's reason (exit 78) instead of starting a session. The shim writes no VS Code setting.
 
 So the extension keeps every feature with the shim. The shim does not survive an update, though:
 VS Code unpacks an extension into `.<uuid>` and renames the folder to
@@ -49,13 +49,19 @@ new version runs only after extensions restart.
 `install desktop` does ([ADR 0011](0011-desktop-payload-records-the-shim.md)), and records the
 extensions folder in the state folder. The router looks at the recorded folders every 5 seconds and
 puts the shim in a version that lacks it, under a lock that `install` and `uninstall` also take: two
-at once could put the shim where the original is kept. `uninstall` forgets the folder before it
-restores the binaries. A version that fails is tried again 5 minutes later, without holding up the
-others, and a shim with no original beside it is refused.
+at once could put the shim where the original is kept. `uninstall` forgets the folder once no
+original is left to restore, comparing folders by their canonical path. A version that fails is tried
+again 5 minutes later, without holding up the others, and a shim with no original beside it is
+refused.
 
 The swap never leaves the path empty. The original gets a second name (`.real`, a hard link) and the
 shim is renamed over the first. Windows refuses to rename over a running program that has one name
 (seen: error 5) and allows it once it has two, so an update of the shim gives it a second name too.
+
+A file system without hard links (exFAT) copies the original, under another name until it is whole: a
+`.real` cut short would pass for the original. There a running program still has to be moved first,
+so a swap that stops in between leaves only `.real`, which `install`, `uninstall` and the router put
+back.
 
 It also installs mmate's VS Code extension when `code` is on the `PATH`, because a router has to run
 for an update to be routed. That extension attaches to a router when VS Code starts
@@ -63,15 +69,25 @@ for an update to be routed. That extension attaches to a router when VS Code sta
 and the router it started were running, and the router stopped after VS Code closed. `doctor` and
 `status` fail while a recorded folder that has Claude Code lacks mmate's extension.
 
+Someone who asked for Claude Code did not ask to send code as they type, which mmate's extension does
+by default (`mmate.completions.mode` and `mmate.nextEdit.mode` are `with-copilot`). When `install
+claude-vscode` installs it for someone who did not have it, it leaves a file in the state folder, and
+while the file is there the extension sets the two to `off` where they are not set, once in each
+editor (VS Code and VS Code Insiders have settings of their own). The extension does the writing,
+through VS Code's own settings, which also reach portable installs, profiles and remote windows.
+`install vscode` removes the file.
+
 Claude Desktop stays as it is: after its updates the band and `doctor` ask to reinstall. The same
 watch could cover it, as a change of its own.
 
 ## Consequences
 
 - An update is routed within 5 seconds while the router runs (4 and 5 seconds measured).
-- No router runs with VS Code when mmate's extension is set to `standalone` or to a router of the
-  user's own (`mmate.url`), when there is no `code` to install it with, or once it is uninstalled.
-  An update installed then starts on Claude until something starts a router.
+- No router runs with VS Code when mmate's extension is disabled, uninstalled, or set to
+  `standalone` or to a router of the user's own (`mmate.url`), when there is no `code` to install it
+  with, or in a window of another profile than the default one, where `code --install-extension`
+  puts it. An update installed then starts on Claude until something starts a router.
+- With Settings Sync, the two `off` settings reach the user's other machines.
 - `claudeCode.useTerminal` runs the `claude` on the `PATH`, which the `PATH` shims cover.
 - The router has until the user restarts extensions, before the new version is first used.
 - The shim is a copy of mmate beside the original, in every version of the extension.

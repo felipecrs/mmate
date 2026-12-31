@@ -101,7 +101,8 @@ This is the same change you could make by hand. `mmate uninstall desktop` puts b
 `mmate install claude-vscode` does the same to the binary inside Anthropic's Claude Code extension
 for VS Code, and the router repeats it in each version an update adds
 ([ADR 0053](https://github.com/felipecrs/mmate/blob/master/docs/adr/0053-the-shim-goes-inside-the-claude-code-extension.md)).
-It also installs mmate's VS Code extension, so that a router runs while VS Code does.
+It also installs mmate's VS Code extension, so that a router runs while VS Code does. If you did not
+have that extension, what would send your code as you type starts off.
 `mmate uninstall claude-vscode` puts the originals back and stops the router from repeating it.
 
 ## The VS Code extension

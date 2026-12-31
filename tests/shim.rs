@@ -974,6 +974,12 @@ fn the_router_keeps_the_claude_code_extension_routed() {
     assert!(kept(&first).is_file(), "{}", report(&installed));
     let theirs = extensions.join("felipecrs.mmate-0.0.0");
     assert!(theirs.is_dir(), "{}", report(&installed));
+    // New to the user, it is told to send nothing as they type. One they had is left as it is.
+    let off = setup.state.join("vscode-completions-off");
+    assert!(off.is_file(), "{}", report(&installed));
+    std::fs::remove_file(&off).unwrap();
+    let again = on_extension("install");
+    assert!(!off.exists(), "{}", report(&again));
     std::fs::remove_dir_all(&theirs).unwrap();
     let without = status();
     assert!(
@@ -985,10 +991,7 @@ fn the_router_keeps_the_claude_code_extension_routed() {
     let orphan = version("0.9.0");
     std::fs::copy(MMATE, &orphan).unwrap();
     let broken = status();
-    assert!(
-        broken.contains("reinstall the Claude Code extension"),
-        "{broken}"
-    );
+    assert!(broken.contains("0.9.0 is not routed"), "{broken}");
 
     let log = setup.dir.join("router.log");
     let mut router = mmate(&["serve"])
@@ -1004,7 +1007,16 @@ fn the_router_keeps_the_claude_code_extension_routed() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let routed = kept(&update).is_file();
-    let restored = on_extension("uninstall");
+    // Another spelling of the same folder forgets it all the same.
+    let spelled = setup.dir.join(if cfg!(windows) {
+        "EXTENSIONS"
+    } else {
+        "extensions/../extensions"
+    });
+    let restored = mmate(&["uninstall", "claude-vscode", "--extensions-dir"])
+        .arg(&spelled)
+        .output()
+        .unwrap();
     let after = version("3.0.0");
     // Longer than the router's five seconds between looks.
     std::thread::sleep(std::time::Duration::from_secs(7));

@@ -69,8 +69,14 @@ fn binaries(root: &Path) -> Vec<PathBuf> {
                 .is_some_and(|n| n.starts_with("anthropic.claude-code-"))
         })
         .map(|e| e.path().join("resources").join("native-binary").join(name))
-        .filter(|b| b.is_file())
+        // Only the kept original: a swap that stopped half way, which `install` puts right.
+        .filter(|b| b.is_file() || shim::original_of(b).is_file())
         .collect()
+}
+
+/// One spelling of a folder, however it was written.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
 }
 
 fn label(binary: &Path) -> String {
@@ -155,13 +161,10 @@ pub fn checks() -> Vec<Check> {
             let label = label(b);
             if shim::routes(b) {
                 Check::ok(format!("{label} runs through mmate"))
-            } else if shim::is_shim(b).unwrap_or(false) {
-                Check::fail(format!(
-                    "{label} has mmate's shim with no Claude Code beside it. Fix: reinstall the Claude Code extension"
-                ))
             } else {
+                // Why is left to `install`: telling a shim from Claude Code reads all of it, hundreds of MB.
                 Check::fail(format!(
-                    "{label} is not routed: VS Code updated it and mmate is not in it yet. Fix: run 'mmate install claude-vscode', then start a new chat"
+                    "{label} is not routed: mmate is not in it yet, or the Claude Code beside mmate's shim is gone. Fix: run 'mmate install claude-vscode', which says when to reinstall the extension, then start a new chat"
                 ))
             }
         }));
@@ -211,8 +214,8 @@ impl Harness for ClaudeVsCode {
         };
         let mut all = recorded();
         all.extend(roots.iter().cloned());
-        all.sort();
-        all.dedup();
+        all.sort_by_cached_key(|r| canonical(r));
+        all.dedup_by_key(|r| canonical(r));
         if let Err(e) = save(&all) {
             return failed(e);
         }
@@ -234,10 +237,26 @@ impl Harness for ClaudeVsCode {
         // The router puts the shim in an update, and mmate's extension keeps the router up while VS Code runs.
         if roots.iter().any(|r| !vscode::installed_in(r)) {
             if vscode::editor_found() {
-                out.extend(vscode::install_into(
-                    None,
-                    target.map(|_| roots[0].as_path()),
-                ));
+                // Claude Code is all that was asked for: an extension new to you must not start sending your code as
+                // you type. Said before it is installed, as a running VS Code starts it at once.
+                let new = !default_roots()
+                    .iter()
+                    .chain(&roots)
+                    .any(|r| vscode::installed_in(r))
+                    && !(target.is_none() && vscode::extension_in().iter().any(|(_, has)| *has));
+                if new && let Err(e) = vscode::leave_completions_off() {
+                    out.extend(failed(e));
+                    return out;
+                }
+                let done = vscode::install_into(None, target.map(|_| roots[0].as_path()));
+                let installed = done.iter().any(|o| o.result.is_ok());
+                out.extend(done);
+                if new && installed {
+                    out.push(Outcome {
+                        target: "mmate's VS Code extension".into(),
+                        result: Ok("inline completions and next edit suggestions are left off, so it sends nothing as you type. To turn them on, set mmate.completions.mode and mmate.nextEdit.mode to with-copilot in VS Code's settings".into()),
+                    });
+                }
             } else {
                 out.push(Outcome {
                     target: "mmate's VS Code extension".into(),
@@ -258,27 +277,36 @@ impl Harness for ClaudeVsCode {
             None => {
                 let mut roots = recorded();
                 roots.extend(default_roots());
-                roots.sort();
-                roots.dedup();
+                roots.sort_by_cached_key(|r| canonical(r));
+                roots.dedup_by_key(|r| canonical(r));
                 roots
             }
         };
-        // Forgotten first, so the router does not put the shim back.
+        let mut out = vec![];
+        let mut restored = vec![];
+        for root in &roots {
+            let mut left = false;
+            for binary in binaries(root) {
+                let result = shim::uninstall(&binary, true).map(String::from);
+                // With the original still beside it, another try can restore it.
+                left |= result.is_err() && shim::original_of(&binary).is_file();
+                out.push(Outcome {
+                    target: binary.display().to_string(),
+                    result,
+                });
+            }
+            if !left {
+                restored.push(canonical(root));
+            }
+        }
+        // Forgotten once restored. The router waits for the lock, so it does not put the shim back meanwhile.
         let kept: Vec<PathBuf> = recorded()
             .into_iter()
-            .filter(|r| !roots.contains(r))
+            .filter(|r| !restored.contains(&canonical(r)))
             .collect();
         if let Err(e) = save(&kept) {
-            return failed(e);
+            out.extend(failed(e));
         }
-        let out: Vec<Outcome> = roots
-            .iter()
-            .flat_map(|r| binaries(r))
-            .map(|b| Outcome {
-                target: b.display().to_string(),
-                result: shim::uninstall(&b, true).map(String::from),
-            })
-            .collect();
         if out.is_empty() {
             return vec![Outcome {
                 target: "VS Code's Claude Code extension".into(),

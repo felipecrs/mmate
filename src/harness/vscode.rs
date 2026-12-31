@@ -186,6 +186,20 @@ fn editor(name: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// While this file is there, the extension turns its inline completions and next edit suggestions off, once in each
+/// editor and where you have not set them.
+fn completions_off_marker() -> PathBuf {
+    crate::config::state_dir().join("vscode-completions-off")
+}
+
+/// For an extension installed on the way to something else (`install claude-vscode`): it is to send nothing as you type.
+pub fn leave_completions_off() -> Result<(), String> {
+    let marker = completions_off_marker();
+    std::fs::create_dir_all(crate::config::state_dir())
+        .and_then(|()| std::fs::write(&marker, ""))
+        .map_err(|e| format!("{}: {e}", marker.display()))
+}
+
 /// Whether an editor that takes the extension is on your PATH.
 pub fn editor_found() -> bool {
     EDITORS.into_iter().any(|e| launch::find_own(e).is_some())
@@ -256,6 +270,8 @@ impl Harness for VsCode {
 
     /// `vsix` is the file to install, instead of the release's.
     fn install(&self, vsix: Option<&Path>) -> Vec<Outcome> {
+        // Asked for by name, it comes whole.
+        let _ = std::fs::remove_file(completions_off_marker());
         install_into(vsix, None)
     }
 

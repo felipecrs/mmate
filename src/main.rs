@@ -937,7 +937,11 @@ async fn answered_by_another(addr: std::net::SocketAddr) -> bool {
 /// The Claude Code to run: the one on the PATH, else the newest Claude Desktop downloaded. Exits 127 with none.
 fn real_claude() -> PathBuf {
     launch::find_real("claude")
-        .or_else(|| claude::shim::find_binaries().pop())
+        .or_else(|| {
+            claude::shim::find_binaries()
+                .into_iter()
+                .rfind(|b| b.is_file())
+        })
         .unwrap_or_else(|| {
             eprintln!("mmate: claude is not on the PATH (set MMATE_REAL_CLAUDE to its path)");
             std::process::exit(127)
