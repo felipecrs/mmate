@@ -1,4 +1,4 @@
-//! The `antigravity` tool in Claude Code, Codex and Copilot CLI: `mmate mcp`, registered as the MCP server `mmate`
+//! The Antigravity tools in Claude Code, Codex and Copilot CLI: `mmate mcp`, registered as the MCP server `mmate`
 //! through each one's own `mcp` commands, so that a task can be handed to Antigravity CLI (ADR 0052).
 
 use super::{Check, Harness, Outcome, cli};
@@ -13,7 +13,7 @@ pub struct Antigravity;
 /// The server's name in each harness.
 const SERVER: &str = "mmate";
 
-/// The harnesses that get the tool: the program, the variable that moves its config folder, and its name.
+/// The harnesses that get the tools: the program, the variable that moves its config folder, and its name.
 const HARNESSES: [(&str, &str, &str); 3] = [
     ("claude", "CLAUDE_CONFIG_DIR", "Claude Code"),
     ("codex", "CODEX_HOME", "Codex"),
@@ -106,8 +106,8 @@ fn wait_longer(config: &Path) -> Result<(), String> {
 fn outcome(harness: &str, result: Result<String, String>) -> Outcome {
     Outcome {
         target: match harness {
-            "" => "the antigravity tool".into(),
-            _ => format!("the antigravity tool in {harness}"),
+            "" => "the antigravity tools".into(),
+            _ => format!("the antigravity tools in {harness}"),
         },
         result,
     }
@@ -186,13 +186,36 @@ impl Harness for Antigravity {
         }];
         checks.extend(found().map(|(program, var, name)| {
             if has(program, var) {
-                Check::ok(format!("{name} has the antigravity tool"))
+                Check::ok(format!("{name} has the antigravity tools"))
             } else {
                 Check::info(format!(
-                    "{name} does not have the antigravity tool; 'mmate install antigravity' adds it"
+                    "{name} does not have the antigravity tools; 'mmate install antigravity' adds it"
                 ))
             }
         }));
         checks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_longer;
+
+    #[test]
+    fn codex_is_told_to_wait_in_the_table_of_the_server_alone() {
+        let config = std::env::temp_dir().join(format!("mmate-wait-{}.toml", std::process::id()));
+        let write = |text: &str| std::fs::write(&config, text).unwrap();
+        let read = || std::fs::read_to_string(&config).unwrap();
+        // The header last, with no newline after it.
+        write("[mcp_servers.other]\ncommand = \"o\"\n\n[mcp_servers.mmate]");
+        wait_longer(&config).unwrap();
+        assert_eq!(
+            read(),
+            "[mcp_servers.other]\ncommand = \"o\"\n\n[mcp_servers.mmate]\ntool_timeout_sec = 3600\n"
+        );
+        write("[mcp_servers.other]\ncommand = \"o\"\n");
+        assert!(wait_longer(&config).is_err());
+        assert_eq!(read(), "[mcp_servers.other]\ncommand = \"o\"\n");
+        std::fs::remove_file(&config).unwrap();
     }
 }

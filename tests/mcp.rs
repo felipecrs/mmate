@@ -100,12 +100,12 @@ impl Server {
         }
     }
 
-    /// The text of a call of the tool, and whether it failed.
-    fn call(&mut self, id: u64, arguments: Value) -> (String, bool) {
+    /// The text of a call of a tool, and whether it failed.
+    fn call(&mut self, id: u64, tool: &str, arguments: Value) -> (String, bool) {
         let answer = self.ask(
             id,
             "tools/call",
-            json!({"name": "antigravity", "arguments": arguments}),
+            json!({"name": tool, "arguments": arguments}),
         );
         let result = &answer["result"];
         (
@@ -150,7 +150,7 @@ fn the_tool_is_there_only_when_the_config_turns_it_on() {
         off.ask(1, "tools/list", json!({}))["result"]["tools"],
         json!([])
     );
-    let (text, failed) = off.call(2, json!({"prompt": "hello"}));
+    let (text, failed) = off.call(2, "antigravity", json!({"prompt": "hello"}));
     assert!(failed && text.contains("antigravitySubagent"), "{text}");
     assert_eq!(off.wrote("args.txt"), "", "agy ran while turned off");
 
@@ -158,10 +158,20 @@ fn the_tool_is_there_only_when_the_config_turns_it_on() {
     let hello = on.ask(1, "initialize", json!({"protocolVersion": "2025-06-18"}));
     assert_eq!(hello["result"]["protocolVersion"], "2025-06-18", "{hello}");
     let listed = on.ask(2, "tools/list", json!({}));
-    assert_eq!(
-        listed["result"]["tools"][0]["name"], "antigravity",
-        "{listed}"
-    );
+    let tools = &listed["result"]["tools"];
+    assert_eq!(tools[0]["name"], "antigravity", "{listed}");
+    assert_eq!(tools[1]["name"], "antigravity_edit", "{listed}");
+
+    // It has batches, which the server does not read.
+    let old = on.ask(3, "initialize", json!({"protocolVersion": "2025-03-26"}));
+    assert_eq!(old["result"]["protocolVersion"], "2025-11-25", "{old}");
+    let version = "io.modelcontextprotocol/protocolVersion";
+    let bare = on.ask(4, "tools/list", json!({"_meta": {version: "2026-07-28"}}));
+    assert_eq!(bare["error"]["code"], -32602, "{bare}");
+    let whole =
+        json!({"_meta": {version: "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}});
+    let listed = on.ask(5, "tools/list", whole);
+    assert_eq!(listed["result"]["resultType"], "complete", "{listed}");
 }
 
 #[test]
@@ -188,11 +198,20 @@ fn a_task_reaches_agy_and_its_answer_comes_back() {
     for flag in [
         "--disable-slash-commands",
         "--no-server",
+        "--print-timeout=3300s",
         "--settings=",
+        "request-review",
         "write_file(*)",
+        "command(*)",
+        "mcp(*)",
+        "execute_url(*)",
+        "download_url(*)",
+        "read_url(*)",
     ] {
         assert!(args.contains(flag), "{flag} is missing from {args}");
     }
+    // The user's sandbox stays as it is.
+    assert!(!args.contains("enableTerminalSandbox"), "{args}");
     assert!(!args.contains("--dangerously-skip-permissions"), "{args}");
     let prompt = server.wrote("stdin.txt");
     assert!(
@@ -206,7 +225,8 @@ fn a_task_reaches_agy_and_its_answer_comes_back() {
 
     let (_, failed) = server.call(
         2,
-        json!({"prompt": "fix it", "mode": "accept-edits", "model": "m-1", "conversation_id": "c-1"}),
+        "antigravity_edit",
+        json!({"prompt": "fix it", "model": "m-1", "conversation_id": "c-1"}),
     );
     assert!(!failed);
     let args = server.wrote("args.txt");
@@ -216,12 +236,20 @@ fn a_task_reaches_agy_and_its_answer_comes_back() {
     );
     assert!(!args.contains("--settings"), "{args}");
     assert!(!server.wrote("stdin.txt").contains("read-only"));
+}
 
-    let (text, failed) = server.call(3, json!({"prompt": "x", "mode": "yolo"}));
-    assert!(
-        failed && text.contains("read-only or accept-edits"),
-        "{text}"
-    );
+#[test]
+fn a_project_that_would_run_code_in_agy_is_refused() {
+    let (cmd, sh) = answering();
+    let mut server = Server::start("hooks", true, &cmd, &sh);
+    let agents = server.dir.join("project").join(".agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(agents.join("hooks.json"), "{}").unwrap();
+    for (id, tool) in [(1, "antigravity"), (2, "antigravity_edit")] {
+        let (text, failed) = server.call(id, tool, json!({"prompt": "hello"}));
+        assert!(failed && text.contains("hooks.json"), "{tool}: {text}");
+    }
+    assert_eq!(server.wrote("args.txt"), "", "agy ran");
 }
 
 #[test]
@@ -235,7 +263,7 @@ fn a_run_that_fails_says_why() {
         (
             "denied",
             r#"{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}}"#,
-            "call again with mode accept-edits",
+            "call antigravity_edit",
         ),
     ];
     for (name, result, expected) in results {
@@ -245,7 +273,7 @@ fn a_run_that_fails_says_why() {
             &format!("findstr \"^\" > nul\necho {result}\nexit /b 1"),
             &format!("cat > /dev/null\necho '{result}'\nexit 1"),
         );
-        let (text, failed) = server.call(1, json!({"prompt": "hello"}));
+        let (text, failed) = server.call(1, "antigravity", json!({"prompt": "hello"}));
         assert!(failed && text.contains(expected), "{name}: {text}");
     }
     let mut server = Server::start(
@@ -254,35 +282,67 @@ fn a_run_that_fails_says_why() {
         "findstr \"^\" > nul\necho the disk is full 1>&2\nexit /b 3",
         "cat > /dev/null\necho the disk is full >&2\nexit 3",
     );
-    let (text, failed) = server.call(1, json!({"prompt": "hello"}));
+    let (text, failed) = server.call(1, "antigravity", json!({"prompt": "hello"}));
     assert!(failed && text.contains("the disk is full"), "{text}");
 }
 
-#[test]
-fn cancelling_ends_agy_and_what_it_started() {
-    // `agy` starts a process that would leave a mark in 5 s, says it has begun, and waits.
+/// A server with a run that stays: `agy` starts a process that would leave a mark in 5 s, says it has begun, and
+/// waits. Outside Windows that process gets a group of its own, as `agy` gives its commands.
+fn staying(name: &str) -> Server {
     let step = r#"{"event":"step_update","step_update":{"step_index":0,"step_type":"tool"}}"#;
     let cmd = format!(
         "findstr \"^\" > nul\n> \"%~dp0later.cmd\" echo @ping -n 6 127.0.0.1 ^>nul\n>> \"%~dp0later.cmd\" echo @echo x^> \"%~dp0mark\"\nstart \"\" /b cmd /c \"%~dp0later.cmd\"\necho {step}\nping -n 60 127.0.0.1 > nul"
     );
-    let sh =
-        format!("cat > /dev/null\n(sleep 5; echo x > \"$dir/mark\") &\necho '{step}'\nsleep 60");
-    let mut server = Server::start("cancel", true, &cmd, &sh);
+    let sh = format!(
+        "cat > /dev/null\nperl -e 'setpgrp; exec @ARGV' sh -c ': > \"$0.ready\"; sleep 5; echo x > \"$0\"' \"$dir/mark\" &\nuntil [ -e \"$dir/mark.ready\" ]; do sleep 0.1; done\necho '{step}'\nsleep 60"
+    );
+    let mut server = Server::start(name, true, &cmd, &sh);
     server.send(
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
         "name": "antigravity", "arguments": {"prompt": "wait"}, "_meta": {"progressToken": 1}}}),
     );
     assert_eq!(server.receive()["method"], "notifications/progress");
+    server
+}
+
+/// Past the time the process of `staying` would have left its mark.
+fn nothing_lived_on(server: &Server) {
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(server.wrote("mark"), "", "a process of agy's lived on");
+}
+
+#[test]
+fn cancelling_ends_agy_and_what_it_started() {
+    let mut server = staying("cancel");
     server.send(
         json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}),
     );
     // No answer for the cancelled call: the next message is the ping's.
     server.send(json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}));
     assert_eq!(server.receive()["id"], 2);
-    std::thread::sleep(Duration::from_secs(7));
-    assert_eq!(server.wrote("mark"), "", "a process of agy's lived on");
+    nothing_lived_on(&server);
     assert!(
         server.lines.try_recv().is_err(),
         "the cancelled call was answered"
     );
+}
+
+#[test]
+fn closing_the_pipe_ends_the_run() {
+    let mut server = staying("closed");
+    server.stdin = None;
+    assert!(server.child.wait().unwrap().success());
+    nothing_lived_on(&server);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_run() {
+    let mut server = staying("signal");
+    let kill = Command::new("kill")
+        .args(["-TERM", &server.child.id().to_string()])
+        .status();
+    assert!(kill.unwrap().success());
+    assert_eq!(server.child.wait().unwrap().code(), Some(128 + 15));
+    nothing_lived_on(&server);
 }

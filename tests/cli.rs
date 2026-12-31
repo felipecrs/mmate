@@ -614,6 +614,51 @@ fn path_flags_install_only_into_the_stand_ins() {
 }
 
 #[test]
+fn the_antigravity_tool_is_added_to_each_harness_and_removed() {
+    // The first brace is the config's own.
+    let env = Env::new(&empty().replacen('{', r#"{ "antigravitySubagent": true,"#, 1));
+    env.tool("claude");
+    env.tool("copilot");
+    // A `codex` that writes the table `codex mcp add` would.
+    let codex = env.dir.join("home").join(".codex");
+    std::fs::create_dir_all(&codex).unwrap();
+    env.script(
+        "bin",
+        "codex",
+        "echo %* >> \"%~dp0%~n0.seen\"\nif \"%2\"==\"add\" echo [mcp_servers.mmate]>> \"%USERPROFILE%\\.codex\\config.toml\"",
+        "echo \"$@\" >> \"$0.seen\"\nif [ \"$2\" = add ]; then echo '[mcp_servers.mmate]' >> \"$HOME/.codex/config.toml\"; fi",
+    );
+
+    let run = env.run(&["install", "antigravity"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let claude = env.seen("claude");
+    assert!(
+        claude.contains("mcp add --scope user mmate -- "),
+        "{claude}"
+    );
+    assert!(claude.contains("--config "), "{claude}");
+    let copilot = env.seen("copilot");
+    assert!(
+        copilot.contains("mcp add --timeout 3600000 mmate -- "),
+        "{copilot}"
+    );
+    assert!(env.seen("codex").contains("mcp add mmate -- "), "{run}");
+    let toml = std::fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(
+        toml.replace('\r', "")
+            .starts_with("[mcp_servers.mmate]\ntool_timeout_sec = 3600\n"),
+        "{toml}"
+    );
+
+    let run = env.run(&["uninstall", "antigravity"]);
+    assert_eq!(run.code(), Some(0), "{run}");
+    let (claude, codex) = (env.seen("claude"), env.seen("codex"));
+    assert!(claude.contains("mcp get mmate"), "{claude}");
+    assert!(run.out().contains("removed"), "{run}");
+    assert!(codex.trim_end().ends_with("mcp remove mmate"), "{codex}");
+}
+
+#[test]
 fn the_band_installs_from_the_files_inside_the_binary() {
     let env = Env::new(&empty());
     env.tool("claude");

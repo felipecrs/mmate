@@ -172,8 +172,9 @@ pub fn group(child: &Child) -> io::Result<Group> {
     }
 }
 
-/// `kill_tree` at one stroke. On Windows `taskkill /T` ends the deepest process first, so a script whose command it
-/// ended can run its next line before its own turn comes.
+/// `kill_tree` at one stroke, for a child that must take everything with it. On Windows `taskkill /T` ends the deepest
+/// process first, so a script whose command it ended can run its next line before its own turn comes. On Unix a
+/// process the child started in a group of its own, as `agy` does with its commands, is out of the group's reach.
 pub fn end(child: &mut Child, group: Option<&Group>) {
     #[cfg(windows)]
     if let Some(group) = group
@@ -182,9 +183,47 @@ pub fn end(child: &mut Child, group: Option<&Group>) {
         let _ = child.wait();
         return;
     }
-    #[cfg(not(windows))]
-    let _ = group;
+    #[cfg(unix)]
+    {
+        let _ = group;
+        for pid in freeze_tree(child.id()) {
+            // SAFETY: sends a signal; no memory is touched.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
     kill_tree(child);
+}
+
+/// Stops `root` and everything it started, so that none of them starts more while the rest are listed, and returns
+/// them.
+/// shortcut: one that has already lost its parent, as a daemon does, is not found; a cgroup would hold it on Linux.
+#[cfg(unix)]
+fn freeze_tree(root: u32) -> Vec<libc::pid_t> {
+    let mut tree = vec![root as libc::pid_t];
+    let mut stopped = 0;
+    while stopped < tree.len() {
+        for &pid in &tree[stopped..] {
+            // SAFETY: sends a signal; no memory is touched.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        stopped = tree.len();
+        let Ok(listed) = Command::new("ps")
+            .args(["-A", "-o", "pid=", "-o", "ppid="])
+            .output()
+        else {
+            break;
+        };
+        for line in String::from_utf8_lossy(&listed.stdout).lines() {
+            let mut fields = line.split_whitespace().filter_map(|f| f.parse().ok());
+            if let (Some(pid), Some(parent)) = (fields.next(), fields.next())
+                && tree.contains(&parent)
+                && !tree.contains(&pid)
+            {
+                tree.push(pid);
+            }
+        }
+    }
+    tree
 }
 
 /// The listener a retiring router passed to this one. `None` when this process was started

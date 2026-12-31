@@ -12,7 +12,7 @@ and forbid using it as a model behind one, so mmate never lists Antigravity's mo
 ## Set up
 
 1. [Install `agy`](https://antigravity.google/docs/install?tab=cli) and sign in with `agy login`.
-2. Turn the tool on in mmate's config:
+2. Turn it on in mmate's config:
 
    ```jsonc partial
    { "antigravitySubagent": true }
@@ -28,32 +28,45 @@ This adds an MCP server named `mmate` to each of Claude Code, Codex and Copilot 
 `mcp add` commands. `mmate uninstall antigravity` removes it, and `mmate doctor` says when `agy` is missing or signed
 out. Then ask for it: "have Antigravity review this diff".
 
-Another MCP host can run `mmate mcp` as a stdio server.
+Another harness can run `mmate mcp` as a stdio server.
 
-## What the harness can ask for
+## The two tools
+
+| Tool | What `agy` may do |
+|------|-------------------|
+| `antigravity` | Read. Writing files, running commands, MCP tools, browser actions and fetching URLs are refused. |
+| `antigravity_edit` | Edit files, and run what your [`agy` permissions](https://antigravity.google/docs/permissions?tab=cli) allow: with `always-proceed`, it runs commands without asking. |
+
+They are two tools so that you can allow `antigravity` for good and still be asked before `antigravity_edit`. A
+read-only run keeps your `deny` rules and your sandbox, and replaces your `ask` rules.
+
+Both take:
 
 | Argument | What it is |
 |----------|------------|
 | `prompt` | The task. `agy` sees nothing of your conversation. |
-| `mode` | `read-only`, the default, or `accept-edits`. |
 | `model` | An id from `agy models`. Without one, `agy` chooses. |
 | `conversation_id` | Continues an earlier run. |
 
-The answer comes back with the conversation id and the tokens used. Cancelling the call ends `agy` and everything it
-started.
+The answer comes back with the conversation id and the tokens used. Cancelling the call, or closing the harness, ends
+`agy` and what it started. mmate never passes `--dangerously-skip-permissions`.
 
-## What `agy` may do
+## Projects mmate refuses
 
-- `read-only`: it reads what your `agy` settings let it read. Writing files, running commands, MCP tools and browser
-  actions are refused. Your `deny` rules apply; your `ask` rules are replaced for that run.
-- `accept-edits`: it edits files. Whether it also runs commands is up to your own
-  [`agy` permissions](https://antigravity.google/docs/permissions?tab=cli): with `always-proceed`, it runs them
-  without asking.
+Headless `agy` runs a project's hooks and MCP servers without asking whether you trust it
+([antigravity-cli#2076](https://github.com/google-antigravity/antigravity-cli/issues/2076)), even on a read-only run.
+So both tools refuse, naming the file, when the project holds something
+[Antigravity would ask about](https://antigravity.google/docs/workspace-trust):
 
-mmate never passes `--dangerously-skip-permissions`.
+- in `.agents/`, `.agent/`, `_agents/` or `_agent/`: `hooks.json`, `mcp_config.json`, a plugin folder, a custom agent,
+  a workflow with a `workflow.json`, or `plugins.json`, `agents.json` or `workflows.json`;
+- `.gemini/config.json`.
+
+mmate looks in the folder the harness runs in and in each parent up to the repository's root. Rules and skills are fine.
+To use `agy` in such a project, run it in a terminal, where it asks first.
 
 ## Good to know
 
 - `agy` can take from a few seconds to over a minute to answer even a small task.
-- A run may take an hour. mmate raises the time Codex and Copilot CLI wait for the tool.
-- The harness may ask you to approve the tool before it runs.
+- `agy` gets 55 minutes for a call. mmate raises the time Codex and Copilot CLI wait for the tool.
+- The harness may ask you to approve a tool before it runs.

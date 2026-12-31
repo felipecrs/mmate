@@ -11,7 +11,11 @@ Only what you would send to the model yourself, to the provider you configured f
 - for VS Code inline completions and next edit suggestions, the text around your cursor, the
   open files most like it and your recent edits, to the model you chose for them;
 - a short request per model when you run `mmate check` or `mmate doctor --models`, or press the
-  band's Check button.
+  band's Check button;
+- if you turn on the
+  [Antigravity tools](https://mmate.felipecrs.com/guides/antigravity-subagent/), the task a harness
+  hands to `agy`, with a line telling it to stay read-only where it must, and what `agy` reads in your
+  project for it, to Google through your Antigravity account.
 
 Each provider's own privacy terms apply to what it receives. mmate does not add anything to it
 beyond the headers listed in the

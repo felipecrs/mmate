@@ -1,7 +1,7 @@
 //! The harnesses the router serves. Each brings its own way to be pointed at the router,
 //! its own settings (`tools.<name>` in the config) and its own front API; providers and models
 //! are shared. What `install` can put in place is a `Harness`: Desktop's shim, the band, the VS Code extension,
-//! the PATH shims and the `antigravity` tool. Codex and Copilot CLI need nothing installed: `mmate codex` and
+//! the PATH shims and the Antigravity tools. Codex and Copilot CLI need nothing installed: `mmate codex` and
 //! `mmate copilot` start them.
 
 pub mod claude;

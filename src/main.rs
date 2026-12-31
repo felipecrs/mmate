@@ -169,7 +169,7 @@ enum Command {
     /// Start the router, print its address and stay registered until stdin closes (for editors)
     #[command(hide = true)]
     Attach,
-    /// Serve the `antigravity` tool over the Model Context Protocol on stdin and stdout (for harnesses)
+    /// Serve the Antigravity tools over the Model Context Protocol on stdin and stdout (for harnesses)
     #[command(hide = true)]
     Mcp,
     /// Is it working: requests per model, the route, and the problems the last 'mmate doctor' found
