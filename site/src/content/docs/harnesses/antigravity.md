@@ -14,7 +14,7 @@ mmate agy -p "what is this repository?"
 After `mmate install shims`, typing `agy` does the same, and `MMATE_BYPASS=1 agy` runs
 the real harness without mmate.
 
-mmate uses `agy`'s API-key mode ([Antigravity settings](https://antigravity.google/docs/settings?tab=cli)): `agy` takes
+mmate uses `agy`'s API-key mode ([Using a Gemini API key](https://antigravity.google/docs/install/#using-a-gemini-api-key)): `agy` takes
 a Gemini API key and base URL from `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`, which `mmate agy` points at the
 router. No Google account is used, and Antigravity's subscription models are not models of the router.
 
