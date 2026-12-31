@@ -198,10 +198,12 @@ session store of the router. A feature that needs memory gets an ADR first.
 
 ## Addendum, 2026-12-31
 
-- A reply that only mentioned `<tool_call`, `<arg_key>` or `<arg_value>` was taken for a leaked call, inside a code
-  fence too, so an answer about Qwen's or GLM's format was an error that the harness retried and paid for again. A tag
-  in a closed code fence or a code span is now a mention, and so is one followed by prose. An unclosed `<tool_call`
-  counts when the reply is cut at it, or JSON, a tag or a tool's name glued to it follows; an argument tag with no
-  `<tool_call` before it, when more of a call or the end of the reply follows. A reply that ends in `</tool_call>` is
-  still a leak. Code formatting inside a call's own arguments does not count. A fence that is never closed hides
-  nothing, since a call cut short after a stray one would otherwise pass.
+- A reply that only mentioned `<tool_call`, `<arg_key>` or `<arg_value>` was taken for a leaked call, so an answer
+  about Qwen's or GLM's format was an error that the harness retried and paid for again. A call let through is lost
+  and a false error is only retried, so a mention is now only what no call, cut or whole, looks like: a tag quoted on
+  its own, a tag named as one (`<tool_call> tag,`), and code in backticks or a closed fence whose tags are all paired
+  (or a fence that holds a bare `<tool_call>`).
+  Mentions only clear a reply; nothing is flagged that was not before.
+- Rejected: telling a mention from a call by what follows an unquoted tag, or by taking all code for a mention. Both
+  let cut calls through: a tool's name after a space or with its arguments on the next line, a head-eaten value that
+  starts as prose does, and a stray backtick or fence that pairs with one inside the call's own argument.
