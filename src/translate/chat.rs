@@ -898,13 +898,10 @@ impl Stream {
                 }
             };
             let arguments = &c["function"]["arguments"];
-            // Some providers send the object itself, not its text.
-            let object = arguments.is_object().then(|| arguments.to_string());
-            if let Some(args) = arguments
-                .as_str()
-                .or(object.as_deref())
-                .filter(|a| !a.is_empty())
-            {
+            // Some providers send the value, not its text, and may open a call with `{}` before the text.
+            let text =
+                (!arguments.is_null() && *arguments != json!({})).then(|| arguments_of(arguments));
+            if let Some(args) = text.as_deref().filter(|a| !a.is_empty()) {
                 let call = self.calls.iter_mut().rev().find(|c| c.n == n);
                 // A tool that takes nothing gets `null` from some models, where the harness wants an object.
                 let args = match &call {
@@ -1806,6 +1803,23 @@ mod tests {
         let delta = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": call["function"] }] } }] });
         s.feed(format!("data: {delta}\n\n").as_bytes());
         assert_eq!(s.pending()[0].input, json!({ "path": "a" }));
+    }
+
+    #[test]
+    fn streamed_arguments_that_are_not_text_are_carried() {
+        let sent = |deltas: &[Value]| {
+            let mut s = Stream::new("m", false);
+            for arguments in deltas {
+                let delta = json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c", "function": { "name": "ls", "arguments": arguments } }] } }] });
+                s.feed(format!("data: {delta}\n\n").as_bytes());
+            }
+            s.pending()[0].input.clone()
+        };
+        assert_eq!(
+            sent(&[json!({}), json!("{\"a\":"), json!("1}")]),
+            json!({ "a": 1 })
+        );
+        assert_eq!(sent(&[json!([1, 2])]), json!([1, 2]));
     }
 
     #[test]
