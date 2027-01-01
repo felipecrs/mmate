@@ -3038,7 +3038,10 @@ async fn completions_forward(
         let headers = res.headers().clone();
         let bytes = error_body(res, deadline, &mut record).await;
         let said = String::from_utf8_lossy(&bytes);
-        let next = ladder.next(status, &said, true, &p.body, crate::translate::drop_files);
+        // Past the deadline a retry could only time out, and the refusal's status would be lost to a 504.
+        let next = (tokio::time::Instant::now() < deadline)
+            .then(|| ladder.next(status, &said, true, &p.body, crate::translate::drop_files))
+            .flatten();
         // Read to be judged, any other error goes on as it came, so a fallback still takes a 500.
         let Some((without, lost)) = next else {
             let mut refusal = axum::http::Response::new(bytes);
@@ -3529,7 +3532,12 @@ async fn chat_call(
         let said = String::from_utf8_lossy(&bytes);
         // Reasoning another model, provider or account signed is unreadable here, and the history is sent again every
         // turn: the request goes without it. Not remembered, so each later turn is sent twice.
-        if status == StatusCode::BAD_REQUEST && forget_reasoning(p.api, &mut request, &said) {
+        // Past the deadline a retry could only time out, and the refusal's status would be lost to a 504.
+        let again = tokio::time::Instant::now() < deadline;
+        if again
+            && status == StatusCode::BAD_REQUEST
+            && forget_reasoning(p.api, &mut request, &said)
+        {
             record.refusal = Some(refusal_of(status.as_u16(), &bytes));
             left_out.push("another model's thinking");
             continue;
@@ -3538,13 +3546,16 @@ async fn chat_call(
         let long = overflowed(&said, chat);
         let optional = OPTIONAL
             .iter()
-            .filter(|_| p.api == Api::Chat && !long && matches!(status.as_u16(), 400 | 422))
+            .filter(|_| {
+                again && p.api == Api::Chat && !long && matches!(status.as_u16(), 400 | 422)
+            })
             .filter(|(f, _)| request.get(*f).is_some())
             .min_by_key(|(f, _)| !said.contains(f));
         // A provider that takes no files or audio would refuse every later turn too, since the history is sent again:
         // the request goes without them, the model told they were there. Its refusal may not name them (Ollama:
         // "invalid message format"), so any refusal of the request itself counts.
-        if (optional.is_none() || said.contains("file"))
+        if again
+            && (optional.is_none() || said.contains("file"))
             && let Some((without, lost)) =
                 ladder.next(status, &said, chat, asked.0, |body, pdfs| {
                     // Any other file is a note already.

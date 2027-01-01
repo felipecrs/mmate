@@ -4715,7 +4715,9 @@ async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
         if req.uri().path().starts_with("/stalls") {
             let body =
                 Body::from_stream(futures_util::stream::pending::<Result<Bytes, Infallible>>());
-            return Response::builder().status(500).body(body).unwrap();
+            let refuses = req.uri().path().starts_with("/stalls400");
+            let status = if refuses { 400 } else { 500 };
+            return Response::builder().status(status).body(body).unwrap();
         }
         let reply = json!({ "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
             "content": [{ "type": "text", "text": "ok" }], "stop_reason": "end_turn",
@@ -4761,6 +4763,14 @@ async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
             json!({ "provider": api, "id": "m", "timeoutSeconds": 1 }),
         );
     }
+    providers.insert(
+        "refuses".into(),
+        json!({ "api": "chat", "baseUrl": format!("http://{up}/stalls400"), "discover": false }),
+    );
+    models.insert(
+        "refused".into(),
+        json!({ "provider": "refuses", "id": "m", "timeoutSeconds": 1 }),
+    );
     let cfg = Config::parse(
         &json!({ "listen": { "port": 0 }, "sources": { "codex": false, "opencode": false },
             "providers": providers, "models": models })
@@ -4810,5 +4820,31 @@ async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
             .await
             .unwrap();
         assert_eq!(res.status().as_u16(), 500, "{api}");
+    }
+    // A 400 that would be sent again, without an optional field or a PDF, stays a 400: there is no time left to.
+    let pdf = json!({ "type": "file",
+        "file": { "filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBE" } });
+    for (path, body) in [
+        (
+            "/v1/messages",
+            json!({ "max_tokens": 9, "messages": ask,
+                "tools": [{ "name": "t", "input_schema": { "type": "object" } }],
+                "tool_choice": { "type": "auto", "disable_parallel_tool_use": true } }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({ "messages": [{ "role": "user", "content": [pdf] }] }),
+        ),
+    ] {
+        let mut body = body;
+        body["model"] = json!("refused");
+        let res = client
+            .post(format!("http://{router}{path}"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 400, "{path}");
     }
 }
