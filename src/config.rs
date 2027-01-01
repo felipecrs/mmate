@@ -197,8 +197,9 @@ pub struct Provider {
     /// Seconds to wait for the provider's reply to start: its headers, and for a request translated to
     /// another API its first token too, or the whole reply when it is not streamed (OpenRouter
     /// answers at once and sends only comments while it waits for a host). After that the request ends as
-    /// a 504, which a model's `fallback` treats as a failure. A model that thinks for minutes before it
-    /// streams anything needs more.
+    /// a 504, which a model's `fallback` treats as a failure. An error's body has this long to arrive too,
+    /// after which the error goes on without it. A model that thinks for minutes before it streams anything
+    /// needs more.
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
     /// Pass Anthropic's `cache_control` markers on to the provider, as content parts of the chat API

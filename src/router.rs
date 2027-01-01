@@ -629,6 +629,27 @@ struct Tracked {
     scan: crate::usage::Scan,
     /// What the Auto mode judge failed on, written by the tail of the stream and moved into the audit line at its end.
     judge: Arc<Mutex<Vec<String>>>,
+    /// When an error's body must be in: a front that translates reads it whole, with a `fallback` waiting on it.
+    late: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+/// What the audit line says of an error whose body was given up on.
+const STALLED: &str = "the error's body did not arrive in time";
+
+/// An error's body, or nothing when it stalls past `deadline`: the request must not hang on it, and the status, its
+/// `retry-after` and the `fallback` do not need it.
+async fn error_body(
+    res: reqwest::Response,
+    deadline: tokio::time::Instant,
+    record: &mut Record,
+) -> Bytes {
+    match tokio::time::timeout_at(deadline, res.bytes()).await {
+        Ok(bytes) => bytes.unwrap_or_default(),
+        Err(_) => {
+            record.error = Some(STALLED.into());
+            Bytes::new()
+        }
+    }
 }
 
 /// Usage is taken here, not at the end of the body: a client that leaves mid-stream has used tokens too.
@@ -641,7 +662,21 @@ impl Drop for Tracked {
 impl Stream for Tracked {
     type Item = Result<Bytes, reqwest::Error>;
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let polled = self.inner.as_mut().poll_next(cx);
+        let polled = match self.inner.as_mut().poll_next(cx) {
+            Poll::Pending
+                if self
+                    .late
+                    .as_mut()
+                    .is_some_and(|t| t.as_mut().poll(cx).is_ready()) =>
+            {
+                self.record.error = Some(match self.record.error.take() {
+                    Some(said) => format!("{said} ({STALLED})"),
+                    None => STALLED.into(),
+                });
+                Poll::Ready(None)
+            }
+            polled => polled,
+        };
         match &polled {
             Poll::Ready(Some(Ok(chunk))) => {
                 let first = self.record.bytes == 0 && !chunk.is_empty();
@@ -742,15 +777,13 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
         record.plan_limit = true;
         record.error = Some("Claude's usage limit is reached".into());
     }
-    let mut inner = futures_util::StreamExt::boxed(res.bytes_stream());
-    // A front that translates reads an error whole: one whose body stalls ends here, so the `fallback` is asked.
-    if !status.is_success() {
+    let late = (!status.is_success()).then(|| {
         let limit = record.app.first_byte_limit(&record.target, record.timeout);
-        let late = tokio::time::sleep(limit);
-        inner = futures_util::StreamExt::boxed(futures_util::StreamExt::take_until(inner, late));
-    }
+        Box::pin(tokio::time::sleep(limit))
+    });
     let body = Body::from_stream(Tracked {
-        inner,
+        inner: Box::pin(res.bytes_stream()),
+        late,
         record,
         scan: Default::default(),
         judge: Default::default(),
@@ -3003,11 +3036,7 @@ async fn completions_forward(
             break res;
         }
         let headers = res.headers().clone();
-        // A body that stalls would hang the request, and its `fallback` would never be asked.
-        let Ok(bytes) = tokio::time::timeout_at(deadline, res.bytes()).await else {
-            return timed_out(record, limit);
-        };
-        let bytes = bytes.unwrap_or_default();
+        let bytes = error_body(res, deadline, &mut record).await;
         let said = String::from_utf8_lossy(&bytes);
         let next = ladder.next(status, &said, true, &p.body, crate::translate::drop_files);
         // Read to be judged, any other error goes on as it came, so a fallback still takes a 500.
@@ -3050,6 +3079,7 @@ async fn completions_forward(
         return openai_error(StatusCode::BAD_GATEWAY, &why);
     }
     let mut response = Response::new(Body::from_stream(Tracked {
+        late: None,
         inner: Box::pin(futures_util::stream::iter(held.into_iter().map(Ok)).chain(chunks)),
         record,
         scan: Default::default(),
@@ -3495,11 +3525,7 @@ async fn chat_call(
             break res;
         }
         let wait = res.headers().get("retry-after").cloned();
-        // A body that stalls would hang the request, and its `fallback` would never be asked.
-        let Ok(bytes) = tokio::time::timeout_at(deadline, res.bytes()).await else {
-            return timed_out(record, limit);
-        };
-        let bytes = bytes.unwrap_or_default();
+        let bytes = error_body(res, deadline, &mut record).await;
         let said = String::from_utf8_lossy(&bytes);
         // Reasoning another model, provider or account signed is unreadable here, and the history is sent again every
         // turn: the request goes without it. Not remembered, so each later turn is sent twice.
@@ -3729,6 +3755,7 @@ async fn chat_call(
     };
     record.status = 200;
     let body = Body::from_stream(Tracked {
+        late: None,
         inner: Box::pin(chunks.chain(tail)),
         record,
         scan: Default::default(),

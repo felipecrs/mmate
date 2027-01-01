@@ -81,6 +81,7 @@ pub(super) async fn relay(
         Box::pin(futures_util::stream::iter([Ok(body)]))
     };
     let mut response = Response::new(Body::from_stream(Tracked {
+        late: None,
         inner,
         record,
         scan: Default::default(),

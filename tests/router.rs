@@ -4756,6 +4756,10 @@ async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
                 json!({ "provider": api, "id": "m", "timeoutSeconds": 1, "fallback": ["takes"] }),
             );
         }
+        models.insert(
+            format!("bare-{api}"),
+            json!({ "provider": api, "id": "m", "timeoutSeconds": 1 }),
+        );
     }
     let cfg = Config::parse(
         &json!({ "listen": { "port": 0 }, "sources": { "codex": false, "opencode": false },
@@ -4795,4 +4799,16 @@ async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
     let got = futures_util::future::join_all(cases).await;
     let failed: Vec<_> = got.iter().filter(|(_, got)| got != "200").collect();
     assert!(failed.is_empty(), "no answer from the fallback: {failed:?}");
+    // With no `fallback` the program gets the provider's own status, not a timeout's.
+    for api in apis {
+        let body = json!({ "model": format!("bare-{api}"), "max_tokens": 9, "messages": ask });
+        let res = client
+            .post(format!("http://{router}/v1/messages"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 500, "{api}");
+    }
 }
