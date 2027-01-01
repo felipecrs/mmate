@@ -104,7 +104,8 @@ details.
   translates to another API, to the first token of a streamed reply (or to the whole reply when it
   is not streamed), since OpenRouter answers at once and only sends comments while it waits for a host. An
   error or a clean end that comes before the first token ends the request at once. Either way it ends as an
-  error status, and a `fallback` takes over. A model that thinks for minutes before it streams anything needs more.
+  error status, and a `fallback` takes over. An error's body has the same time to arrive. A model that thinks for
+  minutes before it streams anything needs more.
   A model's own `timeoutSeconds` replaces the provider's, so a small model with a `fallback` can switch over
   sooner than a large one on the same provider.
 
