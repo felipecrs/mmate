@@ -742,8 +742,15 @@ fn relay(res: reqwest::Response, mut record: Record) -> Response<Body> {
         record.plan_limit = true;
         record.error = Some("Claude's usage limit is reached".into());
     }
+    let mut inner = futures_util::StreamExt::boxed(res.bytes_stream());
+    // A front that translates reads an error whole: one whose body stalls ends here, so the `fallback` is asked.
+    if !status.is_success() {
+        let limit = record.app.first_byte_limit(&record.target, record.timeout);
+        let late = tokio::time::sleep(limit);
+        inner = futures_util::StreamExt::boxed(futures_util::StreamExt::take_until(inner, late));
+    }
     let body = Body::from_stream(Tracked {
-        inner: Box::pin(res.bytes_stream()),
+        inner,
         record,
         scan: Default::default(),
         judge: Default::default(),
@@ -3488,7 +3495,11 @@ async fn chat_call(
             break res;
         }
         let wait = res.headers().get("retry-after").cloned();
-        let bytes = res.bytes().await.unwrap_or_default();
+        // A body that stalls would hang the request, and its `fallback` would never be asked.
+        let Ok(bytes) = tokio::time::timeout_at(deadline, res.bytes()).await else {
+            return timed_out(record, limit);
+        };
+        let bytes = bytes.unwrap_or_default();
         let said = String::from_utf8_lossy(&bytes);
         // Reasoning another model, provider or account signed is unreadable here, and the history is sent again every
         // turn: the request goes without it. Not remembered, so each later turn is sent twice.

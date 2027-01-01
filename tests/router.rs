@@ -4704,3 +4704,95 @@ async fn a_codex_model_on_a_responses_provider_falls_back() {
     assert_eq!(ask("one").await, (200, Some("second".into())));
     assert_eq!(nested_hits.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn an_error_whose_body_stalls_still_reaches_the_fallback() {
+    init();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = listener.local_addr().unwrap();
+    // `/stalls` sends an error's status and never its body. Anything else answers as Anthropic does.
+    let app = Router::new().fallback(|req: Request<Body>| async move {
+        if req.uri().path().starts_with("/stalls") {
+            let body =
+                Body::from_stream(futures_util::stream::pending::<Result<Bytes, Infallible>>());
+            return Response::builder().status(500).body(body).unwrap();
+        }
+        let reply = json!({ "id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+            "content": [{ "type": "text", "text": "ok" }], "stop_reason": "end_turn",
+            "usage": { "input_tokens": 1, "output_tokens": 1 } });
+        Response::builder()
+            .header("content-type", "application/json")
+            .body(Body::from(reply.to_string()))
+            .unwrap()
+    });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let ask = json!([{ "role": "user", "content": "hi" }]);
+    let fronts = [
+        (
+            "claude",
+            "/v1/messages",
+            json!({ "max_tokens": 9, "messages": ask }),
+        ),
+        ("chat", "/v1/chat/completions", json!({ "messages": ask })),
+        ("codex", "/v1/responses", json!({ "input": ask })),
+    ];
+    let apis = ["messages", "chat", "responses", "gemini"];
+    let mut providers = serde_json::Map::new();
+    let mut models = serde_json::Map::new();
+    providers.insert(
+        "ok".into(),
+        json!({ "api": "messages", "baseUrl": format!("http://{up}/ok"), "discover": false }),
+    );
+    models.insert("takes".into(), json!({ "provider": "ok", "id": "m" }));
+    for api in apis {
+        providers.insert(
+            api.into(),
+            json!({ "api": api, "baseUrl": format!("http://{up}/stalls"), "discover": false }),
+        );
+        // One model per front: a model that failed is then skipped, which would hide the next front's hang.
+        for (front, ..) in &fronts {
+            models.insert(
+                format!("{front}-{api}"),
+                json!({ "provider": api, "id": "m", "timeoutSeconds": 1, "fallback": ["takes"] }),
+            );
+        }
+    }
+    let cfg = Config::parse(
+        &json!({ "listen": { "port": 0 }, "sources": { "codex": false, "opencode": false },
+            "providers": providers, "models": models })
+        .to_string(),
+    )
+    .unwrap();
+    let (router, _handle) = router::spawn(cfg).await.unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let cases = fronts.iter().flat_map(|(front, path, body)| {
+        apis.map(|api| {
+            let model = format!("{front}-{api}");
+            let mut body = body.clone();
+            body["model"] = json!(model);
+            let sent = client
+                .post(format!("http://{router}{path}"))
+                .header("content-type", "application/json")
+                .body(body.to_string());
+            async move {
+                let got = match sent.send().await {
+                    Ok(res) => {
+                        let status = res.status().as_u16();
+                        res.text()
+                            .await
+                            .map_or("hung".into(), |_| status.to_string())
+                    }
+                    Err(_) => "hung".into(),
+                };
+                (model, got)
+            }
+        })
+    });
+    let got = futures_util::future::join_all(cases).await;
+    let failed: Vec<_> = got.iter().filter(|(_, got)| got != "200").collect();
+    assert!(failed.is_empty(), "no answer from the fallback: {failed:?}");
+}
